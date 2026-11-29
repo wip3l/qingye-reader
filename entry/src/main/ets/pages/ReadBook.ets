@@ -10221,11 +10221,12 @@ struct ReadBookPage {
   }
 
   syncCurrentPageText(): void {
-    this.maybeRefreshReaderTodayRead();
     this.setCurrentPageText(this.getCurrentPageText());
   }
 
   setCurrentPageText(text: string): void {
+    // 放在这里而不是 syncCurrentPageText：带动画的翻页按预览/入场页文本直接落到这里，不经过 sync。
+    this.maybeRefreshReaderTodayRead();
     const nextText = text || '';
     this.readerTextSelectionSerial++;
     this.clearReaderV2SelectionOverlay();
