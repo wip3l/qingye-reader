@@ -34,6 +34,8 @@ import { AppDatabase } from '../model/data/AppDatabase';
 import { BookAnnotation } from '../model/reader/BookAnnotation';
 import { BookMark, BookMarkRules } from '../model/book/BookMark';
 import { BookMarkService } from '../core/mark/BookMarkService';
+import { ReadWorkMergeStore } from '../utils/ReadWorkMergeStore';
+import { ReadWorkMergeState, ReadWorkMergeSync } from '../core/stats/ReadWorkMergeSync';
 import { Book, BookGroup, BookInfoRule, BookTypeSupport, BookListRule, BookSource, Bookmark, ContentRule, ExploreRule, ReadConfig, SearchRule, TocRule } from '@legado/sourceengine';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { jsonbSafeJson } from '../utils/JsonbSafeText';
@@ -298,6 +300,9 @@ export class CloudSyncCoordinator {
   /** 书籍标记比划线更晚加入服务端白名单，处理方式相同。 */
   private static markSyncUnsupportedUntil: number = 0;
   private static readonly MARK_ENTITY_TYPE: string = 'book_mark';
+  /** 阅读记录的手动合并关系与“不是同一本”，比书籍标记更晚加入服务端白名单，处理方式相同。 */
+  private static mergeSyncUnsupportedUntil: number = 0;
+  private static readonly MERGE_ENTITY_TYPE: string = 'read_work_merge';
 
   static async syncNow(context: Context, conflictPolicy: string = 'cloud'): Promise<CloudSyncRunResult> {
     // An explicit refresh must not be satisfied by an in-flight statistics-only run.
@@ -550,11 +555,13 @@ export class CloudSyncCoordinator {
             try {
               response = await CloudSyncCoordinator.exchangeSyncWithRetry(request, userId, sessionToken);
             } catch (error) {
-              // 拒收信息不说是哪种类型。先去掉最新加入的标记重试，还被拒再去掉划线。
+              // 拒收信息不说是哪种类型。按加入白名单的先后，从最新的合并关系、标记到划线依次去掉重试。
               const rejectedType = CloudSyncCoordinator.rejectedOptionalType(error as Object, batch);
               if (rejectedType) {
                 const retryAt = Date.now() + CloudSyncCoordinator.ANNOTATION_SYNC_RETRY_MS;
-                if (rejectedType === CloudSyncCoordinator.MARK_ENTITY_TYPE) {
+                if (rejectedType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
+                  CloudSyncCoordinator.mergeSyncUnsupportedUntil = retryAt;
+                } else if (rejectedType === CloudSyncCoordinator.MARK_ENTITY_TYPE) {
                   CloudSyncCoordinator.markSyncUnsupportedUntil = retryAt;
                 } else {
                   CloudSyncCoordinator.annotationSyncUnsupportedUntil = retryAt;
@@ -628,6 +635,9 @@ export class CloudSyncCoordinator {
           if (batch.length === 0 && !hasMore) {
             break;
           }
+        }
+        if (settings.readingDataEnabled) {
+          await CloudSyncCoordinator.dropMergeOrphans(context);
         }
         // 云端没有、本次又没上传的设置项留到下一次同步上传。
         // 本轮开始时的变更快照不含这次标记，结束时 markSynced 不会把它清掉。
@@ -831,10 +841,15 @@ export class CloudSyncCoordinator {
     return Date.now() >= CloudSyncCoordinator.markSyncUnsupportedUntil;
   }
 
-  /** 服务端拒收未知类型时，返回这批里该先撤下的可选类型（标记优先于划线）；不是这种错误返回空串。 */
+  private static mergeSyncAvailable(): boolean {
+    return Date.now() >= CloudSyncCoordinator.mergeSyncUnsupportedUntil;
+  }
+
+  /** 服务端拒收未知类型时，返回这批里该先撤下的可选类型（越晚加入的越先撤）；不是这种错误返回空串。 */
   private static rejectedOptionalType(error: Object, batch: CloudSyncOperation[]): string {
     if (!(error instanceof AccountApiError) || error.errorCode !== 'INVALID_ENTITY_TYPE') return '';
-    const types = [CloudSyncCoordinator.MARK_ENTITY_TYPE, CloudSyncCoordinator.ANNOTATION_ENTITY_TYPE];
+    const types = [CloudSyncCoordinator.MERGE_ENTITY_TYPE, CloudSyncCoordinator.MARK_ENTITY_TYPE,
+      CloudSyncCoordinator.ANNOTATION_ENTITY_TYPE];
     for (const type of types) {
       if (batch.some((operation: CloudSyncOperation) => operation.entityType === type)) return type;
     }
@@ -1051,6 +1066,21 @@ export class CloudSyncCoordinator {
       }
     }
 
+    // 阅读记录合并按作品逐项同步：作品标识是书名 + 作者，不含本机路径。
+    if (CloudSyncCoordinator.mergeSyncAvailable()) {
+      const mergeState = await ReadWorkMergeStore.loadState(context);
+      const ignoredTitles = await ReadWorkMergeStore.loadIgnoredTitles(context);
+      for (const item of ReadWorkMergeSync.toItems(mergeState, ignoredTitles)) {
+        result.push(CloudSyncCoordinator.entity(
+          CloudSyncCoordinator.MERGE_ENTITY_TYPE,
+          CloudSyncCoordinator.identity('merge', item.key),
+          item.payload,
+          item.key,
+          item.label
+        ));
+      }
+    }
+
     // 网页解析关闭时书源不上传也不合并，和用户关掉“书源”同步范围一样处理；云端已有的数据保留。
     if (settings.bookSourcesEnabled && WebParseSettingsStore.enabled()) {
       const bookSources = await db.getBookSourcesForCloudSync();
@@ -1191,6 +1221,9 @@ export class CloudSyncCoordinator {
         continue;
       }
       if (entityType === CloudSyncCoordinator.MARK_ENTITY_TYPE && !CloudSyncCoordinator.markSyncAvailable()) {
+        continue;
+      }
+      if (entityType === CloudSyncCoordinator.MERGE_ENTITY_TYPE && !CloudSyncCoordinator.mergeSyncAvailable()) {
         continue;
       }
       // A local progress entity is retained when this device has not imported
@@ -1471,6 +1504,23 @@ export class CloudSyncCoordinator {
         entityState.localKey = incoming.workKey;
         BookMarkService.notifyChanged();
       }
+    } else if (entityType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
+      const incoming = ReadWorkMergeSync.parse(JSON.parse(raw) as Object);
+      if (!incoming) {
+        return;
+      }
+      if (incoming.kind === ReadWorkMergeSync.KIND_MEMBER) {
+        const current = await ReadWorkMergeStore.loadState(context);
+        await ReadWorkMergeStore.saveState(context, ReadWorkMergeSync.applyMember(current, incoming));
+        entityState.localKey = ReadWorkMergeSync.memberKey(incoming.work);
+      } else {
+        const titles = await ReadWorkMergeStore.loadIgnoredTitles(context);
+        if (!titles.includes(incoming.title)) {
+          await ReadWorkMergeStore.saveIgnoredTitles(context, [...titles, incoming.title]);
+          ReadWorkMergeStore.notifyChanged();
+        }
+        entityState.localKey = ReadWorkMergeSync.ignoreKey(incoming.title);
+      }
     } else if (entityType === 'book_source') {
       const sourcePayload = JSON.parse(raw) as BookSourceSyncPayload;
       const source = await CloudSyncCoordinator.bookSourceFromPayload(db, sourcePayload);
@@ -1647,6 +1697,8 @@ export class CloudSyncCoordinator {
         await db.deleteBookMark(workKey);
         BookMarkService.notifyChanged();
       }
+    } else if (entityType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
+      await CloudSyncCoordinator.applyMergeDelete(context, entityId, entityState.localKey);
     } else if (entityType === 'replace_rule') {
       const ruleId = Number(entityState.localKey || entityId.replace(/^rule_/, ''));
       const rules = await ReaderReplaceRuleStore.load(context, true);
@@ -1667,6 +1719,41 @@ export class CloudSyncCoordinator {
         CloudSyncCoordinator.notifyBookSourcesChanged();
       }
     }
+  }
+
+  private static async applyMergeDelete(context: Context, entityId: string, localKey: string): Promise<void> {
+    const current = await ReadWorkMergeStore.loadState(context);
+    const titles = await ReadWorkMergeStore.loadIgnoredTitles(context);
+    const key = localKey || ReadWorkMergeSync.keyMatching(current, titles,
+      (candidate: string): boolean => CloudSyncCoordinator.identity('merge', candidate) === entityId);
+    const memberPrefix = ReadWorkMergeSync.memberKey('');
+    const ignorePrefix = ReadWorkMergeSync.ignoreKey('');
+    if (key.startsWith(memberPrefix)) {
+      const work = key.substring(memberPrefix.length);
+      if (ReadWorkMergeSync.links(current).has(work)) {
+        await ReadWorkMergeStore.saveState(context, ReadWorkMergeSync.removeMember(current, work));
+      }
+    } else if (key.startsWith(ignorePrefix)) {
+      const title = key.substring(ignorePrefix.length);
+      if (titles.includes(title)) {
+        await ReadWorkMergeStore.saveIgnoredTitles(context, titles.filter((item: string): boolean => item !== title));
+        ReadWorkMergeStore.notifyChanged();
+      }
+    }
+  }
+
+  /**
+   * 一轮同步结束后还凑不成组的合并项（对方的主作品已不在云端等）不再等，从本机去掉；
+   * 记一次本机改动，下一次同步把它们在云端也删掉。
+   */
+  private static async dropMergeOrphans(context: Context): Promise<void> {
+    if (!CloudSyncCoordinator.mergeSyncAvailable()) return;
+    const current = await ReadWorkMergeStore.loadState(context);
+    if (current.orphans.length === 0) return;
+    const next = new ReadWorkMergeState();
+    next.groups = current.groups;
+    await ReadWorkMergeStore.saveState(context, next);
+    CloudSyncChangeTracker.markDataChanged();
   }
 
   private static async restoreGroup(db: AppDatabase, payload: BookGroupSyncPayload): Promise<BookGroup | null> {
@@ -2116,6 +2203,7 @@ export class CloudSyncCoordinator {
       case 'bookmark': return '书签';
       case 'book_annotation': return '划线';
       case 'book_mark': return '书籍标记';
+      case 'read_work_merge': return '阅读记录合并';
       case 'book_source': return '书源';
       case 'reader_settings': return '阅读设置';
       case 'replace_rule': return '替换规则';
@@ -2158,6 +2246,7 @@ export class CloudSyncCoordinator {
     if (entityType === 'reading_progress') return 3;
     if (entityType === 'bookmark') return 4;
     if (entityType === 'book_annotation') return 4;
+    if (entityType === 'read_work_merge') return 4;
     if (entityType === 'reader_settings') return 5;
     if (entityType === 'replace_rule') return 6;
     if (entityType === 'theme_settings') return 7;
@@ -2177,7 +2266,8 @@ export class CloudSyncCoordinator {
       entityType === 'reading_progress' ||
       entityType === 'bookmark' ||
       entityType === 'book_annotation' ||
-      entityType === 'book_mark') {
+      entityType === 'book_mark' ||
+      entityType === 'read_work_merge') {
       return settings.readingDataEnabled;
     }
     if (entityType === 'reader_settings' ||

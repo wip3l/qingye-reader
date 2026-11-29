@@ -147,6 +147,61 @@ test('manual merges fold works into one row without touching records and split r
   assert.equal(Merges.remove(stored, c.work, '').length, 0);
   assert.equal(S.calculate(rows, 'all', ...at, null, groups).items.length, 3);
 });
+test('merge sync items compose per work across devices and arrival order', () => {
+  const stats = load('core/stats/ReadStatsSummary.ts', {}, 'ReadWorkMerges,ReadWorkMergeGroup,ReadWorkMergeMember');
+  const { ReadWorkMergeSync: Sync, ReadWorkMergeState: State } = load('core/stats/ReadWorkMergeSync.ts',
+    { ReadWorkMergeGroup: stats.ReadWorkMergeGroup, ReadWorkMergeMember: stats.ReadWorkMergeMember },
+    'ReadWorkMergeSync,ReadWorkMergeState');
+  const member = work => ({ work, name: work.toUpperCase(), author: '' });
+  const state = (groups, orphans = []) => Object.assign(new State(), { groups, orphans });
+  const shape = s => Array.from(s.groups, g => `${g.main}:${Array.from(g.members, m => m.work).sort().join(',')}`).sort();
+  const payload = (work, main) => Sync.parse({ kind: 'member', work, main, name: work.toUpperCase(), author: '' });
+
+  const local = state(stats.ReadWorkMerges.combine([], [member('x'), member('y')], 'x'),
+    [{ work: 'x', main: 'q', name: '', author: '' }, { work: 'z', main: 'x', name: 'Z', author: '' }]);
+  const items = Sync.toItems(local, ['同名', '同名', '']);
+  assert.deepEqual(Array.from(items, item => item.key), [Sync.memberKey('x'), Sync.memberKey('y'), Sync.memberKey('z'),
+    Sync.ignoreKey('同名')], 'groups win over orphans; titles are deduplicated');
+  assert.equal(items[0].payload.main, 'x');
+  assert.equal(items[3].payload.kind, 'ignore');
+
+  // Another device merged p+q; both sets survive.
+  let s = state(stats.ReadWorkMerges.combine([], [member('x'), member('y')], 'x'));
+  s = Sync.applyMember(s, payload('q', 'p'));
+  assert.deepEqual(shape(s), ['x:x,y']); assert.equal(s.orphans.length, 1, 'waits for its main');
+  s = Sync.applyMember(s, payload('p', 'p'));
+  assert.deepEqual(shape(s), ['p:p,q', 'x:x,y']); assert.equal(s.orphans.length, 0);
+  // Moving a work into another group.
+  s = Sync.applyMember(s, payload('y', 'p'));
+  assert.deepEqual(shape(s), ['p:p,q,y']); assert.deepEqual(Array.from(s.orphans, o => o.work), ['x']);
+  // A remote split deletes every member.
+  s = Sync.removeMember(Sync.removeMember(Sync.removeMember(s, 'p'), 'q'), 'y');
+  assert.deepEqual(shape(s), []); assert.deepEqual(Array.from(s.orphans, o => o.work), ['x']);
+
+  // Changing the main work arrives one member at a time, in any order, and ends as one group under the new main.
+  for (const order of [['a', 'b', 'c'], ['a', 'c', 'b'], ['b', 'a', 'c'], ['b', 'c', 'a'], ['c', 'a', 'b'], ['c', 'b', 'a']]) {
+    s = state(stats.ReadWorkMerges.combine([], [member('a'), member('b'), member('c')], 'a'));
+    for (const work of order) s = Sync.applyMember(s, payload(work, 'b'));
+    assert.deepEqual(shape(s), ['b:a,b,c'], order.join('')); assert.equal(s.orphans.length, 0, order.join(''));
+    assert.deepEqual(Array.from(Sync.toItems(s, []), item => item.payload.main), ['b', 'b', 'b'], 'nothing to re-upload');
+  }
+  s = state(stats.ReadWorkMerges.combine([], [member('a'), member('b'), member('c')], 'a'));
+  s = Sync.applyMember(s, payload('a', 'b'));
+  assert.deepEqual(shape(s), ['b:a,b,c'], 'the first arrival already moves the main');
+  // Mutual pointers resolve to the same group whichever end is read first.
+  const cycle = Sync.regroup(new Map([['m', { work: 'm', main: 'n', name: '', author: '' }],
+    ['n', { work: 'n', main: 'm', name: '', author: '' }]]));
+  assert.deepEqual(shape(cycle), ['m:m,n']);
+
+  assert.equal(Sync.parse({ kind: 'member', work: 'w' }), null);
+  assert.equal(Sync.parse({ kind: 'ignore', title: '' }), null);
+  assert.equal(Sync.parse({ kind: 'other', work: 'w', main: 'w' }), null);
+  assert.equal(Sync.parse({ kind: 'ignore', title: '书' }).title, '书');
+  const found = Sync.keyMatching(state([], [{ work: 'k', main: 'j', name: '', author: '' }]), ['题'],
+    key => key === Sync.ignoreKey('题'));
+  assert.equal(found, Sync.ignoreKey('题'));
+  assert.equal(Sync.keyMatching(state([]), [], () => true), '');
+});
 
 test('book view links source editions by the same rules as the ranking', () => {
   const { ReadWorkLinks: Links, ReadWorkMerges: Merges, ReadWorkIdentity: Identity } =

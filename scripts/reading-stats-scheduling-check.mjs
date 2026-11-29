@@ -55,6 +55,9 @@ function harness() {
   sync.applyAcknowledgements = async () => 0;
   sync.applyChanges = async () => 0;
   sync.recordIssues = async () => {};
+  sync.untouchedPreferenceKeys = async () => new Set();
+  sync.keepSettingsBeforeApply = async () => '';
+  sync.dropMergeOrphans = async () => {};
   sync.isWifiConnected = () => wifi;
   return { sync, tracker, settings, storage, timers, forceRefreshes,
     counters: () => ({ full, stats, flushes }),

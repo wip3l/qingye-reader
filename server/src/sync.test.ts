@@ -142,6 +142,19 @@ test('book marks are accepted as a sync entity type', () => {
   assert.equal((normalized.payload as Record<string, unknown>).review, '短评');
 });
 
+test('reading record merges are accepted as a sync entity type', () => {
+  const normalized = normalizeOperation({
+    opId: OP_ID,
+    entityType: 'read_work_merge',
+    entityId: 'merge_0123456789abcdef',
+    operation: 'upsert',
+    baseRevision: 0,
+    payload: { kind: 'member', work: 'work:["活着","余华"]', name: '活着', author: '余华', main: 'work:["活着","余华"]', title: '' }
+  });
+  assert.equal(normalized.entityType, 'read_work_merge');
+  assert.equal((normalized.payload as Record<string, unknown>).kind, 'member');
+});
+
 test('a "__proto__" payload key stays data after cleaning', () => {
   const normalized = normalizeOperation({
     opId: OP_ID,
