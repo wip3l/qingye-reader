@@ -342,7 +342,12 @@ let paginations = 0;
 Object.assign(safeArea, {
   statusBarSafeHeight: 0, content: 'body', readerEntryAlive: true, hasPagedReaderArea: () => true,
   readerPaginationCache: { clear() {} }, pageTurnPreviewKey: 'preview', readerSafeAreaRepaginateTimerId: -1,
-  shelfOpenAnimating: true, shelfOpenEndsAt: now + 500, paginateContent: () => { paginations++; }
+  shelfOpenAnimating: true, shelfOpenEndsAt: now + 500, paginateContent: () => { paginations++; },
+  // 重排按阅读位置的字符偏移落回新分页（转屏不跳回章首）；这里只数重排次数。
+  readerProgressRestoreConfirmed: true, pendingRestorePageIndex: -1, readerInitialPageReady: false,
+  contentPages: [], adjacentPaginationPreloadSerial: 0, previousPaginationPreloadSerial: 0,
+  getReaderStableReflowOffset: () => 0, findPageIndexByOffset: () => 0, normalizeReaderSpreadPageIndex: n => n,
+  syncCurrentPageText() {}, preloadNextChapterPaginationLater() {}, preloadPreviousChapterPaginationLater() {}
 });
 safeArea.applyReaderStatusBarSafeHeight(36);
 assert.equal(paginations, 0, 'no whole-chapter repagination inside the opening animation');
@@ -352,7 +357,10 @@ advance(200); assert.equal(paginations, 1, 'one coalesced repagination right aft
 assert.equal(safeArea.readerSafeAreaRepaginateTimerId, -1);
 safeArea.shelfOpenAnimating = false;
 safeArea.applyReaderStatusBarSafeHeight(0);
-assert.equal(paginations, 2, 'outside the animation the repagination stays immediate');
+// 状态栏与底部避让区常在同一次回调里先后到达，重排推到下一轮合并成一次。
+assert.equal(paginations, 1, 'outside the animation the repagination waits one tick to coalesce');
+advance(0);
+assert.equal(paginations, 2, 'outside the animation the repagination runs on the next tick');
 safeArea.shelfOpenAnimating = true; safeArea.shelfOpenEndsAt = now + 500;
 safeArea.applyReaderStatusBarSafeHeight(36); safeArea.readerEntryAlive = false; advance(600);
 assert.equal(paginations, 2, 'a page that is already gone does not repaginate');
