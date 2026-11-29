@@ -10,7 +10,7 @@ import { AppDatabase } from '../model/data/AppDatabase';
 import { ThemedDialog } from '../utils/ThemedDialog';
 
 /**
- * 我的 › 在线阅读：网页解析总开关、使用须知和安卓备份导入。
+ * 我的 › 在线阅读：网页解析总开关和使用须知。安卓备份导入在“数据与存储 › 备份与迁移”，开启后才显示。
  * 入口和页面标题叫“在线阅读”好让人认出用途，开关本身和须知仍叫“网页解析”。
  * 书源管理、搜索与发现在开启后直接出现在“我的”页，这里不重复放。
  * 开关关闭时界面用“规则”这个中性叫法，开启（已同意须知）后才出现“书源”。
@@ -83,27 +83,6 @@ struct WebParseSettingsPage {
     .borderRadius(ThemeRuntime.cardRadius())
     .clip(true)
     .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-
-    if (this.webParseEnabled) {
-      Column() {
-        SettingNavRow({
-          title: '导入安卓阅读备份',
-          description: '导入安卓版阅读的 ZIP 备份，恢复书源、书架、进度和记录',
-          showDivider: false,
-          onTap: () => {
-            this.getUIContext().getRouter().pushUrl({
-              url: 'pages/DataBackup',
-              params: { mode: 'import', sourceFormat: 'legado-android' }
-            });
-          }
-        })
-      }
-      .width('calc(100% - 24vp)')
-      .margin({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.LG, bottom: AppSpacing.XXL })
-      .borderRadius(ThemeRuntime.cardRadius())
-      .clip(true)
-      .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-    }
   }
 
   openNotice(accept: boolean): void {

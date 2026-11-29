@@ -21,8 +21,7 @@ const IGNORED = new Map([
   ['TtsSettings', ['兑换在线朗读字数']],
   ['LabSettings', ['后台脚本线程验证']],
   ['WebParseSettings', ['请确认使用须知', '使用须知']],
-  ['OtherSettings', ['删除离线音频？', '删除离线内容？', '其他设置']],
-  ['DataSync', ['书源']],
+  ['DataSync', ['书源', '删除离线音频？', '删除离线内容？']],
   ['BookshelfSettings', ['重置隐私书架']],
   ['CoverSettings', ['书籍自带封面']]
 ]);

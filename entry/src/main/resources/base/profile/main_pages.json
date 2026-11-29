@@ -41,7 +41,6 @@
     "pages/LocalBookSettings",
     "pages/SearchExploreSettings",
     "pages/ExploreSourceSort",
-    "pages/OtherSettings",
     "pages/AppearanceSettings",
     "pages/LabSettings",
     "pages/WebParseSettings",

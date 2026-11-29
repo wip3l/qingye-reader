@@ -17,7 +17,7 @@ import { ThemedDialog } from '../utils/ThemedDialog';
 
 /**
  * 阅读与收听 → 有声书：打开时是否自动播放、离线下载的设备设置，以及 AI 字幕的识别模型。
- * 离线音频的占用与清理在其他设置的缓存里。
+ * 离线音频的上限、占用与清理在“我的 › 数据与存储 › 存储空间”。
  */
 @Entry
 @Component
@@ -26,7 +26,6 @@ struct AudioBookSettingsPage {
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageLink('audioBookAutoPlay') autoPlay: boolean = true;
   @StorageLink('audioOfflineWifiOnly') wifiOnly: boolean = false;
-  @StorageLink('audioOfflineCapBytes') capBytes: number = 0;
   @StorageLink('audioPrefetchCount') prefetchCount: number = 0;
   @StorageLink('audioSubtitlePrefetchNext') subtitlePrefetchNext: boolean = true;
   @StorageProp('subtitleModelState') subtitleModelState: string = SubtitleModelStore.NONE;
@@ -88,25 +87,6 @@ struct AudioBookSettingsPage {
     }
     // 开启后从正在听的那本书下一次切章起生效；关闭则立即停掉还没下完的预下载。
     if (options[index] <= 0) AudioPrefetch.get().cancel();
-  }
-
-  async pickCap(): Promise<void> {
-    const options = AudioOfflineSettingsStore.CAP_OPTIONS;
-    const buttons: promptAction.Button[] = options.map((bytes: number): promptAction.Button => ({
-      text: `${bytes === this.capBytes ? '✓ ' : ''}${AudioOfflineSettingsStore.capLabel(bytes)}`,
-      color: this.optionColor(bytes === this.capBytes)
-    }));
-    try {
-      const result = await ThemedDialog.showActionMenu(this.getUIContext(), {
-        title: '离线音频上限',
-        buttons: [buttons[0], buttons[1], buttons[2], buttons[3], buttons[4]]
-      });
-      if (result.index >= 0 && result.index < options.length) {
-        await AudioOfflineSettingsStore.saveCap(this.context(), options[result.index]);
-      }
-    } catch (_) {
-      // 点空白处取消。
-    }
   }
 
   private subtitleMember(): boolean {
@@ -251,24 +231,16 @@ struct AudioBookSettingsPage {
         title: '手动下载仅用 Wi-Fi',
         description: '关闭后用流量下载前会先确认；边听边下不受限',
         isOn: this.wifiOnly,
+        showDivider: false,
         onChange: (value: boolean): void => {
           AudioOfflineSettingsStore.saveWifiOnly(this.context(), value)
             .catch((error: Error) => console.warn('保存仅 Wi-Fi 下载失败:', error));
         }
       })
-      SettingNavRow({
-        title: '离线音频上限',
-        description: '超出后先删最早的边听边下章节，仍不够时停止下载',
-        value: AudioOfflineSettingsStore.capLabel(this.capBytes),
-        showDivider: false,
-        onTap: (): void => {
-          this.pickCap().catch((error: Error) => console.warn('打开离线音频上限菜单失败:', error));
-        }
-      })
     }.width('calc(100% - 24vp)').margin({ left: AppSpacing.LG, right: AppSpacing.LG })
       .borderRadius(ThemeRuntime.cardRadius()).clip(true).backgroundColor(ThemeRuntime.cardColor(this.darkMode))
 
-    Text('离线音频占用的空间可在“其他设置 › 缓存”中查看和清理。')
+    Text('离线音频上限、占用空间和清理在“我的 › 数据与存储”。')
       .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD })
 

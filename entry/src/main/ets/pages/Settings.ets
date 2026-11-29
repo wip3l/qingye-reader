@@ -150,7 +150,7 @@ struct SettingsPage {
   private watchRemoteStatusSerial: number = 0;
   @StorageProp('audioBookAutoPlay') audioBookAutoPlay: boolean = true;
   @StorageProp('audioMixWithOthers') audioMixWithOthers: boolean = false;
-  /** 有声书、段评、预缓存只对网页解析的内容有意义，开关关闭时不显示。 */
+  /** 有声书、段评只对网页解析的内容有意义，开关关闭时不显示。 */
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   @StorageProp('ttsSpeed') ttsSpeed: number = 1;
   @StorageLink('readerLongPressSelectText') readerLongPressSelectText: boolean = true;
@@ -716,18 +716,16 @@ struct SettingsPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    this.sectionTitle(this.webParseEnabled ? '缓存与提示' : '提示')
+    // 提前缓存章节在“我的 › 数据与存储 › 存储空间”，和缓存占用放在一起。
+    this.sectionTitle('提示')
     Column() {
       SettingSwitchRow({
         title: 'AI处理标识',
         description: '显示插图、漫画和 PDF 的 AI 处理与超分提示',
         isOn: this.readerAiProcessingIndicatorEnabled,
-        showDivider: this.webParseEnabled,
+        showDivider: false,
         onChange: (enabled: boolean): void => this.setReaderAiProcessingIndicatorEnabled(enabled)
       })
-      if (this.webParseEnabled) {
-        this.preloadSettingPanel()
-      }
     }
     .width('calc(100% - 24vp)')
     .margin({ left: AppSpacing.LG, right: AppSpacing.LG, bottom: AppSpacing.XXL })
@@ -2573,21 +2571,6 @@ struct SettingsPage {
     this.syncBars();
   }
 
-  setReaderPreloadEnabled(enabled: boolean): void {
-    this.readerPreloadEnabled = enabled;
-    ReaderSettingsStore.savePreloadEnabled(getContext(this), enabled).catch((e: Error) => {
-      console.error('保存预缓存开关失败:', e);
-    });
-  }
-
-  setReaderPreloadChapterCount(count: number): void {
-    const value = Math.max(1, Math.min(Math.round(count), 10));
-    this.readerPreloadChapterCount = value;
-    ReaderSettingsStore.savePreloadChapterCount(getContext(this), value).catch((e: Error) => {
-      console.error('保存预缓存章节数失败:', e);
-    });
-  }
-
   setReaderAiProcessingIndicatorEnabled(enabled: boolean): void {
     this.readerAiProcessingIndicatorEnabled = enabled;
     ReaderSettingsStore.saveAiProcessingIndicatorEnabled(getContext(this), enabled).catch((error: Error): void => {
@@ -3263,25 +3246,6 @@ struct SettingsPage {
   }
 
   @Builder
-  preloadSettingPanel() {
-    SettingSwitchRow({
-      title: '预缓存设置',
-      description: '提前缓存后续章节，包含漫画图片',
-      isOn: this.readerPreloadEnabled,
-      showDivider: this.readerPreloadEnabled,
-      onChange: (checked: boolean) => {
-        this.setReaderPreloadEnabled(checked);
-      }
-    })
-    if (this.readerPreloadEnabled) {
-      this.selectItem('下一章节数', '小说、漫画共用的预缓存章节数',
-        this.readerPreloadChapterOptions(), this.readerPreloadChapterCount - 1,
-        (index: number) => this.setReaderPreloadChapterCount(index + 1),
-        'settings_reader_preload_chapter_count_select', false)
-    }
-  }
-
-  @Builder
   settingsSliderStepButton(icon: Resource, accessibilityText: string, enabled: boolean, action: () => void) {
     ImmersiveBackButton({
       icon: icon,
@@ -3299,13 +3263,6 @@ struct SettingsPage {
     })
   }
 
-  readerPreloadChapterOptions(): SelectOption[] {
-    const options: SelectOption[] = [];
-    for (let index = 1; index <= 10; index++) {
-      options.push({ value: `${index}章` });
-    }
-    return options;
-  }
 
   @Builder
   eyeTurnCalibrationStatusItem() {

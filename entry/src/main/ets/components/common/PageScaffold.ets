@@ -10,7 +10,7 @@ import { SettingsFocus } from '../../utils/SettingsFocus';
  * 二级页面的统一骨架：页面底色、沉浸式顶栏（返回、标题、右侧操作）和状态栏/导航条的留白。
  *
  * 内容和右侧操作都用箭头函数传入，保证其中的 this 仍指向页面：
- *   PageScaffold({ title: '其他设置', content: () => { this.pageContent() } })
+ *   PageScaffold({ title: '外观', content: () => { this.pageContent() } })
  *
  * scrollable 为 true 时内容放进带回弹的滚动容器；页面自己用 List 等滚动时传 false，
  * 此时骨架只负责顶部留白，底部留白由页面处理。

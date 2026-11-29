@@ -635,7 +635,7 @@ struct EpubOriginalReadBookPage {
   /** 卡片画成什么样（地址 + 在放 / 暂停）：翻页截图的身份带上它，换了状态不拿旧截图当起点。 */
   private musicPaintKey: string = '';
   private musicUnsubscribe: (() => void) | null = null;
-  /** 智感握姿（其他设置里的总开关）：单手握持时朗读按钮/胶囊移到握持一侧，与普通阅读页一致。 */
+  /** 智感握姿（外观里的总开关）：单手握持时朗读按钮/胶囊移到握持一侧，与普通阅读页一致。 */
   @StorageProp('smartGripEnabled') @Watch('onSmartGripEnabledChanged') smartGripEnabled: boolean = true;
   @State holdingHandSide: number = 0;
   private holdingHandSubscribed: boolean = false;

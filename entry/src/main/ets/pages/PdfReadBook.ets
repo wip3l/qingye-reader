@@ -141,7 +141,7 @@ struct PdfReadBookPage {
   @State failed: boolean = false;
   @State @Watch('onMenuVisibleChange') menuVisible: boolean = false;
   @StorageProp('readerHideNavIndicator') @Watch('applySystemBars') readerHideNavIndicator: boolean = false;
-  /** 智感握姿（其他设置里的总开关）：左手握持时亮度条移到左边，与其它阅读页一致。 */
+  /** 智感握姿（外观里的总开关）：左手握持时亮度条移到左边，与其它阅读页一致。 */
   @StorageProp('smartGripEnabled') @Watch('onSmartGripEnabledChanged') smartGripEnabled: boolean = true;
   @State holdingHandSide: number = 0;
   private holdingHand: HoldingHandTracker = new HoldingHandTracker((side: number): void => {

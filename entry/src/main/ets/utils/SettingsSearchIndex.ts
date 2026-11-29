@@ -47,12 +47,11 @@ const TTS: SettingsSearchPage = { key: 'TtsSettings', path: '阅读与收听 ›
 const SHELF: SettingsSearchPage = { key: 'BookshelfSettings', path: '书架设置', url: 'pages/BookshelfSettings' };
 const COVER: SettingsSearchPage = { key: 'CoverSettings', path: '书架设置 › 封面设置', url: 'pages/CoverSettings' };
 const LOOK: SettingsSearchPage = { key: 'AppearanceSettings', path: '外观', url: 'pages/AppearanceSettings' };
-const OTHER: SettingsSearchPage = { key: 'OtherSettings', path: '其他设置', url: 'pages/OtherSettings' };
 const LAB: SettingsSearchPage = { key: 'LabSettings', path: '实验室', url: 'pages/LabSettings' };
 const WEB: SettingsSearchPage = { key: 'WebParseSettings', path: '在线阅读', url: 'pages/WebParseSettings' };
 const SEARCH: SettingsSearchPage = { key: 'SearchExploreSettings', path: '在线阅读 › 搜索与发现',
   url: 'pages/SearchExploreSettings', requiresWebParse: true };
-const SYNC: SettingsSearchPage = { key: 'DataSync', path: '数据同步', url: 'pages/DataSync' };
+const SYNC: SettingsSearchPage = { key: 'DataSync', path: '数据与存储', url: 'pages/DataSync' };
 
 /** 小说排版面板里滑杆的标题，与 ReaderTypographyField.LABELS 一致；滑杆不是设置行，只打开面板。 */
 const TYPOGRAPHY_SLIDERS: string[][] = [
@@ -84,8 +83,6 @@ const ROWS: Row[] = [
   [READ, '阅读通用', '隐藏底部小白条', '阅读正文时收起底部导航条，呼出菜单时恢复', '导航条 手势条 横条'],
   [READ, '阅读通用', '点击区域动作', '点击正文不同区域时做什么', '点击翻页 九宫格 左手 右手'],
   [READ, '提示', 'AI处理标识', '显示 EPUB 插图、漫画和 PDF 的 AI 处理及超分提示', ''],
-  [READ, '缓存与提示', '预缓存设置', '提前缓存后续章节，包含漫画图片', '预加载 缓存 下载章节', true],
-  [READ, '缓存与提示', '下一章节数', '开启预缓存后出现；小说、漫画共用的预缓存章节数', '预加载 缓存', true],
 
   [NOVEL, '替换净化', '替换净化', '正文与章节标题的替换规则', '净化 广告 屏蔽词 水印 替换'],
   [NOVEL, '替换净化', 'TXT 目录规则', '本地 TXT 怎样识别章节标题', '章节 分章 目录'],
@@ -133,7 +130,6 @@ const ROWS: Row[] = [
   [AUDIO, '播放', '打开时自动播放', '关闭后打开有声书只停在上次听到的位置，点播放才开始', '自动播放'],
   [AUDIO, '离线下载', '边听边下', '提前下载正在听的书后面几章；听完自动删除', '缓存 预下载'],
   [AUDIO, '离线下载', '手动下载仅用 Wi-Fi', '手动下载在移动网络下等待 Wi-Fi', '流量 wifi 移动网络'],
-  [AUDIO, '离线下载', '离线音频上限', '超出后先删最早的边听边下章节', '空间 存储'],
   [AUDIO, 'AI 字幕', '识别模型', '听书字幕的本地识别模型，下载或删除', '字幕 语音识别 模型'],
   [AUDIO, 'AI 字幕', '提前识别下一章', '当前章识别完后接着处理已下载的下一章开头', '字幕 预识别'],
   [AUDIO, 'AI 字幕', '导入模型文件', '网络不好时选择下载好的字幕模型文件', '字幕 导入'],
@@ -200,14 +196,7 @@ const ROWS: Row[] = [
   [LOOK, '底栏', '滑动收起', '列表上滑时底栏自动收起，回到上方再出现', '隐藏底栏'],
   [LOOK, '底栏', '更多底栏项目', '第四个页签：听或足迹', '第四页签 听 足迹'],
   [LOOK, '底栏', '足迹页内容', '选择足迹页显示哪些内容、顺序和数量', '足迹'],
-
-  [OTHER, '数据', '数据导入', '从备份文件导入书架、进度、本地图书和设置', '恢复 备份 迁移 换手机'],
-  [OTHER, '数据', '数据导出', '将书架、进度、本地图书和设置导出为备份', '备份 迁移 换手机'],
-  [OTHER, '缓存', '小说自动缓存', '阅读时自动缓存的小说章节', '预加载 清理'],
-  [OTHER, '缓存', '漫画自动缓存', '阅读时自动缓存的漫画图片', '预加载 清理'],
-  [OTHER, '缓存', '离线内容', '查看并清理已缓存的章节和图片', '清理 清除缓存 存储 空间 占用'],
-  [OTHER, '缓存', '有声书离线音频', '查看并清理已下载的音频', '清理 存储 空间'],
-  [OTHER, '交互', '智感握姿', '根据左右手握持，自动调整导航栏和部分操作按钮的位置', '单手 左手 右手 握持'],
+  [LOOK, '底栏', '智感握姿', '根据左右手握持，自动调整导航栏和部分操作按钮的位置', '单手 左手 右手 握持'],
 
   [LAB, '显示', '墨水屏灰阶', '整个应用（含图片和弹窗）转为灰阶，日间与夜间都生效', '灰阶 黑白 灰度 墨水屏 电纸书 护眼'],
   [LAB, '兼容与诊断', '图片下载并发', '默认 4 张；图片站限流或加载不稳时调回 4 张', '并发 图片加载慢'],
@@ -215,7 +204,6 @@ const ROWS: Row[] = [
   [LAB, '浏览器看书', '浏览器看书', '同一局域网内的设备可用浏览器访问本机书架', '电脑 网页 局域网 传书'],
 
   [WEB, '', '网页解析', '用你自己添加的书源打开网页，并排成适合阅读的版式', '在线阅读 书源 联网'],
-  [WEB, '', '导入安卓阅读备份', '导入安卓版阅读导出的 ZIP 备份', '安卓 迁移 legado'],
 
   [SEARCH, '结果展示', '显示结果封面', '在搜索和发现结果中显示封面', ''],
   [SEARCH, '结果展示', '使用书架封面', '搜索、发现及书籍详情沿用书架的封面来源，在封面设置里开关', ''],
@@ -235,27 +223,35 @@ const ROWS: Row[] = [
   [SYNC, '同步设置', '回到前台时同步', '打开或切回应用时检查云端变更', ''],
   [SYNC, '同步内容', '阅读数据', '书架、分组、进度、书签和阅读统计', '进度同步'],
   [SYNC, '同步内容', '阅读偏好', '字体规则、替换规则、主题', ''],
-  [SYNC, '同步内容', '应用偏好', '显示模式、书架布局、搜索显示', '']
+  [SYNC, '同步内容', '应用偏好', '显示模式、书架布局、搜索显示', ''],
+  [SYNC, '备份与迁移', '数据导出', '将书架、进度、本地图书和设置导出为备份', '备份 迁移 换手机'],
+  [SYNC, '备份与迁移', '数据导入', '从备份文件导入书架、进度、本地图书和设置', '恢复 备份 迁移 换手机'],
+  [SYNC, '备份与迁移', '导入安卓阅读备份', '导入安卓版阅读导出的 ZIP 备份', '安卓 迁移 legado', true],
+  [SYNC, '存储空间', '阅读时提前缓存', '提前缓存后面的章节，包含漫画图片；小说、漫画共用', '预缓存 预加载 缓存 下载章节 下一章节数', true],
+  [SYNC, '存储空间', '小说自动缓存', '阅读时自动缓存的小说章节', '预加载 清理', true],
+  [SYNC, '存储空间', '漫画自动缓存', '阅读时自动缓存的漫画图片', '预加载 清理', true],
+  [SYNC, '存储空间', '离线内容', '查看并清理已缓存的章节和图片', '清理 清除缓存 存储 空间 占用', true],
+  [SYNC, '存储空间', '有声书离线音频', '查看并清理已下载的音频', '清理 存储 空间', true],
+  [SYNC, '存储空间', '离线音频上限', '超出后先删最早的边听边下章节', '空间 存储', true]
 ];
 
 /** 只打开页面的入口：[位置, 标题, 说明, 别名, 路由, 路由参数, 需在线阅读]。 */
 type Nav = [string, string, string, string, string, Record<string, string> | undefined, boolean];
 
 const NAVS: Nav[] = [
-  ['我的', '数据同步', '多设备同步书架、进度和设置', '云端 备份 多设备', 'pages/DataSync', undefined, false],
+  ['我的', '数据与存储', '云同步、备份与迁移、缓存占用与清理', '数据同步 云端 备份 多设备 存储 缓存 清理', 'pages/DataSync', undefined, false],
   ['我的', '阅读统计', '按日、周、月查看阅读时长和书籍排行', '时长 统计 排行', 'pages/ReadingStats', undefined, false],
   ['我的', '我的标记', '打分、状态、标签与短评', '评分 短评 想读 弃读', 'pages/BookMarkList', undefined, false],
   ['我的', '票夹', '读过、在读、弃读的书各一张票，可存图分享', '票根 藏书卡 电影票 读完 出票', 'pages/TicketAlbum', undefined, false],
-  ['我的', '书籍导入', '本地文件、WebDAV、OPDS、局域网传书', '导入 本地 txt epub 传书', 'pages/BookImport', undefined, false],
+  ['我的', '书籍导入', '本地文件、ZIP 压缩包、WebDAV、OPDS', '导入 本地 txt epub', 'pages/BookImport', undefined, false],
   ['我的', '在线阅读', '网页解析开关', '网页解析 书源 联网', 'pages/WebParseSettings', undefined, false],
   ['我的', '书源管理', '导入、分组、校验书源', '书源 源', 'pages/BookSource', undefined, true],
   ['我的', '阅读与收听', '小说、漫画、PDF、有声书、朗读', '', 'pages/Settings', undefined, false],
   ['我的', '书架设置', '布局、卡片信息、封面、隐私书架', '', 'pages/BookshelfSettings', undefined, false],
   ['我的', '主题', '主题库与自定义主题', '皮肤 配色 主题包 主题封面 主题边框 书框', 'pages/ThemeSettings', undefined, false],
-  ['我的', '外观', '显示模式、材质、底栏', '', 'pages/AppearanceSettings', undefined, false],
-  ['我的', '其他设置', '数据导入导出、缓存、交互', '', 'pages/OtherSettings', undefined, false],
+  ['我的', '外观', '显示模式、材质、底栏、智感握姿', '', 'pages/AppearanceSettings', undefined, false],
   ['我的', '实验室', '墨水屏灰阶、兼容与诊断、浏览器看书', '', 'pages/LabSettings', undefined, false],
-  ['我的', '帮助', '使用说明与常见问题', '说明 教程', 'pages/Help', undefined, false],
+  ['我的', '帮助与反馈', '使用说明、常见问题与交流群', '帮助 说明 教程 交流群 反馈 QQ群', 'pages/Help', undefined, false],
   ['我的', '关于', '版本与开源许可', '版本 检查更新', 'pages/About', undefined, false],
   ['阅读与收听', '小说', '排版、背景、翻页', '', 'pages/Settings', { section: 'novel' }, false],
   ['阅读与收听', '漫画', '阅读方式、画面、AI 超分/着色/翻译', '', 'pages/ComicSettings', undefined, false],

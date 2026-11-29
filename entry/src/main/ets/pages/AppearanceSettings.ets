@@ -17,8 +17,9 @@ import { HexColor } from '../utils/HexColor';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { AppThemeModeStore } from '../utils/AppThemeModeStore';
 import { AppColorModeApplier } from '../utils/AppColorModeApplier';
+import { SmartGripSettingsStore } from '../utils/SmartGripSettingsStore';
 
-/** 我的 › 外观：显示模式、字体与图标、沉浸材质与背景、底栏。配色和整套主题在“主题”里。 */
+/** 我的 › 外观：显示模式、字体与图标、沉浸材质与背景、底栏与智感握姿。配色和整套主题在“主题”里。 */
 @Entry
 @Component
 struct AppearanceSettingsPage {
@@ -39,6 +40,7 @@ struct AppearanceSettingsPage {
   @StorageProp('homeTabBarFlatFrosted') homeTabBarFlatFrosted: boolean = false;
   @StorageProp('homeTabBarFlatAutoHide') homeTabBarFlatAutoHide: boolean = false;
   @StorageProp('homeTabBarFloatingAdaptive') homeTabBarFloatingAdaptive: boolean = true;
+  @StorageLink('smartGripEnabled') smartGripEnabled: boolean = true;
   /** 网页解析关闭时首页没有发现页签，示意条和说明跟着变。 */
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   /** 拖动不透明度滑杆时的临时值，-1 表示没在拖。 */
@@ -180,7 +182,7 @@ struct AppearanceSettingsPage {
         description: this.webParseEnabled ?
           '在“我的”前面加一个页签：“听”汇集正在播放、有声书和朗读设置，“足迹”展示本周阅读统计和书签' :
           '在“我的”前面加一个页签：“听”汇集正在播放和朗读设置，“足迹”展示本周阅读统计和书签',
-        showDivider: this.footprintTabEnabled()
+        showDivider: this.footprintTabEnabled() || SmartGripSettingsStore.supported()
       }) {
         this.extraTabSelect()
       }
@@ -189,9 +191,23 @@ struct AppearanceSettingsPage {
           title: '足迹页内容',
           description: '选择足迹页显示哪些内容、顺序和数量',
           value: this.footprintLayoutSummary(),
-          showDivider: false,
+          showDivider: SmartGripSettingsStore.supported(),
           onTap: () => {
             router.pushUrl({ url: 'pages/FootprintLayoutSettings' });
+          }
+        })
+      }
+      if (SmartGripSettingsStore.supported()) {
+        SettingSwitchRow({
+          title: '智感握姿',
+          description: '按左右手握持调整导航栏和按钮位置；需设备支持',
+          isOn: this.smartGripEnabled,
+          showDivider: false,
+          onChange: (value: boolean) => {
+            SmartGripSettingsStore.save(getContext(this), value).catch((error: Error) => {
+              console.warn('保存智感握姿设置失败:', error);
+              HdsFeedback.showToast('保存失败，请重试');
+            });
           }
         })
       }

@@ -256,7 +256,7 @@ BuiltinThemeRegistry.register(theme);
 
 ### 导航图标包
 
-图标包包含 `bookshelf`、`explore`、`mine` 三个固定页签和可选第四个页签 `listen`、`footprint`（其他设置 › 底栏）共五个底栏图标，路径使用纯黑填充，由 ArkUI 的 `fillColor` 注入主题色。`fillColor` 只对填充轮廓可靠，线条要先描成轮廓：“听”“足迹”两枚图标由 `scripts/generate-extra-tab-icons.mjs`（pathkit 描边）生成，星穹御藏的位图由 `scripts/generate-celestial-extra-tab-icons.py` 生成。主题包没带 `listen` / `footprint` 时，`navigationIcon()` 回退到包的 `navFallbackIconPackId`（基底主题的图标包）。
+图标包包含 `bookshelf`、`explore`、`mine` 三个固定页签和可选第四个页签 `listen`、`footprint`（外观 › 底栏）共五个底栏图标，路径使用纯黑填充，由 ArkUI 的 `fillColor` 注入主题色。`fillColor` 只对填充轮廓可靠，线条要先描成轮廓：“听”“足迹”两枚图标由 `scripts/generate-extra-tab-icons.mjs`（pathkit 描边）生成，星穹御藏的位图由 `scripts/generate-celestial-extra-tab-icons.py` 生成。主题包没带 `listen` / `footprint` 时，`navigationIcon()` 回退到包的 `navFallbackIconPackId`（基底主题的图标包）。
 
 新增图标包时：
 

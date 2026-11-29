@@ -33,7 +33,7 @@ export class AudioDownloadTask {
 export class AudioOfflineStore {
   /** 写盘失败或空间不足。离线任务遇到它就整体中止，其余错误只算本章失败。 */
   static readonly STORAGE_FAILURE: string = '音频存储失败，请检查可用空间后重试';
-  static readonly CAP_REACHED: string = '已达到离线音频上限，可在其他设置里调整';
+  static readonly CAP_REACHED: string = '已达到离线音频上限，可在“我的 › 数据与存储”里调整';
   /** 离开 Wi-Fi（且没同意用移动网络）或断网：调用方等网络恢复后重试，半截文件会续上。 */
   static readonly NETWORK_WAIT: string = '等待 Wi-Fi';
   static readonly CANCELED: string = '已取消';

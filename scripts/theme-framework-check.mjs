@@ -68,7 +68,6 @@ const moduleConfig = read('entry/src/main/module.json5');
 const bookshelfSortHelper = read('entry/src/main/ets/utils/BookshelfSortHelper.ets');
 const recentReadCardData = read('entry/src/main/ets/utils/RecentReadCardData.ets');
 const themeColorPage = read('entry/src/main/ets/pages/ThemeColorSettings.ets');
-const otherSettingsPage = read('entry/src/main/ets/pages/OtherSettings.ets');
 const bookSourcePage = read('entry/src/main/ets/pages/BookSource.ets');
 const searchCoordinator = read('entry/src/main/ets/core/book/SearchCoordinator.ts');
 const sourcePickerKit = read('entry/src/main/ets/components/home/SourcePickerKit.ets');
@@ -477,8 +476,6 @@ assert(mineContent.indexOf('this.ownedPreviewEntries()') >= 0 &&
 assert(themeColorPage.includes('settings.themeId = ThemeIds.CUSTOM') &&
   themeColorPage.includes('settings.customLightAccentColor = this.lightAccentColor'),
   'Color edits do not automatically activate and update the custom theme');
-assert(!otherSettingsPage.includes("router.pushUrl({ url: 'pages/ThemeColorSettings' })"),
-  'Other settings still exposes the removed legacy theme-color entry');
 assert(themePage.includes('ReaderThemeHelper.APP_THEME_INDEX'), 'Theme selection does not enable the app reader theme');
 // Global fonts are preserved by the settings store when switching theme profiles.
 // The theme page delegates to that store and reapplies the selected application font.
