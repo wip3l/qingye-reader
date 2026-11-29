@@ -138,7 +138,7 @@ struct NativeSourceSettingsPage {
       }
       const value = result.options.indexOf(item.value) >= 0 ? item.value : result.options[0];
       if (value !== item.value) this.dirty = true;
-      return { key: item.key, label: item.label, options: result.options, value: value };
+      return { key: item.key, label: item.label, options: result.options, value: value, secret: item.secret };
     });
     this.varNotes = notes;
   }
@@ -160,7 +160,7 @@ struct NativeSourceSettingsPage {
   setValue(index: number, value: string): void {
     const next = this.items.slice();
     const item = next[index];
-    next[index] = { key: item.key, label: item.label, options: item.options, value: value };
+    next[index] = { key: item.key, label: item.label, options: item.options, value: value, secret: item.secret };
     this.items = next;
     this.dirty = true;
   }
@@ -170,7 +170,14 @@ struct NativeSourceSettingsPage {
     try {
       const variable = NativeSourceService.variableWithValues(this.source, this.items);
       const db = AppDatabase.getInstance();
-      await db.updateBookSourceVariable(this.source.bookSourceUrl, variable);
+      if (this.items.some((item: NativeVarItem): boolean => item.secret === true)) {
+        // 密钥变量和登录凭据存在一起，不随书源导出，也不进备份和云同步。
+        const loginInfo = NativeSourceService.loginInfoWithValues(this.source, this.items);
+        await db.updateBookSourceLoginRuntime(this.source.bookSourceUrl, variable, this.source.loginHeader, loginInfo);
+        this.source.loginInfo = loginInfo;
+      } else {
+        await db.updateBookSourceVariable(this.source.bookSourceUrl, variable);
+      }
       this.source.variable = variable;
       await ExploreResultCache.invalidateSources(getContext(this), [this.source.bookSourceUrl]);
       this.dirty = false;
@@ -460,6 +467,7 @@ struct NativeSourceSettingsPage {
                       })
                   } else {
                     TextInput({ text: item.value, placeholder: '未填写' })
+                      .type(item.secret === true ? InputType.Password : InputType.Normal)
                       .fontSize(AppFontSize.BODY)
                       .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
                       .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
@@ -474,6 +482,13 @@ struct NativeSourceSettingsPage {
                 .padding({ top: AppSpacing.SM, bottom: AppSpacing.SM })
                 .alignItems(VerticalAlign.Center)
 
+                if (item.secret === true) {
+                  Text('仅保存在本机，不随书源导出、备份或同步')
+                    .fontSize(AppFontSize.CAPTION)
+                    .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                    .width('100%')
+                    .padding({ left: 96 })
+                }
                 if (this.varNotes[item.key]) {
                   Text(this.varNotes[item.key])
                     .fontSize(AppFontSize.CAPTION)

@@ -9,6 +9,7 @@ import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { FormDraftStore } from '../utils/FormDraftStore';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { ExploreResultCache } from '../utils/ExploreResultCache';
+import { BookSourceExport } from '../utils/BookSourceExport';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -391,13 +392,8 @@ struct BookSourceEditPage {
 
   /** Keep the lossless import snapshot aligned with manual edits, including fields cleared to an empty string. */
   synchronizeRawSourceJson(): void {
-    let raw: Record<string, Object> = {};
-    try {
-      const parsed = JSON.parse(this.source.rawSourceJson || '{}') as Object;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        raw = parsed as Record<string, Object>;
-      }
-    } catch (_) {}
+    // 源变量和登录状态是本机运行时的值，不是书源定义，不写进原始 JSON，否则会随导出带出去。
+    const raw = BookSourceExport.rawDefinition(this.source.rawSourceJson);
     raw['bookSourceUrl'] = this.source.bookSourceUrl;
     raw['bookSourceName'] = this.source.bookSourceName;
     raw['bookSourceType'] = this.source.bookSourceType;
@@ -406,16 +402,12 @@ struct BookSourceEditPage {
     raw['loginUrl'] = this.source.loginUrl;
     raw['loginUi'] = this.source.loginUi;
     raw['loginCheckJs'] = this.source.loginCheckJs;
-    raw['loginHeader'] = this.source.loginHeader;
-    // Runtime login state is not a source-definition field and must not be copied into exports.
-    raw['loginInfo'] = '';
     raw['bookUrlPattern'] = this.source.bookUrlPattern;
     raw['searchUrl'] = this.source.searchUrl;
     raw['exploreUrl'] = this.source.exploreUrl;
     raw['jsLib'] = this.source.jsLib;
     raw['header'] = this.source.header;
     raw['variableComment'] = this.source.variableComment;
-    raw['variable'] = this.source.variable;
     raw['enabledCookieJar'] = this.source.enabledCookieJar;
     raw['enabled'] = this.source.enabled;
     raw['enabledExplore'] = this.source.enabledExplore;

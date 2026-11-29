@@ -3,13 +3,7 @@ import { BookSource, NativeSourceService } from '@legado/sourceengine';
 export class BookSourceExport {
   static toObject(source: BookSource): Object {
     if (NativeSourceService.isNative(source)) return BookSourceExport.nativeObject(source);
-    let result: Record<string, Object> = {};
-    try {
-      const parsed = JSON.parse(source.rawSourceJson || '{}') as Object;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        result = parsed as Record<string, Object>;
-      }
-    } catch (_) {}
+    const result = BookSourceExport.rawDefinition(source.rawSourceJson);
     result['bookSourceUrl'] = source.bookSourceUrl;
     result['bookSourceName'] = source.bookSourceName;
     result['bookSourceType'] = source.bookSourceType;
@@ -41,6 +35,26 @@ export class BookSourceExport {
     result['eventListener'] = source.eventListener;
     if (source.isPinned || result['isPinned'] !== undefined) result['isPinned'] = source.isPinned;
     if (source.isLocked || result['isLocked'] !== undefined) result['isLocked'] = source.isLocked;
+    return result;
+  }
+
+  /**
+   * 源变量和登录状态是用户在本机填的值（可能是 API key、令牌），不属于书源定义。原始 JSON 里可能带着
+   * 导入时或旧版编辑页写进去的值，读出来时就去掉，导出和编辑保存都不会再带出去。
+   */
+  static readonly LOCAL_STATE_KEYS: string[] = ['variable', 'loginHeader', 'loginInfo'];
+
+  static rawDefinition(rawSourceJson: string): Record<string, Object> {
+    const result: Record<string, Object> = {};
+    try {
+      const parsed = JSON.parse(rawSourceJson || '{}') as Object;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, Object>;
+        for (const key of Object.keys(record)) {
+          if (BookSourceExport.LOCAL_STATE_KEYS.indexOf(key) < 0) result[key] = record[key];
+        }
+      }
+    } catch (_) {}
     return result;
   }
 
