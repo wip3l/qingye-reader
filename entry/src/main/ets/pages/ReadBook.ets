@@ -339,6 +339,13 @@ const READER_PAGINATION_BUSY_RETRY_DELAY_MS = 48;
 // 画面静止时后台排版每批最多占主线程这么久（一页 2–7ms），批与批之间歇一帧让渲染和触摸先走。
 const READER_IDLE_PAGINATION_BURST_MS = 10;
 const READER_IDLE_PAGINATION_GAP_MS = 16;
+// 开书排到存档位置时同步排版的每批上限，批与批之间让出一次。
+const READER_RESTORE_SYNC_BURST_MS = 96;
+// 还没排到存档页时，中间结果最多隔这么久发布一次。
+const READER_RESTORE_PUBLISH_INTERVAL_MS = 400;
+// 上次关书那一页的图：正文没在排存档位置（例如还在取正文）时最多盖这么久；在排存档位置就一直盖到排好。
+const SHELF_OPENING_PAGE_SNAPSHOT_HOLD_MS = 4000;
+const SHELF_OPENING_PAGE_SNAPSHOT_MAX_MS = 20000;
 const READER_DOUBLE_PAGE_DIVIDER_WIDTH = 1;
 const READER_RULER_LAYER_ID = 'reader_reading_ruler_layer';
 const READER_RULER_HANDLE_WIDTH = 18;
@@ -4569,6 +4576,18 @@ struct ReadBookPage {
         this.readerLoadingPanel()
       }
 
+      // 上次关书那一页的图盖在正文和加载遮罩上面、菜单与面板下面：深位置开书时它会一直盖到排好存档页，
+      // 这期间点中间呼出的菜单要能看见。
+      if (this.shelfOpeningPageSnapshot) {
+        Image(this.shelfOpeningPageSnapshot)
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Fill)
+          .syncLoad(true)
+          .draggable(false)
+          .hitTestBehavior(HitTestMode.None)
+      }
+
       // 恢复阅读位置期间正式点击层不在，这一层在加载遮罩之上接住点按与滑动，免得整段时间点了没反应。
       if (!this.showMenu && !this.showToc && !this.showSettings && this.isReaderRestoringSavedPosition()) {
         this.readerRestoreInputLayer()
@@ -4578,7 +4597,9 @@ struct ReadBookPage {
         this.readerBookmarkPullHint()
       }
 
-      if (this.isCurrentPageBookmarked() && !this.showMenu && !this.showToc && !this.showSettings) {
+      // 上次关书那一页的图还盖着时，页码多半还没落到存档页，书签角标按图里的为准。
+      if (this.isCurrentPageBookmarked() && !this.showMenu && !this.showToc && !this.showSettings &&
+        !this.shelfOpeningPageSnapshot) {
         this.readerCurrentPageBookmarkMarker()
       }
 
@@ -4735,15 +4756,6 @@ struct ReadBookPage {
         }
       }
 
-      if (this.shelfOpeningPageSnapshot) {
-        Image(this.shelfOpeningPageSnapshot)
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Fill)
-          .syncLoad(true)
-          .draggable(false)
-          .hitTestBehavior(HitTestMode.None)
-      }
       if (this.shelfOpeningCover) {
         // 翻开后只隐藏不移除：返回时要从翻开的角度合上，新建的节点没有起始帧可动画。
         ReaderShelfCoverOpening({ angle: this.shelfCoverAngle, shade: this.shelfCoverShade,
@@ -21529,7 +21541,7 @@ ${leading}` : leading;
   }
 
   async appendReaderV2PaginationBatch(result: ReaderPaginationResult, chapterIndex: number, maxPages: number,
-    isCurrent: () => boolean = (): boolean => true): Promise<void> {
+    isCurrent: () => boolean = (): boolean => true, syncLayout: boolean = false): Promise<void> {
     const session = result.v2Session;
     if (!session || result.complete || maxPages <= 0) return;
     // 跨章翻页时目标章的分页有意不停（落地前要排完），同章快翻时排队的翻页也可能等着某一页：
@@ -21538,7 +21550,8 @@ ${leading}` : leading;
     // 一页要让出十来次，整章二十多页就成了近十秒的空白页（碰一下屏幕出帧才突然变快）。
     await ReaderV2Paginator.appendPageAsync(session, isCurrent, (): Promise<void> =>
       this.isReaderPageTurnMotionActive() && !this.readerChapterTailWaitActive ?
-        ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) : Promise.resolve());
+        ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) : Promise.resolve(),
+      syncLayout);
     if (!isCurrent()) return;
     const startedAt = Date.now();
     this.syncReaderV2PaginationResult(result);
@@ -25242,10 +25255,24 @@ ${leading}` : leading;
     this.shelfOpeningPageSnapshotTinted = eyeCareTint === ReaderEyeCare.SNAPSHOT_TINTED;
     this.shelfOpeningPageSnapshotIdentity = identity;
     this.shelfOpeningPageSnapshot = pixelMap;
+    this.armShelfOpeningPageSnapshotTimeout(Date.now(), SHELF_OPENING_PAGE_SNAPSHOT_HOLD_MS);
+  }
+
+  /**
+   * 兜底撤图。深位置开书要逐页排到存档页，可能比 4 秒还久：这时撤图只会换成一片“正在打开书籍…”，
+   * 排好后又是同一页，看着像打开了两次。所以只要还在排存档位置（isReaderRestoringSavedPosition）就继续盖着，
+   * 菜单照常盖在图上面；正文还没取到、出错等其它情况照旧到点撤，免得挡住提示。
+   */
+  armShelfOpeningPageSnapshotTimeout(takenAt: number, delayMs: number): void {
     this.shelfOpeningPageSnapshotTimer = setTimeout((): void => {
       this.shelfOpeningPageSnapshotTimer = -1;
+      if (this.shelfOpeningPageSnapshot && this.isReaderRestoringSavedPosition() &&
+        Date.now() - takenAt < SHELF_OPENING_PAGE_SNAPSHOT_MAX_MS) {
+        this.armShelfOpeningPageSnapshotTimeout(takenAt, 500);
+        return;
+      }
       this.dropShelfOpeningPageSnapshot();
-    }, 4000);
+    }, delayMs);
   }
 
   /** 正文就绪：图与现在要画的一致就等这一帧画出来再撤，不一致立即撤。 */
@@ -25674,7 +25701,8 @@ ${leading}` : leading;
   }
 
   async appendReaderPaginationBatch(result: ReaderPaginationResult, chapterIndex: number, maxPages: number,
-    timeBudgetMs: number = 8, isCurrent: () => boolean = (): boolean => true): Promise<void> {
+    timeBudgetMs: number = 8, isCurrent: () => boolean = (): boolean => true,
+    syncLayout: boolean = false): Promise<void> {
     if (result.complete || maxPages <= 0) return;
     const batchStartedAt = Date.now();
     const text = result.source || '';
@@ -25687,7 +25715,7 @@ ${leading}` : leading;
       // One native Paragraph page can already consume most of a frame budget on a large tablet. In particular,
       // the previous-chapter preloader requests several pages at once; honouring that count in one callback was
       // enough to trigger THREAD_BLOCK_3S. Every V2 callback produces at most one page and yields before the next.
-      await this.appendReaderV2PaginationBatch(result, chapterIndex, Math.min(1, maxPages), isCurrent);
+      await this.appendReaderV2PaginationBatch(result, chapterIndex, Math.min(1, maxPages), isCurrent, syncLayout);
       return;
     }
     // Chunked list results (comics, continuous scrolling) are produced whole.
@@ -25715,6 +25743,9 @@ ${leading}` : leading;
     const batchDelay = ReaderActionMarker.has(result.source) ?
       READER_INTERACTIVE_PAGINATION_BATCH_DELAY_MS : READER_PAGINATION_BATCH_DELAY_MS;
     let failureCount = 0;
+    let restoreStartedAt = 0;
+    let restoreLastPublishedAt = 0;
+    let restoreTraced = false;
     const runBatch = async (): Promise<void> => {
       let idleBurst = false;
       if (!this.readerPageVisible || serial !== this.readerPaginationWorkSerial ||
@@ -25738,22 +25769,45 @@ ${leading}` : leading;
           // A saved page/offset is still waiting: measure in bursts instead of the idle cadence, so deep
           // restores finish within a few frames instead of one page every 64 ms. The batch helper yields
           // through its time budget; stop as soon as the saved page exists (or the burst budget is spent).
-          const burstBudgetMs = 160;
+          // 这段时间屏幕被上次关书的截图或加载遮罩盖着，点按只记下不处理：书架翻开动画走完后改同步排版，
+          // 每段不再等一次异步回调（深位置几百页、每页几段，异步往返累计起来要好几秒）。连排预算相应收短，
+          // 两批之间让出一次，菜单点按、遮罩动画照常响应。
+          const syncLayout = !this.shelfOpenAnimating;
+          const burstBudgetMs = syncLayout ? READER_RESTORE_SYNC_BURST_MS : 160;
           const spread = this.getReaderPageTurnStep();
           const neededIndex = Math.max(this.currentPageIndex, this.pendingRestorePageIndex);
-          while (!result.complete && Date.now() - batchStartedAt < burstBudgetMs &&
+          const restoreTargetPending = (): boolean => !result.complete &&
             (result.pages.length < neededIndex + spread ||
               (this.readerTypographyRestoreOffset >= 0 &&
                 (result.ends.length < spread ||
-                  this.readerTypographyRestoreOffset >= result.ends[result.ends.length - spread])))) {
+                  this.readerTypographyRestoreOffset >= result.ends[result.ends.length - spread])));
+          if (restoreStartedAt <= 0) restoreStartedAt = batchStartedAt;
+          let stalled = false;
+          while (restoreTargetPending() && Date.now() - batchStartedAt < burstBudgetMs) {
             const beforePageCount = result.pages.length;
-            await this.appendReaderPaginationBatch(result, chapterIndex, imageOnlyPagination ? 8 : 4, 24, isCurrent);
+            await this.appendReaderPaginationBatch(result, chapterIndex, imageOnlyPagination ? 8 : 4, 24, isCurrent,
+              syncLayout);
             if (!isCurrent()) { releaseOwner(); return; }
-            if (result.pages.length <= beforePageCount) break;
+            if (result.pages.length <= beforePageCount) {
+              stalled = true;
+              break;
+            }
           }
           // Publish cooperative snapshots only while a saved page/offset is waiting to become available.
           // Normal background pagination remains private and is published once at completion.
-          this.publishCurrentReaderPagination(result);
+          // 还没排到存档页时隔一段才发布一次：每次发布都整份拷贝页数组、把盖在底下的页面重画一遍，白占主线程。
+          // 第一批照发（恢复期点击层要有页才挂上），排到了、排不动了也立即发。
+          const reached = !restoreTargetPending();
+          const now = Date.now();
+          if (reached || stalled || now - restoreLastPublishedAt >= READER_RESTORE_PUBLISH_INTERVAL_MS) {
+            restoreLastPublishedAt = now;
+            if (reached && !restoreTraced) {
+              restoreTraced = true;
+              ReaderOpenTrace.mark(this.bookUrl, 'restore-paginated',
+                `pages=${result.pages.length} ms=${now - restoreStartedAt} sync=${syncLayout ? 1 : 0}`);
+            }
+            this.publishCurrentReaderPagination(result);
+          }
         } else {
           // Native layout is asynchronous; style/geometry assembly still runs here. Keep each transaction small
           // and avoid replacing the visible @State collection while a page is moving.

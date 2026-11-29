@@ -255,11 +255,15 @@ export class ReaderV2Paginator {
    * can take several milliseconds). The host uses it to park that work in a frame's idle slot while a page turn
    * is animating; a call already in flight keeps the yield policy it started with.
    */
+  /**
+   * syncLayout：段落改用 layoutSync 当场排，不再每段等一次异步回调。只给“屏幕被盖着、没有交互要让路”的场合用
+   * （开书逐页排到存档位置）：深位置要排上百页、每页几段，每段一次异步往返累计起来就是好几秒。排出的结果与异步一致。
+   */
   static appendPageAsync(session: ReaderV2PaginationSession,
     isCurrent: () => boolean = (): boolean => true,
-    beforeWork: (() => Promise<void>) | null = null): Promise<number> {
+    beforeWork: (() => Promise<void>) | null = null, syncLayout: boolean = false): Promise<number> {
     if (session.inFlight) return session.inFlight;
-    const work = ReaderV2Paginator.preparePageAsync(session, isCurrent, beforeWork);
+    const work = ReaderV2Paginator.preparePageAsync(session, isCurrent, beforeWork, syncLayout);
     session.inFlight = work;
     return work.finally((): void => {
       if (session.inFlight === work) session.inFlight = null;
@@ -267,7 +271,7 @@ export class ReaderV2Paginator {
   }
 
   private static async preparePageAsync(session: ReaderV2PaginationSession,
-    isCurrent: () => boolean, beforeWork: (() => Promise<void>) | null): Promise<number> {
+    isCurrent: () => boolean, beforeWork: (() => Promise<void>) | null, syncLayout: boolean): Promise<number> {
     if (session.cancelled || session.pageSet.complete || !isCurrent()) return 0;
     const blockIndex = session.blockIndex;
     const lineIndex = session.lineIndex;
@@ -300,7 +304,8 @@ export class ReaderV2Paginator {
           restore();
           if (!(error instanceof ReaderV2PendingLayout)) throw error as Error;
           const pending = error as ReaderV2PendingLayout;
-          await pending.paragraph.layout(pending.width);
+          if (syncLayout) pending.paragraph.layoutSync(pending.width);
+          else await pending.paragraph.layout(pending.width);
           if (!session.cancelled && isCurrent()) cache.ready.set(pending.key, pending.paragraph);
         }
       }
