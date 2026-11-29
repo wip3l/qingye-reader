@@ -1,7 +1,7 @@
 import { router } from '@kit.ArkUI';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingRow, SettingNavRow } from '../components/common/SettingRow';
-import { BookNameStyleSection } from '../components/BookNameStyleSection';
+import { BookNameColor, BookNameColors, BookNameStyleSection, NameColorDot, NameColorSheet } from '../components/BookNameStyleSection';
 import { MimoVoicePolicy } from '../core/mimo/MimoVoicePolicy';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { AppFontSize } from '../theme/AppFontSize';
@@ -24,12 +24,20 @@ const EMOTIONS: string[] = ['自然', '克制', '生动'];
 @Entry
 @Component
 struct MimoBookRolesPage {
-  @StorageProp('appDarkMode') dark: boolean = false;
+  @StorageProp('appDarkMode') @Watch('refresh') dark: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('applicationFontFamily') applicationFontFamily: string = '';
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  /** 人物档案存盘（人名上色开关、颜色、单独样式）后刷新行上的人名颜色。 */
+  @StorageProp('mimoVoicesRevision') @Watch('refresh') castFileRevision: number = 0;
   @State bookName: string = '';
   @State roles: MimoRole[] = [];
+  /** 正文里人名上色开着时，行上的名字按人名颜色显示，试听钮左边有色点。 */
+  @State nameOn: boolean = false;
+  @State showColorSheet: boolean = false;
+  @State colorRole: string = '';
+  /** 人物 id → 人名颜色；refresh 时与 roles 一起换，行的键里带着颜色。 */
+  private nameColors: Map<string, BookNameColor> = new Map<string, BookNameColor>();
   @State emotion: string = '自然';
   @State currentText: string = '';
   @State correctionRole: string = 'narrator';
@@ -65,7 +73,21 @@ struct MimoBookRolesPage {
     this.bookName = name || MimoStore.cast(this.book).bookName || '';
   }
   private stopPreview(): void { this.serial++; this.client.stop(); this.player.stop(); this.previewing = ''; }
-  private refresh(): void { const cast = MimoStore.cast(this.book); this.roles = cast.roles; this.emotion = cast.emotion; }
+  refresh(): void {
+    if (!this.book) return;
+    const cast = MimoStore.cast(this.book);
+    this.nameOn = cast.nameStyleOn === true;
+    this.nameColors = BookNameColors.of(cast, this.dark);
+    this.roles = cast.roles;
+    this.emotion = cast.emotion;
+  }
+  private nameColor(role: MimoRole): BookNameColor | undefined {
+    return this.nameOn ? this.nameColors.get(role.id) : undefined;
+  }
+  private nameKey(role: MimoRole): string {
+    const color = this.nameColor(role);
+    return color ? `|${color.color}${color.own ? 'o' : ''}` : '';
+  }
   private setVoice(id: string, voice: string): void {
     const cast = MimoStore.cast(this.book);
     const role = cast.roles.find((item: MimoRole): boolean => item.id === id);
@@ -132,6 +154,16 @@ struct MimoBookRolesPage {
     Stack() {
       PageScaffold({ title: '本书角色', content: () => { this.content() } })
     }.width('100%').height('100%')
+    .bindSheet($$this.showColorSheet, this.colorSheet(), ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: true,
+      showClose: false,
+      onDisappear: () => { this.showColorSheet = false; }
+    }, this.dark, ThemeRuntime.accentColor(this.dark)))
+  }
+  @Builder
+  colorSheet() {
+    NameColorSheet({ book: this.book, roleId: this.colorRole, onDone: (): void => { this.showColorSheet = false; } })
   }
   @Builder
   content() {
@@ -171,7 +203,8 @@ struct MimoBookRolesPage {
         Column() {
           ForEach(this.roles, (role: MimoRole, index: number) => {
             this.roleRow(role, index === this.roles.length - 1)
-          }, (role: MimoRole): string => role.id + role.voice)
+          }, (role: MimoRole, index: number): string => role.id + role.voice + this.nameKey(role) +
+            (index === this.roles.length - 1 ? 'e' : ''))
         }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
 
         Column() {
@@ -199,7 +232,8 @@ struct MimoBookRolesPage {
           }
         }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
 
-        Text('试听会产生少量 MiMo 用量。说话人不确定时由旁白朗读，可在播放器里点“这句不对？”纠正。')
+        Text((this.nameOn ? '点色点换人名颜色或单独设样式（一个字的名字和别名不上色）。' : '') +
+          '试听会产生少量 MiMo 用量。说话人不确定时由旁白朗读，可在播放器里点“这句不对？”纠正。')
           .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark)).width('100%')
         Button('清除本书人物档案').fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.dangerColor(this.dark))
           .backgroundColor(Color.Transparent).onClick(() => this.clearCast())
@@ -212,8 +246,16 @@ struct MimoBookRolesPage {
   roleRow(role: MimoRole, last: boolean) {
     SettingRow({ title: role.name, description: MimoVoicePolicy.ageLabel(role.age || 'unknown') + ' · ' +
       MimoVoicePolicy.rolePreset(role).name + (role.locked ? ' · 已锁定' : ''),
-      showDivider: !last }) {
+      showDivider: !last, titleColor: this.nameColor(role)?.color || undefined }) {
       Row({ space: AppSpacing.MD }) {
+        if (this.nameColor(role)) {
+          NameColorDot({ color: this.nameColor(role)?.color ?? '', own: this.nameColor(role)?.own === true, name: role.name,
+            onTap: (): void => {
+              this.stopPreview();
+              this.colorRole = role.id;
+              this.showColorSheet = true;
+            } })
+        }
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(this.previewing === role.id ? $r('sys.symbol.stop_circle') : $r('sys.symbol.play_fill'))
             .fontSize(18).fontColor([ThemeRuntime.primaryTextColor(this.dark)])

@@ -3,7 +3,7 @@ import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingNavRow } from '../components/common/SettingRow';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { CastAvatar, CastPill, CastVoicePicker } from '../components/CastVoiceViews';
-import { BookNameStyleSection } from '../components/BookNameStyleSection';
+import { BookNameColor, BookNameColors, BookNameStyleSection, NameColorDot, NameColorSheet } from '../components/BookNameStyleSection';
 import { CastScheme, CastVoicePolicy, CastVoiceRef } from '../core/mimo/CastVoicePolicy';
 import { MimoVoicePolicy } from '../core/mimo/MimoVoicePolicy';
 import { MimoPolicy, MimoRole } from '../core/mimo/MimoPolicy';
@@ -35,6 +35,8 @@ class CastRoleView {
   voice: string = '';
   source: string = '';
   ref: CastVoiceRef = new CastVoiceRef();
+  /** 人名颜色；旁白没有。 */
+  nameColor: BookNameColor | undefined = undefined;
   signature: string = '';
 }
 
@@ -42,10 +44,12 @@ class CastRoleView {
 @Entry
 @Component
 struct CastBookRolesPage {
-  @StorageProp('appDarkMode') dark: boolean = false;
+  @StorageProp('appDarkMode') @Watch('refresh') dark: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @StorageProp('castVoiceRevision') @Watch('refresh') castRevision: number = 0;
+  /** 人物档案存盘（人名上色开关、颜色、单独样式）后刷新行上的人名颜色。 */
+  @StorageProp('mimoVoicesRevision') @Watch('refresh') castFileRevision: number = 0;
   @State bookName: string = '';
   @State roles: CastRoleView[] = [];
   @State schemeName: string = '';
@@ -55,6 +59,10 @@ struct CastBookRolesPage {
   @State previewing: string = '';
   @State showPicker: boolean = false;
   @State pickRole: string = '';
+  /** 正文里人名上色开着时，行上的名字按人名颜色显示，试听钮左边有色点。 */
+  @State nameOn: boolean = false;
+  @State showColorSheet: boolean = false;
+  @State colorRole: string = '';
   /** 正在改哪个人物的性别（行上性别胶囊弹出的小菜单）。 */
   @State genderMenuRole: string = '';
   /** “性别不明”筛选：打开时记下当时不明的人，改好的人留在列表里，看得到改成了什么。 */
@@ -103,6 +111,8 @@ struct CastBookRolesPage {
       const scheme = CastVoiceStore.scheme(cast);
       this.schemeName = scheme.name;
       this.followsDefault = !cast.castSchemeId;
+      this.nameOn = cast.nameStyleOn === true;
+      const nameColors = BookNameColors.of(cast, this.dark);
       let changed = false;
       const views: CastRoleView[] = [];
       for (const role of cast.roles) {
@@ -121,8 +131,10 @@ struct CastBookRolesPage {
         view.ref = match.ref;
         view.voice = match.ref.name || '没有可用音色';
         view.source = CastVoicePolicy.sourceLabel(match.ref.kind);
+        view.nameColor = nameColors.get(role.id);
+        const colorKey = view.nameColor ? `${view.nameColor.color}${view.nameColor.own ? 'o' : ''}` : '';
         view.signature = [view.id, view.name, view.gender, view.sub, view.voice, view.source, view.lead ? 'L' : '',
-          view.manual ? 'M' : '', view.genderManual ? 'G' : ''].join('|');
+          view.manual ? 'M' : '', view.genderManual ? 'G' : '', this.nameOn ? colorKey : ''].join('|');
         views.push(view);
       }
       // 配角第一次显示时就把取到的音色记进档案，列表里看到的和朗读时用的才是同一个。
@@ -304,6 +316,15 @@ struct CastBookRolesPage {
     }, this.dark, ThemeRuntime.accentColor(this.dark));
   }
 
+  colorSheetOptions(): SheetOptions {
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      height: SheetSize.FIT_CONTENT,
+      dragBar: true,
+      showClose: false,
+      onDisappear: () => { this.showColorSheet = false; }
+    }, this.dark, ThemeRuntime.accentColor(this.dark));
+  }
+
   optionSheetOptions(): SheetOptions {
     return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       height: SheetSize.FIT_CONTENT,
@@ -315,10 +336,18 @@ struct CastBookRolesPage {
 
   build() {
     Stack() {
-      PageScaffold({ title: '本书人物', content: () => { this.content() }, actions: () => { this.actions() } })
-        .bindSheet($$this.showOptions, this.optionSheet(), this.optionSheetOptions())
+      Stack() {
+        PageScaffold({ title: '本书人物', content: () => { this.content() }, actions: () => { this.actions() } })
+          .bindSheet($$this.showOptions, this.optionSheet(), this.optionSheetOptions())
+      }.width('100%').height('100%')
+      .bindSheet($$this.showColorSheet, this.colorSheet(), this.colorSheetOptions())
     }.width('100%').height('100%')
     .bindSheet($$this.showPicker, this.pickerSheet(), this.pickerOptions())
+  }
+
+  @Builder
+  colorSheet() {
+    NameColorSheet({ book: this.book, roleId: this.colorRole, onDone: (): void => { this.showColorSheet = false; } })
   }
 
   @Builder
@@ -378,7 +407,8 @@ struct CastBookRolesPage {
         Column({ space: 3 }) {
           Row({ space: AppSpacing.SM }) {
             Text(view.name).fontSize(AppFontSize.BODY_LARGE).fontWeight(FontWeight.Medium)
-              .fontColor(ThemeRuntime.primaryTextColor(this.dark)).maxLines(1)
+              .fontColor(this.nameOn && view.nameColor?.color ? view.nameColor.color : ThemeRuntime.primaryTextColor(this.dark))
+              .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
             if (view.lead) {
               SymbolGlyph($r('sys.symbol.star_fill')).fontSize(13).fontColor([ThemeRuntime.accentColor(this.dark)])
@@ -402,6 +432,13 @@ struct CastBookRolesPage {
             .fontColor(ThemeRuntime.primaryTextColor(this.dark))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+        if (this.nameOn && view.nameColor) {
+          NameColorDot({ color: view.nameColor.color, own: view.nameColor.own, name: view.name, onTap: (): void => {
+            this.stopPreview();
+            this.colorRole = view.id;
+            this.showColorSheet = true;
+          } })
+        }
         Button({ type: ButtonType.Circle }) {
           SymbolGlyph(this.previewing === view.id ? $r('sys.symbol.stop_circle') : $r('sys.symbol.play_fill'))
             .fontSize(15).fontColor([ThemeRuntime.accentColor(this.dark)])
@@ -567,7 +604,8 @@ struct CastBookRolesPage {
             (index === this.shownRoles().length - 1 ? 'e' : ''))
         }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
 
-        Text('点人物可以换音色或设为主角，点性别可以手动改。人物声音跨章节固定，修改只影响本书；拿不准是谁说的句子由旁白读，可以在播放器里点“这句不对？”纠正。')
+        Text('点人物可以换音色或设为主角，点性别可以手动改' + (this.nameOn ? '，点色点换人名颜色或单独设样式（一个字的名字和别名不上色）' : '') +
+          '。人物声音跨章节固定，修改只影响本书；拿不准是谁说的句子由旁白读，可以在播放器里点“这句不对？”纠正。')
           .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark)).width('100%')
           .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
         Button('清除本书人物档案').fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.dangerColor(this.dark))
