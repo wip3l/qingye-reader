@@ -128,6 +128,27 @@ export class ReadStatsEntry {
   lastReadAt: number = 0;
 }
 
+/**
+ * 本地备份文件里的一条阅读时长记录，连同当时的书名、作者、封面快照；书不在书架上也能在统计里显示。
+ * recordId 沿用原记录，导入时按它去重，同一份备份导入几次都不会重复累计。
+ */
+export class ReadStatsBackupRecord {
+  recordId: string = '';
+  deviceId: string = '';
+  deviceName: string = '';
+  bookUrl: string = '';
+  bookKey: string = '';
+  dayKey: string = '';
+  durationMs: number = 0;
+  startedAt: number = 0;
+  lastReadAt: number = 0;
+  timezoneOffset: number = 0;
+  name: string = '';
+  author: string = '';
+  coverUrl: string = '';
+  isPrivate: boolean = false;
+}
+
 export class ReadStatsRow {
   bookKey: string = '';
   deviceId: string = '';
@@ -3890,6 +3911,85 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     });
     this.readStatsWriteTask = task;
     await task;
+  }
+
+  /** 本地备份用：全部未删除的阅读时长记录，带书名、作者、封面快照。 */
+  async getReadStatsForBackup(): Promise<ReadStatsBackupRecord[]> {
+    const records: ReadStatsBackupRecord[] = [];
+    if (!this.store) return records;
+    await this.readStatsWriteTask;
+    const result = await this.store.querySql(`SELECT r.recordId, r.deviceId, r.deviceName, r.bookUrl, r.bookKey,
+      r.dayKey, r.durationMs, r.startedAt, r.lastReadAt, r.timezoneOffset,
+      COALESCE(NULLIF(b.name,''),m.name,'') AS name, COALESCE(NULLIF(b.author,''),m.author,'') AS author,
+      COALESCE(NULLIF(b.customCoverUrl,''),NULLIF(b.coverUrl,''),m.coverUrl,'') AS coverUrl,
+      COALESCE(b.isPrivate,m.isPrivate,0) AS isPrivate
+      FROM read_stats_records r LEFT JOIN books b ON b.bookUrl=r.bookUrl
+      LEFT JOIN read_stats_books m ON m.bookUrl=r.bookUrl
+      WHERE r.deletedAt=0 AND r.durationMs>0 AND r.dayKey<>'' AND r.bookUrl<>''
+      ORDER BY r.rowid`);
+    try {
+      while (result.goToNextRow()) {
+        const record = new ReadStatsBackupRecord();
+        record.recordId = this.getStringColumn(result, 'recordId');
+        record.deviceId = this.getStringColumn(result, 'deviceId');
+        record.deviceName = this.getStringColumn(result, 'deviceName');
+        record.bookUrl = this.getStringColumn(result, 'bookUrl');
+        record.bookKey = this.getStringColumn(result, 'bookKey');
+        record.dayKey = this.getStringColumn(result, 'dayKey');
+        record.durationMs = this.getLongColumn(result, 'durationMs');
+        record.startedAt = this.getLongColumn(result, 'startedAt');
+        record.lastReadAt = this.getLongColumn(result, 'lastReadAt');
+        record.timezoneOffset = this.getLongColumn(result, 'timezoneOffset');
+        record.name = this.getStringColumn(result, 'name');
+        record.author = this.getStringColumn(result, 'author');
+        record.coverUrl = this.getStringColumn(result, 'coverUrl');
+        record.isPrivate = this.getLongColumn(result, 'isPrivate') === 1;
+        records.push(record);
+      }
+    } finally { result.close(); }
+    return records;
+  }
+
+  /**
+   * 从本地备份恢复阅读时长记录，返回新写入的条数。
+   * 导入的记录一律归本机（ownerId 为空）：不上传、不并进当前账号；以后登录原账号时云端同一 recordId
+   * 的记录会被主键挡掉，不会重复计时。本机已删除的记录（墓碑同样占着 recordId）也不会被复活。
+   * 书按作品标识对到本机书架上的那本；对不上就沿用备份里的地址，并补一份书名快照（不覆盖本机已有的）。
+   */
+  async restoreReadStatsFromBackup(records: ReadStatsBackupRecord[]): Promise<number> {
+    if (!this.store) throw new Error('阅读记录数据库未就绪');
+    const books = await this.getAllBooks();
+    const localUrls = new Map<string, string>();
+    books.forEach((book: Book): void => { localUrls.set(BookIdentity.cloudIdentityValue(book), book.bookUrl); });
+    let inserted = 0;
+    const task = this.readStatsWriteTask.catch(() => {}).then(async (): Promise<void> => {
+      for (const record of records) {
+        if (!this.store) return;
+        if (!record || !record.recordId || !record.dayKey || !record.bookUrl || !(record.durationMs > 0)) continue;
+        const bookKey = record.bookKey || record.bookUrl;
+        const bookUrl = localUrls.get(bookKey) || record.bookUrl;
+        if (bookUrl === record.bookUrl && !localUrls.has(bookKey)) {
+          await this.store.executeSql(`INSERT OR IGNORE INTO read_stats_books
+            (bookUrl, bookKey, name, author, coverUrl, isPrivate) VALUES (?, ?, ?, ?, ?, ?)`,
+            [bookUrl, bookKey, (record.name || '').slice(0, 512), (record.author || '').slice(0, 512),
+              (record.coverUrl || '').slice(0, 4096), record.isPrivate ? 1 : 0]);
+        }
+        const before = await this.store.querySql('SELECT 1 FROM read_stats_records WHERE recordId=?', [record.recordId]);
+        let exists = false;
+        try { exists = before.goToFirstRow(); } finally { before.close(); }
+        if (exists) continue;
+        await this.store.executeSql(`INSERT OR IGNORE INTO read_stats_records
+          (recordId, ownerId, deviceId, deviceName, bookUrl, bookKey, dayKey, durationMs,
+           startedAt, lastReadAt, timezoneOffset, syncedVersion) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+          [record.recordId, record.deviceId || 'backup-import', (record.deviceName || '备份导入').slice(0, 128),
+            bookUrl, bookKey, record.dayKey, Math.floor(record.durationMs), Math.floor(record.startedAt || 0),
+            Math.floor(record.lastReadAt || 0), Math.floor(record.timezoneOffset || 0)]);
+        inserted++;
+      }
+    });
+    this.readStatsWriteTask = task;
+    await task;
+    return inserted;
   }
 
   async addReadStats(entries: ReadStatsEntry[]): Promise<void> {

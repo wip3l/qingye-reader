@@ -7,7 +7,7 @@ import { Context } from '@kit.AbilityKit';
 import { ReadStatsFold } from '../core/stats/ReadStatsFold';
 import { ReadWorkIdentity } from '../core/stats/ReadStatsSummary';
 import { statfs } from '@kit.CoreFileKit';
-import { AppDatabase } from '../model/data/AppDatabase';
+import { AppDatabase, ReadStatsBackupRecord } from '../model/data/AppDatabase';
 import { Book, BookGroup, Bookmark, BookSource, BookListRule, SearchRule, ExploreRule, BookInfoRule, TocRule, ContentRule, HttpTTS, ReadConfig, SearchKeyword } from '@legado/sourceengine';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { BackupCrypto } from './BackupCrypto';
@@ -57,6 +57,8 @@ export class AppDataBackupManifest {
   books: Book[] = [];
   bookGroups: BookGroup[] = [];
   progress: BookProgressBackup[] = [];
+  /** 阅读时长记录，随“阅读进度”一项备份；旧备份没有这个字段。 */
+  readStats: ReadStatsBackupRecord[] = [];
   bookmarks: Bookmark[] = [];
   /** 正文划线与笔记，随“书签”一项备份；旧备份没有这个字段。 */
   annotations: BookAnnotation[] = [];
@@ -81,6 +83,9 @@ export class AppDataBackupExportResult {
     if (manifest.categories.includes('sources')) parts.push(`书源 ${manifest.sources.length}`);
     if (manifest.categories.includes('bookshelf')) parts.push(`网络书籍 ${manifest.books.length}`);
     if (manifest.categories.includes('progress')) parts.push(`进度 ${manifest.progress.length}`);
+    if (manifest.categories.includes('progress') && (manifest.readStats || []).length > 0) {
+      parts.push(`阅读记录 ${manifest.readStats.length}`);
+    }
     if (manifest.categories.includes('bookmarks')) parts.push(`书签 ${manifest.bookmarks.length}`);
     if (manifest.categories.includes('bookmarks') && manifest.annotations.length > 0) {
       parts.push(`划线 ${manifest.annotations.length}`);
@@ -225,32 +230,128 @@ export class AppDataBackupService {
   static readonly CATEGORY_SETTINGS: string = 'settings';
   static readonly CATEGORY_SEARCH_HISTORY: string = 'searchHistory';
 
+  /*
+   * 备份范围登记表。应用里每个 Preferences 文件、filesDir 下每个目录，要么列进要备份的名单，
+   * 要么列进 EXCLUDED_* 并写明原因；scripts/app-data-backup-check.mjs 会扫源码，出现没登记的名字就报错。
+   * 新加存储时在这里登记一次，导出到本地文件就不会悄悄漏掉。
+   */
+
+  /** “自定义设置与资源”一项整份导出的 Preferences 文件。 */
   private static readonly SETTINGS_STORES: string[] = [
+    'animated_image_settings',
     'app_icon_settings',
     'app_theme_mode',
     'app_theme_settings',
+    'audio_book_settings',
+    'audio_offline_settings',
+    'book_mark_list',
     'bookshelf_display_settings',
+    'bookshelf_state',
     'cover_gallery_settings',
     'custom_theme_schemes',
+    'excerpt_poster',
+    'explore_category_history',
+    'footprint_settings',
+    'home_backdrop_settings',
+    'home_tab_bar_settings',
     'immersive_light_settings',
+    'network_settings',
+    'new_book_group',
     'opds_settings',
+    'playback_loudness_gain',
     'read_stats_merges',
+    'read_stats_settings',
+    'reader_annotation_settings',
+    'reader_auto_scroll',
+    'reader_background_display',
+    'reader_comment_card_settings',
+    'reader_keyboard',
+    'reader_nav_indicator_settings',
     'reader_replace_rules',
+    'reader_ruler',
     'reader_settings',
+    'reader_text_ruling',
+    'reader_title_preview',
+    'reading_stats_poster',
+    'reading_stats_view',
     'search_explore_settings',
+    'search_source_forms',
+    'shelf_backdrop',
+    'shelf_cover_slots',
+    'smart_grip_settings',
     'startup_cover_texts',
+    'theme_recent_uses',
+    'ticket_album',
+    'ticket_keepsake',
     'tts_settings',
+    'tts_voice_sections',
     'txt_toc_rules',
     'webdav_settings'
   ];
 
+  /** 随“阅读进度”一项导出的 Preferences 文件。 */
+  private static readonly PROGRESS_STORES: string[] = [
+    'mixed_video_progress'
+  ];
+
+  /** 单独处理或有意不进备份的 Preferences 文件。 */
+  static readonly EXCLUDED_STORES: Record<string, string> = {
+    'book_source_groups': '随“书源”一项单独导出',
+    'account_cloud_sync_settings': '账号与云同步状态，跟账号走',
+    'account_cloud_sync_state': '账号与云同步状态，跟账号走',
+    'account_commerce_session': '账号登录凭据',
+    'cloud_auto_sync': '账号与云同步状态，跟账号走',
+    'cloud_file_transfers': '云文件传输进度',
+    'cloud_sync_issues': '账号与云同步状态，跟账号走',
+    'cloud_sync_preference_baseline': '账号与云同步状态，跟账号走',
+    'member_display_settings': '会员显示设置，跟账号走',
+    'membership_orders': '会员订单，跟账号走',
+    'membership_theme_claims': '会员主题领取记录，跟账号走',
+    'membership_theme_guard': '会员主题校验状态，跟账号走',
+    'account_device_identity': '这台设备的标识',
+    'webdav_secrets': 'WebDAV 密码',
+    'opds_secrets': 'OPDS 密码',
+    'lan_reader_secrets': '局域网阅读的密码',
+    'private_shelf_secrets': '隐私书架的密码',
+    'private_shelf_settings': '隐私书架的密码与生物识别只在这台设备上有效',
+    'web_parse_settings': '网页解析总开关，不由备份改动',
+    'display_lab_settings': '墨水屏灰阶只对这台设备的屏幕有意义',
+    'reader_brightness': '亮度与护眼滤层跟这台设备的屏幕走',
+    'recent_read_forms': '桌面卡片实例，换机后不存在',
+    'settings_search': '设置搜索的最近记录，随用随记',
+    'search_source_script': '书源用字缓存，用的时候会重新判断',
+    'cover_failures': '缓存',
+    'change_source_result_cache': '缓存',
+    'explore_result_cache': '缓存',
+    'reader_open_snapshots': '缓存',
+    'form_drafts': '编辑中的草稿'
+  };
+
+  /** “自定义设置与资源”一项整目录导出的 filesDir 子目录。 */
   private static readonly ASSET_DIRS: string[] = [
     'reader_fonts',
     'reader_backgrounds',
     'theme_startups',
+    'theme_packs',
+    'theme_previews',
+    'shelf_backdrops',
     'cover_albums',
-    'covers'
+    'covers',
+    'book_covers',
+    'ticket_covers'
   ];
+
+  /** 单独处理或有意不进备份的 filesDir 子目录。 */
+  static readonly EXCLUDED_DIRS: Record<string, string> = {
+    'local_books': '随“本地图书”一项按书导出',
+    'mimo_private': '只导出音色库和多角色音色方案两个文件，密钥与缓存不导出',
+    'audio_offline': '离线音频体积大，可以重新下载',
+    'local-tts': '离线朗读模型体积大，可以重新下载',
+    'cloud_transfers': '云文件传输的临时文件',
+    'crash_reports': '本机崩溃记录',
+    'reader_open_snapshots': '缓存',
+    'sync_settings_history': '云同步设置历史，跟账号走'
+  };
 
   private static readonly PROGRESS_VARIABLE_KEYS: string[] = [
     'readStarted',
@@ -336,6 +437,10 @@ export class AppDataBackupService {
         progress.variable = AppDataBackupService.progressVariables(book);
         return progress;
       });
+      manifest.readStats = await db.getReadStatsForBackup();
+      for (const storeName of AppDataBackupService.PROGRESS_STORES) {
+        manifest.preferenceStores[storeName] = await AppDataBackupService.readPreferenceStore(context, storeName);
+      }
     }
 
     if (selection.bookmarks) {
@@ -590,7 +695,9 @@ export class AppDataBackupService {
     const books = selection.bookshelf && has(AppDataBackupService.CATEGORY_BOOKSHELF) ? (manifest.books || []) : [];
     const localBooks = selection.localBooks && has(AppDataBackupService.CATEGORY_LOCAL_BOOKS) ?
       (manifest.localBooks || []) : [];
-    const progresses = selection.progress && has(AppDataBackupService.CATEGORY_PROGRESS) ? (manifest.progress || []) : [];
+    const withProgress = selection.progress && has(AppDataBackupService.CATEGORY_PROGRESS);
+    const progresses = withProgress ? (manifest.progress || []) : [];
+    const readStats = withProgress ? (manifest.readStats || []) : [];
     const withBookmarks = selection.bookmarks && has(AppDataBackupService.CATEGORY_BOOKMARKS);
     const bookmarks = withBookmarks ? (manifest.bookmarks || []) : [];
     const annotations = withBookmarks ? (manifest.annotations || []) : [];
@@ -613,6 +720,8 @@ export class AppDataBackupService {
     tracker.add('书架书籍', '本', books.length, books.length);
     tracker.add('本地图书', '本', localBooks.length, localBooks.length * ImportProgressTracker.LOCAL_BOOK_WEIGHT);
     tracker.add('阅读进度', '条', progresses.length, progresses.length);
+    // 阅读记录一次写完，条数多也只占一小段进度。
+    tracker.add('阅读记录', '条', readStats.length > 0 ? 1 : 0, Math.min(readStats.length, 50));
     tracker.add('书签与笔记', '条', noteCount, noteCount);
     tracker.add('设置与资源', '项', settingsCount,
       settingsCount + assetDirs.length * (ImportProgressTracker.ASSET_DIR_WEIGHT - 1));
@@ -690,6 +799,19 @@ export class AppDataBackupService {
         AppDataBackupService.applyProgressVariables(book, progress.variable);
         await db.updateBook(book);
         result.progress++;
+      }
+    }
+
+    if (withProgress) {
+      if (readStats.length > 0) {
+        tracker.tick('阅读记录', 1, 1, Math.min(readStats.length, 50));
+        result.readRecords = await db.restoreReadStatsFromBackup(readStats);
+        AppStorage.setOrCreate('readingStatsCloudRevision',
+          (AppStorage.get<number>('readingStatsCloudRevision') || 0) + 1);
+      }
+      for (const storeName of AppDataBackupService.PROGRESS_STORES) {
+        const raw = storeMap[storeName];
+        if (raw) await AppDataBackupService.restorePreferenceStore(context, storeName, raw, manifest.sourceFilesDir);
       }
     }
 

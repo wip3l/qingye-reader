@@ -275,19 +275,19 @@ struct DataBackupPage {
         this.selectionRow('在线书籍', '通过网页解析加入书架的书、标签和单书配置', exporting,
           AppDataBackupService.CATEGORY_BOOKSHELF)
       }
-      this.selectionRow(this.androidImport ? '阅读进度与记录' : '阅读进度',
+      this.selectionRow('阅读进度与记录',
         this.androidImport ? '当前章节、章内位置、已读状态和阅读时长记录' :
-        (exporting ? '当前章节、页码、阅读时间及单书状态' :
-          '当前章节、页码、单书状态；Android 备份另含阅读时长记录'), exporting,
+          '当前章节、页码、单书状态和阅读时长记录', exporting,
         AppDataBackupService.CATEGORY_PROGRESS)
       if (!this.androidImport) {
-        this.selectionRow('书签与笔记', '书签、正文划线和笔记', exporting,
+        this.selectionRow('书签与笔记', '书签、划线、笔记、摘录和书籍标记', exporting,
           AppDataBackupService.CATEGORY_BOOKMARKS)
         this.selectionRow('本地图书', 'TXT/EPUB/MOBI/AZW3/FB2/PDF 原文件及本地书籍信息', exporting,
           AppDataBackupService.CATEGORY_LOCAL_BOOKS)
       }
       this.selectionRow(this.androidImport ? 'TTS 与替换规则' : '自定义设置与资源', this.androidImport ?
-        'HTTP TTS 配置和正文替换规则' : '阅读、主题方案、字体、封面、TTS、替换规则及 OPDS/WebDAV；不含凭据', exporting,
+        'HTTP TTS 配置和正文替换规则' :
+        '阅读、主题方案与主题包、字体、封面、书架背景、票夹、朗读、替换规则及 OPDS/WebDAV；不含凭据', exporting,
         AppDataBackupService.CATEGORY_SETTINGS)
       this.selectionRow('搜索历史', '搜索关键词和使用次数', exporting,
         AppDataBackupService.CATEGORY_SEARCH_HISTORY, false)

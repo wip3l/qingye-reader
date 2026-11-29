@@ -28,7 +28,7 @@ function harness(t, nestedTarget = false) {
     fs.mkdirSync(filesDir, { recursive: true });
     fs.mkdirSync(tempDir, { recursive: true });
     const context = { filesDir, tempDir };
-    states.set(filesDir, { prefs: new Map(), books: new Map(), sources: [], addedTimes: new Map(), groups: [], bookmarks: [], annotations: [], bookMarks: [], keywords: [], readRecords: new Map() });
+    states.set(filesDir, { prefs: new Map(), books: new Map(), sources: [], addedTimes: new Map(), groups: [], bookmarks: [], annotations: [], bookMarks: [], keywords: [], readRecords: new Map(), statsRecords: [] });
     return context;
   };
   const source = makeDevice('source');
@@ -49,6 +49,17 @@ function harness(t, nestedTarget = false) {
     restoreAndroidReadStats: async (record, name, author) => {
       const old = active.readRecords.get(record.recordId);
       if (!old || old.durationMs < record.durationMs) active.readRecords.set(record.recordId, { ...plain(record), name, author });
+    },
+    getReadStatsForBackup: async () => plain(active.statsRecords),
+    // 与 AppDatabase.restoreReadStatsFromBackup 同口径：按 recordId 去重、只记新写入的条数。
+    restoreReadStatsFromBackup: async records => {
+      let inserted = 0;
+      for (const record of records) {
+        if (active.statsRecords.some(item => item.recordId === record.recordId)) continue;
+        active.statsRecords.push({ ...plain(record), ownerId: '' });
+        inserted++;
+      }
+      return inserted;
     },
     getAllBookmarks: async () => active.bookmarks,
     getAllBookAnnotations: async () => active.annotations,
@@ -270,7 +281,7 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '三体').review, '本机更新');
   assert.equal(h.to.bookMarks.find(mark => mark.bookName === '活着').finishTime, 100);
   assert.equal(result.progress, 2);
-  assert.equal(result.settings, 16);
+  assert.equal(result.settings, h.service.SETTINGS_STORES.length);
   assert.equal(h.to.prefs.get('immersive_light_settings').immersiveLightLevel, 'balanced');
   assert.equal(h.to.books.get('local://1').durChapterPos, 120);
   assert.equal(fs.readFileSync(`${h.target.filesDir}/local_books/1.txt`, 'utf8'), '本地书正文');
@@ -297,6 +308,112 @@ test('full export/import preserves themes, OPDS, fonts, books and reports missin
   await h.service.discardImport(session);
   await h.service.discardExport(backup.archivePath);
   assert.equal(fs.existsSync(backup.archivePath), false);
+});
+
+test('reading time records and video progress travel with progress; repeat imports never double count', async t => {
+  const h = harness(t);
+  const record = (id, durationMs) => ({ recordId: id, deviceId: 'phone', deviceName: '旧手机', bookUrl: 'https://books.example/1',
+    bookKey: 'novel|网络书|作者', dayKey: '2026-11-20', durationMs, startedAt: 1, lastReadAt: 2, timezoneOffset: -480,
+    name: '网络书', author: '作者', coverUrl: '', isPrivate: false });
+  h.from.statsRecords = [record('a', 60000), record('b', 30000)];
+  h.from.prefs.set('mixed_video_progress', { 'https://books.example/1#3': 42 });
+  h.to.statsRecords = [{ ...record('b', 30000), ownerId: 'account' }];
+  const backup = await h.service.createBackup(h.source, h.selection('progress'), '');
+  assert.equal(backup.manifest.readStats.length, 2);
+  assert.match(backup.summary(), /阅读记录 2/);
+  const session = await h.service.prepareImport(h.target, backup.archivePath);
+  await h.service.importBackup(h.target, session, h.selection('bookshelf'));
+  assert.equal(h.to.statsRecords.length, 1, 'deselected progress leaves statistics untouched');
+  assert.equal(h.to.prefs.has('mixed_video_progress'), false);
+  const result = await h.service.importBackup(h.target, session, h.selection('progress'));
+  assert.equal(result.readRecords, 1, 'records already on the device (same recordId) are skipped');
+  assert.match(result.summary(), /阅读记录 1/);
+  assert.equal(h.to.statsRecords.find(item => item.recordId === 'a').ownerId, '');
+  assert.equal(h.to.prefs.get('mixed_video_progress')['https://books.example/1#3'], 42);
+  const again = await h.service.importBackup(h.target, session, h.selection('progress'));
+  assert.equal(again.readRecords, 0);
+  assert.equal(h.to.statsRecords.reduce((sum, item) => sum + item.durationMs, 0), 90000);
+  const settingsOnly = await h.service.createBackup(h.source, h.selection('settings'), '');
+  assert.equal(settingsOnly.manifest.readStats.length, 0);
+  assert.equal(settingsOnly.manifest.preferenceStores.mixed_video_progress, undefined);
+});
+
+test('theme packs, shelf backdrops, picked covers and ticket stubs restore with their settings', async t => {
+  const h = harness(t);
+  h.write(h.source, 'theme_packs/pack-1/pack.json', '{"id":"pack-1"}');
+  h.write(h.source, 'theme_packs/pack-1/assets/bg.png', 'pack image');
+  h.write(h.source, 'theme_previews/custom_2.png', 'preview');
+  const backdrop = h.write(h.source, 'shelf_backdrops/all.jpg', 'backdrop');
+  const cover = h.write(h.source, 'book_covers/album_1.jpg', 'cover');
+  const stub = h.write(h.source, 'ticket_covers/stub.jpg', 'stub');
+  h.from.prefs.set('shelf_backdrop', { config: JSON.stringify({ all: `file://${backdrop}` }) });
+  h.from.prefs.set('ticket_keepsake', { list: JSON.stringify([{ coverFile: stub }]) });
+  h.from.prefs.set('home_tab_bar_settings', { tabs: 'shelf,explore,mine' });
+  h.from.prefs.set('private_shelf_settings', { privateShelfHasPassword: true });
+  h.from.prefs.set('web_parse_settings', { enabled: true });
+  const book = h.addBook('https://books.example/1', '网络书');
+  book.customCoverUrl = `file://${cover}`;
+  const backup = await h.service.createBackup(h.source, h.selection('settings', 'bookshelf'), '');
+  assert.equal(backup.manifest.preferenceStores.private_shelf_settings, undefined);
+  assert.equal(backup.manifest.preferenceStores.web_parse_settings, undefined);
+  const session = await h.service.prepareImport(h.target, backup.archivePath);
+  await h.service.importBackup(h.target, session, h.selection('settings', 'bookshelf'));
+  const to = relative => fs.readFileSync(`${h.target.filesDir}/${relative}`, 'utf8');
+  assert.equal(to('theme_packs/pack-1/assets/bg.png'), 'pack image');
+  assert.equal(to('theme_previews/custom_2.png'), 'preview');
+  assert.equal(to('shelf_backdrops/all.jpg'), 'backdrop');
+  assert.equal(to('book_covers/album_1.jpg'), 'cover');
+  assert.equal(to('ticket_covers/stub.jpg'), 'stub');
+  assert.equal(JSON.parse(h.to.prefs.get('shelf_backdrop').config).all, `file://${h.target.filesDir}/shelf_backdrops/all.jpg`);
+  assert.equal(JSON.parse(h.to.prefs.get('ticket_keepsake').list)[0].coverFile, `${h.target.filesDir}/ticket_covers/stub.jpg`);
+  assert.equal(h.to.books.get('https://books.example/1').customCoverUrl, `file://${h.target.filesDir}/book_covers/album_1.jpg`);
+  assert.equal(h.to.prefs.get('home_tab_bar_settings').tabs, 'shelf,explore,mine');
+  assert.equal(h.to.prefs.has('private_shelf_settings'), false);
+});
+
+// 应用里每个 Preferences 文件、filesDir 下每个目录都要在 AppDataBackupService 的登记表里有归属，
+// 新加存储忘了登记时这里报错，导出到本地文件就不会悄悄漏掉。
+test('every preferences store and filesDir directory is either backed up or excluded with a reason', t => {
+  const h = harness(t);
+  const service = h.service;
+  const root = path.resolve(import.meta.dirname, '../entry/src/main/ets');
+  const files = [];
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ets|ts)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(root);
+  const stores = new Map();
+  const dirs = new Map();
+  const note = (map, name, file) => { if (!map.has(name)) map.set(name, path.relative(root, file)); };
+  for (const file of files) {
+    if (file.endsWith('AppDataBackupService.ets')) continue;
+    const text = fs.readFileSync(file, 'utf8');
+    for (const m of text.matchAll(/getPreferences(?:Sync)?\(\s*[^,()]+,\s*'([A-Za-z0-9_]+)'/g)) note(stores, m[1], file);
+    for (const m of text.matchAll(/new HuksSecretStore\(\s*'([A-Za-z0-9_]+)'/g)) note(stores, m[1], file);
+    if (text.includes('getPreferences')) {
+      for (const m of text.matchAll(/\b(?:[A-Z_]*_)?(?:STORE|STORE_NAME|PREFS)\s*(?::\s*string)?\s*=\s*'([A-Za-z0-9_]+)'/g)) {
+        note(stores, m[1], file);
+      }
+    }
+    for (const m of text.matchAll(/filesDir\}?\/([A-Za-z0-9_-]+)/g)) note(dirs, m[1], file);
+    if (text.includes('filesDir')) {
+      for (const m of text.matchAll(/\b(?:DIR|DIR_NAME|ROOT_DIR|COVER_DIR)\s*(?::\s*string)?\s*=\s*'([A-Za-z0-9_\-/]+)'/g)) {
+        note(dirs, m[1].split('/')[0], file);
+      }
+    }
+  }
+  assert.ok(stores.size > 40 && dirs.size > 10, 'scan found the app stores');
+  const keptStores = new Set([...service.SETTINGS_STORES, ...service.PROGRESS_STORES]);
+  const missingStores = [...stores].filter(([name]) => !keptStores.has(name) && !(name in service.EXCLUDED_STORES));
+  assert.deepEqual(missingStores, [], 'register these Preferences stores in AppDataBackupService');
+  const missingDirs = [...dirs].filter(([name]) => !service.ASSET_DIRS.includes(name) && !(name in service.EXCLUDED_DIRS));
+  assert.deepEqual(missingDirs, [], 'register these filesDir directories in AppDataBackupService');
+  for (const name of keptStores) assert.ok(!(name in service.EXCLUDED_STORES), `${name} is both kept and excluded`);
+  for (const name of service.ASSET_DIRS) assert.ok(!(name in service.EXCLUDED_DIRS), `${name} is both kept and excluded`);
 });
 
 test('MiMo presets and schemes round-trip without credentials, namespaces or cast files', async t => {
