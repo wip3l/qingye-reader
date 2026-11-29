@@ -673,9 +673,11 @@ struct ReadBookPage {
   @State readerComicChapterTransitionOpacity: number = 1;
   private readerComicPaginationSource: string = '';
   @State statusBarSafeHeight: number = 0;
-  @StorageProp('desktopTitleBarHeight') desktopTitleBarHeight: number = 0;
+  @StorageProp('desktopTitleBarHeight') @Watch('onStoredSafeAreaInsetChanged') desktopTitleBarHeight: number = 0;
   @StorageProp('statusBarHeight') @Watch('onStoredStatusBarHeightChanged') storedStatusBarHeight: number = 0;
-  @StorageProp('navBarHeight') navBarHeight: number = 0;
+  // 底部避让区参与分页缓存键（页脚上抬、无页脚时的底部避让）。转屏后它晚于尺寸变化才到，
+  // 不跟着重排的话缓存键就对不上，正文一直停在纯文本兜底上（段落间多出空行）。
+  @StorageProp('navBarHeight') @Watch('onStoredSafeAreaInsetChanged') navBarHeight: number = 0;
   /** 会员档位、账号快照和试用截止状态共同驱动三项 AI 权限刷新。 */
   @StorageProp('accountMembershipSku') readerMembershipSku: string = '';
   @StorageProp('accountEntitlementsRevision') @Watch('onReaderAiAccessChanged') readerAiAccountRevision: number = 0;
@@ -836,6 +838,8 @@ struct ReadBookPage {
   private readerComicProgressSaveTimerId: number = -1;
   private readerPagedProgressSaveTimerId: number = -1;
   private readerSafeAreaRepaginateTimerId: number = -1;
+  // 待执行的安全区重排里有没有必须整章重排的（状态栏高度变了）；只有底部避让区变化时先核对缓存键。
+  private readerSafeAreaRepaginateForced: boolean = false;
   /** 热评表情图接连取好时合并成一次重画。 */
   private readerEmojiRepaintTimerId: number = -1;
   private readerComicPanLastOffsetY: number = 0;
@@ -2275,6 +2279,17 @@ struct ReadBookPage {
     this.applyReaderStatusBarSafeHeight(this.storedStatusBarHeight);
   }
 
+  onStoredSafeAreaInsetChanged(): void {
+    if (this.hasPagedReaderArea() && this.content) this.repaginateForSafeAreaChange(false);
+  }
+
+  /** 已发布的分页在当前缓存键下已经找不到（排版参数变了却没重排），可见页只能画纯文本兜底。 */
+  private readerPublishedPaginationStale(): boolean {
+    if (!this.pagedContentText || this.contentPages.length === 0) return false;
+    const key = this.buildReaderPaginationCacheKey(this.currentChapterIndex, this.pagedContentText);
+    return !this.readerPaginationCache.has(key) && !this.readerV2PageSetCache.has(key);
+  }
+
   applyReaderStatusBarSafeHeight(height: number): void {
     const previousHeight = this.statusBarSafeHeight;
     this.statusBarSafeHeight = Number.isFinite(height) ? Math.max(0, height) : 0;
@@ -2289,24 +2304,43 @@ struct ReadBookPage {
    * 安全区变化要清分页缓存整章重排。书架打开动画进行中时推到动画结束之后：整章重排落在放大的那几百毫秒里会掉帧，
    * 期间先按旧分页显示，页面高度只差一个状态栏，视觉上几乎看不出。
    */
-  private repaginateForSafeAreaChange(): void {
+  private repaginateForSafeAreaChange(force: boolean = true): void {
+    if (force) this.readerSafeAreaRepaginateForced = true;
     if (this.readerSafeAreaRepaginateTimerId >= 0) {
       clearTimeout(this.readerSafeAreaRepaginateTimerId);
       this.readerSafeAreaRepaginateTimerId = -1;
     }
     const run = (): void => {
       this.readerSafeAreaRepaginateTimerId = -1;
+      const forced = this.readerSafeAreaRepaginateForced;
+      this.readerSafeAreaRepaginateForced = false;
       if (!this.readerEntryAlive || !this.content || !this.hasPagedReaderArea()) return;
+      if (!forced && !this.readerPublishedPaginationStale()) return;
+      // 与 updatePagedReaderArea 相同：按阅读位置的字符偏移落回新分页，转屏时不会跳回本章开头附近。
+      const preservingStoredOffset = !this.readerProgressRestoreConfirmed &&
+        (this.readerTypographyRestoreOffset >= 0 ||
+          (this.readerProgressAnchorChapterIndex === this.currentChapterIndex &&
+            this.readerProgressAnchorOffset >= 0));
+      const shouldRestoreSavedPage = this.pendingRestorePageIndex >= 0 || preservingStoredOffset;
+      const readingOffset = this.getReaderStableReflowOffset();
+      if (!shouldRestoreSavedPage && this.readerInitialPageReady && this.contentPages.length > 0) {
+        this.readerTypographyRestoreOffset = readingOffset;
+      }
       this.readerPaginationCache.clear();
       this.pageTurnPreviewKey = '';
+      // 相邻章节按旧安全区预排的结果同样作废。
+      this.adjacentPaginationPreloadSerial++;
+      this.previousPaginationPreloadSerial++;
       this.paginateContent(this.content);
+      if (!shouldRestoreSavedPage) {
+        this.currentPageIndex = this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(readingOffset));
+      }
+      this.syncCurrentPageText();
+      this.preloadNextChapterPaginationLater();
+      this.preloadPreviousChapterPaginationLater();
     };
-    const delay = this.delayPastShelfOpening(0);
-    if (delay <= 0) {
-      run();
-      return;
-    }
-    this.readerSafeAreaRepaginateTimerId = setTimeout(run, delay);
+    // 转屏时状态栏和底部避让区在同一次回调里先后到达：推到下一轮再排，两者都落定后只排一次。
+    this.readerSafeAreaRepaginateTimerId = setTimeout(run, Math.max(0, this.delayPastShelfOpening(0)));
   }
 
   async loadBook() {
