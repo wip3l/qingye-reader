@@ -673,6 +673,8 @@ export class EpubHtmlConverter {
     const inlineBackground = source.indexOf('background') >= 0 ||
       pageStyle.rootTags.some((tag: string): boolean => tag.indexOf('background') >= 0);
     if (pageStyle.rules.length === 0 && !inlineBackground) return source;
+    // 多数片段是正文页，先逐字数到上限就停，省得每段都整段去标签、解实体。
+    if (EpubHtmlConverter.textSurelyExceeds(source, EpubHtmlConverter.BACKGROUND_MAX_TEXT)) return source;
     const text = EpubHtmlConverter.decodeEntities(source.replace(/<[^>]+>/g, '')).replace(/\s+/g, '');
     if (text.length > EpubHtmlConverter.BACKGROUND_MAX_TEXT) return source;
     const used = new Set<string>();
@@ -711,6 +713,41 @@ export class EpubHtmlConverter {
       return token ? `${tag}${token}` : tag;
     });
     return prefix ? `${prefix}\n${converted}` : converted;
+  }
+
+  /**
+   * 片段去掉标签、解开实体、去掉空白后的字数是否一定超过 limit。只往少里数（实体算 0 个字，
+   * 不成对的“<”连同后面的字都跳过，凡可能是空白的字符都不算），数过 limit 就停：
+   * 返回 true 时精确统计必然也超过，返回 false 时由调用方精确统计。
+   */
+  private static textSurelyExceeds(source: string, limit: number): boolean {
+    let count = 0;
+    const length = source.length;
+    for (let i = 0; i < length; i++) {
+      const code = source.charCodeAt(i);
+      if (code === 0x3C) {
+        // “<”：跳到下一个“>”，与 /<[^>]+>/ 的匹配范围相同或更宽。
+        const close = source.indexOf('>', i + 1);
+        if (close < 0) return false;
+        i = close;
+        continue;
+      }
+      if (code === 0x26) {
+        // “&”：疑似实体（&#x..; / &#..; / &name;）整个跳过；解开后至多一个字，按 0 个算。
+        const semi = source.indexOf(';', i + 1);
+        if (semi > i + 1 && semi - i <= 32 && /^&(?:#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);$/i.test(source.substring(i, semi + 1))) {
+          i = semi;
+        }
+        continue;
+      }
+      if (code <= 0x20 || code === 0xA0 || code === 0x1680 || (code >= 0x2000 && code <= 0x200A) ||
+        code === 0x2028 || code === 0x2029 || code === 0x202F || code === 0x205F || code === 0x3000 ||
+        code === 0xFEFF) {
+        continue;
+      }
+      if (++count > limit) return true;
+    }
+    return false;
   }
 
   /** 片段是不是从文件开头起（前面没有文字和图片）：<body> 的背景只放进这一段。 */
