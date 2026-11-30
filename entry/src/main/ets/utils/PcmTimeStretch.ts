@@ -1,11 +1,20 @@
+import subtitleAudio from 'libsubtitle_audio.so';
+
 /**
  * 16 位单声道 PCM 变速不变调（WSOLA：波形相似重叠相加）。
  *
  * 系统音色和在线音色的合成接口只接受 0.5–2 倍语速，超过 2 倍时先按 2 倍合成，再用这里把剩余
  * 倍数压进音频；自定义音色返回 PCM 时也用它变速。直接重采样会把音调一起抬高，3 倍时几乎听不清。
  * 输出帧数约为输入帧数 / factor，调用方按输出长度换算播放进度。
+ *
+ * 端侧调用请使用 `stretch16BitMonoAsync`（走原生 C++ 后台线程），避免长音频在 ArkTS 解释器里阻塞主线程。
  */
 export class PcmTimeStretch {
+  static async stretch16BitMonoAsync(buffer: ArrayBuffer, sampleRate: number, factor: number): Promise<ArrayBuffer> {
+    if (!buffer || !(factor > 0) || Math.abs(factor - 1) < 0.01) return buffer;
+    return await subtitleAudio.stretchPcm16Mono(buffer, sampleRate, factor);
+  }
+
   static stretch16BitMono(buffer: ArrayBuffer, sampleRate: number, factor: number): ArrayBuffer {
     if (!buffer || !(factor > 0) || Math.abs(factor - 1) < 0.01) return buffer;
     const input = new Int16Array(buffer, 0, Math.floor(buffer.byteLength / 2));

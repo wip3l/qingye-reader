@@ -534,7 +534,7 @@ export class LocalBookService {
       result.failures.push(`${archiveName}：${e instanceof Error ? e.message : '压缩包读取失败'}`);
       console.error('[LocalBook] archive import failed:', archive.uri, e);
     } finally {
-      LocalArchiveImport.removeWorkDir(workDir);
+      await LocalArchiveImport.removeWorkDirAsync(workDir);
     }
   }
 
@@ -1490,7 +1490,7 @@ export class LocalBookService {
   private static async parseComicArchive(context: Context, cbzPath: string, id: string): Promise<EpubPackageData> {
     const stat = await fs.stat(cbzPath);
     const extractRoot = `${context.filesDir}/local_books/${id}_${stat.mtime}`;
-    if (LocalBookService.exists(extractRoot)) fs.rmdirSync(extractRoot);
+    if (LocalBookService.exists(extractRoot)) await fs.rmdir(extractRoot);
     LocalBookService.ensureDir(extractRoot);
     let comic: ComicArchiveContent;
     try {
@@ -1656,7 +1656,7 @@ export class LocalBookService {
       return await LocalBookService.parseMobi(context, fbzPath, id, 'fb2', path);
     } finally {
       try {
-        if (fs.accessSync(workDir)) fs.rmdirSync(workDir);
+        if (fs.accessSync(workDir)) await fs.rmdir(workDir);
       } catch (error) {
         console.warn('[LocalBook] fbz cleanup failed:', error);
       }

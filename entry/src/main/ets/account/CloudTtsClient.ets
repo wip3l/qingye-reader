@@ -70,7 +70,7 @@ export class CloudTtsClient {
     const cachePath = this.cachePath(voiceId, text, normalizedSpeed);
     if (cachePath && this.fileExists(cachePath)) {
       try {
-        return this.applyExtraSpeed(this.audioFromFile(cachePath, text), extraSpeed);
+        return await this.applyExtraSpeed(this.audioFromFile(cachePath, text), extraSpeed);
       } catch (error) {
         console.warn('[TTS] discard invalid timed cloud cache:', error);
         try {
@@ -94,7 +94,7 @@ export class CloudTtsClient {
         }
         this.writeCacheFile(cachePath, responseBuffer);
         this.pruneCache();
-        return this.applyExtraSpeed(this.audioFromBuffer(responseBuffer, text), extraSpeed);
+        return await this.applyExtraSpeed(this.audioFromBuffer(responseBuffer, text), extraSpeed);
       } catch (error) {
         lastError = error as Error;
         const apiError = error as AccountApiError;
@@ -117,9 +117,9 @@ export class CloudTtsClient {
     throw lastError;
   }
 
-  private applyExtraSpeed(audio: CloudTtsAudio, factor: number): CloudTtsAudio {
+  private async applyExtraSpeed(audio: CloudTtsAudio, factor: number): Promise<CloudTtsAudio> {
     if (Math.abs(factor - 1) < 0.01 || !audio.pcm || audio.pcm.byteLength < 4) return audio;
-    audio.pcm = PcmTimeStretch.stretch16BitMono(audio.pcm, audio.sampleRate, factor);
+    audio.pcm = await PcmTimeStretch.stretch16BitMonoAsync(audio.pcm, audio.sampleRate, factor);
     const durationMs = Math.round(audio.pcm.byteLength * 1000 / (Math.max(1, audio.sampleRate) * 2));
     for (const timing of audio.timings) {
       timing.startTime = Math.min(durationMs, Math.round(timing.startTime / factor));

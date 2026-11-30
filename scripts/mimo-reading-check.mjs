@@ -397,7 +397,10 @@ class FakeHttpReader{stop(){} release(){} discardAudio(){}
     await new Promise(r=>setTimeout(r,1));httpBusy.set(voice.id,httpBusy.get(voice.id)-1);
     return {pcm:new Int16Array(1600).buffer,sampleRate:16000,speed:speed,playerSpeed:true,filePath:''};}}
 const httpBusy=new Map();const httpPeak=new Map();let httpOverlap=false;
-const stretch={stretch16BitMono:(pcm,rate,factor)=>pcm.slice(0,Math.floor(pcm.byteLength/factor/2)*2)};
+const stretch={
+  stretch16BitMono:(pcm,rate,factor)=>pcm.slice(0,Math.floor(pcm.byteLength/factor/2)*2),
+  stretch16BitMonoAsync:async(pcm,rate,factor)=>pcm.slice(0,Math.floor(pcm.byteLength/factor/2)*2)
+};
 const decodeTask={decode:async(path,rate)=>{if(decodeFails)throw Error('bad file');return new Int16Array(rate).buffer;}};
 const settings={multi:false,voice:'白桦',namespace:'test',enabled:true};
 const fakeStore={load:()=>settings,key:async()=>'test-key',onCredentialsChanged:[],

@@ -604,7 +604,7 @@ export class WebDavClient {
       while (copied < total) {
         const count = await fs.read(source.fd, buffer, { length: Math.min(buffer.byteLength, total - copied) });
         if (count <= 0) break;
-        const written = fs.writeSync(target.fd, buffer, { length: count });
+        const written = await fs.write(target.fd, buffer, { length: count });
         if (written !== count) throw new Error('写入上传缓存不完整');
         copied += count;
         if (onProgress) onProgress(copied);

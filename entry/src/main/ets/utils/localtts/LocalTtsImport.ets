@@ -82,7 +82,7 @@ export class LocalTtsImport {
       try {
         fs.renameSync(baseDir, target);
       } catch (_) {
-        fs.copyDirSync(baseDir, userRoot, 1);
+        await fs.copyDir(baseDir, userRoot, 1);
         const copied = `${userRoot}/${baseDir.substring(baseDir.lastIndexOf('/') + 1)}`;
         if (copied !== target) fs.renameSync(copied, target);
       }
@@ -95,7 +95,7 @@ export class LocalTtsImport {
         message.startsWith('这个') || message.startsWith('离线') ? message : `导入失败（${step}）：${message}`);
     } finally {
       LocalTtsImport.busy = false;
-      try { fs.rmdirSync(workDir); } catch (_) {}
+      try { if (fs.accessSync(workDir)) await fs.rmdir(workDir); } catch (_) {}
     }
   }
 

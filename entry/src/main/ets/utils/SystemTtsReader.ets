@@ -147,6 +147,7 @@ export class SystemTtsReader {
   private static readonly OFFLINE_MODE: number = 1;
   private static readonly CUSTOM_TTS_PREFETCH_WINDOW: number = 3;
   private static readonly LOCAL_TTS_PREFETCH_WINDOW: number = 2;
+  private static readonly SYNTHESIS_WAIT_GAP_FILL_DELAY_MS: number = 250;
   private static readonly CUSTOM_TTS_HIDDEN_GAP_LENGTH: number = 8;
   // Custom voices return the whole clip only after synthesizing it, so the wait before the first sound grows
   // with the first chunk (a 60-character WAV is ~430KB and 1-2s on Baidu). A shorter opening chunk starts
@@ -1186,9 +1187,10 @@ export class SystemTtsReader {
       this.currentFocusQueued = false;
       this.currentFocusAudioReceived = false;
       this.currentFocusAudioWritten = false;
-      const result = await job.promise;
+      const result = await this.awaitSynthesisJob(generation, job.promise);
       if (this.readGeneration !== generation || !this.active) return;
       if (result.error || !result.audio) {
+        this.httpReader.stopGapFill();
         throw result.error || new Error('在线音色合成失败');
       }
       this.fillCloudAudioJobs(generation, voiceId, jobs);
@@ -1494,11 +1496,12 @@ export class SystemTtsReader {
       this.currentFocusQueued = false;
       this.currentFocusAudioReceived = false;
       this.currentFocusAudioWritten = false;
-      const result = await job.promise;
+      const result = await this.awaitSynthesisJob(generation, job.promise);
       if (this.readGeneration !== generation || !this.active) {
         return;
       }
       if (result.error || !result.audio) {
+        this.httpReader.stopGapFill();
         throw result.error || new Error('自定义音色合成失败');
       }
       this.fillCustomAudioJobs(generation, voice, jobs);
@@ -1659,11 +1662,12 @@ export class SystemTtsReader {
       this.currentFocusQueued = false;
       this.currentFocusAudioReceived = false;
       this.currentFocusAudioWritten = false;
-      const result = await job.promise;
+      const result = await this.awaitSynthesisJob(generation, job.promise);
       if (this.readGeneration !== generation || !this.active) {
         return;
       }
       if (result.error || !result.audio) {
+        this.httpReader.stopGapFill();
         throw result.error || new Error('离线合成失败');
       }
       this.fillLocalAudioJobs(generation, voice, jobs);
@@ -1831,10 +1835,35 @@ export class SystemTtsReader {
     }, 0);
   }
 
+  /**
+   * 等下一句的在线/自定义/离线合成结果。预取已经就绪就直接返回；等了 250ms 还没好、输出流还开着，
+   * 就往 PCM 输出里垫静音，直到写入语音、停止、暂停或超时。熄屏时句间合成或重试稍慢，输出流一断数据，
+   * 系统约一秒后判定应用“全部静音”并冻结进程，朗读就停在半章。换章时的垫静音见 finishWhenQueued。
+   */
+  private async awaitSynthesisJob<T>(generation: number, promise: Promise<T>): Promise<T> {
+    let gapTimer: number = setTimeout((): void => {
+      gapTimer = -1;
+      if (this.readGeneration !== generation || !this.active || this.paused) return;
+      this.httpReader.startGapFill(HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS);
+    }, SystemTtsReader.SYNTHESIS_WAIT_GAP_FILL_DELAY_MS);
+    try {
+      const result = await promise;
+      // 换了一轮（跳句、换章）时输出归新一轮管，别把它刚垫上的静音停掉；同一轮里停止了才收掉。
+      if (this.readGeneration === generation && !this.active) this.httpReader.stopGapFill();
+      return result;
+    } catch (error) {
+      if (this.readGeneration === generation) this.httpReader.stopGapFill();
+      throw error as Error;
+    } finally {
+      if (gapTimer >= 0) clearTimeout(gapTimer);
+    }
+  }
+
   private handleCustomVoiceError(generation: number, voice: HttpTTS, error: Error): void {
     if (this.readGeneration !== generation || !this.active) {
       return;
     }
+    this.httpReader.stopGapFill();
     this.currentRequestId = '';
     this.active = false;
     const message = `自定义音色朗读失败：${voice.name || '未命名音色'} ${this.formatError(error)}`;
@@ -1911,16 +1940,42 @@ export class SystemTtsReader {
     }
     this.completionPending = true;
     this.clearSpeakWatchdog();
+    const chunk = this.currentFocusChunk;
+    const chunkIndex = this.currentFocusChunkIndex;
+    const sampleRate = this.currentAudioSampleRate;
     const pcm = this.mergeSystemPcmBuffers(
       this.systemCurrentPcmBuffers, this.systemCurrentPcmSequences, this.systemCurrentPcmBytes);
     const normalizedPcm = this.normalizeSystemPcm(
       pcm, this.currentAudioSampleBit, this.currentAudioChannel, this.currentAudioType);
-    const trimmedPcm = this.trimSystemPcmSilence(
-      normalizedPcm, this.currentAudioSampleRate, this.currentFocusChunk.text);
-    const fadedPcm = this.fadeSystemPcmEdges(trimmedPcm, this.currentAudioSampleRate);
+    const trimmedPcm = this.trimSystemPcmSilence(normalizedPcm, sampleRate, chunk.text);
+    const fadedPcm = this.fadeSystemPcmEdges(trimmedPcm, sampleRate);
     const speed = this.getTtsSpeed();
-    const playbackPcm = speed > 2 ?
-      PcmTimeStretch.stretch16BitMono(fadedPcm, this.currentAudioSampleRate, speed / 2) : fadedPcm;
+    if (speed > 2 && fadedPcm.byteLength >= 4) {
+      // 超过 2 倍的那部分在原生后台线程里变速，整段 WSOLA 放在主线程上会卡住界面。
+      PcmTimeStretch.stretch16BitMonoAsync(fadedPcm, sampleRate, speed / 2)
+        .then((stretchedPcm: ArrayBuffer): void => {
+          this.finalizeSystemPcmChunk(generation, requestId, chunk, chunkIndex, sampleRate, stretchedPcm);
+        })
+        .catch((error: Error): void => {
+          console.warn('[TTS] system pcm time stretch failed:', error);
+          this.finalizeSystemPcmChunk(generation, requestId, chunk, chunkIndex, sampleRate, fadedPcm);
+        });
+      return;
+    }
+    this.finalizeSystemPcmChunk(generation, requestId, chunk, chunkIndex, sampleRate, fadedPcm);
+  }
+
+  private finalizeSystemPcmChunk(
+    generation: number,
+    requestId: string,
+    chunk: TtsChunk,
+    chunkIndex: number,
+    sampleRate: number,
+    playbackPcm: ArrayBuffer
+  ): void {
+    if (this.readGeneration !== generation || !this.active || requestId !== this.currentRequestId) {
+      return;
+    }
     if (playbackPcm.byteLength === 0) {
       this.completionPending = false;
       this.currentFocusAudioReceived = false;
@@ -1931,14 +1986,14 @@ export class SystemTtsReader {
       return;
     }
     this.systemReadySegments.push({
-      index: this.currentFocusChunkIndex,
-      chunk: this.currentFocusChunk,
+      index: chunkIndex,
+      chunk: chunk,
       pcm: playbackPcm,
-      sampleRate: this.currentAudioSampleRate,
-      focus: this.buildSystemFocusCues(this.currentFocusChunk, playbackPcm, this.currentAudioSampleRate)
+      sampleRate: sampleRate,
+      focus: this.buildSystemFocusCues(chunk, playbackPcm, sampleRate)
     });
     this.systemBufferedSegmentCount++;
-    console.info(`[TTS] system pcm segment ready: index=${this.currentFocusChunkIndex},` +
+    console.info(`[TTS] system pcm segment ready: index=${chunkIndex},` +
       `bytes=${playbackPcm.byteLength},buffered=${this.systemBufferedSegmentCount}`);
     this.resetCurrentSystemRequestState();
     this.pumpSystemPcmPlayback(generation);

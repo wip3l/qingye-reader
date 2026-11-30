@@ -431,12 +431,12 @@ export class CloudThemeSync {
 
   private static async buildPackZip(context: Context, packageId: string): Promise<string> {
     const source = ThemePackStore.packDir(context, packageId);
-    const work = CloudThemeSync.freshDir(`${context.tempDir}/cloud_theme_upload/p_${packageId}`);
+    const work = await CloudThemeSync.freshDir(`${context.tempDir}/cloud_theme_upload/p_${packageId}`);
     const root = `${work}/pack`;
     fs.mkdirSync(`${root}/assets`, true);
-    fs.copyFileSync(`${source}/${ThemePackStore.RECORD_FILE}`, `${root}/${ThemePackStore.RECORD_FILE}`);
+    await fs.copyFile(`${source}/${ThemePackStore.RECORD_FILE}`, `${root}/${ThemePackStore.RECORD_FILE}`);
     for (const name of CloudThemeSync.assetNames(`${source}/assets`)) {
-      fs.copyFileSync(`${source}/assets/${name}`, `${root}/assets/${name}`);
+      await fs.copyFile(`${source}/assets/${name}`, `${root}/assets/${name}`);
     }
     const zip = `${work}/theme.zip`;
     await zlib.compressFile(root, zip, { level: zlib.CompressLevel.COMPRESS_LEVEL_NO_COMPRESSION });
@@ -447,22 +447,22 @@ export class CloudThemeSync {
     const appSettings = await AppThemeSettingsStore.load(context);
     const scheme = CustomThemeSchemeStore.find(await CustomThemeSchemeStore.load(context, appSettings), schemeId);
     if (!scheme) return '';
-    const work = CloudThemeSync.freshDir(
+    const work = await CloudThemeSync.freshDir(
       `${context.tempDir}/cloud_theme_upload/s_${schemeId.replace(/[^A-Za-z0-9_-]/g, '_')}`);
     const root = `${work}/images`;
     fs.mkdirSync(root, true);
     const manifest = new SchemeImageManifest();
     manifest.schemeId = schemeId;
-    const copy = (slot: string, uri: string): string => {
+    const copy = async (slot: string, uri: string): Promise<string> => {
       const path = CloudThemeSync.localPath(context, uri);
       if (!path) return '';
       const name = `${slot}${CloudThemeSync.extensionOf(path)}`;
-      fs.copyFileSync(path, `${root}/${name}`);
+      await fs.copyFile(path, `${root}/${name}`);
       return name;
     };
-    manifest.light = copy('light', scheme.settings.customLightStartupImagePath);
-    manifest.dark = copy('dark', scheme.settings.customDarkStartupImagePath);
-    manifest.preview = copy('preview', scheme.settings.customPreviewImagePath);
+    manifest.light = await copy('light', scheme.settings.customLightStartupImagePath);
+    manifest.dark = await copy('dark', scheme.settings.customDarkStartupImagePath);
+    manifest.preview = await copy('preview', scheme.settings.customPreviewImagePath);
     if (!manifest.light && !manifest.dark && !manifest.preview) return '';
     CloudThemeSync.writeText(`${root}/scheme.json`, JSON.stringify(manifest));
     const zip = `${work}/images.zip`;
@@ -485,43 +485,45 @@ export class CloudThemeSync {
 
   private static async doInstallPack(context: Context, packageId: string, file: CloudFileItem): Promise<void> {
     if (!isValidPackageId(packageId)) throw new Error('主题包标识无效');
-    const work = CloudThemeSync.freshDir(`${context.tempDir}/cloud_theme_download/p_${packageId}`);
+    const work = await CloudThemeSync.freshDir(`${context.tempDir}/cloud_theme_download/p_${packageId}`);
     try {
       const root = await CloudThemeSync.downloadAndExtract(context, file, work, ThemePackStore.RECORD_FILE);
       const head = JSON.parse(fs.readTextSync(`${root}/${ThemePackStore.RECORD_FILE}`)) as PackHead;
       if (!head || head.packageId !== packageId) throw new Error('主题包内容与标识不符');
       const dir = ThemePackStore.prepareDir(context, packageId);
-      fs.copyFileSync(`${root}/${ThemePackStore.RECORD_FILE}`, `${dir}/${ThemePackStore.RECORD_FILE}`);
+      await fs.copyFile(`${root}/${ThemePackStore.RECORD_FILE}`, `${dir}/${ThemePackStore.RECORD_FILE}`);
       for (const name of CloudThemeSync.assetNames(`${root}/assets`)) {
-        fs.copyFileSync(`${root}/assets/${name}`, `${dir}/assets/${name}`);
+        await fs.copyFile(`${root}/assets/${name}`, `${dir}/assets/${name}`);
       }
       ThemePackStore.registerExisting(context, packageId);
     } finally {
-      CloudThemeSync.removeDir(work);
+      await CloudThemeSync.removeDirAsync(work);
     }
     await CloudThemeSync.refreshAppliedTheme(context, packageId);
   }
 
   private static async applySchemeFile(context: Context, schemeId: string, file: CloudFileItem): Promise<void> {
     const safeId = schemeId.replace(/[^A-Za-z0-9_-]/g, '_');
-    const work = CloudThemeSync.freshDir(`${context.tempDir}/cloud_theme_download/s_${safeId}`);
+    const work = await CloudThemeSync.freshDir(`${context.tempDir}/cloud_theme_download/s_${safeId}`);
     try {
       const root = await CloudThemeSync.downloadAndExtract(context, file, work, 'scheme.json');
       const manifest = JSON.parse(fs.readTextSync(`${root}/scheme.json`)) as SchemeImageManifest;
       if (!manifest || manifest.schemeId !== schemeId) throw new Error('方案图片与方案不符');
-      const place = (slot: string, name: string, dirName: string): string => {
+      const place = async (slot: string, name: string, dirName: string): Promise<string> => {
         if (!name || !CloudThemeSync.SAFE_NAME.test(name) || !ThemePackStore.exists(`${root}/${name}`)) return '';
         const dir = `${context.filesDir}/${dirName}`;
         if (!ThemePackStore.exists(dir)) fs.mkdirSync(dir, true);
         const target = `${dir}/${CloudThemeSync.CLOUD_IMAGE_PREFIX}${safeId}_${slot}_${Date.now()}` +
           CloudThemeSync.extensionOf(name);
-        fs.copyFileSync(`${root}/${name}`, target);
+        await fs.copyFile(`${root}/${name}`, target);
         return fileUri.getUriFromPath(target);
       };
-      await CloudThemeSync.writeSchemeImages(context, schemeId, place('light', manifest.light, 'theme_startups'),
-        place('dark', manifest.dark, 'theme_startups'), place('preview', manifest.preview, 'theme_previews'));
+      const light = await place('light', manifest.light, 'theme_startups');
+      const dark = await place('dark', manifest.dark, 'theme_startups');
+      const preview = await place('preview', manifest.preview, 'theme_previews');
+      await CloudThemeSync.writeSchemeImages(context, schemeId, light, dark, preview);
     } finally {
-      CloudThemeSync.removeDir(work);
+      await CloudThemeSync.removeDirAsync(work);
     }
   }
 
@@ -572,7 +574,7 @@ export class CloudThemeSync {
     const downloaded = await CloudFileClient.download(context, file, () => {});
     const zip = `${work}/download.zip`;
     try {
-      fs.copyFileSync(downloaded, zip);
+      await fs.copyFile(downloaded, zip);
     } finally {
       try { fs.unlinkSync(downloaded); } catch (e) { /* the transfer copy is only a cache */ }
     }
@@ -714,15 +716,34 @@ export class CloudThemeSync {
     return result;
   }
 
-  private static freshDir(path: string): string {
-    CloudThemeSync.removeDir(path);
+  private static async freshDir(path: string): Promise<string> {
+    await CloudThemeSync.removeDirAsync(path);
     fs.mkdirSync(path, true);
     return path;
   }
 
+  private static async removeDirAsync(path: string): Promise<void> {
+    try {
+      if (path && fs.accessSync(path)) await fs.rmdir(path);
+    } catch (e) {
+      console.warn('[CloudThemeSync] remove dir failed:', (e as Error).message);
+    }
+  }
+
   private static removeDir(path: string): void {
     try {
-      if (path && fs.accessSync(path)) fs.rmdirSync(path);
+      if (!path || !fs.accessSync(path)) return;
+      const trash = `${path}.trash_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+      try {
+        fs.renameSync(path, trash);
+        fs.rmdir(trash).catch((e: Error): void => {
+          console.warn('[CloudThemeSync] remove dir failed:', e.message);
+        });
+      } catch (_) {
+        fs.rmdir(path).catch((e: Error): void => {
+          console.warn('[CloudThemeSync] remove dir failed:', e.message);
+        });
+      }
     } catch (e) {
       console.warn('[CloudThemeSync] remove dir failed:', (e as Error).message);
     }

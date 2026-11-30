@@ -473,7 +473,7 @@ export class ThemePackageService {
     // 分享出去的文件名就是接收方看到的名字，复制一份带 .qytheme 后缀的。
     const sharePath = `${result.workDir}/${result.fileName}`;
     if (!ThemePackageService.exists(sharePath)) {
-      fs.copyFileSync(result.zipPath, sharePath);
+      await fs.copyFile(result.zipPath, sharePath);
     }
     let utd = 'general.zip-archive';
     try {
@@ -508,7 +508,7 @@ export class ThemePackageService {
       console.info(`[qytheme] import source uri=${uri} path=${sourcePath} exists=${ThemePackageService.exists(sourcePath)}`);
       if (ThemePackageService.exists(sourcePath)) {
         // 应用自己沙箱里的文件（例如分享收到后已落盘的包）直接拷贝；fs.copy 对这类 URI 会报 EINVAL。
-        fs.copyFileSync(sourcePath, zipPath);
+        await fs.copyFile(sourcePath, zipPath);
       } else {
         const copySource = uri.startsWith('/') ? fileUri.getUriFromPath(uri) : uri;
         await copyFile(copySource, fileUri.getUriFromPath(zipPath));
@@ -665,7 +665,7 @@ export class ThemePackageService {
           }
           const dir = key === 'customPreviewImagePath' ? 'theme_previews' :
             (key.endsWith('ImagePath') ? 'theme_startups' : 'reader_backgrounds');
-          settings[key] = fileUri.getUriFromPath(ThemePackageService.installAsset(context, preview.baseDir, asset, dir));
+          settings[key] = fileUri.getUriFromPath(await ThemePackageService.installAsset(context, preview.baseDir, asset, dir));
         }
       }
 
@@ -720,7 +720,7 @@ export class ThemePackageService {
           const family = installed.get(ThemePackageService.appFontFamilyKey(manifest.packageId)) || '';
           if (family) parts.appFontFamily = family;
         }
-        ThemePackageService.installPack(context, preview, parts);
+        await ThemePackageService.installPack(context, preview, parts);
         installedPackageId = manifest.packageId;
       }
 
@@ -774,7 +774,7 @@ export class ThemePackageService {
   }
 
   /** 素材按内容命名复制进包目录，记录写成相对路径，然后注册。 */
-  private static installPack(context: Context, preview: ThemeImportPreview, parts: ThemePackageParts): void {
+  private static async installPack(context: Context, preview: ThemeImportPreview, parts: ThemePackageParts): Promise<void> {
     const manifest = preview.manifest;
     const dir = ThemePackStore.prepareDir(context, manifest.packageId);
     const paths = new Map<string, string>();
@@ -787,7 +787,7 @@ export class ThemePackageService {
       const relativePath = assetPath(asset.id, extension);
       const target = `${dir}/${relativePath}`;
       if (!ThemePackageService.exists(target)) {
-        fs.copyFileSync(`${preview.baseDir}/${asset.path}`, target);
+        await fs.copyFile(`${preview.baseDir}/${asset.path}`, target);
       }
       paths.set(ref, relativePath);
     }
@@ -872,7 +872,7 @@ export class ThemePackageService {
       asset.sha256 = sha256;
       asset.path = relativePath;
       manifest.assets.push(asset);
-      fs.copyFileSync(source, `${assetsDir}/${relativePath.substring('assets/'.length)}`);
+      await fs.copyFile(source, `${assetsDir}/${relativePath.substring('assets/'.length)}`);
     }
     return record;
   }
@@ -1045,7 +1045,7 @@ export class ThemePackageService {
     asset.sha256 = sha256;
     asset.name = name;
     asset.path = assetPath(asset.id, extension);
-    fs.copyFileSync(path, `${assetsDir}/${asset.id}.${extension}`);
+    await fs.copyFile(path, `${assetsDir}/${asset.id}.${extension}`);
     return asset;
   }
 
@@ -1264,14 +1264,14 @@ export class ThemePackageService {
   }
 
   /** 素材按内容命名：同一张图重复导入只存一份。 */
-  private static installAsset(context: Context, baseDir: string, asset: ThemePackageAsset, dir: string): string {
+  private static async installAsset(context: Context, baseDir: string, asset: ThemePackageAsset, dir: string): Promise<string> {
     const fullDir = `${context.filesDir}/${dir}`;
     // mkdirSync 的递归模式对已存在的目录会报 File exists：同一目录装第二个素材（或之前导入过）就会失败。
     if (!ThemePackageService.exists(fullDir)) fs.mkdirSync(fullDir, true);
     const dot = asset.path.lastIndexOf('.');
     const target = `${fullDir}/${ThemePackageService.IMPORTED_FILE_PREFIX}${asset.id}${asset.path.substring(dot)}`;
     if (!ThemePackageService.exists(target) || fs.statSync(target).size !== asset.size) {
-      fs.copyFileSync(`${baseDir}/${asset.path}`, target);
+      await fs.copyFile(`${baseDir}/${asset.path}`, target);
     }
     return target;
   }
@@ -1299,7 +1299,7 @@ export class ThemePackageService {
         }
       }
       if (!family) {
-        const target = ThemePackageService.installAsset(context, preview.baseDir, asset, 'reader_fonts');
+        const target = await ThemePackageService.installAsset(context, preview.baseDir, asset, 'reader_fonts');
         family = ReaderFontHelper.stableFontFamily(target);
         if (!library.some((item: CustomFontRecord): boolean => item.filePath === target)) {
           const record = new CustomFontRecord();
@@ -1403,7 +1403,11 @@ export class ThemePackageService {
 
   private static removeDir(path: string): void {
     try {
-      if (path && fs.accessSync(path)) fs.rmdirSync(path);
+      if (path && fs.accessSync(path)) {
+        fs.rmdir(path).catch((e: Error): void => {
+          console.warn('清理主题包临时目录失败:', e.message);
+        });
+      }
     } catch (e) {
       console.warn('清理主题包临时目录失败:', (e as Error).message);
     }

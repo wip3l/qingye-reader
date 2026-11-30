@@ -8,11 +8,13 @@
 #include <multimedia/player_framework/native_avformat.h>
 #include <multimedia/player_framework/native_avsource.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -372,11 +374,311 @@ napi_value ProbeApi(napi_env env, napi_callback_info info)
     }
 }
 
+struct ProbeAsyncContext {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string path;
+    int64_t durationMs = 0;
+    bool ok = false;
+    std::string errorMessage;
+};
+
+void ExecuteProbeAsync(napi_env /*env*/, void *data)
+{
+    auto *ctx = static_cast<ProbeAsyncContext *>(data);
+    try {
+        Media media;
+        Open(media, ctx->path);
+        ctx->durationMs = media.durationMs;
+        ctx->ok = true;
+    } catch (const std::exception &error) {
+        ctx->ok = false;
+        ctx->errorMessage = error.what();
+    } catch (...) {
+        ctx->ok = false;
+        ctx->errorMessage = "subtitle_probe_error";
+    }
+}
+
+void CompleteProbeAsync(napi_env env, napi_status status, void *data)
+{
+    auto *ctx = static_cast<ProbeAsyncContext *>(data);
+    if (status != napi_ok || !ctx->ok) {
+        napi_value msg = nullptr;
+        napi_value err = nullptr;
+        const char *text = status != napi_ok ? "subtitle_probe_cancelled"
+            : (ctx->errorMessage.empty() ? "subtitle_probe_error" : ctx->errorMessage.c_str());
+        napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+    } else {
+        napi_value value = nullptr;
+        napi_create_double(env, static_cast<double>(ctx->durationMs), &value);
+        napi_resolve_deferred(env, ctx->deferred, value);
+    }
+    napi_delete_async_work(env, ctx->work);
+    delete ctx;
+}
+
+/** probeAsync(path) → Promise<总时长（毫秒）>，在原生后台线程执行。 */
+napi_value ProbeAsyncApi(napi_env env, napi_callback_info info)
+{
+    size_t argc = 1;
+    napi_value args[1] = {nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    const std::string path = argc > 0 ? StringArg(env, args[0]) : "";
+
+    auto *ctx = new ProbeAsyncContext();
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &ctx->deferred, &promise) != napi_ok) {
+        delete ctx;
+        napi_throw_error(env, nullptr, "subtitle_promise");
+        return nullptr;
+    }
+    if (path.empty() || path[0] != '/') {
+        napi_value msg = nullptr;
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "subtitle_args", NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+        delete ctx;
+        return promise;
+    }
+    ctx->path = path;
+    napi_value resourceName = nullptr;
+    napi_create_string_utf8(env, "subtitle_audio_probe", NAPI_AUTO_LENGTH, &resourceName);
+    if (napi_create_async_work(env, nullptr, resourceName, ExecuteProbeAsync, CompleteProbeAsync, ctx, &ctx->work) != napi_ok ||
+        napi_queue_async_work_with_qos(env, ctx->work, napi_qos_user_initiated) != napi_ok) {
+        if (ctx->work) napi_delete_async_work(env, ctx->work);
+        napi_value msg = nullptr;
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "subtitle_probe_queue", NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+        delete ctx;
+        return promise;
+    }
+    return promise;
+}
+
+/** 16 位单声道 PCM 变速不变调（WSOLA），与 PcmTimeStretch.ts 数学行为一致，运行在后台线程。 */
+std::vector<int16_t> StretchPcm16Mono(const int16_t *input, size_t inputLength, int32_t sampleRate, double factor)
+{
+    if (!input || inputLength == 0 || !(factor > 0.0) || std::fabs(factor - 1.0) < 0.01) {
+        return input && inputLength > 0 ? std::vector<int16_t>(input, input + inputLength) : std::vector<int16_t>();
+    }
+    const int32_t rate = std::max<int32_t>(8000, sampleRate > 0 ? sampleRate : 16000);
+    const size_t frameLength = std::max<size_t>(64, static_cast<size_t>(std::llround(rate * 0.03 / 2.0)) * 2);
+    const size_t synthesisHop = frameLength / 2;
+    const double analysisHop = static_cast<double>(synthesisHop) * factor;
+    const size_t tolerance = std::max<size_t>(8, static_cast<size_t>(std::llround(rate * 0.01)));
+    const size_t outputLength = std::max<size_t>(1, static_cast<size_t>(std::floor(static_cast<double>(inputLength) / factor)));
+    if (inputLength < frameLength * 2) {
+        std::vector<int16_t> out(outputLength);
+        const double step = static_cast<double>(inputLength) / static_cast<double>(outputLength);
+        for (size_t i = 0; i < outputLength; ++i) {
+            size_t idx = static_cast<size_t>(std::floor(static_cast<double>(i) * step));
+            if (idx >= inputLength) idx = inputLength - 1;
+            out[i] = input[idx];
+        }
+        return out;
+    }
+    constexpr double kPi = 3.14159265358979323846;
+    std::vector<float> window(frameLength);
+    for (size_t i = 0; i < frameLength; ++i) {
+        window[i] = static_cast<float>(0.5 - 0.5 * std::cos(2.0 * kPi * static_cast<double>(i) / static_cast<double>(frameLength)));
+    }
+    std::vector<float> accum(outputLength + frameLength, 0.0f);
+    std::vector<float> weight(outputLength + frameLength, 0.0f);
+    const size_t lastStart = inputLength - frameLength;
+    size_t previous = 0;
+
+    auto similarity = [&](size_t tmpl, size_t cand, size_t len) -> double {
+        double dot = 0.0;
+        double energy = 0.0;
+        for (size_t i = 0; i < len; i += 2) {
+            const double a = static_cast<double>(input[tmpl + i]);
+            const double b = static_cast<double>(input[cand + i]);
+            dot += a * b;
+            energy += b * b;
+        }
+        return energy > 0.0 ? dot / std::sqrt(energy) : 0.0;
+    };
+
+    auto bestMatch = [&](size_t tmpl, size_t len, size_t low, size_t high) -> size_t {
+        if (high <= low) return low;
+        size_t best = low;
+        double bestScore = -std::numeric_limits<double>::infinity();
+        for (size_t cand = low; cand <= high; cand += 2) {
+            const double score = similarity(tmpl, cand, len);
+            if (score > bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+            if (high - cand < 2) break;
+        }
+        const size_t coarse = best;
+        const size_t fineLow = coarse > low ? (coarse - 1) : low;
+        const size_t fineHigh = std::min(high, coarse + 1);
+        for (size_t cand = fineLow; cand <= fineHigh; cand += 2) {
+            const double score = similarity(tmpl, cand, len);
+            if (score > bestScore) {
+                bestScore = score;
+                best = cand;
+            }
+            if (fineHigh - cand < 2) break;
+        }
+        return best;
+    };
+
+    for (size_t k = 0; k * synthesisHop < outputLength; ++k) {
+        size_t start = 0;
+        if (k > 0) {
+            const size_t ideal = std::min(lastStart, static_cast<size_t>(std::llround(static_cast<double>(k) * analysisHop)));
+            const size_t natural = previous + synthesisHop;
+            if (natural + synthesisHop <= inputLength) {
+                const size_t low = ideal > tolerance ? (ideal - tolerance) : 0;
+                const size_t high = std::min(lastStart, ideal + tolerance);
+                start = bestMatch(natural, synthesisHop, low, high);
+            } else {
+                start = ideal;
+            }
+        }
+        const size_t outStart = k * synthesisHop;
+        for (size_t i = 0; i < frameLength; ++i) {
+            const float w = window[i];
+            accum[outStart + i] += static_cast<float>(input[start + i]) * w;
+            weight[outStart + i] += w;
+        }
+        previous = start;
+    }
+
+    std::vector<int16_t> output(outputLength);
+    for (size_t i = 0; i < outputLength; ++i) {
+        const float w = weight[i];
+        const float value = w > 1e-6f ? (accum[i] / w) : 0.0f;
+        const long rounded = std::lround(value);
+        output[i] = static_cast<int16_t>(rounded > 32767 ? 32767 : (rounded < -32768 ? -32768 : rounded));
+    }
+    return output;
+}
+
+struct StretchAsyncContext {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::vector<int16_t> input;
+    int32_t sampleRate = 16000;
+    double factor = 1.0;
+    std::vector<int16_t> output;
+    bool ok = false;
+    std::string errorMessage;
+};
+
+void ExecuteStretchAsync(napi_env /*env*/, void *data)
+{
+    auto *ctx = static_cast<StretchAsyncContext *>(data);
+    try {
+        ctx->output = StretchPcm16Mono(ctx->input.data(), ctx->input.size(), ctx->sampleRate, ctx->factor);
+        ctx->ok = true;
+    } catch (const std::exception &error) {
+        ctx->ok = false;
+        ctx->errorMessage = error.what();
+    } catch (...) {
+        ctx->ok = false;
+        ctx->errorMessage = "pcm_stretch_error";
+    }
+}
+
+void CompleteStretchAsync(napi_env env, napi_status status, void *data)
+{
+    auto *ctx = static_cast<StretchAsyncContext *>(data);
+    if (status != napi_ok || !ctx->ok) {
+        napi_value msg = nullptr;
+        napi_value err = nullptr;
+        const char *text = status != napi_ok ? "pcm_stretch_cancelled"
+            : (ctx->errorMessage.empty() ? "pcm_stretch_error" : ctx->errorMessage.c_str());
+        napi_create_string_utf8(env, text, NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+    } else {
+        void *outData = nullptr;
+        napi_value outBuffer = nullptr;
+        const size_t bytes = ctx->output.size() * sizeof(int16_t);
+        napi_create_arraybuffer(env, bytes, &outData, &outBuffer);
+        if (bytes > 0 && outData) {
+            std::memcpy(outData, ctx->output.data(), bytes);
+        }
+        napi_resolve_deferred(env, ctx->deferred, outBuffer);
+    }
+    napi_delete_async_work(env, ctx->work);
+    delete ctx;
+}
+
+/** stretchPcm16Mono(buffer: ArrayBuffer, sampleRate: number, factor: number): Promise<ArrayBuffer> */
+napi_value StretchPcm16MonoApi(napi_env env, napi_callback_info info)
+{
+    size_t argc = 3;
+    napi_value args[3] = {nullptr, nullptr, nullptr};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+    auto *ctx = new StretchAsyncContext();
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &ctx->deferred, &promise) != napi_ok) {
+        delete ctx;
+        napi_throw_error(env, nullptr, "pcm_stretch_promise");
+        return nullptr;
+    }
+
+    bool isArrayBuffer = false;
+    void *rawData = nullptr;
+    size_t byteLength = 0;
+    if (argc < 3 || napi_is_arraybuffer(env, args[0], &isArrayBuffer) != napi_ok || !isArrayBuffer ||
+        napi_get_arraybuffer_info(env, args[0], &rawData, &byteLength) != napi_ok) {
+        napi_value msg = nullptr;
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "pcm_stretch_args", NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+        delete ctx;
+        return promise;
+    }
+
+    double sampleRateDouble = 16000.0;
+    double factorDouble = 1.0;
+    napi_get_value_double(env, args[1], &sampleRateDouble);
+    napi_get_value_double(env, args[2], &factorDouble);
+    ctx->sampleRate = std::isfinite(sampleRateDouble) ? static_cast<int32_t>(std::llround(sampleRateDouble)) : 16000;
+    ctx->factor = std::isfinite(factorDouble) ? factorDouble : 1.0;
+
+    const size_t sampleCount = byteLength / sizeof(int16_t);
+    ctx->input.resize(sampleCount);
+    if (sampleCount > 0 && rawData) {
+        std::memcpy(ctx->input.data(), rawData, sampleCount * sizeof(int16_t));
+    }
+
+    napi_value resourceName = nullptr;
+    napi_create_string_utf8(env, "subtitle_audio_stretch_pcm", NAPI_AUTO_LENGTH, &resourceName);
+    if (napi_create_async_work(env, nullptr, resourceName, ExecuteStretchAsync, CompleteStretchAsync, ctx, &ctx->work) != napi_ok ||
+        napi_queue_async_work_with_qos(env, ctx->work, napi_qos_user_initiated) != napi_ok) {
+        if (ctx->work) napi_delete_async_work(env, ctx->work);
+        napi_value msg = nullptr;
+        napi_value err = nullptr;
+        napi_create_string_utf8(env, "pcm_stretch_queue", NAPI_AUTO_LENGTH, &msg);
+        napi_create_error(env, nullptr, msg, &err);
+        napi_reject_deferred(env, ctx->deferred, err);
+        delete ctx;
+        return promise;
+    }
+    return promise;
+}
+
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor descriptors[] = {
         {"decode", nullptr, DecodeApi, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"probe", nullptr, ProbeApi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"probeAsync", nullptr, ProbeAsyncApi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stretchPcm16Mono", nullptr, StretchPcm16MonoApi, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(descriptors) / sizeof(descriptors[0]), descriptors);
     return exports;

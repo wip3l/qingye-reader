@@ -349,7 +349,8 @@ export class AudioSubtitleService {
       job.chapterIndex = chapterIndex;
       job.path = path;
       job.cachePath = AudioSubtitleService.cachePath(key, identity, path);
-      job.durationMs = AudioSubtitleService.probe(path);
+      job.durationMs = await AudioSubtitleService.probe(path);
+      if (stale()) return;
       if (job.durationMs <= 0 && playback.chapterIndex === chapterIndex) job.durationMs = playback.durationMs;
       AudioSubtitleService.loadCache(job);
       this.job = job;
@@ -511,7 +512,7 @@ export class AudioSubtitleService {
     if (path) {
       marker.path = path;
       marker.cachePath = AudioSubtitleService.cachePath(key, `${chapter.url}#${chapter.title}#${voice}`, path);
-      marker.durationMs = AudioSubtitleService.probe(path);
+      marker.durationMs = await AudioSubtitleService.probe(path);
       marker.limit = NEXT_CHAPTER_CHUNKS;
       AudioSubtitleService.loadCache(marker);
     }
@@ -751,9 +752,9 @@ export class AudioSubtitleService {
     return '';
   }
 
-  private static probe(path: string): number {
+  private static async probe(path: string): Promise<number> {
     try {
-      return subtitleAudio.probe(path);
+      return await subtitleAudio.probeAsync(path);
     } catch (error) {
       console.warn('[Subtitle] probe failed:', error);
       return 0;

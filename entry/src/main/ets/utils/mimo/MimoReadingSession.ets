@@ -292,7 +292,8 @@ export class MimoReadingSession {
     let pcm = audio.pcm;
     // 接口不带倍速变量的自定义音色本来由播放器变速；这里几个音色共用一路输出，改成先在本地变速。
     if (audio.playerSpeed && Math.abs((audio.speed || 1) - 1) >= 0.001) {
-      pcm = PcmTimeStretch.stretch16BitMono(pcm, audio.sampleRate, audio.speed);
+      pcm = await PcmTimeStretch.stretch16BitMonoAsync(pcm, audio.sampleRate, audio.speed);
+      if (!this.live(generation)) throw new Error('MiMo 朗读已停止');
     }
     if (pcm.byteLength < 2) throw new Error(`音色“${ref.name}”没有返回音频`);
     pcm = CastVoicePolicy.resample(pcm, audio.sampleRate, MimoReadingSession.CAST_SAMPLE_RATE);

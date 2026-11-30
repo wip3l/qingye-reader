@@ -65,6 +65,8 @@ export class HttpTtsAudio {
 
 export class HttpTtsReader {
   private static readonly MAX_RETRY: number = 5;
+  /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。 */
+  static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 60000;
   private static readonly CACHE_DIR_NAME: string = 'http_tts';
   private static readonly MAX_CACHE_FILES: number = 600;
   // A hung upstream (half-open DNS, stalled TLS, a rate limiter that never answers) used to block
@@ -116,7 +118,7 @@ export class HttpTtsReader {
         return audio;
       }
       // 系统渲染器不支持变速时，才在本地做不变调的时间伸缩。
-      return this.applyLocalSpeed(audio, normalizedSpeed);
+      return await this.applyLocalSpeed(audio, normalizedSpeed);
     } catch (error) {
       if (this.isCancelledError(error as Error) || generation !== this.generation) {
         throw new HttpTtsCancelledError();
@@ -142,6 +144,8 @@ export class HttpTtsReader {
       } catch (error) {
         console.warn('[TTS] keep pcm output running for av playback failed:', error);
       }
+      // AVPlayer 接手发声前停掉等合成时垫的静音，免得播放期间还往 PCM 流里空写。
+      this.pcmPlayer.stopGapFill();
       this.avPlayerSpeedActive = audio.playerSpeed;
       try {
         await this.avPlayer.play(audio.filePath, audio.playerSpeed ? rate : (audio.speed || 1), onPlaybackStart);
@@ -202,8 +206,14 @@ export class HttpTtsReader {
       // The system may clear cache files between prefetch and playback. Remove the stale
       // reservation and synthesize only the affected sentence again instead of aborting TTS.
       this.deleteCacheFile(audio.filePath);
-      const replacement = await this.synthesize(voice, text, speed);
-      await this.writeAudio(replacement, onPlaybackStart);
+      this.startGapFill(HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS);
+      try {
+        const replacement = await this.synthesize(voice, text, speed);
+        await this.writeAudio(replacement, onPlaybackStart);
+      } catch (retryError) {
+        this.stopGapFill();
+        throw retryError as Error;
+      }
     }
   }
 
@@ -221,9 +231,20 @@ export class HttpTtsReader {
     await this.pcmPlayer.drain();
   }
 
-  /** 章与章之间下一章的语音还没写来时往输出里垫静音（见 TtsPcmAudioPlayer.startGapFill）。 */
-  startGapFill(): void {
-    this.pcmPlayer.startGapFill();
+  /**
+   * 换章时下一章的语音还没写来、或句间等合成稍久时往输出里垫静音（见 TtsPcmAudioPlayer.startGapFill）。
+   * 不传 maxMs 用播放器默认上限；写入真正的语音时自动停。
+   */
+  startGapFill(maxMs?: number): void {
+    if (maxMs !== undefined) {
+      this.pcmPlayer.startGapFill(maxMs);
+    } else {
+      this.pcmPlayer.startGapFill();
+    }
+  }
+
+  stopGapFill(): void {
+    this.pcmPlayer.stopGapFill();
   }
 
   async pause(): Promise<void> {
@@ -793,7 +814,7 @@ export class HttpTtsReader {
     return audio;
   }
 
-  private applyLocalSpeed(audio: HttpTtsAudio, speed: number): HttpTtsAudio {
+  private async applyLocalSpeed(audio: HttpTtsAudio, speed: number): Promise<HttpTtsAudio> {
     const normalizedSpeed = this.normalizeSpeed(speed);
     audio.speed = normalizedSpeed;
     if (Math.abs(normalizedSpeed - 1) < 0.01 || !audio.pcm || audio.pcm.byteLength < 4) {
@@ -803,7 +824,7 @@ export class HttpTtsReader {
     adjusted.sampleRate = audio.sampleRate;
     adjusted.contentType = audio.contentType;
     adjusted.speed = normalizedSpeed;
-    adjusted.pcm = PcmTimeStretch.stretch16BitMono(audio.pcm, audio.sampleRate, normalizedSpeed);
+    adjusted.pcm = await PcmTimeStretch.stretch16BitMonoAsync(audio.pcm, audio.sampleRate, normalizedSpeed);
     return adjusted;
   }
 

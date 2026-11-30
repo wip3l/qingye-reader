@@ -26,6 +26,15 @@ const index = read('entry/src/main/ets/pages/Index.ets') + '\n' +
     .map((name) => read(`entry/src/main/ets/components/home/${name}.ets`)).join('\n');
 const reader = read('entry/src/main/ets/pages/ReadBook.ets');
 const paginator = read('entry/src/main/ets/core/reader/ReaderV2Paginator.ets');
+const subtitleAudioNative = read('entry/src/main/cpp/subtitle_audio.cpp');
+const audioSubtitleService = read('entry/src/main/ets/utils/subtitle/AudioSubtitleService.ets');
+const httpTtsReader = read('entry/src/main/ets/utils/HttpTtsReader.ets');
+const systemTtsReader = read('entry/src/main/ets/utils/SystemTtsReader.ets');
+const mimoReadingSession = read('entry/src/main/ets/utils/mimo/MimoReadingSession.ets');
+const cloudTtsClient = read('entry/src/main/ets/account/CloudTtsClient.ets');
+const localTtsImport = read('entry/src/main/ets/utils/localtts/LocalTtsImport.ets');
+const subtitleModelStore = read('entry/src/main/ets/utils/subtitle/SubtitleModelStore.ets');
+const localTtsModels = read('entry/src/main/ets/utils/localtts/LocalTtsModels.ets');
 
 assert(scheduler.includes('DEFAULT_UI_SLICE_MS: number = 6'),
   'Cooperative scheduler must keep the UI work slice below one frame');
@@ -86,5 +95,28 @@ assert(reader.includes('schedulePreviousChapterPaginationCompletion') &&
   reader.includes('scheduleNextChapterPaginationCompletion'),
   'Both adjacent chapters must be fully pre-paginated before a boundary switch');
 
+assert(subtitleAudioNative.includes('ProbeAsyncApi') && subtitleAudioNative.includes('StretchPcm16MonoApi') &&
+  subtitleAudioNative.includes('napi_create_async_work'),
+  'Native libsubtitle_audio must run audio probe and WSOLA time-stretch on a worker thread');
+assert(audioSubtitleService.includes('await subtitleAudio.probeAsync(') &&
+  !audioSubtitleService.includes('subtitleAudio.probe('),
+  'AudioSubtitleService must probe audio duration off the UI thread');
+for (const [name, source] of [
+  ['HttpTtsReader', httpTtsReader],
+  ['SystemTtsReader', systemTtsReader],
+  ['MimoReadingSession', mimoReadingSession],
+  ['CloudTtsClient', cloudTtsClient],
+]) {
+  assert(source.includes('PcmTimeStretch.stretch16BitMonoAsync(') && !source.includes('PcmTimeStretch.stretch16BitMono('),
+    `${name} must run PCM time-stretch off the UI thread`);
+}
+assert(systemTtsReader.includes('awaitSynthesisJob(generation, job.promise)') &&
+  !systemTtsReader.includes('await job.promise'),
+  'Waiting for the next synthesized sentence must pad the output with silence so the screen-off process is not frozen');
+assert(!localTtsImport.includes('fs.copyDirSync(') && !localTtsImport.includes('fs.rmdirSync('),
+  'LocalTtsImport must copy and clean up large model directories asynchronously');
+assert(!subtitleModelStore.includes('fs.rmdirSync(') && !localTtsModels.includes('fs.rmdirSync('),
+  'Removing large subtitle and local TTS model directories must not block the UI thread');
+
 console.log('Thread-blocking gate passed: rule isolation, cancellation, TaskPool preprocessing, ' +
-  'Web quarantine, bounded pagination and continuous chapter handoff are all connected.');
+  'Web quarantine, bounded pagination, continuous chapter handoff, async native PCM/probe and non-blocking IO are all connected.');

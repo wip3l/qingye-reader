@@ -1,4 +1,5 @@
 import fs from '@ohos.file.fs';
+import { DirTrash } from '../DirTrash';
 import { fileUri } from '../../platform/FileUri';
 import http from '@ohos.net.http';
 import picker from '@ohos.file.picker';
@@ -150,11 +151,9 @@ export class SubtitleModelStore {
   static remove(): void {
     SubtitleModelStore.cancel();
     const dir = SubtitleModelStore.directory();
-    try {
-      if (dir && fs.accessSync(dir)) fs.rmdirSync(dir);
-    } catch (error) {
-      console.warn('[Subtitle] remove model failed:', error);
-    }
+    // 422 MB 的模型在主线程同步递归删会卡死：先改名腾出正式目录，再在后台删。
+    const slash = dir.lastIndexOf('/');
+    DirTrash.discard(dir, slash > 0 ? dir.substring(0, slash) : '', 'Subtitle');
     AppStorage.setOrCreate(SubtitleModelStore.RECEIVED_KEY, 0);
     SubtitleModelStore.refresh();
   }

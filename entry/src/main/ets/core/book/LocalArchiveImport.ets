@@ -120,14 +120,26 @@ export class LocalArchiveImport {
       if (!content.coverPath) content.coverPath = content.chapters[0].images[0];
     } finally {
       await fs.close(archive);
-      LocalArchiveImport.removeWorkDir(workDir);
+      await LocalArchiveImport.removeWorkDirAsync(workDir);
     }
     return content;
   }
 
+  static async removeWorkDirAsync(workDir: string): Promise<void> {
+    try {
+      if (fs.accessSync(workDir)) await fs.rmdir(workDir);
+    } catch (e) {
+      console.warn('[LocalArchiveImport] cleanup failed:', workDir, e);
+    }
+  }
+
   static removeWorkDir(workDir: string): void {
     try {
-      if (fs.accessSync(workDir)) fs.rmdirSync(workDir);
+      if (fs.accessSync(workDir)) {
+        fs.rmdir(workDir).catch((e: Error): void => {
+          console.warn('[LocalArchiveImport] cleanup failed:', workDir, e);
+        });
+      }
     } catch (e) {
       console.warn('[LocalArchiveImport] cleanup failed:', workDir, e);
     }
@@ -217,7 +229,7 @@ export class LocalArchiveImport {
         fs.unlinkSync(packPath);
       } catch (_) {
       }
-      LocalArchiveImport.removeWorkDir(outDir);
+      await LocalArchiveImport.removeWorkDirAsync(outDir);
     }
   }
 
