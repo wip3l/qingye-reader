@@ -348,6 +348,8 @@ const READER_RESTORE_SYNC_BURST_MS = 96;
 // 恢复期两批之间的间隔不能是 0：同步排版一路没有原生回调，0ms 定时器在同一轮定时器处理里就会再次到期，
 // 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。至少 1ms 才真正交还主线程。
 const READER_RESTORE_BATCH_GAP_MS = 4;
+// 分页批次“尽快接着排”时的间隔：同理不能写 0，否则一批没碰到原生异步回调就会连成一个任务；1ms 已足够交还主线程。
+const READER_PAGINATION_ASAP_GAP_MS = 1;
 // 还没排到存档页时，中间结果最多隔这么久发布一次。
 const READER_RESTORE_PUBLISH_INTERVAL_MS = 400;
 // 上次关书那一页的图：正文没在排存档位置（例如还在取正文）时最多盖这么久；在排存档位置就一直盖到排好。
@@ -26342,7 +26344,8 @@ ${leading}` : leading;
         this.updateReaderComicPaginationProgress(chapterIndex, result);
         const stillRestoring = !this.readerInitialPageReady;
         const needsAhead = result.pages.length < this.readerPaginationRequiredPageCount;
-        const adaptiveDelay = stillRestoring ? READER_RESTORE_BATCH_GAP_MS : (result.v2Session && needsAhead) ? 0 :
+        const adaptiveDelay = stillRestoring ? READER_RESTORE_BATCH_GAP_MS :
+          (result.v2Session && needsAhead) ? READER_PAGINATION_ASAP_GAP_MS :
           (idleBurst ? READER_IDLE_PAGINATION_GAP_MS :
             (batchElapsedMs >= CooperativeScheduler.SLOW_OPERATION_MS ?
               Math.min(240, Math.max(batchDelay, batchElapsedMs * 2)) : batchDelay));
@@ -26821,7 +26824,8 @@ ${leading}` : leading;
         const elapsedMs = Math.max(0, Date.now() - startedAt);
         // 停在章首页时下一下就可能往回翻，不再在页与页之间额外歇 24ms（每页之间照样让出主线程）。
         const nextDelay = elapsedMs >= CooperativeScheduler.SLOW_OPERATION_MS ?
-          Math.min(160, Math.max(32, elapsedMs * 2)) : (this.currentPageIndex === 0 ? 0 : Math.min(batchDelay, 24));
+          Math.min(160, Math.max(32, elapsedMs * 2)) :
+          (this.currentPageIndex === 0 ? READER_PAGINATION_ASAP_GAP_MS : Math.min(batchDelay, 24));
         setTimeout(runBatch, nextDelay);
       } catch (error) {
         // Same protection as the main completion chain: an unhandled batch exception would kill the

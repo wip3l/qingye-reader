@@ -225,9 +225,11 @@ export class LocalArchiveImport {
   private static async copyRange(fd: number, offset: number, length: number, out: number,
     position: number): Promise<number> {
     let copied = 0;
+    // 大文件按磁盘速度连拷：复用同一块缓冲区，不每块新开（native 内存来不及回收会被系统按内存超限结束）。
+    const buffer = new ArrayBuffer(Math.max(1, Math.min(LocalArchiveImport.COPY_CHUNK, length)));
     while (copied < length) {
       const size = Math.min(LocalArchiveImport.COPY_CHUNK, length - copied);
-      const chunk = await LocalArchiveImport.readAt(fd, offset + copied, size);
+      const chunk = await LocalArchiveImport.readAt(fd, offset + copied, size, buffer);
       if (chunk.length < size) throw new Error('压缩包数据不完整');
       await LocalArchiveImport.writeAt(out, chunk, position + copied);
       copied += size;
@@ -241,8 +243,9 @@ export class LocalArchiveImport {
     return text;
   }
 
-  private static async readAt(fd: number, offset: number, length: number): Promise<Uint8Array> {
-    const buffer = new ArrayBuffer(length);
+  private static async readAt(fd: number, offset: number, length: number,
+    reuse: ArrayBuffer | null = null): Promise<Uint8Array> {
+    const buffer = reuse && reuse.byteLength >= length ? reuse : new ArrayBuffer(length);
     let filled = 0;
     while (filled < length) {
       const read = await fs.read(fd, buffer, { offset: offset + filled, length: length - filled });
@@ -255,8 +258,10 @@ export class LocalArchiveImport {
   private static async writeAt(fd: number, bytes: Uint8Array, position: number): Promise<number> {
     let written = 0;
     while (written < bytes.length) {
-      const buffer = bytes.buffer.slice(bytes.byteOffset + written, bytes.byteOffset + bytes.length);
-      const count = await fs.write(fd, buffer, { offset: position + written });
+      // 从缓冲区开头起的数据直接写，不再整块另拷一份；写不满时才拷剩下的部分。
+      const buffer = written === 0 && bytes.byteOffset === 0 ? bytes.buffer :
+        bytes.buffer.slice(bytes.byteOffset + written, bytes.byteOffset + bytes.length);
+      const count = await fs.write(fd, buffer, { offset: position + written, length: bytes.length - written });
       if (count <= 0) throw new Error('写入临时文件失败');
       written += count;
     }

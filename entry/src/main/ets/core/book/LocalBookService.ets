@@ -7,7 +7,7 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import zlib from '@ohos.zlib';
 import xml from '@ohos.xml';
 import { appDb } from '../../model/data/AppDatabase';
-import { Book, BookChapter } from '@legado/sourceengine';
+import { Book, BookChapter, CooperativeScheduler } from '@legado/sourceengine';
 import { ReaderImageMarker } from './ReaderImageMarker';
 import { LocalChapterContentLoader } from './LocalChapterContentLoader';
 import { EpubChapterPlanner, EpubPlannedChapter, EpubTocEntry } from './EpubChapterPlanner';
@@ -1363,9 +1363,10 @@ export class LocalBookService {
     let carry = '';
     let carryIsBody = false;
     let isFirstChunk = true;
+    // 解码器自己留住流里不完整的尾字节，读缓冲区可以每块复用，不必每块新开。
+    const buffer = new ArrayBuffer(LocalBookService.TXT_READ_CHUNK_BYTES);
     try {
       while (true) {
-        const buffer = new ArrayBuffer(LocalBookService.TXT_READ_CHUNK_BYTES);
         const readSize = await fs.read(file.fd, buffer);
         if (readSize <= 0) break;
         const bytes = new Uint8Array(buffer, 0, readSize);
@@ -1684,9 +1685,8 @@ export class LocalBookService {
     let sliceStart = Date.now();
     const yieldIfBusy = async (): Promise<void> => {
       if (Date.now() - sliceStart < LocalBookService.IMPORT_SLICE_MS) return;
-      await new Promise<void>((resolve: () => void): void => {
-        setTimeout(resolve, 0);
-      });
+      // 不能用 0ms 定时器：预读好的文件不再经过原生回调，0ms 定时器在同一轮定时器处理里又到期，整本导入连成一个任务。
+      await CooperativeScheduler.yieldToEventLoop();
       sliceStart = Date.now();
     };
     for (let index = 0; index < files.length; index++) {

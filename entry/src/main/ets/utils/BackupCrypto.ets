@@ -135,11 +135,12 @@ export class BackupCrypto {
     const target = await fs.open(targetPath,
       fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     let processed = 0;
+    const readBuffer = new ArrayBuffer(BackupCrypto.AUTH_CHUNK_SIZE);
     try {
       if (onProgress) onProgress(0, total);
       for (let index = 0; index < totalChunks; index++) {
         const expected = total > 0 ? Math.min(BackupCrypto.AUTH_CHUNK_SIZE, total - processed) : 0;
-        const input = await BackupCrypto.readChunk(source.fd, expected);
+        const input = await BackupCrypto.readChunk(source.fd, readBuffer, expected);
         if (input.length !== expected) throw new Error('读取待加密备份失败');
         const chunkIv = BackupCrypto.chunkIv(baseIv, index);
         const aad = BackupCrypto.chunkAad(index, totalChunks, total);
@@ -174,11 +175,12 @@ export class BackupCrypto {
     const target = await fs.open(targetPath,
       fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     let processed = 0;
+    const readBuffer = new ArrayBuffer(Math.max(1, metadata.chunkSize));
     try {
       if (onProgress) onProgress(0, total);
       for (let index = 0; index < totalChunks; index++) {
         const expected = total > 0 ? Math.min(metadata.chunkSize, total - processed) : 0;
-        const input = await BackupCrypto.readChunk(source.fd, expected);
+        const input = await BackupCrypto.readChunk(source.fd, readBuffer, expected);
         if (input.length !== expected) throw new Error('加密备份载荷长度无效');
         const chunkIv = BackupCrypto.chunkIv(baseIv, index);
         const aad = BackupCrypto.chunkAad(index, totalChunks, total);
@@ -202,15 +204,21 @@ export class BackupCrypto {
     }
   }
 
-  private static async readChunk(fd: number, length: number): Promise<Uint8Array> {
+  /**
+   * 读 length 字节到 buffer 开头（复用，调用方在读下一块之前用完）。整份备份按磁盘速度连读，每块都新开
+   * 缓冲区会积下大量待回收的 native 内存；只有少见的读不满才另开一块读剩下的部分。
+   */
+  private static async readChunk(fd: number, buffer: ArrayBuffer, length: number): Promise<Uint8Array> {
     if (length === 0) return new Uint8Array();
-    const result = new Uint8Array(length);
-    let readLength = 0;
+    const target = buffer.byteLength >= length ? buffer : new ArrayBuffer(length);
+    const result = new Uint8Array(target, 0, length);
+    let readLength = await fs.read(fd, target, { length: length });
+    if (readLength <= 0) return result.subarray(0, 0);
     while (readLength < length) {
-      const buffer = new ArrayBuffer(length - readLength);
-      const count = await fs.read(fd, buffer);
+      const rest = new ArrayBuffer(length - readLength);
+      const count = await fs.read(fd, rest);
       if (count <= 0) break;
-      result.set(new Uint8Array(buffer, 0, count), readLength);
+      result.set(new Uint8Array(rest, 0, count), readLength);
       readLength += count;
     }
     return result.subarray(0, readLength);
@@ -241,8 +249,8 @@ export class BackupCrypto {
     let lastPercent = -1;
     try {
       if (onProgress) onProgress(0, total);
+      const buffer = new ArrayBuffer(BackupCrypto.LEGACY_IO_CHUNK_SIZE);
       while (true) {
-        const buffer = new ArrayBuffer(BackupCrypto.LEGACY_IO_CHUNK_SIZE);
         const length = await fs.read(source.fd, buffer);
         if (length <= 0) break;
         const input = new Uint8Array(buffer, 0, length);
@@ -265,10 +273,15 @@ export class BackupCrypto {
   private static async writeAll(fd: number, data: Uint8Array): Promise<void> {
     let written = 0;
     while (written < data.length) {
-      const remaining = data.subarray(written);
-      const owned = new Uint8Array(remaining.length);
-      owned.set(remaining);
-      const count = await fs.write(fd, owned.buffer);
+      // 数据从缓冲区开头起时直接写，不再整块另拷一份；写不满时才拷剩下的部分。
+      let count = 0;
+      if (written === 0 && data.byteOffset === 0) {
+        count = await fs.write(fd, data.buffer, { length: data.length });
+      } else {
+        const owned = new Uint8Array(data.length - written);
+        owned.set(data.subarray(written));
+        count = await fs.write(fd, owned.buffer, { length: owned.length });
+      }
       if (count <= 0) throw new Error('写入加密备份失败');
       written += count;
     }

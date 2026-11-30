@@ -784,19 +784,25 @@ struct DataBackupPage {
       stage = '写入所选目标文件';
       let processed = 0;
       const chunkSize = 256 * 1024;
+      // 整份备份按磁盘速度连拷：每块都新开缓冲区会在几秒内积下大量待回收的 native 内存，
+      // 读写都复用这一块，只有少见的写不满才另拷剩下的部分。
+      const buffer = new ArrayBuffer(chunkSize);
       while (true) {
-        const buffer = new ArrayBuffer(chunkSize);
         // Omitting offset makes fs.read advance the file pointer. Supplying
         // offset: 0 can repeatedly read the same chunk on some OS versions.
         const length = await fs.read(source.fd, buffer);
         if (length <= 0) break;
         let written = 0;
         while (written < length) {
-          const remaining = new Uint8Array(buffer, written, length - written);
-          const owned = new Uint8Array(remaining.length);
-          owned.set(remaining);
           // The target file pointer must advance as partial writes complete.
-          const count = await fs.write(target.fd, owned.buffer);
+          let count = 0;
+          if (written === 0) {
+            count = await fs.write(target.fd, buffer, { length: length });
+          } else {
+            const owned = new Uint8Array(length - written);
+            owned.set(new Uint8Array(buffer, written, length - written));
+            count = await fs.write(target.fd, owned.buffer, { length: owned.length });
+          }
           if (count <= 0) throw new Error('目标文件写入失败');
           written += count;
         }

@@ -1,3 +1,4 @@
+import { CooperativeScheduler } from '@legado/sourceengine';
 import { ReaderImageResults } from './ReaderImageResults';
 import fs from '@ohos.file.fs';
 import { appDb, CachedContentEntry, ReaderImageResource } from '../../model/data/AppDatabase';
@@ -344,6 +345,6 @@ export class ReaderCacheBudget {
   }
 
   private static async yield(): Promise<void> {
-    await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 0); });
+    await CooperativeScheduler.yieldToEventLoop();
   }
 }
