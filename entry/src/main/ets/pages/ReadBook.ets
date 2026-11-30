@@ -343,6 +343,9 @@ const READER_IDLE_PAGINATION_BURST_MS = 10;
 const READER_IDLE_PAGINATION_GAP_MS = 16;
 // 开书排到存档位置时同步排版的每批上限，批与批之间让出一次。
 const READER_RESTORE_SYNC_BURST_MS = 96;
+// 恢复期两批之间的间隔不能是 0：同步排版一路没有原生回调，0ms 定时器在同一轮定时器处理里就会再次到期，
+// 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。至少 1ms 才真正交还主线程。
+const READER_RESTORE_BATCH_GAP_MS = 4;
 // 还没排到存档页时，中间结果最多隔这么久发布一次。
 const READER_RESTORE_PUBLISH_INTERVAL_MS = 400;
 // 上次关书那一页的图：正文没在排存档位置（例如还在取正文）时最多盖这么久；在排存档位置就一直盖到排好。
@@ -25938,7 +25941,7 @@ ${leading}` : leading;
         this.updateReaderComicPaginationProgress(chapterIndex, result);
         const stillRestoring = !this.readerInitialPageReady;
         const needsAhead = result.pages.length < this.readerPaginationRequiredPageCount;
-        const adaptiveDelay = stillRestoring || (result.v2Session && needsAhead) ? 0 :
+        const adaptiveDelay = stillRestoring ? READER_RESTORE_BATCH_GAP_MS : (result.v2Session && needsAhead) ? 0 :
           (idleBurst ? READER_IDLE_PAGINATION_GAP_MS :
             (batchElapsedMs >= CooperativeScheduler.SLOW_OPERATION_MS ?
               Math.min(240, Math.max(batchDelay, batchElapsedMs * 2)) : batchDelay));
