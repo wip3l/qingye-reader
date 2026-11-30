@@ -66,6 +66,10 @@ export class ReaderTtsMediaSession {
   private mediaImageRaw: string = '';
   private mediaPixelMap: image.PixelMap | null = null;
   private mediaImageRefreshSerial: number = 0;
+  // 正在后台取的封面（coverRaw 的 JSON）。取封面不挡换章开读，见 ensureMediaImage。
+  private mediaImageLoadingRaw: string = '';
+  // 这次朗读里取不到的封面：不再每次更新媒体卡片都重新下载，会话销毁后清掉，下次朗读再试一次。
+  private mediaImageFailedRaw: string = '';
   private routingManager: audio.AudioRoutingManager | null = null;
   private outputOnExternalDevice: boolean = false;
   private readonly outputRendererInfo: audio.AudioRendererInfo = {
@@ -253,7 +257,7 @@ export class ReaderTtsMediaSession {
       const info = this.host.mediaInfo();
       await this.session.setLaunchAbility(agent);
       await this.session.setAVQueueTitle(info.bookName || '听书');
-      await this.refreshMediaImage();
+      this.ensureMediaImage();
       await this.session.setAVMetadata(this.metadata());
       await this.session.setExtras({
         bookUrl: info.bookUrl || '',
@@ -299,7 +303,7 @@ export class ReaderTtsMediaSession {
   async updatePlaybackState(state: avSession.PlaybackState): Promise<void> {
     if (!this.session) return;
     try {
-      await this.refreshMediaImage();
+      this.ensureMediaImage();
       const info = this.host.mediaInfo();
       await this.session.setAVMetadata(this.metadata());
       await this.session.setAVPlaybackState({
@@ -390,8 +394,11 @@ export class ReaderTtsMediaSession {
     } catch (error) {
       console.warn(`[TTS-BG] destroy AVSession failed: ${ReaderTtsMediaSession.formatError(error as Object)}`, error);
     } finally {
+      this.mediaImageRefreshSerial++;
       this.mediaImage = '';
       this.mediaImageRaw = '';
+      this.mediaImageLoadingRaw = '';
+      this.mediaImageFailedRaw = '';
       this.releaseMediaPixelMap();
     }
   }
@@ -450,20 +457,58 @@ export class ReaderTtsMediaSession {
 
   // ---------------------------------------------------------------- 媒体卡片封面
 
-  async refreshMediaImage(): Promise<void> {
-    const serial = ++this.mediaImageRefreshSerial;
+  /**
+   * 更新媒体卡片时调用：封面已就绪或这次朗读里已确认取不到就什么也不做，否则在后台取，取到后补设一次元数据。
+   * 不能等它：网络封面下载失败要等连接/读取超时（每个候选地址各 10 秒），换章时等它朗读就停在那里。
+   */
+  private ensureMediaImage(): void {
     const raw = this.host.coverRaw();
     const rawKey = JSON.stringify(raw);
-    if (raw && rawKey === this.mediaImageRaw && this.mediaPixelMap) return;
     if (!raw) {
-      if (serial === this.mediaImageRefreshSerial) {
+      if (this.mediaImageRaw || this.mediaPixelMap || this.mediaImage) {
+        this.mediaImageRefreshSerial++;
+        this.mediaImageLoadingRaw = '';
         this.mediaImage = '';
         this.mediaImageRaw = '';
         this.releaseMediaPixelMap();
       }
       return;
     }
-    let resolved = typeof raw === 'string' ? raw : '';
+    if (rawKey === this.mediaImageRaw || rawKey === this.mediaImageFailedRaw ||
+      rawKey === this.mediaImageLoadingRaw) {
+      return;
+    }
+    this.loadMediaImageInBackground(rawKey).catch((error: Error) => {
+      console.warn(`[TTS-BG] update media image failed: ${ReaderTtsMediaSession.formatError(error as Object)}`,
+        error);
+    });
+  }
+
+  private async loadMediaImageInBackground(rawKey: string): Promise<void> {
+    await this.refreshMediaImage();
+    // 期间会话可能已销毁或封面又换了（refreshMediaImage 内按代次丢弃过期结果）。
+    const session = this.session;
+    if (!session || this.mediaImageRaw !== rawKey) return;
+    await session.setAVMetadata(this.metadata());
+  }
+
+  async refreshMediaImage(): Promise<void> {
+    const raw = this.host.coverRaw();
+    const rawKey = JSON.stringify(raw);
+    // 已就绪时直接返回，不增加代次：否则会把正在取的那次作废，它的“取中”标记就再也清不掉。
+    if (raw && rawKey === this.mediaImageRaw && (this.mediaPixelMap || this.mediaImage)) return;
+    const serial = ++this.mediaImageRefreshSerial;
+    if (!raw) {
+      if (serial === this.mediaImageRefreshSerial) {
+        this.mediaImageLoadingRaw = '';
+        this.mediaImage = '';
+        this.mediaImageRaw = '';
+        this.releaseMediaPixelMap();
+      }
+      return;
+    }
+    this.mediaImageLoadingRaw = rawKey;
+    let resolved = '';
     let pixelMap: image.PixelMap | null = null;
     try {
       const context = this.host.abilityContext();
@@ -471,14 +516,26 @@ export class ReaderTtsMediaSession {
       if (coverPath) {
         pixelMap = await this.createMediaPixelMap(coverPath);
         resolved = fileUri.getUriFromPath(coverPath);
-      } else if (typeof raw === 'string') {
+      } else if (typeof raw === 'string' && !ReaderTtsMediaSession.isNetworkUri(raw)) {
+        // 网络封面 prepareFile 已经下载过一次，resolveCover 会再下一遍，不再调用。
         resolved = await BookCoverCache.resolveCover(context, raw);
       }
     } catch (error) {
       console.warn('解析朗读媒体封面失败:', error);
     }
+    // 自己没取到的网络地址不交给媒体会话：setAVMetadata 会在里面同步下载它，又白等一次超时。
+    if (ReaderTtsMediaSession.isNetworkUri(resolved)) resolved = '';
     if (serial === this.mediaImageRefreshSerial) {
+      this.mediaImageLoadingRaw = '';
       this.releaseMediaPixelMap();
+      if (!pixelMap && !resolved) {
+        this.mediaImageFailedRaw = rawKey;
+        this.mediaImage = '';
+        this.mediaImageRaw = '';
+        console.warn('[TTS-BG] media image unavailable, skipped until next session');
+        return;
+      }
+      this.mediaImageFailedRaw = '';
       this.mediaImage = resolved;
       this.mediaImageRaw = rawKey;
       this.mediaPixelMap = pixelMap;
@@ -487,6 +544,10 @@ export class ReaderTtsMediaSession {
         console.warn('释放过期朗读媒体封面失败:', e);
       });
     }
+  }
+
+  private static isNetworkUri(value: string): boolean {
+    return value.startsWith('http://') || value.startsWith('https://');
   }
 
   private async createMediaPixelMap(path: string): Promise<image.PixelMap | null> {
