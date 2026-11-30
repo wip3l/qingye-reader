@@ -105,7 +105,7 @@ export struct HomeThemeBackdrop {
   @Builder
   layers() {
     if (this.backdropCrop()) {
-      ThemeCroppedImage({ src: this.backdropImage(), crop: this.backdropCrop() as ThemeImageCrop, syncLoad: true })
+      ThemeCroppedImage({ src: this.backdropImage(), crop: this.backdropCrop() ?? new ThemeImageCrop(), syncLoad: true })
         .width('100%')
         .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
         .opacity(this.strength)

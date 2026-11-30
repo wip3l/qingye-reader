@@ -165,9 +165,9 @@ export struct CustomThemePreview {
     Stack({ alignContent: Alignment.Top }) {
       if (ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(), this.previewDark,
         this.backdropShelfLayout())) {
-        ThemeCroppedImage({ src: this.homeBackdrop() as ResourceStr,
+        ThemeCroppedImage({ src: this.homeBackdrop() ?? '',
           crop: ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(),
-            this.previewDark, this.backdropShelfLayout()) as ThemeImageCrop })
+            this.previewDark, this.backdropShelfLayout()) ?? new ThemeImageCrop() })
           .width('100%')
           .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
       } else {

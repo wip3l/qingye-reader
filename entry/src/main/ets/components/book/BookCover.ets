@@ -328,7 +328,7 @@ export struct BookCover {
   @Builder
   coverImage(url: ResourceStr) {
     if (this.themeCrop(url)) {
-      ThemeCroppedImage({ src: url, crop: this.themeCrop(url) as ThemeImageCrop,
+      ThemeCroppedImage({ src: url, crop: this.themeCrop(url) ?? new ThemeImageCrop(),
         syncLoad: this.preparedSync(),
         onLoaded: () => this.markLoaded(url),
         onFailed: () => this.markFailed(url) })

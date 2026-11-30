@@ -52,7 +52,7 @@ export struct TicketStubRow {
         // 只露出票的上半截，像从票夹里抽出一角；车票本来就矮，整张显示。
         Column() {
           ReadingTicketCard({
-            ticket: this.ticket as ReadingTicket,
+            ticket: this.ticket ?? new ReadingTicket(),
             ticketStyle: this.ticketStyle,
             cardWidth: 56,
             notchColor: ThemeRuntime.softFillColor(this.darkMode),

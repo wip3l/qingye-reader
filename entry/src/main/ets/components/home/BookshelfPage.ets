@@ -2938,7 +2938,7 @@ export struct BookshelfPage {
         Stack() {
           if (flyer.cover && flyer.fill && this.themeImageCrop(ThemeImageSlots.COVER, flyer.cover)) {
             ThemeCroppedImage({ src: flyer.cover,
-              crop: this.themeImageCrop(ThemeImageSlots.COVER, flyer.cover) as ThemeImageCrop,
+              crop: this.themeImageCrop(ThemeImageSlots.COVER, flyer.cover) ?? new ThemeImageCrop(),
               syncLoad: this.coverSyncLoadable(flyer.cover) })
               .width('100%')
               .height('100%')
@@ -8845,7 +8845,7 @@ export struct BookshelfPage {
           Swiper() {
             ForEach(this.activeThemeBookCovers(book), (cover: ResourceStr, index: number) => {
               if (this.themeImageCrop(ThemeImageSlots.COVER, cover)) {
-                ThemeCroppedImage({ src: cover, crop: this.themeImageCrop(ThemeImageSlots.COVER, cover) as ThemeImageCrop,
+                ThemeCroppedImage({ src: cover, crop: this.themeImageCrop(ThemeImageSlots.COVER, cover) ?? new ThemeImageCrop(),
                   syncLoad: !this.tileGroupAwaitCovers,
                   onLoaded: () => {
                     if (index === 0) this.tileGroupPendingCovers.delete(`${book.bookUrl}#theme`);

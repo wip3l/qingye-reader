@@ -511,7 +511,7 @@ struct SearchBookDetailPage {
 
       if (this.issueTicket) {
         TicketIssueOverlay({
-          ticket: this.issueTicket as ReadingTicket,
+          ticket: this.issueTicket ?? new ReadingTicket(),
           ticketStyle: this.issueTicketStyle,
           onOpen: (): void => {
             const ticket = this.issueTicket;
@@ -1250,9 +1250,8 @@ struct SearchBookDetailPage {
 
       if (this.bookMark && ReadingTicketRules.hasTicket(this.bookMark as BookMark)) {
         TicketStubRow({
-          mark: this.bookMark as BookMark,
-          markKey: `${(this.bookMark as BookMark).workKey}|${(this.bookMark as BookMark).status}|` +
-            `${(this.bookMark as BookMark).updateTime}`
+          mark: this.bookMark ?? new BookMark(),
+          markKey: this.ticketStubKey()
         })
           .margin({ top: AppSpacing.XS })
       }
@@ -1278,6 +1277,14 @@ struct SearchBookDetailPage {
     }
     .width('100%')
     .margin({ top: AppSpacing.XS })
+  }
+
+  /**
+   * 票根行的刷新键。书架标记被清掉的那一帧，子组件参数可能先于外层 if 求值，所以这里不假定 bookMark 非空。
+   */
+  private ticketStubKey(): string {
+    const mark = this.bookMark;
+    return mark ? `${mark.workKey}|${mark.status}|${mark.updateTime}` : '';
   }
 
   private detailMarkStatus(): number {

@@ -245,7 +245,7 @@ export struct ReaderShelfCoverOpening {
   build() {
     Stack() {
       if (this.cover.cover && this.themeCrop()) {
-        ThemeCroppedImage({ src: this.cover.cover, crop: this.themeCrop() as ThemeImageCrop, syncLoad: true,
+        ThemeCroppedImage({ src: this.cover.cover, crop: this.themeCrop() ?? new ThemeImageCrop(), syncLoad: true,
           boxAspect: this.shelfCoverAspect() })
           .width('100%')
           .height('100%')
