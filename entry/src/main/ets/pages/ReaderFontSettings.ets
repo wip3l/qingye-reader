@@ -30,6 +30,7 @@ import { MaterialSegmentTabs } from '../components/common/MaterialSegmentTabs';
 import { SettingSegment } from '../components/common/SettingSegment';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import {
+  ReaderDialogueCrossMode,
   ReaderRegexBubbleStyleResolver,
   ReaderRegexEmphasisContext,
   ReaderRegexFontCodec,
@@ -1873,7 +1874,7 @@ export struct ReaderFontSettingsEditor {
         accessibilityLabel: this.regexSwitchTitle(kind),
         onChange: (isOn: boolean) => {
           this.updateRegexRule(EDITING_REGEX_RULE_INDEX, (target: ReaderRegexFontRule) => {
-            if (kind === 'cross') target.dialogueCrossParagraph = isOn;
+            if (kind === 'regexCross') target.regexCrossParagraph = isOn;
             else if (kind === 'fix') target.dialogueFixQuotes = isOn;
             else if (kind === 'short') target.dialogueSkipShort = isOn;
             else target.nestOthers = isOn;
@@ -1887,15 +1888,56 @@ export struct ReaderFontSettingsEditor {
     .alignItems(VerticalAlign.Center)
   }
 
+  /** 智能对话的跨段方式：标题、说明随所选方式变，下面是三档分段条。 */
+  @Builder
+  regexDialogueCrossMode() {
+    Column({ space: AppSpacing.SM }) {
+      Column({ space: 2 }) {
+        Text('跨段对话')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.primaryTextColor())
+        Text(this.regexCrossModeDescription(this.regexCrossMode()))
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      SettingSegment({
+        labels: ReaderDialogueCrossMode.LABELS,
+        selected: ReaderDialogueCrossMode.index(this.regexCrossMode()),
+        inset: false,
+        onSelect: (selected: number) => {
+          this.updateRegexRule(EDITING_REGEX_RULE_INDEX, (target: ReaderRegexFontRule) => {
+            target.dialogueCrossMode = ReaderDialogueCrossMode.IDS[selected];
+            target.dialogueCrossParagraph = target.dialogueCrossMode !== ReaderDialogueCrossMode.OFF;
+          });
+        }
+      })
+    }
+    .width('100%')
+    .padding({ top: AppSpacing.SM, bottom: AppSpacing.SM })
+  }
+
+  regexCrossMode(): string {
+    return ReaderDialogueCrossMode.resolve(this.editingRegexRule.dialogueCrossMode,
+      this.editingRegexRule.dialogueCrossParagraph);
+  }
+
+  regexCrossModeDescription(mode: string): string {
+    if (mode === ReaderDialogueCrossMode.OFF) return '每段单独配对引号';
+    if (mode === ReaderDialogueCrossMode.NEXT) return '段末没收引号、下一段又以引号开头时，接着算对话';
+    return '段末没收引号时一直算到收引号，中间段没有引号也算；12 段内找不到就不接';
+  }
+
   regexSwitchTitle(kind: string): string {
-    if (kind === 'cross') return '跨段对话';
+    if (kind === 'regexCross') return '跨段落匹配';
     if (kind === 'fix') return '纠正写反的引号';
     if (kind === 'short') return '短引号不算对话';
     return ReaderRegexFontCodec.isDialogue(this.editingRegexRule) ? '对话里显示其他规则' : '命中里显示其他规则';
   }
 
   regexSwitchDescription(kind: string): string {
-    if (kind === 'cross') return '段末没收引号、下一段又以引号开头时，接着算对话';
+    if (kind === 'regexCross') return '分段不再挡住正则，一处命中最多跨 12 段；打开后 \\n 不代表分段';
     if (kind === 'fix') return '如“你好“、”快走！”这类写反方向的引号';
     if (kind === 'short') return '引号里字少又没有句末标点时按普通文字显示，如招式名、称号；偶尔会漏掉很短的对话';
     return '人名等规则落在这里也上色，只换文字颜色和粗细，字号与气泡不变';
@@ -1904,7 +1946,9 @@ export struct ReaderFontSettingsEditor {
   /** 规则列表里智能对话的副标题：开着的几项。 */
   dialogueRuleSummary(rule: ReaderRegexFontRule): string {
     const parts: string[] = ['智能对话'];
-    if (rule.dialogueCrossParagraph) parts.push('跨段');
+    const crossMode = ReaderDialogueCrossMode.resolve(rule.dialogueCrossMode, rule.dialogueCrossParagraph);
+    if (crossMode === ReaderDialogueCrossMode.NEXT) parts.push('跨段');
+    else if (crossMode === ReaderDialogueCrossMode.CLOSE) parts.push('跨段到收引号');
     if (rule.dialogueFixQuotes) parts.push('纠正引号');
     if (rule.dialogueSkipShort) parts.push('短引号不算');
     if (rule.nestOthers) parts.push('显示其他规则');
@@ -1913,7 +1957,7 @@ export struct ReaderFontSettingsEditor {
 
   regexSwitchValue(kind: string): boolean {
     const rule = this.editingRegexRule;
-    if (kind === 'cross') return rule.dialogueCrossParagraph;
+    if (kind === 'regexCross') return rule.regexCrossParagraph;
     if (kind === 'fix') return rule.dialogueFixQuotes;
     if (kind === 'short') return rule.dialogueSkipShort;
     return rule.nestOthers;
@@ -1973,7 +2017,7 @@ export struct ReaderFontSettingsEditor {
 
         if (ReaderRegexFontCodec.isDialogue(this.editingRegexRule)) {
           Column() {
-            this.regexDialogueSwitch('cross')
+            this.regexDialogueCrossMode()
             this.regexDialogueSwitch('fix')
             this.regexDialogueSwitch('short')
           }
@@ -1996,6 +2040,7 @@ export struct ReaderFontSettingsEditor {
                 target.pattern = value;
               });
             })
+          this.regexDialogueSwitch('regexCross')
         }
         }
 
@@ -2782,7 +2827,10 @@ export struct ReaderFontSettingsEditor {
     }
     if (ReaderRegexFontCodec.isDialogue(rule)) {
       // 依次露出跨段对话、写反的引号；开了“短引号不算对话”再加一句招式名。
-      bodies.push('他说：“你好。”她点头说：「走吧。」\n“那年冬天特别冷，河面冻得能跑马。\n“开春冰就化了。”\n' +
+      // 到收引号为止时再加一段只在开头有前引号、下一段才收的对话。
+      const closeSample = ReaderDialogueCrossMode.resolve(rule.dialogueCrossMode, rule.dialogueCrossParagraph) ===
+        ReaderDialogueCrossMode.CLOSE ? '“我知道您的意思，不过他也是一片好心。\n而且我们是一家人，他心里可能也会不好受。”\n' : '';
+      bodies.push('他说：“你好。”她点头说：「走吧。」\n“那年冬天特别冷，河面冻得能跑马。\n“开春冰就化了。”\n' + closeSample +
         '“你别过来“他喊道，“我数到三。”\n”快走！”她拉起他就跑。' + (rule.dialogueSkipShort ? '\n他一招“回风拂柳”使出，剑尖停在半空。' : ''));
       return bodies;
     }

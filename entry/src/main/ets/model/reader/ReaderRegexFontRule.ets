@@ -16,6 +16,13 @@ export class ReaderRegexFontRule {
   matcher: string = '';
   /** 智能对话的三个开关：跨段对话、纠正写反的引号、短引号不算对话。 */
   dialogueCrossParagraph: boolean = true;
+  /**
+   * 跨段方式（ReaderDialogueCrossMode）：off 不跨段、next 下段引号开头、close 到收引号为止。
+   * dialogueCrossParagraph 跟着它存（off 为 false），旧版本只认那个开关；没有这个字段的旧规则按开关换算。
+   */
+  dialogueCrossMode: string = 'close';
+  /** 正则表达式的跨段落匹配：分段不再挡住正则，一处命中最多跨 12 段。没有这个字段的旧规则按关。 */
+  regexCrossParagraph: boolean = false;
   dialogueFixQuotes: boolean = true;
   dialogueSkipShort: boolean = false;
   /** 命中范围里允许其他规则再上色（如对话里的人名），里层只换文字颜色和粗细；没有这个字段的旧规则按关。 */
@@ -88,6 +95,26 @@ export class ReaderRegexScope {
   }
 }
 
+/** 智能对话的跨段方式。 */
+export class ReaderDialogueCrossMode {
+  static readonly OFF: string = 'off';
+  static readonly NEXT: string = 'next';
+  static readonly CLOSE: string = 'close';
+  static readonly IDS: string[] = ['off', 'next', 'close'];
+  static readonly LABELS: string[] = ['不跨段', '下段引号开头', '到收引号为止'];
+
+  /** 旧开关关着时一律不跨段（旧版本改过开关、新字段没跟上的也算）；开着时没写方式的按“下段引号开头”。 */
+  static resolve(mode: string, crossParagraph: boolean): string {
+    if (!crossParagraph) return ReaderDialogueCrossMode.OFF;
+    return mode === ReaderDialogueCrossMode.NEXT || mode === ReaderDialogueCrossMode.CLOSE ? mode :
+      ReaderDialogueCrossMode.NEXT;
+  }
+
+  static index(mode: string): number {
+    return Math.max(0, ReaderDialogueCrossMode.IDS.indexOf(mode));
+  }
+}
+
 export class ReaderRegexFontRulesData {
   schemaVersion: number = 3;
   rules: ReaderRegexFontRule[] = [];
@@ -112,6 +139,7 @@ export class ReaderRegexFontCodec {
     rule.matcher = ReaderRegexRuleHits.DIALOGUE;
     rule.pattern = ReaderDialogueMatcher.FALLBACK_PATTERN;
     rule.dialogueCrossParagraph = true;
+    rule.dialogueCrossMode = ReaderDialogueCrossMode.CLOSE;
     rule.dialogueFixQuotes = true;
     rule.dialogueSkipShort = false;
     rule.nestOthers = true;
@@ -134,7 +162,10 @@ export class ReaderRegexFontCodec {
       spec.matcher = rule.matcher;
       spec.scope = ReaderRegexScope.normalize(rule.scope);
       spec.nestOthers = rule.nestOthers;
-      spec.dialogue.crossParagraph = rule.dialogueCrossParagraph;
+      const crossMode = ReaderDialogueCrossMode.resolve(rule.dialogueCrossMode, rule.dialogueCrossParagraph);
+      spec.dialogue.crossParagraph = crossMode !== ReaderDialogueCrossMode.OFF;
+      spec.dialogue.crossToClose = crossMode === ReaderDialogueCrossMode.CLOSE;
+      spec.crossParagraph = rule.regexCrossParagraph;
       spec.dialogue.fixQuotes = rule.dialogueFixQuotes;
       spec.dialogue.skipShort = rule.dialogueSkipShort;
       return spec;
@@ -197,6 +228,9 @@ export class ReaderRegexFontCodec {
       rule.pattern = (item.pattern || '').trim();
       rule.matcher = ReaderRegexRuleHits.isDialogue(item.matcher) ? ReaderRegexRuleHits.DIALOGUE : '';
       rule.dialogueCrossParagraph = item.dialogueCrossParagraph !== false;
+      rule.dialogueCrossMode = ReaderDialogueCrossMode.resolve(item.dialogueCrossMode, rule.dialogueCrossParagraph);
+      rule.dialogueCrossParagraph = rule.dialogueCrossMode !== ReaderDialogueCrossMode.OFF;
+      rule.regexCrossParagraph = item.regexCrossParagraph === true;
       rule.dialogueFixQuotes = item.dialogueFixQuotes !== false;
       rule.dialogueSkipShort = item.dialogueSkipShort === true;
       rule.nestOthers = item.nestOthers === true;

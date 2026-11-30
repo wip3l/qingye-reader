@@ -1,4 +1,4 @@
-import { ReaderDialogueMatcher, ReaderDialogueOptions } from './ReaderDialogueMatcher';
+import { PAIR_MAX_PARAGRAPHS, ReaderDialogueMatcher, ReaderDialogueOptions } from './ReaderDialogueMatcher';
 
 /** 一条强调规则里和找命中有关的部分，由 ReaderRegexFontCodec.matchSpecs 从规则拷出来。 */
 export class ReaderRuleMatchSpec {
@@ -8,6 +8,8 @@ export class ReaderRuleMatchSpec {
   scope: string = 'all';
   /** 命中范围里允许其他规则再上色（对话里的人名）。 */
   nestOthers: boolean = false;
+  /** 正则跨段落匹配：分段对正则就像一个普通字，一处命中最多跨 PAIR_MAX_PARAGRAPHS 段。 */
+  crossParagraph: boolean = false;
   dialogue: ReaderDialogueOptions = new ReaderDialogueOptions();
 }
 
@@ -55,6 +57,12 @@ export class ReaderRegexRuleHits {
     return scope === 'title' ? inside : !touches;
   }
 
+  /**
+   * 跨段落匹配时代替分段换行的字：长度不变，下标照旧对得上；.、[^】\n] 这类写法都能越过它。
+   * 私用区的字，正文里不会有。
+   */
+  private static readonly PARAGRAPH_JOIN: string = String.fromCharCode(0xE000);
+
   /** 一条规则在 text 里的全部命中（不管范围和重叠）；正则写错时为空。 */
   static ranges(spec: ReaderRuleMatchSpec, text: string): number[][] {
     if (ReaderRegexRuleHits.isDialogue(spec.matcher)) return ReaderDialogueMatcher.ranges(text, spec.dialogue);
@@ -66,13 +74,37 @@ export class ReaderRegexRuleHits {
     } catch (_) {
       return [];
     }
+    if (!spec.crossParagraph || text.indexOf('\n') < 0) return ReaderRegexRuleHits.regexRanges(regex, text, 0);
+    const joined = text.split('\n').join(ReaderRegexRuleHits.PARAGRAPH_JOIN);
+    const result: number[][] = [];
+    for (const range of ReaderRegexRuleHits.regexRanges(regex, joined, 0)) {
+      const start = range[0];
+      const end = range[1];
+      const breakAt = text.indexOf('\n', start);
+      if (breakAt < 0 || breakAt >= end) {
+        result.push(range);
+      } else if (ReaderDialogueMatcher.paragraphCount(text, start, end) <= PAIR_MAX_PARAGRAPHS) {
+        ReaderDialogueMatcher.pushByParagraph(text, start, end, result);
+      } else {
+        // 跨得太多（多半是 【.*】 这类贪婪写法从第一个配到最后一个）：这一处按不跨段重新配。
+        for (const inner of ReaderRegexRuleHits.regexRanges(new RegExp(spec.pattern, 'g'),
+          text.substring(start, end), start)) {
+          result.push(inner);
+        }
+      }
+    }
+    return result;
+  }
+
+  /** regex 带 g；结果的下标加上 offset。空命中跳过。 */
+  private static regexRanges(regex: RegExp, text: string, offset: number): number[][] {
     const result: number[][] = [];
     let match = regex.exec(text);
     while (match) {
       const start = match.index;
       const end = start + match[0].length;
       if (end > start) {
-        result.push([start, end]);
+        result.push([start + offset, end + offset]);
       } else {
         if (start >= text.length) break;
         regex.lastIndex = Math.max(regex.lastIndex + 1, start + 1);

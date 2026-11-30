@@ -33,6 +33,31 @@ try {
   assert.deepEqual(hits('“你好，他说。\n他转身走了。'), []);
   assert.deepEqual(hits('「第一段\n「第二段」'), ['「第一段', '「第二段」']);
 
+  // 到收引号为止：下一段不以引号开头时一直接到收引号，逐段给出，不含段首缩进。
+  const close = options();
+  close.crossToClose = true;
+  const twoParas = '话锋一转，“妈，我知道您的意思。\n　　而且我们是一家人，说不定还生分了呢。”她笑了。';
+  assert.deepEqual(hits(twoParas, close), ['“妈，我知道您的意思。', '而且我们是一家人，说不定还生分了呢。”']);
+  assert.deepEqual(hits(twoParas), []);
+  // 收引号后面同一段接着配。
+  assert.deepEqual(hits('“第一段\n第二段。”他说，“好。”\n“再见。”', close), ['“第一段', '第二段。”', '“好。”', '“再见。”']);
+  // 中间隔着空段、多段。
+  assert.deepEqual(hits('“一\n\n二\n三”', close), ['“一', '二', '三”']);
+  // 下一段以前引号开头：照旧算到段末。
+  assert.deepEqual(hits('“一\n“二”', close), ['“一', '“二”']);
+  // 后面的段先遇到前引号：多半漏了收引号，放弃，旁白不染色。
+  assert.deepEqual(hits('“你好，他说。\n他转身走了，又回头：“等等。”', close), ['“等等。”']);
+  // 段末写反的 “ 当收引号。
+  assert.deepEqual(hits('“一\n二“', close), ['“一', '二“']);
+  // 12 段内没有收引号：放弃。
+  assert.deepEqual(hits('“开头\n' + '旁白。\n'.repeat(12) + '结尾”', close), []);
+  assert.deepEqual(hits('“开头\n' + '旁白。\n'.repeat(10) + '结尾”', close).length, 12);
+  // 「」同理；关掉跨段时不接。
+  assert.deepEqual(hits('「一\n二」', close), ['「一', '二」']);
+  const closeOff = options(false);
+  closeOff.crossToClose = true;
+  assert.deepEqual(hits('“一\n二”', closeOff), []);
+
   // 写反的引号：“你好“ 当后引号，”快走！” 当前引号。
   assert.deepEqual(hits('“你别过来“林舟喊道，“我数到三。”'), ['“你别过来“', '“我数到三。”']);
   assert.deepEqual(hits('”快走！”阿芜拉起他就跑。'), ['”快走！”']);
@@ -102,6 +127,20 @@ try {
   const bodyOnly = spec('', { matcher: 'dialogue', scope: 'body' });
   assert.deepEqual(ReaderRegexRuleHits.collect([bodyOnly], titled, [[0, 9]]).map((hit) => titled.slice(hit.start, hit.end)),
     ['“你好。”']);
+  // 正则跨段落匹配：.、[^】\n] 都能越过分段，命中逐段给出；默认关时和原来一样。
+  const voice = '心声：【不是说，有歌舞么？\n　　这都开席了？\n　　不会干坐着吧？】【瓜瓜也不知道！】旁白。';
+  const voiceHits = (pattern, extra) => ReaderRegexRuleHits.collect([spec(pattern, extra)], voice, [])
+    .map((hit) => voice.slice(hit.start, hit.end));
+  const voiceAll = ['【不是说，有歌舞么？', '这都开席了？', '不会干坐着吧？】', '【瓜瓜也不知道！】'];
+  assert.deepEqual(voiceHits('【[^】\\n]*】'), ['【瓜瓜也不知道！】']);
+  assert.deepEqual(voiceHits('【.*?】'), ['【瓜瓜也不知道！】']);
+  assert.deepEqual(voiceHits('【[^】\\n]*】', { crossParagraph: true }), voiceAll);
+  assert.deepEqual(voiceHits('【.*?】', { crossParagraph: true }), voiceAll);
+  // 贪婪写法跨太多段：这一处按不跨段重新配。
+  const greedy = '【甲】\n' + '旁白。\n'.repeat(13) + '【乙】';
+  assert.deepEqual(ReaderRegexRuleHits.collect([spec('【.*】', { crossParagraph: true })], greedy, [])
+    .map((hit) => greedy.slice(hit.start, hit.end)), ['【甲】', '【乙】']);
+
   // 正则写错、零长度命中：不报错。
   assert.deepEqual(ReaderRegexRuleHits.collect([spec('(['), spec('(?=他)')], titled, []), []);
   assert.equal(ReaderRegexRuleHits.scopeAccepts('title', 0, 4, [[0, 9]]), true);
