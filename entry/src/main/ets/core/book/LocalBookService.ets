@@ -163,7 +163,7 @@ export class LocalBookService {
   private static readonly LOCAL_INTRO_TARGET_LENGTH: number = 96;
   /** 本书用的目录规则引用（见 TxtTocRules.ref），空串表示智能识别。 */
   static readonly TXT_TOC_RULE_KEY: string = 'localTocRule';
-  /** 解析时所用自定义规则的指纹（见 TxtTocRules.signature）；内置规则或旧版本解析的书为空。 */
+  /** 解析时所用规则的指纹（见 TxtTocRules.signature）：自定义规则或智能识别的版本；其他内置规则为空。 */
   static readonly TXT_TOC_RULE_SIGNATURE_KEY: string = 'localTocRuleSig';
   private static readonly TXT_TOC_SHORT_KEY: string = 'localTocShortChapters';
   private static readonly TXT_TOC_COUNT_KEY: string = 'localTocChapterCount';
@@ -296,12 +296,16 @@ export class LocalBookService {
     return book.getVariable(LocalBookService.TXT_TOC_RULE_KEY) || '';
   }
 
-  /** 这本书分章用的自定义规则之后被改过或删掉了：目录还是旧规则切的，可以按现在的规则重新分章。 */
+  /**
+   * 这本书分章用的规则之后变了（自定义规则被改过或删掉、智能识别升级了认法）：
+   * 目录还是旧规则切的，可以按现在的规则重新分章。
+   */
   static async txtTocRuleOutdated(context: Context, book: Book | null): Promise<boolean> {
     if (!book || !LocalBookService.isLocalTxtBook(book)) return false;
     const parsedWith = book.getVariable(LocalBookService.TXT_TOC_RULE_SIGNATURE_KEY) || '';
-    if (!parsedWith) return false;
     const resolved = await TxtTocRuleStore.resolve(context, LocalBookService.getTxtTocRuleRef(book));
+    // 自定义规则的指纹从有规则起就记；智能识别以前不记，空串就是旧认法切的。
+    if (!parsedWith && resolved.rule.id !== TxtTocRules.AUTO_ID) return false;
     return TxtTocRules.signature(resolved) !== parsedWith;
   }
 
@@ -1299,7 +1303,8 @@ export class LocalBookService {
     let bodyLength = 0;
 
     const persistCurrent = async (allowEmptyTitle: boolean): Promise<boolean> => {
-      const content = bodyParts.join('').trim();
+      let content = bodyParts.join('').trim();
+      if (allowEmptyTitle && !wordSplit) content = LocalBookService.dropTrailingSeparator(content);
       bodyParts = [];
       bodyLength = 0;
       if (wordSplit) {
@@ -1342,6 +1347,7 @@ export class LocalBookService {
         return;
       }
       const candidate = LocalBookService.normalizeTxtChapterCandidate(line);
+      if (forceBody) matcher.noteBodyLine();
       if (!forceBody && matcher.isTitle(line, candidate)) {
         await persistCurrent(true);
         currentTitle = candidate;
@@ -1394,6 +1400,14 @@ export class LocalBookService {
     } finally {
       await fs.close(file);
     }
+  }
+
+  /** 章末那条把下一章隔开的长分隔线（──── 之类）不算正文。 */
+  private static dropTrailingSeparator(content: string): string {
+    const lastBreak = content.lastIndexOf('\n');
+    const lastLine = LocalBookService.normalizeTxtChapterCandidate(content.substring(lastBreak + 1));
+    if (!TxtChapterMatcher.isSeparatorLine(lastLine)) return content;
+    return lastBreak < 0 ? '' : content.substring(0, lastBreak).trim();
   }
 
   /** 按字数分章时的章节标题：取章首第一句，过长截断。 */

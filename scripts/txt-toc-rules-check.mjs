@@ -40,6 +40,31 @@ function expectTitles(id, titles, bodies) {
 const BODY = '\u3000\u3000雨是从傍晚开始下的。阿栖把最后一封信塞进邮袋。';
 
 expectTitles('auto', ['第一章 旧城来信', '序章', '第12回', 'Chapter 3', '===潮汐表==='], [BODY, '……', '']);
+// 只有中文序号加空白的标题，以及番外。
+expectTitles('auto', ['三 地灵宝穴', '一零二 逆证先天', '四十 五谷丰登之术', '九四九 大罗混元道禁！天地晋升',
+  '番外一 扑街作者卖惨反噬，土地庙前烧香得灵感。', '番外 地仙黄天', '番外', '四九五 解卦：雷雨并作，化育万物。'],
+  ['一 个人走在路上，', '三十六载弹指间', '九五四大罗真谛', '十分钟后他回来了。', '番外寻歌的笑容愈发灿烂。',
+    '番外寻歌追问道：“碰一下支付是什么意思？”']);
+
+// 长分隔线后（只隔空行）的短行当标题；不是紧跟分隔线、像正文、或分隔线太短的都不算。
+function linesAfter(id, lines) {
+  const matcher = matcherFor(id);
+  return lines.filter((line) => isTitle(matcher, line));
+}
+const separator = '────────────────────────────';
+assert.deepEqual(linesAfter('auto', [BODY, separator, '', '九五四大罗真谛', '', BODY, '上架感言']), ['九五四大罗真谛']);
+assert.deepEqual(linesAfter('auto', [separator, '“走吧。”', separator, '他转身离开。', separator, BODY]), []);
+assert.deepEqual(linesAfter('auto', ['* * *', '雨夜', '***', '雨夜']), []);
+assert.deepEqual(linesAfter('strict', [separator, '', '九五四大罗真谛']), []);
+
+// 智能识别带版本指纹，旧书能看出“规则已修改”；其他内置规则没有指纹。
+const autoResolved = new TxtTocResolvedRule();
+autoResolved.rule = TxtTocRules.builtins()[0];
+assert.equal(TxtTocRules.signature(autoResolved), TxtTocRules.AUTO_REVISION);
+const strictResolved = new TxtTocResolvedRule();
+strictResolved.rule = TxtTocRules.builtins()[1];
+assert.equal(TxtTocRules.signature(strictResolved), '');
+
 // 智能识别会把正文列表认成标题，这正是要提供其他规则的原因。
 assert.equal(isTitle(matcherFor('auto'), '1、不要相信邮差。'), true);
 
