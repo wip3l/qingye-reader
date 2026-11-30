@@ -1,5 +1,6 @@
 import { Context } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
+import { DirTrash } from './DirTrash';
 import { fileUri } from '../platform/FileUri';
 import hash from '@ohos.file.hash';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
@@ -108,7 +109,7 @@ export class ThemePackStore {
   /** 新安装前准备空目录：旧版本的素材全部清掉。 */
   static prepareDir(context: Context, packageId: string): string {
     const dir = ThemePackStore.packDir(context, packageId);
-    ThemePackStore.removeDir(dir);
+    ThemePackStore.removeDir(context, dir);
     // 旧目录删除失败时仍会留着，递归 mkdir 对已存在目录会报 File exists。
     if (!ThemePackStore.exists(`${dir}/assets`)) fs.mkdirSync(`${dir}/assets`, true);
     return dir;
@@ -116,7 +117,7 @@ export class ThemePackStore {
 
   static uninstall(context: Context, packageId: string): void {
     ThemePackRegistry.unregister(packageId);
-    ThemePackStore.removeDir(ThemePackStore.packDir(context, packageId));
+    ThemePackStore.removeDir(context, ThemePackStore.packDir(context, packageId));
     CloudThemeChange.notify();
   }
 
@@ -345,11 +346,12 @@ export class ThemePackStore {
     }
   }
 
-  private static removeDir(path: string): void {
-    try {
-      if (path && fs.accessSync(path)) fs.rmdirSync(path);
-    } catch (e) {
-      console.warn('清理主题包目录失败:', (e as Error).message);
-    }
+  /**
+   * 包目录先改名挪走、再在后台删：原路径立刻空出来，prepareDir 紧接着在同一路径建新目录不会被后台删除波及，
+   * 按目录是否存在判断“已安装”的地方也马上看到已卸载。回收目录放在 filesDir 下，不放进主题包根目录，
+   * 免得启动扫描把它当成包、备份整目录导出时把它带上。
+   */
+  private static removeDir(context: Context, path: string): void {
+    DirTrash.discard(path, context.filesDir, 'ThemePack');
   }
 }

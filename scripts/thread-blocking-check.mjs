@@ -35,6 +35,8 @@ const cloudTtsClient = read('entry/src/main/ets/account/CloudTtsClient.ets');
 const localTtsImport = read('entry/src/main/ets/utils/localtts/LocalTtsImport.ets');
 const subtitleModelStore = read('entry/src/main/ets/utils/subtitle/SubtitleModelStore.ets');
 const localTtsModels = read('entry/src/main/ets/utils/localtts/LocalTtsModels.ets');
+const themePackStore = read('entry/src/main/ets/utils/ThemePackStore.ets');
+const pdfBookService = read('entry/src/main/ets/core/book/pdf/PdfBookService.ets');
 
 assert(scheduler.includes('DEFAULT_UI_SLICE_MS: number = 6'),
   'Cooperative scheduler must keep the UI work slice below one frame');
@@ -117,6 +119,10 @@ assert(!localTtsImport.includes('fs.copyDirSync(') && !localTtsImport.includes('
   'LocalTtsImport must copy and clean up large model directories asynchronously');
 assert(!subtitleModelStore.includes('fs.rmdirSync(') && !localTtsModels.includes('fs.rmdirSync('),
   'Removing large subtitle and local TTS model directories must not block the UI thread');
+assert(!themePackStore.includes('fs.rmdirSync(') && themePackStore.includes('DirTrash.discard(path, context.filesDir'),
+  'Theme pack directories must be moved aside (outside the pack root) and removed in the background');
+assert(!pdfBookService.includes('fs.rmdirSync(') && pdfBookService.includes('DirTrash.discard('),
+  'Old PDF page revisions must be moved aside and removed in the background');
 
 console.log('Thread-blocking gate passed: rule isolation, cancellation, TaskPool preprocessing, ' +
   'Web quarantine, bounded pagination, continuous chapter handoff, async native PCM/probe and non-blocking IO are all connected.');

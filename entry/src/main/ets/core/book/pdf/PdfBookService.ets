@@ -6,6 +6,7 @@ import { appDb } from '../../../model/data/AppDatabase';
 import { PdfImportTask } from '../../concurrency/PdfImportTask';
 import { PdfOutlineEntry, PdfPagePosition } from './PdfModels';
 import { copyFile } from '../../../platform/Files';
+import { DirTrash } from '../../../utils/DirTrash';
 
 export class PdfBookService {
   static readonly PARSER_VERSION: string = '1';
@@ -93,7 +94,8 @@ export class PdfBookService {
     if (!path || !path.startsWith(prefix) || path.substring(prefix.length).split('/').includes('..')) return;
     try {
       if (!fs.accessSync(path)) return;
-      if (fs.statSync(path).isDirectory()) fs.rmdirSync(path);
+      // 旧版本的页面图片可能有几百 MB：目录先改名挪走再在后台删，不在主线程上递归删除。
+      if (fs.statSync(path).isDirectory()) DirTrash.discard(path, context.filesDir, 'PDF');
       else fs.unlinkSync(path);
     } catch (error) { console.warn('[PDF] revision cleanup failed:', error); }
   }
