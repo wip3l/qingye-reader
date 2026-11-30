@@ -13727,7 +13727,15 @@ struct ReadBookPage {
       // Never append to the active renderer's mutable result while preparing a jump.
       const result = cached?.complete ? cached : this.createIncrementalReaderPagination(source, targetChapter, 1, false);
       const deadline = Date.now() + 30000;
-      while (!result.complete && (ratio >= 0 || sourceOffset >= 0 || result.pages.length === 0)) {
+      // 按比例跳转要知道总页数，只能排完整章；按位置跳转排到命中那页的下一页（双页时补齐对页）就够了，
+      // 其余页提交后在后台补排。否则单章几十万字的书（整本一个文件的 EPUB/MOBI）要等整章排完，会超时。
+      // 目标就是屏幕上这份源文本时仍排完整章：applyReaderPaginationResult 不拿未排完的结果替换屏幕上的同一章。
+      const reachedOffset = (): boolean => {
+        if (ratio >= 0 || sourceOffset < 0 || this.pagedContentText === source) return false;
+        const hitPage = result.ends.findIndex((end: number) => end > sourceOffset);
+        return hitPage >= 0 && hitPage + 1 < result.pages.length;
+      };
+      while (!result.complete && (ratio >= 0 || sourceOffset >= 0 || result.pages.length === 0) && !reachedOffset()) {
         if (!valid()) return false;
         if (Date.now() > deadline) throw new Error('章节排版超时');
         await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid);
