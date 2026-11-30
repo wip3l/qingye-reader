@@ -83,6 +83,8 @@ export function harness() {
     ReaderOpenTrace: { mark() {} }, ReaderActionMarker: { hasLegacy: () => false },
     HttpClient: class { static CANCELLED_ERROR = 'cancelled'; },
     BookSource: class {},
+    // 与上面的 0ms 定时器一致：让出即排进微任务。
+    CooperativeScheduler: { yieldToEventLoop: () => new Promise(resolve => queueMicrotask(resolve)) },
   });
   const load = relative => vm.runInContext(stripTypeScriptTypes(readEtsModule(relative)
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '')), context, { filename: relative });

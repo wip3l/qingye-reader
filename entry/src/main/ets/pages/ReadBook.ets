@@ -483,6 +483,8 @@ struct ReadBookPage {
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   // “播放动图”开关切换、或动图饰图的第一帧静图生成后递增，动图饰图重新经过 AnimatedImagePolicy 取地址。
   @StorageProp('animatedImageRevision') animatedImageRevision: number = 0;
+  /** 书源卡里的下拉框跟随应用字体（界面字体，不是正文字体）。 */
+  @StorageProp('applicationFontFamily') applicationFontFamily: string = '';
   // MiMo choices live in the floating voice list, so republish it whenever they change.
   @StorageProp('mimoEnabled') @Watch('onMimoVoiceStateChanged') mimoEnabledState: boolean = false;
   @StorageProp('mimoMulti') @Watch('onMimoVoiceStateChanged') mimoMultiState: boolean = false;
@@ -4150,7 +4152,9 @@ struct ReadBookPage {
         Select(item.options.map((option: string): SelectOption => ({ value: option } as SelectOption)))
           .selected(Math.max(0, item.options.indexOf(item.value)))
           .value(item.value)
-          .font({ size: AppFontSize.CAPTION })
+          .font({ size: AppFontSize.CAPTION, family: this.applicationFontFamily })
+          .optionFont({ family: this.applicationFontFamily })
+          .selectedOptionFont({ family: this.applicationFontFamily })
           .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
           .selectedOptionFontColor(this.accentColor())
           .backgroundColor(ThemeRuntime.softFillColor(this.appDarkMode))
