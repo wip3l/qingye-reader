@@ -820,7 +820,7 @@ struct BookMarkListPage {
 
   /**
    * 卡片列表的一本书，沿用改版前的排法：封面在左，右边依次是书名与“更多”、作者、星级/状态/日期、标签、短评。
-   * 短评全文显示。
+   * 书名和短评都全文显示：长书名换行，“更多”按钮留在右上角。
    */
   @Builder
   listCard(item: BookMark) {
@@ -833,8 +833,7 @@ struct BookMarkListPage {
             .fontSize(AppFontSize.BODY_LARGE)
             .fontWeight(FontWeight.Medium)
             .fontColor(ThemeRuntime.primaryTextColor(this.darkMode))
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .wordBreak(WordBreak.BREAK_WORD)
             .layoutWeight(1)
           Stack() {
             SymbolGlyph($r('sys.symbol.dot_grid_1x2'))
@@ -855,6 +854,7 @@ struct BookMarkListPage {
             }))
         }
         .width('100%')
+        .alignItems(VerticalAlign.Top)
 
         if (item.author) {
           Text(item.author)
