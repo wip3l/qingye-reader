@@ -222,6 +222,7 @@ import { TxtTocRuleStore } from '../utils/TxtTocRuleStore';
 import { ReaderLayoutElementSettingsPanel } from '../components/reader/ReaderLayoutElementSettingsPanel';
 import { ReaderTocPanel, ReaderTocPanelController, ReaderTocRefreshOutcome } from '../components/reader/ReaderTocPanel';
 import { ReaderFloatingMaterialBar, ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
+import { ReaderQuickActionButton } from '../components/reader/ReaderQuickActionButton';
 import { ReaderChromeMotion } from '../components/reader/ReaderChromeMotion';
 import { ReaderContinuousDataSource, ReaderScrollItem, ReaderScrollSegment } from '../core/reader/ReaderDataSources';
 import { ReaderComicImageItem, ReaderComicRetryRegistry, ReaderComicView } from '../components/reader/ReaderComicView';
@@ -6389,11 +6390,11 @@ struct ReadBookPage {
 
   @Builder
   readerAutoScrollQuickActionButton() {
-    ImmersiveBackButton({
-      icon: $r('sys.symbol.text_and_arrow_down'), iconOffsetX: 0,
+    ReaderQuickActionButton({
+      icon: $r('sys.symbol.text_and_arrow_down'),
       iconColor: this.readerControlIconColor(), darkMode: this.isReaderThemeDark(),
-      buttonSize: 48, containerWidth: 48, containerHeight: 48, startInset: 0, compactLayout: true,
-      accessibilityLabel: '开始自动滚动', onBack: () => { this.startReaderAutoScroll(); }
+      panelColor: this.readerPanelColor(),
+      accessibilityLabel: '开始自动滚动', onTap: () => { this.startReaderAutoScroll(); }
     })
       .width(48).height(48)
       .position({ x: Math.max(12, this.readerTtsQuickActionLeft() +
@@ -7730,18 +7731,13 @@ struct ReadBookPage {
   @Builder
   readerTtsQuickActionButton() {
     Stack({ alignContent: Alignment.Center }) {
-      ImmersiveBackButton({
+      ReaderQuickActionButton({
         icon: $r('sys.symbol.waveform_1'),
-        iconOffsetX: 0,
         iconColor: this.readerControlIconColor(),
         darkMode: this.isReaderThemeDark(),
-        buttonSize: 48,
-        containerWidth: 48,
-        containerHeight: 48,
-        startInset: 0,
-        compactLayout: true,
+        panelColor: this.readerPanelColor(),
         accessibilityLabel: this.isTtsSpeaking ? '展开朗读控制' : '开始朗读',
-        onBack: () => {
+        onTap: () => {
           this.openTtsQuickPlayer();
         }
       })
