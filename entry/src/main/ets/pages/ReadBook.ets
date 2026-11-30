@@ -77,6 +77,8 @@ import { ReaderCommentWebTheme } from '../core/reader/ReaderCommentWebTheme';
 import { NativeCommentPage } from '@legado/sourceengine';
 import { NativeCommentPageView } from '../components/NativeCommentPageView';
 import { HdsFeedback } from '../utils/HdsFeedback';
+import { ReaderSourceCardPinStore, ReaderSourceQuickItem, ReaderSourceQuickModel,
+  ReaderSourceQuickSettings } from '../utils/ReaderSourceQuickSettings';
 import { bookmarkPreviewText } from '../utils/BookmarkPreviewText';
 import { RecentReadShortcut } from '../utils/RecentReadShortcut';
 import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
@@ -638,6 +640,18 @@ struct ReadBookPage {
   @State readerComicSettings: ReaderComicSettings = new ReaderComicSettings();
   @State readerTitleCapsuleWidth: number = 0;
   @State showReaderSourceCard: boolean = false;
+  /** 书源卡里“书源设置”的内容：每次打开卡片按当前书源重新整理。 */
+  @State readerSourceQuick: ReaderSourceQuickModel = new ReaderSourceQuickModel();
+  /** 每整理一次加一，进设置行的键里：保存失败时开关能弹回原位。 */
+  @State readerSourceQuickRevision: number = 0;
+  @State readerSourceQuickExpanded: boolean = false;
+  /** 改了书源设置、本章还是旧内容时的提示；空串表示没有待刷新的改动。 */
+  @State readerSourceSettingsNotice: string = '';
+  private readerSourceQuickPins: string[] = [];
+  private readerSourceQuickPinsUrl: string = '';
+  /** 去了书源的完整设置页（或登录），回到阅读页时要从库里读回登录与变量状态。 */
+  private readerSourceSettingsReturnCheck: boolean = false;
+  private readerSourceNoticeTimer: number = -1;
   /** 本书单独选的漫画阅读方式（书籍变量 readerComicReadingMode）；空串跟随全局默认。 */
   @State readerComicBookMode: string = '';
   /** 本书横屏/展开时的漫画阅读方式（书籍变量 readerComicWideReadingMode，可为“同竖屏”）；空串跟随全局默认。 */
@@ -1725,6 +1739,7 @@ struct ReadBookPage {
     KnockShare.attachBook(this.ttsFloatingSessionOwnerId, getContext(this), (): Book | null => this.book);
     if (this.readerPdfDispatched) return;
     if (!this.readerFormatResolved) { this.readerFormatShowPending = true; return; }
+    this.checkReaderSourceSettingsAfterReturn();
     this.releaseReadingCache?.();
     this.releaseReadingCache = ReaderCacheCoordinator.watchReader((): string => this.book?.bookUrl || this.bookUrl);
 
@@ -3778,7 +3793,7 @@ struct ReadBookPage {
 
   /**
    * 顶栏中间的标题胶囊（小说与漫画相同）：第一行书名、第二行“书源 · 章节”。
-   * 点胶囊弹出书源信息卡（书源、本章网址与复制、原网页、编辑书源、调试书源）。换源在顶栏已有圆钮，卡里不重复。
+   * 点胶囊弹出书源信息卡（书源、本章网址与复制、书源设置、原网页、编辑书源、调试书源）。换源在顶栏已有圆钮，卡里不重复。
    */
   @Builder
   readerTitleCapsule() {
@@ -3827,6 +3842,7 @@ struct ReadBookPage {
     .accessibilityText(`${this.book?.name || ''}，${this.readerTitleCapsuleSubtitle()}，查看书源信息`)
     .onClick(() => {
       this.showReaderActionMenu = false;
+      if (!this.showReaderSourceCard) this.prepareReaderSourceQuick();
       this.showReaderSourceCard = !this.showReaderSourceCard;
     })
   }
@@ -3926,6 +3942,13 @@ struct ReadBookPage {
       }
       .width('100%')
 
+      if (this.book && !LocalBookService.isLocalBook(this.book) && this.readerSourceQuick.hasAnything()) {
+        this.readerSourceQuickSection()
+      }
+      if (this.readerSourceSettingsNotice && this.chapters.length > 0) {
+        this.readerSourceCardNotice()
+      }
+
       if (this.book && !LocalBookService.isLocalBook(this.book)) {
         Row({ space: 6 }) {
           this.readerSourceCardAction($r('sys.symbol.link'), '复制链接', !!this.readerOriginalPageUrl(),
@@ -3992,6 +4015,378 @@ struct ReadBookPage {
       this.showReaderSourceCard = false;
       action();
     })
+  }
+
+  /**
+   * 书源卡里的“书源设置”：开关、单选按类型画成开关、分段或下拉，改了立即保存。收起时最多 3 项
+   * （用户固定的在前），“全部 N 项”在卡里展开其余；输入框、按钮这类要去书源的完整设置页。
+   */
+  @Builder
+  readerSourceQuickSection() {
+    Column({ space: 2 }) {
+      Divider()
+        .strokeWidth(0.5)
+        .color(ThemeRuntime.dividerColor(this.appDarkMode))
+        .margin({ bottom: 6 })
+      Row() {
+        Text('书源设置')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+        Blank()
+        if (this.readerSourceQuick.items.length > ReaderSourceQuickSettings.CARD_LIMIT) {
+          Row({ space: 2 }) {
+            Text(this.readerSourceQuickExpanded ? '收起' : `全部 ${this.readerSourceQuick.items.length} 项`)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            SymbolGlyph(this.readerSourceQuickExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
+              .fontSize(12)
+              .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+          }
+          .padding({ left: 8, top: 4, bottom: 4 })
+          .onClick(() => {
+            animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
+              this.readerSourceQuickExpanded = !this.readerSourceQuickExpanded;
+            });
+          })
+        }
+      }
+      .width('100%')
+
+      if (this.readerSourceQuick.items.length > 0) {
+        Scroll() {
+          Column() {
+            ForEach(this.readerSourceQuickVisibleItems(), (item: ReaderSourceQuickItem) => {
+              this.readerSourceQuickRow(item)
+            }, (item: ReaderSourceQuickItem) =>
+              `${this.readerSourceQuickRevision}_${item.key}_${item.value}_${item.pinned ? 1 : 0}`)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: false })
+        .constraintSize({ maxHeight: 248 })
+      }
+
+      if (this.readerSourceQuickExpanded) {
+        Text('长按一项可固定到前面')
+          .fontSize(AppFontSize.MICRO + 1)
+          .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          .margin({ top: 2, bottom: 2 })
+      }
+
+      if (this.readerSourceQuick.otherCount > 0 || this.readerSourceQuick.dynamic) {
+        Row({ space: 6 }) {
+          Text(this.readerSourceQuick.dynamic ? '打开书源设置' : '账号与其他设置')
+            .fontSize(AppFontSize.CAPTION + 1)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .layoutWeight(1)
+          if (!this.readerSourceQuick.dynamic) {
+            Text(`${this.readerSourceQuick.otherCount} 项`)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          }
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(14)
+            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+        }
+        .width('100%')
+        .height(40)
+        .onClick(() => this.openReaderSourceFullSettings())
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  readerSourceQuickRow(item: ReaderSourceQuickItem) {
+    Row({ space: 10 }) {
+      Row({ space: 4 }) {
+        if (item.pinned) {
+          SymbolGlyph($r('sys.symbol.pin_fill'))
+            .fontSize(11)
+            .fontColor([ThemeRuntime.subTextColor(this.appDarkMode)])
+        }
+        Text(item.label)
+          .fontSize(AppFontSize.CAPTION + 1)
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+      }
+      .layoutWeight(1)
+
+      if (item.kind === 'switch') {
+        AdaptiveSwitch({
+          isOn: ReaderSourceQuickSettings.isOn(item),
+          accessibilityLabel: item.label,
+          onChange: (isOn: boolean) => {
+            this.applyReaderSourceQuick(item, isOn ? item.options[1] : item.options[0]);
+          }
+        })
+      } else if (item.kind === 'segment') {
+        Row({ space: 2 }) {
+          ForEach(item.options, (option: string) => {
+            Text(option)
+              .fontSize(AppFontSize.CAPTION)
+              .fontWeight(option === item.value ? FontWeight.Medium : FontWeight.Normal)
+              .fontColor(option === item.value ? ThemeRuntime.primaryTextColor(this.appDarkMode) :
+                ThemeRuntime.subTextColor(this.appDarkMode))
+              .maxLines(1)
+              .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+              .borderRadius(9)
+              .backgroundColor(option === item.value ? ThemeRuntime.cardColor(this.appDarkMode) : Color.Transparent)
+              .accessibilityText(`${item.label}：${option}`)
+              .onClick(() => this.applyReaderSourceQuick(item, option))
+          }, (option: string) => option)
+        }
+        .padding(2)
+        .borderRadius(11)
+        .backgroundColor(ThemeRuntime.softFillColor(this.appDarkMode))
+        .flexShrink(0)
+      } else {
+        Select(item.options.map((option: string): SelectOption => ({ value: option } as SelectOption)))
+          .selected(Math.max(0, item.options.indexOf(item.value)))
+          .value(item.value)
+          .font({ size: AppFontSize.CAPTION })
+          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+          .selectedOptionFontColor(this.accentColor())
+          .backgroundColor(ThemeRuntime.softFillColor(this.appDarkMode))
+          .menuBackgroundColor(ThemeRuntime.dropdownPanelColor(this.appDarkMode))
+          .divider(null)
+          // 和旁边的分段按钮一样高、一样的圆角；系统默认尺寸（约 40vp 胶囊）在卡片里显得太胖。
+          .controlSize(ControlSize.SMALL)
+          .height(32)
+          .borderRadius(11)
+          .space(4)
+          .constraintSize({ maxWidth: 180 })
+          .onSelect((index: number) => {
+            if (index >= 0 && index < item.options.length) this.applyReaderSourceQuick(item, item.options[index]);
+          })
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 40 })
+    .accessibilityDescription(item.pinned ? '已固定到书源卡，长按取消固定' : '长按固定到书源卡')
+    .gesture(LongPressGesture({ repeat: false }).onAction(() => {
+      this.toggleReaderSourceQuickPin(item);
+    }))
+  }
+
+  @Builder
+  readerSourceCardNotice() {
+    Row({ space: 8 }) {
+      Text(`${this.readerSourceSettingsNotice}，本章还是旧内容`)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Text('刷新本章')
+        .fontSize(AppFontSize.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.accentColor())
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+        .onClick(() => this.refreshReaderAfterSourceSettings())
+    }
+    .width('100%')
+    .padding({ left: 12, right: 4, top: 4, bottom: 4 })
+    .borderRadius(14)
+    .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
+  }
+
+  /** 打开书源卡时按当前书源整理设置项；固定项先用内存里的，读到存储后不同再换。 */
+  prepareReaderSourceQuick(): void {
+    this.readerSourceQuickExpanded = false;
+    const source = this.currentReaderSource();
+    if (!source || !this.book || LocalBookService.isLocalBook(this.book)) {
+      this.readerSourceQuick = new ReaderSourceQuickModel();
+      return;
+    }
+    const url = source.bookSourceUrl;
+    if (this.readerSourceQuickPinsUrl !== url) this.readerSourceQuickPins = [];
+    this.rebuildReaderSourceQuick(source);
+    ReaderSourceCardPinStore.load(getContext(this), url).then((pins: string[]): void => {
+      const current = this.currentReaderSource();
+      if (!current || current.bookSourceUrl !== url) return;
+      const changed = this.readerSourceQuickPinsUrl !== url ||
+        pins.join('\n') !== this.readerSourceQuickPins.join('\n');
+      this.readerSourceQuickPins = pins;
+      this.readerSourceQuickPinsUrl = url;
+      if (changed) this.rebuildReaderSourceQuick(current);
+    });
+  }
+
+  rebuildReaderSourceQuick(source: BookSource): void {
+    this.readerSourceQuick = ReaderSourceQuickSettings.build(source, this.readerSourceQuickPins);
+    this.readerSourceQuickRevision++;
+  }
+
+  readerSourceQuickVisibleItems(): ReaderSourceQuickItem[] {
+    return this.readerSourceQuickExpanded ? this.readerSourceQuick.items :
+      ReaderSourceQuickSettings.cardItems(this.readerSourceQuick);
+  }
+
+  async applyReaderSourceQuick(item: ReaderSourceQuickItem, value: string): Promise<void> {
+    const source = this.currentReaderSource();
+    if (!source || value === item.value) return;
+    try {
+      await ReaderSourceQuickSettings.apply(getContext(this), source, item, value);
+    } catch (error) {
+      console.warn('保存书源设置失败:', error);
+      HdsFeedback.showToast('保存失败，请重试');
+      this.rebuildReaderSourceQuick(source);
+      return;
+    }
+    // 原生书源的变量可能带显示条件，改完按新值重新整理一遍。
+    this.rebuildReaderSourceQuick(source);
+    this.setReaderSourceSettingsNotice(item.kind === 'switch' ?
+      `${item.label}已${value === item.options[1] ? '打开' : '关闭'}` : `${item.label}已改为${value}`);
+  }
+
+  async toggleReaderSourceQuickPin(item: ReaderSourceQuickItem): Promise<void> {
+    const source = this.currentReaderSource();
+    if (!source) return;
+    const url = source.bookSourceUrl;
+    const base = this.readerSourceQuickPinsUrl === url ? this.readerSourceQuickPins :
+      await ReaderSourceCardPinStore.load(getContext(this), url);
+    const pins = base.slice();
+    const index = pins.indexOf(item.key);
+    if (index >= 0) {
+      pins.splice(index, 1);
+    } else {
+      pins.push(item.key);
+    }
+    this.readerSourceQuickPins = pins;
+    this.readerSourceQuickPinsUrl = url;
+    this.rebuildReaderSourceQuick(source);
+    HdsFeedback.showToast(index >= 0 ? `已取消固定“${item.label}”` : `已把“${item.label}”固定到书源卡`);
+    try {
+      await ReaderSourceCardPinStore.save(getContext(this), url, pins);
+    } catch (error) {
+      console.warn('保存书源卡固定项失败:', error);
+    }
+  }
+
+  /** 输入框、按钮和脚本生成的设置界面去书源的完整设置页；回来时在 onPageShow 里读回改动。 */
+  openReaderSourceFullSettings(): void {
+    const source = this.currentReaderSource();
+    if (!source) return;
+    this.showReaderSourceCard = false;
+    this.readerSourceSettingsReturnCheck = true;
+    if (NativeSourceService.isNative(source)) {
+      router.pushUrl({ url: 'pages/NativeSourceSettings', params: { bookSourceUrl: source.bookSourceUrl } });
+      return;
+    }
+    router.pushUrl({ url: 'pages/BookSource', params: { openLoginSourceUrl: source.bookSourceUrl } });
+  }
+
+  checkReaderSourceSettingsAfterReturn(): void {
+    if (!this.readerSourceSettingsReturnCheck) return;
+    this.readerSourceSettingsReturnCheck = false;
+    const source = this.currentReaderSource();
+    if (!source || !this.book || LocalBookService.isLocalBook(this.book)) return;
+    ReaderSourceQuickSettings.reloadRuntime(source).then((changed: boolean): void => {
+      if (changed && this.chapters.length > 0) this.setReaderSourceSettingsNotice('书源设置已改');
+    }).catch((error: Object): void => {
+      console.warn('读回书源设置失败:', error);
+    });
+  }
+
+  setReaderSourceSettingsNotice(message: string): void {
+    this.readerSourceSettingsNotice = message;
+    this.armReaderSourceNoticeTimeout();
+  }
+
+  /** 菜单开着时提示一直留着；菜单收起后再留 10 秒，免得一直压在正文上。 */
+  armReaderSourceNoticeTimeout(): void {
+    if (this.readerSourceNoticeTimer >= 0) clearTimeout(this.readerSourceNoticeTimer);
+    this.readerSourceNoticeTimer = -1;
+    if (!this.readerSourceSettingsNotice || this.showMenu) return;
+    this.readerSourceNoticeTimer = setTimeout((): void => {
+      this.readerSourceNoticeTimer = -1;
+      if (!this.showMenu) this.readerSourceSettingsNotice = '';
+    }, 10000);
+  }
+
+  clearReaderSourceSettingsNotice(): void {
+    if (this.readerSourceNoticeTimer >= 0) clearTimeout(this.readerSourceNoticeTimer);
+    this.readerSourceNoticeTimer = -1;
+    this.readerSourceSettingsNotice = '';
+  }
+
+  refreshReaderAfterSourceSettings(): void {
+    this.clearReaderSourceSettingsNotice();
+    this.showReaderSourceCard = false;
+    this.hideReaderPanels();
+    this.refreshCurrentChapter();
+  }
+
+  shouldShowReaderSourceSettingsPill(): boolean {
+    return !!this.readerSourceSettingsNotice && this.chapters.length > 0 && !this.showReaderSourceCard &&
+      !this.showReaderActionMenu && !this.showToc && !this.showSettings && !this.shouldShowReaderQuickJumpCapsule();
+  }
+
+  readerSourceSettingsPillBottom(): number {
+    if (this.showMenu && this.readerBottomChromeMode() === 'menu') return this.readerQuickJumpCapsuleBottom();
+    return this.readerFloatingBarBottomMargin() + 36;
+  }
+
+  /** 卡片关掉后（或从完整设置页回来）留在底栏上方的提示：书源设置改了，本章还是旧内容。 */
+  @Builder
+  readerSourceSettingsPill() {
+    Column() {
+      ReaderMaterialPanel({
+        panelWidth: this.readerQuickJumpCapsuleWidth(),
+        panelHeight: 48,
+        cornerRadius: 24,
+        darkMode: this.isReaderThemeDark(),
+        fallbackColor: this.readerPanelColor()
+      }) {
+        Row() {
+          Text(`${this.readerSourceSettingsNotice}，本章还是旧内容`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.readerPanelTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+            .padding({ left: 18, right: 6 })
+          Text('刷新本章')
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentColor())
+            .height('100%')
+            .padding({ left: 10, right: 10 })
+            .onClick(() => this.refreshReaderAfterSourceSettings())
+          Divider()
+            .vertical(true)
+            .height(22)
+            .strokeWidth(0.5)
+            .color(this.readerPanelBorderColor())
+          Row() {
+            SymbolGlyph($r('sys.symbol.xmark'))
+              .fontSize(15)
+              .fontColor([this.readerPanelSubTextColor()])
+          }
+          .width(44)
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .accessibilityText('忽略')
+          .onClick(() => this.clearReaderSourceSettingsNotice())
+        }
+        .width('100%')
+        .height('100%')
+      }
+    }
+    .width(this.readerQuickJumpCapsuleWidth())
+    .height(48)
+    .position({
+      x: this.readerFloatingBarLeft() + (this.readerFloatingBarWidth() - this.readerQuickJumpCapsuleWidth()) / 2,
+      y: '100%'
+    })
+    .translate({ y: -(this.readerSourceSettingsPillBottom() + 48) })
+    .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 }))
+      .animation({ duration: 180, curve: Curve.EaseOut }))
   }
 
   async copyReaderOriginalPageUrl(): Promise<void> {
@@ -4690,6 +5085,10 @@ struct ReadBookPage {
 
       if (this.shouldShowReaderQuickJumpCapsule()) {
         this.readerQuickJumpCapsuleLayer()
+      }
+
+      if (this.shouldShowReaderSourceSettingsPill()) {
+        this.readerSourceSettingsPill()
       }
 
       if (this.shouldShowReaderAutoScrollCapsule()) {
@@ -6291,6 +6690,7 @@ struct ReadBookPage {
     if (!source || !this.readerSourceNeedsLogin()) return;
     this.showReaderActionMenu = false;
     this.showMenu = false;
+    this.readerSourceSettingsReturnCheck = true;
     if (String(source.loginUi || '').trim()) {
       router.pushUrl({
         url: 'pages/BookSource',
@@ -12654,6 +13054,7 @@ struct ReadBookPage {
       this.clearReaderJumpUndo();
       this.showReaderSourceCard = false;
     }
+    this.armReaderSourceNoticeTimeout();
     // 菜单开着时朗读胶囊收起，“停留 3 秒后”也不计时；关上菜单后重新计时。
     if (this.showMenu) {
       this.cancelTtsDetachCountdown();
