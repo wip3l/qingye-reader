@@ -422,7 +422,8 @@ export class ReaderV2Paginator {
     const hasDropCap = draft.page.fragments.some((fragment: ReaderV2PageFragment): boolean =>
       fragment.dropCapBoxPx > 0 || fragment.blockContinuation);
     // 摊到段间每处不到一像素时看不出来，不值得重排。
-    if (draft.lineGaps > 0 && !hasDropCap && leftover > Math.max(2, paragraphGaps)) {
+    if (draft.lineGaps > 0 && !hasDropCap && leftover > Math.max(2, paragraphGaps) &&
+      !ReaderV2Paginator.splitsLongBlock(session, draft.page)) {
       const endBlock = session.blockIndex;
       const endLine = session.lineIndex;
       const endPart = session.dropPart;
@@ -452,8 +453,11 @@ export class ReaderV2Paginator {
       }
       if (aligned) {
         draft = aligned;
-        // 下一页按不加份额的行距重新量这一段。
-        if (session.measuredBlock && session.measuredBlock.stretchPx !== 0) session.measuredBlock = null;
+        // 下一页按不加份额的行距排：第一遍量好的就是这一段不加份额的结果，接着用，不再整段重量。
+        if (session.measuredBlock && session.measuredBlock.stretchPx !== 0) {
+          session.measuredBlock = endMeasured && endMeasured.stretchPx === 0 &&
+            endMeasured.block === session.document.blocks[session.blockIndex] ? endMeasured : null;
+        }
       } else {
         session.blockIndex = endBlock;
         session.lineIndex = endLine;
@@ -463,6 +467,22 @@ export class ReaderV2Paginator {
     }
     ReaderV2Paginator.alignPageBottom(draft.page, draft.fragmentActionStarts, column.bottom - draft.y, snapshot);
     return draft;
+  }
+
+  /**
+   * 页底对齐重排一页时，跨页的段落要带着行距份额整段重新排版（份额每页不同，没法复用）。段落很长时
+   * （常见于没有换行的 TXT，一段就是一整章）每页都整段重排，开书逐页排到存档位置时会卡住主线程好几秒、
+   * 占掉上 GB 内存。这样的页不重排，余下的空白照旧加在段与段之间。
+   */
+  private static readonly ALIGN_RELAYOUT_MAX_BLOCK_CHARS: number = 4000;
+
+  private static splitsLongBlock(session: ReaderV2PaginationSession, page: ReaderV2PageLayout): boolean {
+    for (const fragment of page.fragments) {
+      const block = session.document.blocks[fragment.blockIndex];
+      if (!block || block.text.length <= ReaderV2Paginator.ALIGN_RELAYOUT_MAX_BLOCK_CHARS) continue;
+      if (fragment.localStart > 0 || fragment.localEnd < block.text.length) return true;
+    }
+    return false;
   }
 
   /** 滚动阅读的第一章：正文下移一屏，给书封扉页让位。 */
