@@ -71,12 +71,12 @@ export struct HomeThemeBackdrop {
 
   build() {
     if (this.shelfLookFull()) {
-      ShelfCustomBackdrop({ look: this.shelfLook() as ShelfBackdropLook,
+      ShelfCustomBackdrop({ look: this.shelfLook() ?? ShelfCustomBackdrop.EMPTY,
         pageColor: ThemeRuntime.pageColor(this.appDarkMode), dark: this.appDarkMode })
         .width('100%')
         .height('100%')
     } else if (this.shelfLook()) {
-      ShelfCustomBackdrop({ look: this.shelfLook() as ShelfBackdropLook,
+      ShelfCustomBackdrop({ look: this.shelfLook() ?? ShelfCustomBackdrop.EMPTY,
         pageColor: ThemeRuntime.pageColor(this.appDarkMode), dark: this.appDarkMode })
         .width('100%')
     } else if (this.themeBackdrop()) {

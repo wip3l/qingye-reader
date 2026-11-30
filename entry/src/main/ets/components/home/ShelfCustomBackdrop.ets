@@ -16,12 +16,14 @@ export struct ShelfCustomBackdrop {
   @Prop pageColor: string = '#FFFFFF';
   @Prop dark: boolean = false;
   @StorageProp('animatedImageRevision') animatedImageRevision: number = 0;
+  /** 调用方取不到外观时传它，不传 null。 */
+  static readonly EMPTY: ShelfBackdropLook = new ShelfBackdropLook();
   /** 顶部渐变的高度：盖住状态栏和书架标题行。 */
   private static readonly SCRIM_HEIGHT: number = 200;
 
   build() {
-    if (this.look.image) {
-      if (this.look.display === ShelfBackdropStore.DISPLAY_TOP) {
+    if (this.current().image) {
+      if (this.current().display === ShelfBackdropStore.DISPLAY_TOP) {
         Stack({ alignContent: Alignment.Top }) {
           Image(this.imageSource())
             .width('100%')
@@ -45,20 +47,20 @@ export struct ShelfCustomBackdrop {
           ReaderThemeBackground({
             surfaceColor: this.pageColor,
             customImage: this.imageSource(),
-            customImageFit: this.look.fit,
-            customImagePosition: this.look.position,
-            customImageGap: this.look.gap
+            customImageFit: this.current().fit,
+            customImagePosition: this.current().position,
+            customImageGap: this.current().gap
           })
             .width('100%')
             .height('100%')
-            .blur(this.look.blur)
+            .blur(this.current().blur)
             // 内容模糊在边缘会透出底色，按模糊程度放大一点推到外面去，外层会裁掉。
             .scale({ x: this.blurScale(), y: this.blurScale() })
-          if (this.look.wash > 0) {
+          if (this.current().wash > 0) {
             Column()
               .width('100%')
               .height('100%')
-              .backgroundColor(HexColor.withOpacity(this.pageColor, this.look.wash / 100))
+              .backgroundColor(HexColor.withOpacity(this.pageColor, this.current().wash / 100))
           }
           Column()
             .width('100%')
@@ -76,14 +78,22 @@ export struct ShelfCustomBackdrop {
     }
   }
 
+  /**
+   * 父组件的条件和传给本组件的 look 在同一帧更新时，look 会先同步进来，外层的 if 后算：
+   * 背景刚被关掉（换主题、改设置）时这里会先收到 null 再被移除，所以读字段一律经过这里。
+   */
+  current(): ShelfBackdropLook {
+    return this.look ?? ShelfCustomBackdrop.EMPTY;
+  }
+
   /** 动图由 AnimatedImagePolicy 决定播放还是只显示第一帧。 */
   imageSource(): string {
-    if (this.animatedImageRevision < 0) return this.look.image;
-    return AnimatedImagePolicy.display(getContext(this), this.look.image);
+    if (this.animatedImageRevision < 0) return this.current().image;
+    return AnimatedImagePolicy.display(getContext(this), this.current().image);
   }
 
   blurScale(): number {
-    return this.look.blur > 0 ? 1 + this.look.blur * 0.012 : 1;
+    return this.current().blur > 0 ? 1 + this.current().blur * 0.012 : 1;
   }
 
   // 同 HomeThemeBackdrop：浅色只轻压一层底色，深色压得重一些。

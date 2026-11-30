@@ -118,7 +118,7 @@ export struct ThemeDetailScene {
   shelfScene() {
     Stack({ alignContent: Alignment.Bottom }) {
       if (this.themeFullLook()) {
-        ShelfCustomBackdrop({ look: this.themeFullLook() as ShelfBackdropLook, pageColor: this.variant().colors.pageColor,
+        ShelfCustomBackdrop({ look: this.themeFullLook() ?? ShelfCustomBackdrop.EMPTY, pageColor: this.variant().colors.pageColor,
           dark: this.previewDark })
           .width('100%')
           .height('100%')
