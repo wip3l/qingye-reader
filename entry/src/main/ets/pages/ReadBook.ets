@@ -298,6 +298,7 @@ import { ReaderBackgroundDisplay, ReaderBackgroundDisplayStore } from '../utils/
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderThemeDecorationLayout } from '../core/reader/ReaderThemeDecorationLayout';
 import { ReaderContinuousLayoutRequest, ReaderContinuousLayoutState } from '../core/reader/ReaderContinuousLayoutRequest';
+import { ReaderChapterRuleHits } from '../core/reader/ReaderChapterRuleHits';
 import { ReaderContinuousLayoutHost } from '../components/reader/ReaderContinuousLayoutHost';
 import {
   ReaderInfoBarConfig, ReaderInfoBarContext, ReaderInfoBarText, ReaderInfoItem, ReaderInfoProgressBar
@@ -963,6 +964,8 @@ struct ReadBookPage {
   // layout.identity -> [chunk start in the chapter source, parsed chunk document]
   private readerContinuousV2Sources: Map<string, number> = new Map<string, number>();
   private readerContinuousV2Documents: Map<string, ReaderV2Document> = new Map<string, ReaderV2Document>();
+  /** 滚动阅读各章整章找出的强调规则命中，见 readerContinuousChunkRegexSlices；只留最近几章。 */
+  private readerContinuousRuleHits: Map<number, ReaderChapterRuleHits> = new Map<number, ReaderChapterRuleHits>();
   private readerContinuousV2Controllers: Map<string, ReaderV2PageNodeController> =
     new Map<string, ReaderV2PageNodeController>();
   private readerV2SelectionExtraGaps: Map<string, number> = new Map<string, number>();
@@ -21382,15 +21385,52 @@ ${leading}` : leading;
     return 9;
   }
 
-  buildReaderV2RegexStyles(document: ReaderV2Document): ReaderV2SpanStyleRange[] {
+  /**
+   * 滚动阅读的一块：强调规则按整章找命中，再取落在这块里的部分。滚动阅读按页分块、每块单独解析，
+   * 块里自己找时跨块的【】、跨段对话会被块边界切断。块不是整章源文本的一段时返回 null，按块自己找。
+   */
+  readerContinuousChunkRegexSlices(request: ReaderContinuousLayoutRequest,
+    document: ReaderV2Document): ReadTextSlice[] | null {
+    if (request.sourceStart < 0 || !request.source || this.getEffectiveRegexRules().length === 0) return null;
+    try {
+      const specs = this.getRegexMatchSpecs();
+      let chapter = this.readerContinuousRuleHits.get(request.chapter);
+      if (!chapter || chapter.source !== request.source || chapter.specs !== specs) {
+        const startedAt = Date.now();
+        const whole = ReaderV2DocumentParser.parse(request.source, request.chapter,
+          this.readerLayoutChapterTitle(request.chapter), this.readerV2HeadingHints(request.chapter),
+          ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw), this.readerCommentDisplay());
+        const titleRanges: number[][] = [];
+        for (const block of whole.blocks) {
+          if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
+        }
+        chapter = ReaderChapterRuleHits.build(whole,
+          ReaderRegexRuleHits.collect(specs, whole.displayText, titleRanges), specs);
+        this.readerContinuousRuleHits.delete(request.chapter);
+        this.readerContinuousRuleHits.set(request.chapter, chapter);
+        while (this.readerContinuousRuleHits.size > 4) {
+          this.readerContinuousRuleHits.delete(this.readerContinuousRuleHits.keys().next().value as number);
+        }
+        CooperativeScheduler.reportSynchronousOperation('reader/continuous-chapter-rule-hits', Date.now() - startedAt,
+          `chapter=${request.chapter},chars=${request.source.length},hits=${chapter.hits.length}`);
+      }
+      return chapter.slicesFor(document, request.sourceStart, request.chunk.length);
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /** slices 给了就直接用（滚动阅读按整章找好的命中），否则在 document 里自己找。 */
+  buildReaderV2RegexStyles(document: ReaderV2Document, presetSlices: ReadTextSlice[] | null = null):
+    ReaderV2SpanStyleRange[] {
     if (!document.displayText) return [];
     const startedAt = Date.now();
     const titleRanges: number[][] = [];
     for (const block of document.blocks) {
       if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
     }
-    const slices: ReadTextSlice[] = this.getEffectiveRegexRules().length > 0 ?
-      this.getRegexTextSlices(document.displayText, titleRanges) : [];
+    const slices: ReadTextSlice[] = presetSlices ?? (this.getEffectiveRegexRules().length > 0 ?
+      this.getRegexTextSlices(document.displayText, titleRanges) : []);
     const titleStyles = this.buildReaderV2TitleStyles(document);
     const result: ReaderV2SpanStyleRange[] = titleStyles.slice();
     // Every hit of one rule shares the same resolved style. Resolving the theme emphasis per hit cost
@@ -24522,7 +24562,7 @@ ${leading}` : leading;
         document.chapterEnd = this.readerChapterEndSpecFor(request.chapter, this.readerContinuousSourceOf(request.chapter));
       }
       const layout = await ReaderV2Paginator.layoutContinuousAsync(document, request.snapshot,
-        this.buildReaderV2RegexStyles(document), valid);
+        this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid);
       if (!layout || !valid()) return;
       this.readerContinuousV2Layouts.set(request.key, layout);
       this.readerContinuousV2Documents.set(layout.identity, document);
@@ -24599,6 +24639,7 @@ ${leading}` : leading;
     this.readerContinuousV2Documents.clear();
     this.readerContinuousV2Sources.clear();
     this.readerContinuousV2Controllers.clear();
+    this.readerContinuousRuleHits.clear();
   }
 
   readerContinuousV2ItemHeight(index: number, text: string, chapterIndex: number = -1): number {
