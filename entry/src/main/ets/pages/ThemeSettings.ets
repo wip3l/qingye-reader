@@ -2189,18 +2189,9 @@ struct ThemeSettingsPage {
         .strokeWidth(0.5)
         .color(ThemeRuntime.dividerColor(this.appDarkMode))
       Row() {
-        this.schemeBarAction($r('sys.symbol.pin'), this.selectedSchemesAllPinned() ? '取消置顶' : '置顶',
-          this.schemeSelected.length > 0, this.primaryTextColor(), () => {
-            this.batchPinSelectedSchemes();
-          })
-        this.schemeBarAction($r('sys.symbol.share'), '分享', this.schemeSelected.length === 1,
-          this.primaryTextColor(), () => {
-            this.requestThemeExport(this.schemeSelected[0]);
-          })
-        this.schemeBarAction($r('sys.symbol.trash'), '删除', this.schemeSelected.length > 0,
-          ThemeRuntime.dangerColor(this.appDarkMode), () => {
-            this.requestDeleteSelectedSchemes();
-          })
+        this.schemeBarAction('pin')
+        this.schemeBarAction('share')
+        this.schemeBarAction('delete')
       }
       .width('100%')
       .justifyContent(FlexAlign.SpaceAround)
@@ -2211,24 +2202,60 @@ struct ThemeSettingsPage {
     .transition(TransitionEffect.translate({ y: 96 }).animation({ duration: 220, curve: Curve.Friction }))
   }
 
+  /**
+   * 整理底栏按钮只收固定的种类，可用状态和文字在这里直接读选中状态：
+   * 按值传进 @Builder 的 enabled/label 只取首次建出时的值（进整理时没选任何方案），之后选了也一直灰着。
+   */
   @Builder
-  schemeBarAction(icon: Resource, label: string, enabled: boolean, color: string, action: () => void) {
+  schemeBarAction(kind: string) {
     Column({ space: AppSpacing.XXS }) {
-      SymbolGlyph(icon)
+      SymbolGlyph(this.schemeBarIcon(kind))
         .fontSize(22)
-        .fontColor([color])
-      Text(label)
+        .fontColor([this.schemeBarColor(kind)])
+      Text(this.schemeBarLabel(kind))
         .fontSize(AppFontSize.CAPTION)
-        .fontColor(color)
+        .fontColor(this.schemeBarColor(kind))
     }
     .width(80)
     .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
-    .opacity(enabled ? 1 : 0.35)
-    .enabled(enabled)
+    .opacity(this.schemeBarEnabled(kind) ? 1 : 0.35)
+    .enabled(this.schemeBarEnabled(kind))
     .accessibilityGroup(true)
-    .accessibilityText(label)
+    .accessibilityText(this.schemeBarLabel(kind))
     .accessibilityRole(AccessibilityRoleType.BUTTON)
-    .onClick(action)
+    .onClick(() => this.onSchemeBarAction(kind))
+  }
+
+  schemeBarIcon(kind: string): Resource {
+    if (kind === 'pin') return $r('sys.symbol.pin');
+    if (kind === 'share') return $r('sys.symbol.share');
+    return $r('sys.symbol.trash');
+  }
+
+  schemeBarLabel(kind: string): string {
+    if (kind === 'pin') return this.selectedSchemesAllPinned() ? '取消置顶' : '置顶';
+    if (kind === 'share') return '分享';
+    return '删除';
+  }
+
+  schemeBarColor(kind: string): string {
+    return kind === 'delete' ? ThemeRuntime.dangerColor(this.appDarkMode) : this.primaryTextColor();
+  }
+
+  schemeBarEnabled(kind: string): boolean {
+    if (kind === 'share') return this.schemeSelected.length === 1;
+    return this.schemeSelected.length > 0;
+  }
+
+  onSchemeBarAction(kind: string): void {
+    if (!this.schemeBarEnabled(kind)) return;
+    if (kind === 'pin') {
+      this.batchPinSelectedSchemes();
+    } else if (kind === 'share') {
+      this.requestThemeExport(this.schemeSelected[0]);
+    } else {
+      this.requestDeleteSelectedSchemes();
+    }
   }
 
   /** 竖向详情：同一列表里左右滑动切换，每页整页用这套主题（深浅色可单独切换预览）的配色。 */
