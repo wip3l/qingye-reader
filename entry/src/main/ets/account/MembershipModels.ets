@@ -74,6 +74,8 @@ export class MembershipQuote {
   expiresAt: number = 0;
   listPoints: number = 0;
   creditPoints: number = 0;
+  /** 自动用券抵扣的点数；旧服务端不返回。 */
+  couponPoints: number = 0;
   payablePoints: number = 0;
 }
 
@@ -85,3 +87,48 @@ export class MembershipOrder {
   createdAt: number = 0;
 }
 export class MembershipOrderList { orders: MembershipOrder[] = []; }
+
+/** 华为自动续期订阅的状态，由服务端定时向华为查询；没有生效中的订阅时账号快照里为 null。 */
+export class HuaweiSubscriptionInfo {
+  productId: string = '';
+  sku: string | null = null;
+  /** 华为订阅状态：1 生效中、3 尝试扣费。 */
+  status: string = '';
+  expiresAt: number | null = null;
+  autoRenew: boolean = false;
+  renewProductId: string | null = null;
+  /** 下期续费价格，单位分。 */
+  renewalPriceFen: number | null = null;
+}
+
+/** 华为商店里的会员商品：productType 1 非消耗型（终身），2 自动续期订阅（月度、年度）。 */
+export class HuaweiMemberProduct {
+  productId: string = '';
+  sku: string = '';
+  productType: number = 0;
+  listPoints: number = 0;
+  salesEnabled: boolean = false;
+}
+
+export class HuaweiMemberConfig {
+  products: HuaweiMemberProduct[] = [];
+  /** 下单时传给华为的账号标识（账号 ID 的哈希），订阅续费靠它归到这个账号。 */
+  developerPayload: string = '';
+}
+
+/**
+ * 一笔华为会员订单的处理结果。status：OPENED 已开通；CREDITED 已记成充值点但没开通（见 membershipError）；
+ * DUPLICATE 之前处理过；OTHER_ACCOUNT 属于另一个轻页账号；NOT_PAID 没有付款（已退款等）。
+ */
+export class HuaweiMemberDelivery {
+  purchaseOrderId: string = '';
+  purchaseToken: string = '';
+  productId: string = '';
+  productType: number = 0;
+  sku: string = '';
+  status: string = '';
+  creditedPoints: number = 0;
+  leftoverPoints: number = 0;
+  membershipError: string | null = null;
+  needsFinish: boolean = false;
+}

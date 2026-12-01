@@ -18,6 +18,19 @@ interface PurchaseData {
 
 export interface PurchaseOrderPayload {
   environment?: string;
+  developerPayload?: string;
+  /** 价格，单位分。 */
+  price?: number | string;
+  currency?: string;
+  revocationTime?: number;
+  /** 以下只在自动续期订阅的订单里有。 */
+  subGroupGenerationId?: string;
+  subscriptionId?: string;
+  subGroupId?: string;
+  duration?: string;
+  /** 0 正常周期段，1 开发者延期段（没有付款）。 */
+  durationTypeCode?: string | number;
+  offerTypeCode?: string;
   applicationId?: string;
   packageName?: string;
   productId?: string;
@@ -30,6 +43,42 @@ export interface PurchaseOrderPayload {
   finishStatus?: string | number;
   purchaseOrderRevocationReasonCode?: string | number;
   purchaseTime?: number;
+}
+
+/** 订阅状态（SubscriptionStatus）。status：1 生效中、2 已到期、3 尝试扣费、5 撤销。 */
+export interface SubscriptionStatusPayload {
+  subGroupGenerationId?: string;
+  subscriptionId?: string;
+  purchaseToken?: string;
+  status?: string | number;
+  expiresTime?: number;
+  lastPurchaseOrder?: PurchaseOrderPayload;
+  recentPurchaseOrderList?: PurchaseOrderPayload[];
+  renewalInfo?: {
+    productId?: string;
+    nextRenewPeriodProductId?: string;
+    autoRenewStatusCode?: string | number;
+    hasInBillingRetryPeriod?: boolean;
+    renewalPrice?: number;
+    currency?: string;
+    renewalTime?: number;
+  };
+}
+
+/** 订阅组状态（SubGroupStatusPayload）。 */
+export interface SubGroupStatusPayload {
+  environment?: string;
+  applicationId?: string;
+  packageName?: string;
+  subGroupId?: string;
+  lastSubscriptionStatus?: SubscriptionStatusPayload;
+  historySubscriptionStatusList?: SubscriptionStatusPayload[];
+}
+
+interface SubscriptionStatusResponse {
+  responseCode?: string;
+  responseMessage?: string;
+  jwsSubGroupStatus?: string;
 }
 
 interface OrderStatusResponse {
@@ -131,7 +180,50 @@ export async function queryHuaweiPurchaseOrder(
   return payload;
 }
 
-async function createIapAuthorization(body: string): Promise<string> {
+/** 服务端订阅状态查询：返回验过签的订阅组状态。 */
+export async function queryHuaweiSubscriptionStatus(
+  purchaseOrderId: string,
+  purchaseToken: string
+): Promise<SubGroupStatusPayload> {
+  const response = await postIap('/subscription/harmony/v1/application/subscription/status/query',
+    { purchaseOrderId, purchaseToken });
+  const body = response as SubscriptionStatusResponse;
+  if (body.responseCode !== '0' || !body.jwsSubGroupStatus) {
+    throw new Error(`Huawei IAP subscription status query failed (${body.responseCode ?? 'missing'})`);
+  }
+  return verifyHuaweiJws<SubGroupStatusPayload>(body.jwsSubGroupStatus);
+}
+
+/** 服务端订阅确认发货。自动续期订阅不确认发货，华为下一期扣不了费。 */
+export async function confirmHuaweiSubscriptionShipped(purchaseOrderId: string, purchaseToken: string): Promise<void> {
+  const body = await postIap('/subscription/harmony/v1/application/purchase/shipped/confirm',
+    { purchaseOrderId, purchaseToken }) as { responseCode?: string };
+  if (body.responseCode !== '0') {
+    throw new Error(`Huawei IAP subscription shipping confirmation failed (${body.responseCode ?? 'missing'})`);
+  }
+}
+
+async function postIap(path: string, payload: Record<string, string>): Promise<unknown> {
+  const requestBody = JSON.stringify(payload);
+  const authorization = await createIapAuthorization(requestBody);
+  const response = await fetch(`${config.iapRootUrl}${path}`, {
+    method: 'POST',
+    headers: {
+      'Accept': 'application/json',
+      'Content-Type': 'application/json;charset=UTF-8',
+      'Authorization': `Bearer ${authorization}`
+    },
+    body: requestBody,
+    signal: AbortSignal.timeout(config.http.upstreamTimeoutMs)
+  });
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`Huawei IAP returned an invalid response (HTTP ${response.status})`);
+  }
+}
+
+export async function createIapAuthorization(body: string): Promise<string> {
   privateKeyPromise ||= readSecretFile(config.iapPrivateKeyPath)
     .then((privateKeyPem) => importPKCS8(privateKeyPem, 'ES256'));
   const privateKey = await privateKeyPromise;
@@ -149,7 +241,8 @@ async function createIapAuthorization(body: string): Promise<string> {
     .sign(privateKey);
 }
 
-async function verifyHuaweiJws(jws: string): Promise<PurchaseOrderPayload> {
+/** 验华为 IAP 签名的 JWS（证书链钉到配置的根证书），返回解出的 JSON。 */
+export async function verifyHuaweiJws<T = PurchaseOrderPayload>(jws: string): Promise<T> {
   const header = decodeProtectedHeader(jws);
   if (header.alg !== 'ES256' || !Array.isArray(header.x5c) || header.x5c.length !== 3) {
     throw new Error('Invalid Huawei IAP JWS header');
@@ -177,7 +270,7 @@ async function verifyHuaweiJws(jws: string): Promise<PurchaseOrderPayload> {
     throw new Error('Untrusted Huawei IAP root certificate');
   }
   const verified = await compactVerify(jws, leaf.publicKey);
-  return JSON.parse(new TextDecoder().decode(verified.payload)) as PurchaseOrderPayload;
+  return JSON.parse(new TextDecoder().decode(verified.payload)) as T;
 }
 
 function sameBuffer(left: Buffer, right: Buffer): boolean {

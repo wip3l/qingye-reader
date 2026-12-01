@@ -1,4 +1,4 @@
-import { MembershipSnapshot } from './MembershipModels';
+import { HuaweiMemberDelivery, HuaweiSubscriptionInfo, MembershipSnapshot } from './MembershipModels';
 
 export class AvatarCrop {
   left: number = 0;
@@ -36,6 +36,8 @@ export class ThemeCatalogResponse {
 
 export class AccountSnapshot {
   membership: MembershipSnapshot | null = null;
+  /** 华为自动续期订阅（自动续费中、下次扣费）；没有时为 null。 */
+  huaweiSubscription: HuaweiSubscriptionInfo | null = null;
   memberThemeIds: string[] = [];
   memberVerifiedAt: number = 0;
   userId: string = '';
@@ -47,6 +49,11 @@ export class AccountSnapshot {
   iapDebtPoints: number = 0;
   welcomeGranted: boolean = false;
   entitlements: ThemeEntitlement[] = [];
+}
+
+export class HuaweiMemberDeliverResponse {
+  orders: HuaweiMemberDelivery[] = [];
+  account: AccountSnapshot = new AccountSnapshot();
 }
 
 export class HuaweiLoginResponse {

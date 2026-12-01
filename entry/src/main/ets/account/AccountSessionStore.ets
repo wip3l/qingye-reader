@@ -219,6 +219,7 @@ export class AccountSessionStore {
     result.iapDebtPoints = Math.max(0, Math.floor(Number(source.iapDebtPoints) || 0));
     result.welcomeGranted = source.welcomeGranted === true;
     result.membership = source.membership || null;
+    result.huaweiSubscription = source.huaweiSubscription || null;
     result.memberThemeIds = source.memberThemeIds || [];
     result.memberVerifiedAt = Number(source.memberVerifiedAt) || 0;
     result.entitlements = [];

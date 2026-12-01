@@ -414,6 +414,8 @@ export const DELETION_KEEPS_TABLES = [
   'membership_periods', 'membership_quotes', 'membership_theme_claims', 'point_ledger', 'point_wallets',
   // 安卓支付宝充值订单，与 iap_orders 一样是交易记录。
   'recharge_orders',
+  // 华为直购会员的订单与订阅归属，交易记录。
+  'iap_membership_orders', 'iap_membership_subscriptions',
   'theme_entitlements', 'tts_package_redemptions', 'tts_quota_grants', 'tts_quota_ledger', 'tts_usage',
   // 云文件交给云空间维护任务连同对象存储一起删，见 purgeDueAccountDeletions。
   'cloud_files',

@@ -15,7 +15,13 @@ import {
   synthesizeWithHuaweiSis
 } from './huaweiSis.js';
 import { exchangeHuaweiAuthorizationCode } from './huaweiAccount.js';
-import { pointsForProduct, purchaseState, verifyPurchaseData } from './iap.js';
+import {
+  confirmHuaweiSubscriptionShipped, pointsForProduct, purchaseState, queryHuaweiPurchaseOrder,
+  queryHuaweiSubscriptionStatus, verifyHuaweiJws, verifyPurchaseData
+} from './iap.js';
+import {
+  HuaweiMembershipGateway, huaweiSubscriptionSnapshot, reconcileHuaweiMemberships, registerHuaweiMembershipRoutes
+} from './huaweiMembership.js';
 import {
   TTS_PACKAGES,
   TTS_PREMIUM_TRIAL_CHARS,
@@ -218,17 +224,43 @@ app.get('/health', async () => ({
   sisConfigured: isHuaweiSisConfigured()
 }));
 
+const superMembershipEnabled = config.cloudFiles.enabled && !!config.cloudFiles.endpoint &&
+  !!config.cloudFiles.region && !!config.cloudFiles.bucket && !!config.cloudFiles.ak && !!config.cloudFiles.sk;
 registerMembershipRoutes(app, {
   enabled: config.membershipEnabled,
   salesPilot: config.membershipSalesPilot,
-  superEnabled: config.cloudFiles.enabled && !!config.cloudFiles.endpoint && !!config.cloudFiles.region &&
-    !!config.cloudFiles.bucket && !!config.cloudFiles.ak && !!config.cloudFiles.sk,
+  superEnabled: superMembershipEnabled,
   authenticate,
   userId: requiredUserId,
   transaction: inTransaction,
   limit: userId => enforceAccountRateLimit(userId, 'membership', config.http.sensitiveRateLimitPerMinute),
   account: snapshot,
   wallet: ttsWallet
+});
+
+// 华为应用内直购会员：订单先记充值点，再按正常报价开通，见 huaweiMembership.ts。
+const huaweiMembershipGateway: HuaweiMembershipGateway = {
+  appId: config.huaweiAppId,
+  bundleName: config.huaweiBundleName,
+  verifyJws: <T>(jws: string) => verifyHuaweiJws<T>(jws),
+  queryOrder: queryHuaweiPurchaseOrder,
+  querySubscription: queryHuaweiSubscriptionStatus,
+  confirmSubscriptionShipped: confirmHuaweiSubscriptionShipped
+};
+const huaweiMembershipDeps = {
+  gateway: huaweiMembershipGateway,
+  transaction: inTransaction,
+  superEnabled: superMembershipEnabled,
+  pilot: config.membershipSalesPilot,
+  log: app.log
+};
+registerHuaweiMembershipRoutes(app, {
+  ...huaweiMembershipDeps,
+  enabled: config.membershipEnabled,
+  authenticate,
+  userId: requiredUserId,
+  limit: userId => enforceAccountRateLimit(userId, 'membership', config.http.sensitiveRateLimitPerMinute),
+  account: snapshot
 });
 
 const obs = config.cloudFiles;
@@ -1197,6 +1229,8 @@ async function snapshot(db: Queryable, userId: string) {
     welcomeGranted: row.welcome_granted,
     iapDebtPoints: Number(row.iap_debt_points),
     membership,
+    // 华为自动续期订阅的状态（自动续费中、下次扣费），没有时为 null。
+    huaweiSubscription: config.membershipEnabled ? await huaweiSubscriptionSnapshot(db, userId) : null,
     memberThemeIds: memberThemes?.rows.map(item => item.theme_id) ?? [],
     entitlements: entitlements.rows.map((item) => ({
       themeId: item.theme_id,
@@ -1358,6 +1392,22 @@ const runAccountDeletionPurge = async () => {
 void runAccountDeletionPurge();
 const accountDeletionTimer = setInterval(() => void runAccountDeletionPurge(), 60 * 60 * 1000);
 accountDeletionTimer.unref();
+let huaweiMembershipReconciling = false;
+const runHuaweiMembershipReconciliation = async () => {
+  if (!config.membershipEnabled || huaweiMembershipReconciling) return;
+  huaweiMembershipReconciling = true;
+  try {
+    const result = await reconcileHuaweiMemberships(huaweiMembershipDeps);
+    if (result.reversed > 0) app.log.warn(result, 'reversed refunded Huawei membership orders');
+  } catch (error) {
+    app.log.error(error, 'failed to reconcile Huawei membership orders');
+  } finally {
+    huaweiMembershipReconciling = false;
+  }
+};
+// 订阅快到期时每小时查一次续费；这里每 10 分钟扫一遍到期名单。
+const huaweiMembershipTimer = setInterval(() => void runHuaweiMembershipReconciliation(), 10 * 60 * 1000);
+huaweiMembershipTimer.unref();
 const runIapReconciliation = async () => {
   try {
     const result = await reconcileIapOrders();

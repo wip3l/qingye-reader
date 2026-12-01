@@ -2,7 +2,9 @@ import http from '@ohos.net.http';
 import { ReadStatsSyncRequest, ReadStatsSyncResponse } from '../core/stats/ReadStatsSyncModels';
 import { util } from '@kit.ArkTS';
 import { AccountCommerceConfig } from './AccountCommerceConfig';
-import { MembershipCatalog, MembershipQuote, MembershipSnapshot, MembershipOrderList } from './MembershipModels';
+import {
+  HuaweiMemberConfig, MembershipCatalog, MembershipQuote, MembershipSnapshot, MembershipOrderList
+} from './MembershipModels';
 import { SuperThemeClaimResponse } from './AccountCommerceModels';
 import {
   AccountApiError,
@@ -13,6 +15,7 @@ import {
   AccountSnapshot,
   HuaweiBindResponse,
   HuaweiLoginResponse,
+  HuaweiMemberDeliverResponse,
   PasswordLoginResponse,
   IapCreditResponse,
   SessionRenewResponse,
@@ -92,6 +95,20 @@ export class AccountCommerceApi {
       JSON.stringify({ quoteId: quoteId, requestId: requestId }), token)) as MembershipPurchaseResponse;
     raw.account = AccountCommerceApi.normalizeAccount(raw.account);
     return raw;
+  }
+
+  /** 华为直购会员的商品与下单用的 developerPayload。 */
+  static async fetchHuaweiMemberConfig(token: string): Promise<HuaweiMemberConfig> {
+    return JSON.parse(await AccountCommerceApi.request('/v1/membership/huawei/config', 'GET', '', token)) as HuaweiMemberConfig;
+  }
+
+  /** 上报华为会员订单（purchaseData 原样转交），服务端验单后记充值点并开通会员。 */
+  static async deliverHuaweiMembership(purchaseData: string, token: string): Promise<HuaweiMemberDeliverResponse> {
+    const response = JSON.parse(await AccountCommerceApi.request('/v1/membership/huawei/deliver', 'POST',
+      JSON.stringify({ purchaseData: purchaseData }), token)) as HuaweiMemberDeliverResponse;
+    response.orders = response.orders || [];
+    response.account = AccountCommerceApi.normalizeAccount(response.account);
+    return response;
   }
 
   static async claimMembershipGift(tier: string, token: string): Promise<MembershipGiftResponse> {
@@ -456,6 +473,7 @@ export class AccountCommerceApi {
     result.iapDebtPoints = Math.max(0, Math.floor(Number(account?.iapDebtPoints) || 0));
     result.welcomeGranted = account?.welcomeGranted === true;
     result.membership = account?.membership || null;
+    result.huaweiSubscription = account?.huaweiSubscription || null;
     result.memberThemeIds = account?.memberThemeIds || [];
     result.memberVerifiedAt = Date.now();
     result.entitlements = account?.entitlements || [];

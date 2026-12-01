@@ -20,8 +20,13 @@ import { AccountSessionStore } from '../account/AccountSessionStore';
 import { MembershipIcons } from '../account/MembershipIcons';
 import { MembershipCommerceService } from '../account/MembershipCommerceService';
 import { MembershipGiftRules } from '../account/MembershipGiftRules';
+import { MembershipTopUp, TopUpPlan } from '../account/MembershipTopUp';
 import { CustomThemeQuota } from '../account/CustomThemeQuota';
-import { MembershipOrder, MembershipProduct, MembershipPromotion, MembershipSnapshot } from '../account/MembershipModels';
+import {
+  HuaweiMemberDelivery, HuaweiSubscriptionInfo, MembershipOrder, MembershipProduct, MembershipPromotion, MembershipQuote,
+  MembershipSnapshot
+} from '../account/MembershipModels';
+import { HuaweiMembershipService } from '../account/HuaweiMembershipService';
 import { CloudSyncSummary } from '../account/CloudSyncModels';
 import { HuaweiAccountService } from '../account/HuaweiAccountService';
 import { CloudAutoSync } from '../account/CloudAutoSync';
@@ -88,6 +93,12 @@ struct AccountCenterPage {
   @State products: RechargeProduct[] = AccountCommerceConfig.rechargeProducts();
   @State memberProducts: MembershipProduct[] = [];
   @State membership: MembershipSnapshot = new MembershipSnapshot();
+  /** 华为自动续期订阅（自动续费中、下次扣费），随账号快照更新。 */
+  @State huaweiSubscription: HuaweiSubscriptionInfo | null = null;
+  /** 服务端支持华为直购会员（拿到了商品配置）时为 true；旧服务端只显示点数开通。 */
+  @State huaweiPayReady: boolean = false;
+  /** 华为商店的本地价格，按 MembershipIcons.SKUS 的顺序；空串时用原价点数 ÷ 10。 */
+  @State huaweiPrices: string[] = ['', '', '', ''];
   @State selectedSku: string = 'ANNUAL';
   @State memberBusy: boolean = false;
   @State agreed: boolean = false;
@@ -96,6 +107,24 @@ struct AccountCenterPage {
   @State ordersExpanded: boolean = false;
   @State sourceUsage: CloudSyncSummary = new CloudSyncSummary();
   @State showRechargeSheet: boolean = false;
+  /** 充值差额后开通：充值点不够时先用华为支付充值档位补上差额，到账后自动扣点。 */
+  @State showTopUpSheet: boolean = false;
+  @State topUpPlans: TopUpPlan[] = [];
+  @State topUpIndex: number = 0;
+  /** CHOOSE 选方案、PAYING 充值中、UPGRADING 扣点中、STALLED 充值到账但还没开通。 */
+  @State topUpStage: string = 'CHOOSE';
+  @State topUpSku: string = '';
+  /** 开通、续费或升级。 */
+  @State topUpAction: string = '';
+  /** 打开面板时的报价扣点数；到账后报价没变才自动扣点。 */
+  @State topUpNeed: number = 0;
+  @State topUpPaidPayments: number = 0;
+  @State topUpCreditedPoints: number = 0;
+  /** STALLED 时的说明，以及新报价还差的点数（0 表示点数够或需要重试）。 */
+  @State topUpNotice: string = '';
+  @State topUpShort: number = 0;
+  /** STALLED 时点数已经够、等用户确认的新报价。 */
+  @State topUpQuote: MembershipQuote | null = null;
   /** 安卓：兑换码输入框与是否正在兑换。 */
   @State redeemCodeInput: string = '';
   @State redeeming: boolean = false;
@@ -127,14 +156,17 @@ struct AccountCenterPage {
   private cropPanOriginX: number = 0;
   private cropPanOriginY: number = 0;
   private readonly cropBoxSize: number = 280;
-  private readonly purchaseBarHeight: number = 116;
   private pointsUsageDialogSession: SystemDialogSession = new SystemDialogSession();
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   /** 上次显示时是否已登录：从用户名登录页回来要补做登录后的刷新，申请注销后回来要清掉会员信息。 */
   private shownLoggedIn: boolean = false;
 
   aboutToAppear(): void {
-    this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
+    this.applyAccountMembership();
+    if (this.huaweiServicesAvailable() && HuaweiMembershipService.cachedReady()) {
+      this.huaweiPayReady = true;
+      this.huaweiPrices = MembershipIcons.SKUS.map((sku: string): string => HuaweiMembershipService.cachedPrice(sku));
+    }
     this.shownLoggedIn = AccountSessionStore.isLoggedIn();
     this.initialize();
     this.syncBars();
@@ -159,13 +191,13 @@ struct AccountCenterPage {
     }
     // 从我的权益页领取礼包后返回，入口提示要跟着更新。
     if (this.accountLoggedIn) {
-      this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
+      this.applyAccountMembership();
     }
   }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
-      PageScaffold({ title: '会员与账号', bottomInset: this.showPurchaseBar() ? 32 + this.purchaseBarHeight : 32,
+      PageScaffold({ title: '会员与账号', bottomInset: this.showPurchaseBar() ? 32 + this.purchaseBarHeight() : 32,
         content: () => {
           this.pageContent()
         }, actions: () => {
@@ -174,6 +206,19 @@ struct AccountCenterPage {
       if (this.showPurchaseBar()) {
         this.purchaseBar()
       }
+      // 充值差额面板的挂点；付款和扣点途中不能划走。
+      Column()
+        .width(0)
+        .height(0)
+        .bindSheet($$this.showTopUpSheet, this.topUpSheet(), {
+          height: SheetSize.FIT_CONTENT,
+          dragBar: true,
+          showClose: false,
+          backgroundColor: this.cardColor(),
+          onWillDismiss: (): void => {
+            if (!this.topUpBusy()) this.showTopUpSheet = false;
+          }
+        })
     }
     .width('100%')
     .height('100%')
@@ -269,12 +314,45 @@ struct AccountCenterPage {
         if (this.huaweiServicesAvailable()) {
           await this.loadIapProducts();
           await this.recoverUnfinishedPurchases();
+          await this.loadHuaweiMembership();
         }
       } else if (AccountCommerceConfig.isServerConfigured()) {
         await this.refreshMembership(false);
       }
     } catch (e) {
       console.warn('初始化账号中心失败:', e);
+    }
+  }
+
+  applyAccountMembership(): void {
+    const account = AccountSessionStore.account();
+    this.membership = account.membership || new MembershipSnapshot();
+    this.huaweiSubscription = account.huaweiSubscription || null;
+  }
+
+  /**
+   * 华为直购会员：拿商品配置与本地价格，再补报华为侧没处理完的会员订单（掉单、续费）。
+   * 服务端还不支持时保持只用充值点开通。
+   */
+  async loadHuaweiMembership(): Promise<void> {
+    try {
+      const config = await HuaweiMembershipService.memberConfig();
+      this.huaweiPayReady = config.products.length > 0;
+    } catch (e) {
+      this.huaweiPayReady = false;
+      console.warn('加载华为会员商品失败:', e);
+      return;
+    }
+    const prices = await HuaweiMembershipService.localPrices(this.context);
+    this.huaweiPrices = MembershipIcons.SKUS.map((sku: string): string => prices.get(sku) || '');
+    const recovered = await HuaweiMembershipService.recover(this.context);
+    this.applyAccountMembership();
+    const fresh = recovered.filter((item: HuaweiMemberDelivery) => item.status === 'OPENED' || item.status === 'CREDITED');
+    if (fresh.length > 0) {
+      HdsFeedback.showToast(this.huaweiResultMessage(fresh));
+      this.orders = [];
+      this.ordersExpanded = false;
+      this.ensureSelectableSku();
     }
   }
 
@@ -340,6 +418,7 @@ struct AccountCenterPage {
       if (this.huaweiServicesAvailable()) {
         await this.loadIapProducts();
         await this.recoverUnfinishedPurchases();
+        await this.loadHuaweiMembership();
       }
     } catch (e) {
       console.warn('登录后刷新账号失败:', e);
@@ -349,6 +428,9 @@ struct AccountCenterPage {
   resetLoggedOutState(): void {
     this.editingProfile = false;
     this.membership = new MembershipSnapshot();
+    this.huaweiSubscription = null;
+    this.huaweiPayReady = false;
+    HuaweiMembershipService.clearCache();
     this.orders = [];
     this.ordersExpanded = false;
   }
@@ -392,7 +474,7 @@ struct AccountCenterPage {
       if (fetchAccount) {
         await HuaweiAccountService.refresh(this.context);
       }
-      this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
+      this.applyAccountMembership();
       AccountCommerceApi.fetchSyncSummary(AccountSessionStore.token()).then((summary: CloudSyncSummary) => {
         this.sourceUsage = summary;
       }).catch(() => undefined);
@@ -749,7 +831,7 @@ struct AccountCenterPage {
     try {
       // 旧缓存或旧服务端缺少新字段，并不代表用户没有终身会员身份。
       await HuaweiAccountService.refresh(this.context);
-      this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
+      this.applyAccountMembership();
       if (!this.canUseAnimatedAvatar()) {
         HdsFeedback.showToast('动态头像仅限有效的终身会员和终身超级会员使用');
         return false;
@@ -894,7 +976,7 @@ struct AccountCenterPage {
         HdsFeedback.showToast(this.creditedMessage(result));
       }
       await HuaweiAccountService.refresh(this.context);
-      this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
+      this.applyAccountMembership();
       this.ensureSelectableSku();
     } catch (e) {
       HdsFeedback.showToast(this.errorMessage(e, '兑换失败'));
@@ -930,7 +1012,7 @@ struct AccountCenterPage {
     }
   }
 
-  async deliverAndFinish(purchaseData: string, showResult: boolean = true): Promise<void> {
+  async deliverAndFinish(purchaseData: string, showResult: boolean = true): Promise<IapCreditResponse> {
     const result: IapCreditResponse =
       await HuaweiAccountService.creditIapPurchase(this.context, purchaseData);
     await iap.finishPurchase(this.context, {
@@ -943,9 +1025,16 @@ struct AccountCenterPage {
         `，其中 ${result.debtOffsetPoints} 点用于抵扣退款欠款` : '';
       HdsFeedback.showToast(`充值成功，已到账 ${result.creditedPoints} 点${debtMessage}`);
     }
+    return result;
   }
 
   errorMessage(error: Object, fallback: string): string {
+    // 程序自身的异常（读到 undefined 之类）不是给用户看的提示，记日志后显示兜底文案。
+    if (error instanceof TypeError || error instanceof ReferenceError || error instanceof RangeError ||
+      error instanceof SyntaxError) {
+      console.error(`会员与账号页异常: ${(error as Error).message}`);
+      return fallback;
+    }
     const apiError = error as AccountApiError;
     if (apiError?.message) {
       return apiError.message;
@@ -999,6 +1088,72 @@ struct AccountCenterPage {
     if (current && product.months === null) return `升级为${product.name}`;
     if (current) return `续费${product.name}`;
     return `使用 ${this.priceOf(product)} 充值点开通`;
+  }
+
+  /** 鸿蒙上会员可以直接用华为支付；方案卡改为人民币价为主、点数为辅。 */
+  showsYuanPrice(): boolean {
+    return this.huaweiServicesAvailable();
+  }
+
+  /** 已登录且服务端支持华为直购时，购买栏显示华为支付与充值点两个按钮。 */
+  dualPayment(): boolean {
+    return this.accountLoggedIn && this.huaweiServicesAvailable() && this.huaweiPayReady;
+  }
+
+  purchaseBarHeight(): number {
+    return this.dualPayment() ? 168 : 116;
+  }
+
+  /** 华为商店价格，如“¥48”；查不到时按原价点数 ÷ 10（1 元 = 10 点）。 */
+  yuanPrice(product: MembershipProduct): string {
+    const remote = this.huaweiPrices[MembershipIcons.SKUS.indexOf(product.sku)] || '';
+    const text = remote || `¥${product.points / 10}`;
+    return text.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+  }
+
+  yuanSuffix(product: MembershipProduct): string {
+    if (product.sku === 'MONTHLY') return '/月';
+    if (product.sku === 'ANNUAL') return '/年';
+    return '';
+  }
+
+  /** 选中的定期会员正由华为自动续费：华为不允许重复订阅同一商品，只能用充值点再叠加。 */
+  huaweiRenewingSelected(product: MembershipProduct): boolean {
+    const subscription = this.huaweiSubscription;
+    return product.months !== null && subscription !== null && subscription.autoRenew &&
+      subscription.sku === product.sku;
+  }
+
+  huaweiPayEnabled(): boolean {
+    if (this.memberBusy || !this.dualPayment()) return false;
+    const product = this.selectedProduct();
+    return !!product && product.salesEnabled && this.agreed && this.purchaseBlockReason(product) === '' &&
+      !this.huaweiRenewingSelected(product);
+  }
+
+  huaweiPayLabel(): string {
+    const product = this.selectedProduct();
+    if (this.memberBusy || !product || !product.salesEnabled || this.purchaseBlockReason(product) !== '') {
+      return this.purchaseLabel();
+    }
+    if (this.huaweiRenewingSelected(product)) return '华为自动续费中';
+    if (!this.agreed) return '请先阅读并勾选购买说明';
+    const current = this.membership.active ? this.membership.state : null;
+    const action = current ? (product.months === null ? '升级' : '续费') : '开通';
+    return `华为支付 ${this.yuanPrice(product)} ${action}`;
+  }
+
+  huaweiPaySuffix(): string {
+    const product = this.selectedProduct();
+    return product && product.months !== null && this.huaweiPayEnabled() ? ' · 自动续费' : '';
+  }
+
+  pointsPayLabel(): string {
+    const product = this.selectedProduct();
+    if (!product) return '用充值点兑换';
+    const current = this.membership.active ? this.membership.state : null;
+    if (current && product.months === null) return `用充值点补差价升级`;
+    return `用 ${this.planPriceOf(product)} 充值点${current ? '续费' : '兑换'}`;
   }
 
   /** 当前实际扣点；旧服务端没有 pricePoints 时用原价。 */
@@ -1062,7 +1217,12 @@ struct AccountCenterPage {
   }
 
   purchaseTerms(): string {
-    return '1. 会员使用充值点开通，赠送点不可抵扣，不自动续费；确认前会显示服务端报价和实际扣点。\n' +
+    const payment = this.huaweiServicesAvailable() ?
+      '1. 会员可用华为支付或充值点开通，赠送点不可抵扣。华为支付的月度、年度会员为自动续期订阅，每期到期前自动扣费，' +
+        '可随时在华为订阅管理中取消，取消后当期仍有效；终身会员为一次性购买。华为支付按商品原价付款，升级抵扣、活动价或' +
+        '优惠券让实付少于原价时，差额存入充值点。充值点开通不自动续费，确认前会显示服务端报价和实际扣点。\n' :
+      '1. 会员使用充值点开通，赠送点不可抵扣，不自动续费；确认前会显示服务端报价和实际扣点。\n';
+    return payment +
       '2. 月度、年度会员可叠加续费，有效期顺延；终身会员不重复购买，可补差价升级为终身超级会员。定期会员升级终身时，按尚未使用的时长折算抵扣，抵扣不退回、不提现。\n' +
       '3. 会员主题包含现有及以后加入会员主题库的主题，单独售卖的主题除外；已单独购买的主题保留原有效期。\n' +
       '4. 系统音色、离线音色朗读不限字数；以下为云端音色的在线朗读字数赠送。月度会员不含每月赠送。年度会员每月标准 5000 字或精品 2500 字，终身会员 8000/4000 字，终身超级会员 12000/6000 字。按北京时间自然月（每月1日至月末）领取，每个账号每月标准或精品二选一，升级或重新开通不重复领取，未领不补发。领取时须有有效的年度或终身权益；年度会员用月度续费延长的时段不含赠送。已领字数可累计，在连续会员期内有效，到期后重新开通不恢复旧周期额度。\n' +
@@ -1100,8 +1260,12 @@ struct AccountCenterPage {
     try {
       const purchaseUserId = AccountSessionStore.account().userId;
       const quote = await AccountCommerceApi.quoteMembership(product.sku, AccountSessionStore.token());
+      if (quote.payablePoints > this.paidPoints && this.huaweiServicesAvailable()) {
+        this.openTopUp(product, quote.payablePoints);
+        return;
+      }
       if (quote.payablePoints > this.paidPoints) {
-        // 充值入口收进了点数行的面板，点数不够时在这里直接引导过去。安卓的面板里还有兑换码：会员码可直接开通。
+        // 安卓走支付宝，付完要回到应用才知道结果，仍引导到充值面板；面板里还有兑换码：会员码可直接开通。
         const codeHint = EXTERNAL_RECHARGE_AVAILABLE ? `\n有${product.name}兑换码的话，在面板里输入即可直接开通，不用充值。` : '';
         const recharge = await ThemedDialog.showDialog(this.getUIContext(), {
           title: '充值点不足',
@@ -1123,12 +1287,7 @@ struct AccountCenterPage {
       });
       if (decision.index !== 1) return;
       await MembershipCommerceService.purchase(this.context, quote.quoteId, purchaseUserId);
-      this.membership = AccountSessionStore.account().membership || new MembershipSnapshot();
-      // 升级为终身超级会员后立即开始云端书籍与字体同步。
-      CloudAutoSync.schedule(this.context, 0);
-      this.agreed = false;
-      this.orders = [];
-      this.ordersExpanded = false;
+      this.afterPointsPurchase();
       HdsFeedback.showToast(`已开通${product.name}`);
     } catch (e) {
       HdsFeedback.showToast(this.errorMessage(e, '购买未完成，请刷新后重试'));
@@ -1136,6 +1295,308 @@ struct AccountCenterPage {
       this.memberBusy = false;
       this.ensureSelectableSku();
     }
+  }
+
+  /** 用充值点开通成功后：订单列表作废；升级为终身超级会员后立即开始云端书籍与字体同步。 */
+  afterPointsPurchase(): void {
+    this.applyAccountMembership();
+    CloudAutoSync.schedule(this.context, 0);
+    this.agreed = false;
+    this.orders = [];
+    this.ordersExpanded = false;
+  }
+
+  memberAction(product: MembershipProduct): string {
+    return this.membership.active ? (product.months === null ? '升级' : '续费') : '开通';
+  }
+
+  topUpBusy(): boolean {
+    return this.topUpStage === 'PAYING' || this.topUpStage === 'UPGRADING';
+  }
+
+  topUpProduct(): MembershipProduct | undefined {
+    return this.memberProducts.find((item: MembershipProduct) => item.sku === this.topUpSku);
+  }
+
+  /** 打开充值差额面板；need 是服务端报价要扣的充值点。 */
+  openTopUp(product: MembershipProduct, need: number): void {
+    const tiers = this.products.map((item: RechargeProduct): number => item.points);
+    this.topUpPlans = MembershipTopUp.plans(need - this.paidPoints, tiers);
+    if (this.topUpPlans.length === 0) return;
+    this.topUpIndex = 0;
+    this.topUpSku = product.sku;
+    this.topUpAction = this.memberAction(product);
+    this.topUpNeed = need;
+    this.topUpStage = 'CHOOSE';
+    this.topUpPaidPayments = 0;
+    this.topUpCreditedPoints = 0;
+    this.topUpNotice = '';
+    this.topUpShort = 0;
+    this.topUpQuote = null;
+    this.showTopUpSheet = true;
+  }
+
+  topUpYuan(points: number): string {
+    const yuan = points / 10;
+    return `¥${Number.isInteger(yuan) ? yuan : yuan.toFixed(1)}`;
+  }
+
+  /** 按选中的方案逐笔华为支付充值，全部到账后按最新报价扣点。 */
+  async runTopUp(): Promise<void> {
+    const plan = this.topUpPlans[this.topUpIndex];
+    if (!plan || this.topUpBusy() || this.memberBusy) return;
+    const userId = AccountSessionStore.account().userId;
+    this.memberBusy = true;
+    this.topUpStage = 'PAYING';
+    this.topUpPaidPayments = 0;
+    this.topUpCreditedPoints = 0;
+    try {
+      for (const points of plan.tiers) {
+        const recharge = this.products.find((item: RechargeProduct) => item.points === points);
+        if (!recharge) throw new Error('充值档位暂时不可用，请刷新后重试');
+        if (AccountSessionStore.account().userId !== userId) throw new Error('登录账号已变化，请重新选择');
+        const result = await iap.createPurchase(this.context, {
+          productId: recharge.productId,
+          productType: iap.ProductType.CONSUMABLE
+        });
+        await this.deliverAndFinish(result.purchaseData, false);
+        this.topUpPaidPayments += 1;
+        this.topUpCreditedPoints += points;
+      }
+    } catch (e) {
+      const error = e as BusinessError;
+      if (error?.code === iap.IAPErrorCode.PRODUCT_OWNED || error?.code === iap.IAPErrorCode.SYSTEM_ERROR) {
+        await this.recoverUnfinishedPurchases();
+      }
+      if (this.topUpPaidPayments === 0) {
+        this.memberBusy = false;
+        this.topUpStage = 'CHOOSE';
+        if (error?.code !== iap.IAPErrorCode.USER_CANCELED) {
+          HdsFeedback.showToast(this.errorMessage(e, '支付未完成'));
+        }
+        return;
+      }
+      // 多笔方案中途停下：已到账的点数留在充值点，按最新报价看还差多少，不自动扣点。
+    }
+    await this.settleTopUp(this.topUpPaidPayments === plan.tiers.length);
+  }
+
+  /**
+   * 充值到账后重新报价。点数够且报价没变（auto）时直接扣点开通；报价变了先让用户确认；
+   * 点数还不够时停在 STALLED，可以接着补差额。
+   */
+  async settleTopUp(auto: boolean): Promise<void> {
+    const product = this.topUpProduct();
+    this.memberBusy = true;
+    this.topUpStage = 'UPGRADING';
+    this.topUpQuote = null;
+    this.topUpShort = 0;
+    try {
+      if (!product) throw new Error('会员方案已变化，请刷新后重试');
+      const userId = AccountSessionStore.account().userId;
+      const quote = await AccountCommerceApi.quoteMembership(product.sku, AccountSessionStore.token());
+      if (quote.payablePoints > this.paidPoints) {
+        this.topUpStage = 'STALLED';
+        this.topUpShort = quote.payablePoints - this.paidPoints;
+        this.topUpNeed = quote.payablePoints;
+        this.topUpNotice = `${this.topUpAction}现在需要 ${quote.payablePoints} 充值点，还差 ${this.topUpShort} 点`;
+        return;
+      }
+      if (!auto || quote.payablePoints !== this.topUpNeed) {
+        this.topUpStage = 'STALLED';
+        this.topUpQuote = quote;
+        this.topUpNotice = quote.payablePoints !== this.topUpNeed ?
+          `${this.topUpAction}报价已更新，现在需要 ${quote.payablePoints} 充值点` :
+          `充值点已够，确认后扣 ${quote.payablePoints} 点${this.topUpAction}`;
+        return;
+      }
+      await this.purchaseTopUpQuote(quote, userId);
+    } catch (e) {
+      this.topUpStage = 'STALLED';
+      this.topUpNotice = this.errorMessage(e, `${this.topUpAction}没有完成，请重试`);
+    } finally {
+      this.memberBusy = false;
+    }
+  }
+
+  async purchaseTopUpQuote(quote: MembershipQuote, userId: string): Promise<void> {
+    const product = this.topUpProduct();
+    this.memberBusy = true;
+    this.topUpStage = 'UPGRADING';
+    try {
+      await MembershipCommerceService.purchase(this.context, quote.quoteId, userId);
+      this.afterPointsPurchase();
+      this.showTopUpSheet = false;
+      this.topUpStage = 'CHOOSE';
+      HdsFeedback.showToast(`已开通${product?.name ?? '会员'}，充值点还有 ${this.paidPoints} 点`);
+    } catch (e) {
+      this.topUpStage = 'STALLED';
+      this.topUpQuote = null;
+      this.topUpNotice = this.errorMessage(e, `${this.topUpAction}没有完成，请重试`);
+    } finally {
+      this.memberBusy = false;
+      this.ensureSelectableSku();
+    }
+  }
+
+  /** STALLED 时的主按钮：确认新报价、接着补差额，或重试。 */
+  topUpRetry(): void {
+    const quote = this.topUpQuote;
+    if (quote) {
+      this.purchaseTopUpQuote(quote, AccountSessionStore.account().userId);
+      return;
+    }
+    const product = this.topUpProduct();
+    if (this.topUpShort > 0 && product) {
+      this.openTopUp(product, this.topUpNeed);
+      return;
+    }
+    this.settleTopUp(false);
+  }
+
+  topUpRetryLabel(): string {
+    if (this.topUpQuote) return `用 ${this.topUpQuote.payablePoints} 充值点${this.topUpAction}`;
+    if (this.topUpShort > 0) return '接着补齐差额';
+    return '重试';
+  }
+
+  /** 华为支付开通。实付比华为价少（升级抵扣、活动价、自动用券）时先说明差额会存入充值点，并给出改用充值点的选项。 */
+  async buyWithHuawei(): Promise<void> {
+    if (!this.accountLoggedIn) {
+      this.login();
+      return;
+    }
+    const product = this.selectedProduct();
+    if (!product || !this.huaweiPayEnabled()) return;
+    this.memberBusy = true;
+    let switchToPoints = false;
+    try {
+      const purchaseUserId = AccountSessionStore.account().userId;
+      const quote = await AccountCommerceApi.quoteMembership(product.sku, AccountSessionStore.token());
+      const decision = await this.confirmHuaweiPurchase(product, quote);
+      switchToPoints = decision === 'POINTS';
+      if (decision === 'HUAWEI') {
+        if (AccountSessionStore.account().userId !== purchaseUserId) throw new Error('登录账号已变化，请重新选择');
+        const results = await HuaweiMembershipService.purchase(this.context, product.sku);
+        this.applyAccountMembership();
+        HdsFeedback.showToast(this.huaweiResultMessage(results));
+        if (results.some((item: HuaweiMemberDelivery) => item.status === 'OPENED')) {
+          // 升级为终身超级会员后立即开始云端同步。
+          CloudAutoSync.schedule(this.context, 0);
+          this.agreed = false;
+          this.orders = [];
+          this.ordersExpanded = false;
+        }
+      }
+    } catch (e) {
+      const error = e as BusinessError;
+      if (error?.code !== iap.IAPErrorCode.USER_CANCELED) {
+        HdsFeedback.showToast(this.errorMessage(e, '支付未完成'));
+      }
+    } finally {
+      this.memberBusy = false;
+      this.ensureSelectableSku();
+    }
+    if (switchToPoints) await this.buyMembership();
+  }
+
+  /** 返回 HUAWEI 继续华为支付、POINTS 改用充值点、空串取消。没有差额也不涉及订阅时不弹窗。 */
+  async confirmHuaweiPurchase(product: MembershipProduct, quote: MembershipQuote): Promise<string> {
+    const yuan = this.yuanPrice(product);
+    const leftover = Math.max(0, product.points - quote.payablePoints);
+    const subscription = this.huaweiSubscription;
+    const cancelHint = product.months === null && subscription !== null && subscription.autoRenew ?
+      '开通后请到华为订阅管理取消定期会员的自动续费，之后再扣的费用只会存为充值点。' : '';
+    if (leftover <= 0 && !cancelHint) return 'HUAWEI';
+    const lines: string[] = [`${product.name}  ${yuan}`];
+    if (quote.creditPoints > 0) lines.push(`当前会员剩余时长折算 ${quote.creditPoints} 点`);
+    if (quote.listPoints < product.points) lines.push(`活动价少付 ${product.points - quote.listPoints} 点`);
+    if ((quote.couponPoints ?? 0) > 0) lines.push(`优惠券抵扣 ${quote.couponPoints} 点`);
+    let message = lines.join('\n') + `\n华为支付 ${yuan}`;
+    if (leftover > 0) {
+      message += `\n\n多付的 ${leftover} 点会存入你的充值点。直接用充值点${product.months === null && this.membership.active ?
+        '补差价' : '开通'}只需 ${quote.payablePoints} 点，更划算。`;
+    }
+    if (cancelHint) message += `\n\n${cancelHint}`;
+    const buttons: promptAction.Button[] = [{ text: '取消', color: this.subTextColor() }];
+    if (leftover > 0) {
+      const short = quote.payablePoints - this.paidPoints;
+      buttons.push({ text: short > 0 ? `充值差额后${this.memberAction(product)}（还差 ${short} 点）` :
+        `改用 ${quote.payablePoints} 充值点`,
+        color: MembershipIcons.accent(product.sku, this.appDarkMode) });
+    }
+    buttons.push({ text: `华为支付 ${yuan}`, color: MembershipIcons.accent(product.sku, this.appDarkMode) });
+    const action = this.membership.active ? (product.months === null ? '升级' : '续费') : '开通';
+    const result = await ThemedDialog.showDialog(this.getUIContext(), {
+      title: `华为支付${action}${product.name}`, message: message, buttons: buttons
+    });
+    if (result.index === buttons.length - 1) return 'HUAWEI';
+    if (leftover > 0 && result.index === 1) return 'POINTS';
+    return '';
+  }
+
+  huaweiResultMessage(results: HuaweiMemberDelivery[]): string {
+    const opened = results.filter((item: HuaweiMemberDelivery) => item.status === 'OPENED');
+    if (opened.length > 0) {
+      const last = opened[opened.length - 1];
+      const rest = opened.reduce((sum: number, item: HuaweiMemberDelivery) => sum + item.leftoverPoints, 0);
+      return `已开通${MembershipIcons.label(last.sku) || '会员'}${rest > 0 ? `，${rest} 点已存入充值点` : ''}`;
+    }
+    const credited = results.filter((item: HuaweiMemberDelivery) => item.status === 'CREDITED');
+    if (credited.length > 0) {
+      const points = credited.reduce((sum: number, item: HuaweiMemberDelivery) => sum + item.creditedPoints, 0);
+      return `付款已作为 ${points} 充值点到账：${this.huaweiCreditReason(credited[0].membershipError)}`;
+    }
+    if (results.some((item: HuaweiMemberDelivery) => item.status === 'DUPLICATE')) return '这笔订单之前已经处理过';
+    if (results.some((item: HuaweiMemberDelivery) => item.status === 'OTHER_ACCOUNT')) {
+      return '这笔华为订单属于另一个轻页账号，请登录下单时的账号';
+    }
+    return '支付结果还在确认，稍后打开会员页会自动补发';
+  }
+
+  huaweiCreditReason(code: string | null): string {
+    if (code === 'MEMBERSHIP_ALREADY_OWNED') return '已拥有终身权益，无需再开通';
+    if (code === 'ACCOUNT_PAYMENT_RESTRICTED') return '账号存在退款欠款，补齐后可用充值点开通';
+    if (code === 'INSUFFICIENT_PAID_POINTS') return '部分点数用于抵扣退款欠款，暂未开通';
+    if (code === 'MEMBERSHIP_NOT_ON_SALE' || code === 'CLOUD_NOT_CONFIGURED') return '该会员暂未开放，可稍后用充值点开通';
+    return '暂时无法开通，可稍后用充值点开通';
+  }
+
+  async manageHuaweiSubscription(): Promise<void> {
+    try {
+      await HuaweiMembershipService.manageSubscriptions(this.context);
+    } catch (e) {
+      HdsFeedback.showToast(this.errorMessage(e, '暂时无法打开华为订阅管理'));
+      return;
+    }
+    // 从订阅管理页回来时自动续费状态可能变了；华为侧的变化要等服务端查过才会更新。
+    try {
+      await HuaweiMembershipService.recover(this.context);
+      this.applyAccountMembership();
+    } catch (e) {
+      console.warn('刷新华为订阅状态失败:', e);
+    }
+  }
+
+  huaweiRenewTitle(): string {
+    const subscription = this.huaweiSubscription;
+    if (!subscription) return '';
+    if (subscription.status === '3') return '华为续费扣款中';
+    return subscription.autoRenew ? '华为自动续费中' : '已取消自动续费';
+  }
+
+  huaweiRenewDetail(): string {
+    const subscription = this.huaweiSubscription;
+    if (!subscription) return '';
+    const when = subscription.expiresAt ? this.formatDate(subscription.expiresAt) : '';
+    if (subscription.status === '3') return '华为正在重试扣款，成功后会员自动顺延';
+    if (!subscription.autoRenew) return when ? `华为订阅 ${when} 到期后不再扣费` : '到期后不再扣费';
+    const price = subscription.renewalPriceFen ? ` ¥${this.formatYuan(subscription.renewalPriceFen)}` : '';
+    return when ? `下次 ${when} 扣费${price}` : `按期自动扣费${price}`;
+  }
+
+  formatYuan(fen: number): string {
+    return fen % 100 === 0 ? `${fen / 100}` : (fen / 100).toFixed(2);
   }
 
   async toggleOrders(): Promise<void> {
@@ -1155,7 +1616,8 @@ struct AccountCenterPage {
     const state = this.membership.state;
     if (!this.membershipSku || !state) return '开通会员畅享主题库与离线音色，年度及终身会员每月另送在线朗读字数';
     if (state.expiresAt === null) return '永久有效';
-    return `有效期至 ${this.formatDate(state.expiresAt)} · 不自动续费`;
+    return this.huaweiSubscription?.autoRenew ? `有效期至 ${this.formatDate(state.expiresAt)}` :
+      `有效期至 ${this.formatDate(state.expiresAt)} · 不自动续费`;
   }
 
   formatDate(value: number): string {
@@ -1365,6 +1827,9 @@ struct AccountCenterPage {
         .backgroundColor(this.appDarkMode ? '#1FFFFFFF' : '#59FFFFFF')
         .alignItems(VerticalAlign.Center)
       }
+      if (this.accountLoggedIn && this.huaweiSubscription && this.huaweiServicesAvailable()) {
+        this.huaweiRenewRow()
+      }
       if (this.accountLoggedIn && this.membershipSku) {
         this.benefitsEntry()
       }
@@ -1374,6 +1839,42 @@ struct AccountCenterPage {
     .borderRadius(ThemeRuntime.cardRadius())
     .linearGradient({ angle: 135, colors: MembershipIcons.cardGradient(this.membershipSku, this.appDarkMode) })
     .shadow({ radius: 12, color: this.appDarkMode ? '#33000000' : '#1A6E5F48', offsetY: 4 })
+  }
+
+  @Builder
+  huaweiRenewRow() {
+    Row({ space: AppSpacing.MD }) {
+      Circle()
+        .width(7)
+        .height(7)
+        .fill(this.huaweiSubscription?.autoRenew ? '#2FA463' : MembershipIcons.cardSubTextColor(this.appDarkMode))
+      Column({ space: AppSpacing.XXS }) {
+        Text(this.huaweiRenewTitle())
+          .fontSize(AppFontSize.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+        Text(this.huaweiRenewDetail())
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      Text('管理订阅')
+        .fontSize(AppFontSize.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+        .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.XS })
+        .borderRadius(14)
+        .border({ width: 1, color: MembershipIcons.cardSubTextColor(this.appDarkMode) })
+        .onClick(() => {
+          this.manageHuaweiSubscription();
+        })
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.LG, right: AppSpacing.MD, top: AppSpacing.MD, bottom: AppSpacing.MD })
+    .borderRadius(ThemeRuntime.mediumRadius())
+    .backgroundColor(this.appDarkMode ? '#1FFFFFFF' : '#59FFFFFF')
+    .alignItems(VerticalAlign.Center)
   }
 
   // 点数要在 builder 里直接读状态：按值传进 @Builder 的数字不会随充值到账刷新。
@@ -1470,16 +1971,26 @@ struct AccountCenterPage {
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring)
       .width('100%')
-      Text(this.membershipSku === 'LIFETIME' ? '补差价升级为终身超级会员，扣点前会显示服务端报价。' :
-        this.membership.active ?
-        '定期会员续费顺延有效期；升级终身按未使用时长折算抵扣。扣点前会显示服务端报价。' :
-        '仅限充值点，不自动续费。终身会员可补差价升级为终身超级会员。')
+      Text(this.planNote())
         .fontSize(AppFontSize.CAPTION)
         .lineHeight(18)
         .fontColor(this.subTextColor())
         .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
     }
     .width('100%')
+  }
+
+  planNote(): string {
+    if (!this.dualPayment()) {
+      if (this.membershipSku === 'LIFETIME') return '补差价升级为终身超级会员，扣点前会显示服务端报价。';
+      return this.membership.active ? '定期会员续费顺延有效期；升级终身按未使用时长折算抵扣。扣点前会显示服务端报价。' :
+        '仅限充值点，不自动续费。终身会员可补差价升级为终身超级会员。';
+    }
+    if (this.membershipSku === 'LIFETIME') {
+      return '升级为终身超级会员：华为支付按原价付款，已有终身会员的抵扣存入充值点；用充值点补差价更划算。';
+    }
+    const renew = '华为支付的月度、年度按期自动续费，到期前可在华为订阅管理取消；充值点兑换不自动续费。';
+    return this.membership.active ? `${renew}升级终身按未使用时长折算抵扣。` : renew;
   }
 
   @Builder
@@ -1496,20 +2007,45 @@ struct AccountCenterPage {
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
           .maxLines(1)
-        Row({ space: AppSpacing.XXS }) {
-          Text(`${this.planPriceOf(product)}`)
-            .fontSize(AppFontSize.DISPLAY)
-            .fontWeight(FontWeight.Bold)
+        if (this.showsYuanPrice()) {
+          Row({ space: AppSpacing.XXS }) {
+            Text(this.yuanPrice(product))
+              .fontSize(AppFontSize.DISPLAY)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.primaryTextColor())
+            if (this.yuanSuffix(product)) {
+              Text(this.yuanSuffix(product))
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+                .margin({ bottom: 5 })
+            }
+          }
+          .alignItems(VerticalAlign.Bottom)
+          // 点数价：活动期间显示活动价（比华为原价划算）。
+          Text(this.planDiscounted(product) ?
+            `${this.opensLater(product) ? '首发预告价' : '活动价'} ${this.planPriceOf(product)} 充值点` :
+            `或 ${product.points} 充值点`)
+            .fontSize(this.planDiscounted(product) ? AppFontSize.MICRO : AppFontSize.CAPTION)
             .fontColor(this.planDiscounted(product) ? MembershipIcons.accent(product.sku, this.appDarkMode) :
-              this.primaryTextColor())
-          Text('点')
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.subTextColor())
-            .margin({ bottom: 5 })
+              this.subTextColor())
+            .height(18)
+            .maxLines(1)
+        } else {
+          Row({ space: AppSpacing.XXS }) {
+            Text(`${this.planPriceOf(product)}`)
+              .fontSize(AppFontSize.DISPLAY)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.planDiscounted(product) ? MembershipIcons.accent(product.sku, this.appDarkMode) :
+                this.primaryTextColor())
+            Text('点')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.subTextColor())
+              .margin({ bottom: 5 })
+          }
+          .alignItems(VerticalAlign.Bottom)
         }
-        .alignItems(VerticalAlign.Bottom)
         Row({ space: AppSpacing.XS }) {
-          if (this.planDiscounted(product)) {
+          if (this.planDiscounted(product) && !this.showsYuanPrice()) {
             Text(this.opensLater(product) ? '首发预告价' : '活动价')
               .fontSize(AppFontSize.MICRO)
               .fontColor(MembershipIcons.accent(product.sku, this.appDarkMode))
@@ -1519,7 +2055,7 @@ struct AccountCenterPage {
               .decoration({ type: TextDecorationType.LineThrough, color: this.subTextColor() })
           }
         }
-        .height(18)
+        .height(this.showsYuanPrice() ? 0 : 18)
         Text(this.planSubtitle(product))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
@@ -1549,7 +2085,9 @@ struct AccountCenterPage {
         this.dividerColor()
     })
     .opacity(product.salesEnabled && this.purchaseBlockReason(product) === '' ? 1 : 0.55)
-    .accessibilityText(`${product.name}，${this.planDiscounted(product) ?
+    .accessibilityText(this.showsYuanPrice() ? `${product.name}，华为支付${this.yuanPrice(product)}` +
+      `${this.yuanSuffix(product)}，或${this.planPriceOf(product)}充值点，${this.planSubtitle(product)}` :
+      `${product.name}，${this.planDiscounted(product) ?
       (this.opensLater(product) ? '首发预告价' : '活动价') : ''}${this.planPriceOf(product)} 点，` +
       `${this.planDiscounted(product) ? '原价' + product.points + '点，' : ''}${this.planSubtitle(product)}`)
     .onClick(() => {
@@ -1595,6 +2133,7 @@ struct AccountCenterPage {
   ladderSteps(): BenefitLadderStep[] {
     const syncShown = WebParseSettingsStore.enabled();
     const limits = this.sourceUsage.membershipLimitsEnabled;
+    const renew = this.huaweiServicesAvailable() ? '，华为支付可自动续费' : '';
     const monthly: BenefitLadderLine[] = [
       new BenefitLadderLine('主题', '会员主题库、高级自定义、主题分享'),
       new BenefitLadderLine('方案', `自定义主题方案 ${CustomThemeQuota.forSku('MONTHLY')} 套`),
@@ -1603,7 +2142,7 @@ struct AccountCenterPage {
     ];
     // 配置同步的额度只是云同步的容量说明，没开启网页解析的用户用不到，不列出；不限额时与免费相同，也不列。
     if (syncShown && limits) monthly.push(new BenefitLadderLine('同步', '配置同步 500 个，单个 512KB'));
-    monthly.push(new BenefitLadderLine('期限', `1 个月`));
+    monthly.push(new BenefitLadderLine('期限', `1 个月${renew}`));
     const superLines: BenefitLadderLine[] = [
       new BenefitLadderLine('', '专属主题曜金藏书、星穹御藏，各领一年'),
       new BenefitLadderLine('', '每月在线朗读字数 ', '+12000 / +6000'),
@@ -1618,7 +2157,7 @@ struct AccountCenterPage {
       new BenefitLadderStep('ANNUAL', '月度全部，另加', [
         new BenefitLadderLine('', '每月在线朗读字数 ', '+5000 / +2500'),
         new BenefitLadderLine('', `自定义方案 ${CustomThemeQuota.forSku('ANNUAL')} 套`),
-        new BenefitLadderLine('', `有效期 12 个月`)
+        new BenefitLadderLine('', `有效期 12 个月${renew}`)
       ]),
       new BenefitLadderStep('LIFETIME', '年度全部，另加', [
         new BenefitLadderLine('', '每月在线朗读字数 ', '+8000 / +4000'),
@@ -1937,19 +2476,59 @@ struct AccountCenterPage {
         }
         .width('100%')
       }
-      Text(this.purchaseLabel())
-        .fontSize(AppFontSize.BODY_LARGE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-        .textAlign(TextAlign.Center)
-        .width('100%')
-        .height(48)
-        .borderRadius(24)
-        .linearGradient({ angle: 90, colors: MembershipIcons.cardGradient(this.selectedSku, this.appDarkMode) })
-        .opacity(this.purchaseEnabled() ? 1 : 0.5)
-        .onClick(() => {
-          if (this.purchaseEnabled()) this.buyMembership();
-        })
+      if (this.dualPayment()) {
+        Text() {
+          Span(this.huaweiPayLabel())
+          Span(this.huaweiPaySuffix())
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Regular)
+        }
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .height(48)
+          .borderRadius(24)
+          .linearGradient({ angle: 90, colors: MembershipIcons.cardGradient(this.selectedSku, this.appDarkMode) })
+          .opacity(this.huaweiPayEnabled() ? 1 : 0.5)
+          .onClick(() => {
+            if (this.huaweiPayEnabled()) this.buyWithHuawei();
+          })
+        Text() {
+          Span(this.pointsPayLabel())
+          Span(`（现有 ${this.paidPoints} 点）`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Regular)
+            .fontColor(this.subTextColor())
+        }
+          .fontSize(AppFontSize.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(MembershipIcons.accent(this.selectedSku, this.appDarkMode))
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .height(40)
+          .borderRadius(20)
+          .border({ width: 1, color: MembershipIcons.accent(this.selectedSku, this.appDarkMode) })
+          .opacity(this.purchaseEnabled() ? 1 : 0.5)
+          .onClick(() => {
+            if (this.purchaseEnabled()) this.buyMembership();
+          })
+      } else {
+        Text(this.purchaseLabel())
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .height(48)
+          .borderRadius(24)
+          .linearGradient({ angle: 90, colors: MembershipIcons.cardGradient(this.selectedSku, this.appDarkMode) })
+          .opacity(this.purchaseEnabled() ? 1 : 0.5)
+          .onClick(() => {
+            if (this.purchaseEnabled()) this.buyMembership();
+          })
+      }
       if (EXTERNAL_RECHARGE_AVAILABLE) {
         // 安卓：会员兑换码不经过充值点，直接开通。
         Text('有会员兑换码？点此兑换')
@@ -2238,6 +2817,269 @@ struct AccountCenterPage {
 
   closePointsUsageDialog(): void {
     this.pointsUsageDialogSession.close(this.getUIContext());
+  }
+
+  topUpAccent(): string {
+    return MembershipIcons.accent(this.topUpSku, this.appDarkMode);
+  }
+
+  topUpTint(): string {
+    return (this.appDarkMode ? '#33' : '#1F') + this.topUpAccent().substring(1);
+  }
+
+  topUpTitle(): string {
+    if (this.topUpStage === 'PAYING') return '正在充值';
+    if (this.topUpStage === 'UPGRADING') return `正在${this.topUpAction}`;
+    if (this.topUpStage === 'STALLED') {
+      return this.topUpCreditedPoints > 0 ? `充值已到账，${this.topUpAction}还没完成` : `${this.topUpAction}还没完成`;
+    }
+    return `充值差额后${this.topUpAction}`;
+  }
+
+  topUpPill(plan: TopUpPlan): string {
+    if (plan.kind === 'RECOMMENDED') return '推荐';
+    if (plan.kind === 'EXACT') return plan.leftover === 0 ? '刚好补齐' : '更省';
+    return '';
+  }
+
+  topUpPlanDetail(plan: TopUpPlan): string {
+    const payments = plan.tiers.length === 1 ? '一次支付' : `分 ${plan.tiers.length} 次支付`;
+    return `${payments} · ${this.topUpAction}后剩 ${plan.leftover} 点`;
+  }
+
+  /** 步骤状态：PENDING、RUN、DONE、ERR。 */
+  topUpStepState(step: number): string {
+    const stage = this.topUpStage;
+    if (step === 1) {
+      if (stage === 'PAYING') return 'RUN';
+      return stage === 'CHOOSE' ? 'PENDING' : 'DONE';
+    }
+    if (stage === 'UPGRADING') return 'RUN';
+    return stage === 'STALLED' ? 'ERR' : 'PENDING';
+  }
+
+  topUpStepText(step: number): string {
+    const plan = this.topUpPlans[this.topUpIndex];
+    const count = plan ? plan.tiers.length : 0;
+    const points = plan ? plan.points : 0;
+    if (step === 1) {
+      if (this.topUpStage === 'CHOOSE') {
+        return count > 1 ? `分 ${count} 次华为支付共 ${this.topUpYuan(points)}，充值 ${points} 点` :
+          `华为支付 ${this.topUpYuan(points)}，充值 ${points} 点`;
+      }
+      if (this.topUpStage === 'PAYING') {
+        return count > 1 ? `正在充值（第 ${this.topUpPaidPayments + 1}/${count} 笔）` : `正在充值 ${points} 点`;
+      }
+      return `已充值 ${this.topUpCreditedPoints} 点`;
+    }
+    if (this.topUpStage === 'UPGRADING') return `正在用充值点${this.topUpAction}`;
+    if (this.topUpStage === 'STALLED') return this.topUpNotice;
+    return `到账后自动扣 ${this.topUpNeed} 充值点${this.topUpAction}`;
+  }
+
+  topUpStepNote(step: number): string {
+    if (step === 1) {
+      if (this.topUpStage === 'PAYING') {
+        return this.topUpCreditedPoints > 0 ? `已到账 ${this.topUpCreditedPoints} 点` : '每笔在华为支付里单独确认';
+      }
+      return this.topUpStage === 'CHOOSE' ? '' : `充值点现有 ${this.paidPoints}`;
+    }
+    if (this.topUpStage === 'CHOOSE') return '按到账时的报价扣点，赠送点不参与';
+    if (this.topUpStage === 'STALLED') return '已到账的点数留在充值点';
+    return '';
+  }
+
+  @Builder
+  topUpSheet() {
+    Column({ space: AppSpacing.LG }) {
+      Text(this.topUpTitle())
+        .fontSize(AppFontSize.SUBTITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      if (this.topUpStage === 'CHOOSE') {
+        this.topUpSummary()
+        Column({ space: AppSpacing.MD }) {
+          ForEach(this.topUpPlans, (plan: TopUpPlan, index: number) => {
+            this.topUpOption(plan, index)
+          }, (plan: TopUpPlan, index: number) => `${index}_${plan.kind}_${plan.tiers.join('+')}`)
+        }
+        .width('100%')
+      }
+      Column({ space: AppSpacing.LG }) {
+        this.topUpStep(1)
+        this.topUpStep(2)
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
+      this.topUpButtons()
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM,
+      bottom: AppSpacing.XL + this.navBarHeight })
+  }
+
+  @Builder
+  topUpSummary() {
+    Row() {
+      this.topUpSummaryCell(1)
+      Divider().vertical(true).height(28).color(this.dividerColor())
+      this.topUpSummaryCell(2)
+      Divider().vertical(true).height(28).color(this.dividerColor())
+      this.topUpSummaryCell(3)
+    }
+    .width('100%')
+    .padding({ top: AppSpacing.LG, bottom: AppSpacing.LG })
+    .borderRadius(ThemeRuntime.largeRadius())
+    .backgroundColor(this.inputColor())
+  }
+
+  /** 1 需要、2 现有、3 还差；数值在这里直接读状态，免得按值传参不刷新。 */
+  @Builder
+  topUpSummaryCell(cell: number) {
+    Column({ space: AppSpacing.XXS }) {
+      Text(`${cell === 1 ? this.topUpNeed : cell === 2 ? this.paidPoints :
+        Math.max(0, this.topUpNeed - this.paidPoints)}`)
+        .fontSize(AppFontSize.TITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(cell === 3 ? ThemeRuntime.warningColor(this.appDarkMode) : this.primaryTextColor())
+      Text(cell === 1 ? `${this.topUpAction}需要` : cell === 2 ? '现有充值点' : '还差')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+    }
+    .layoutWeight(1)
+  }
+
+  @Builder
+  topUpOption(plan: TopUpPlan, index: number) {
+    Row({ space: AppSpacing.LG }) {
+      Stack() {
+        if (this.topUpIndex === index) {
+          Circle({ width: 10, height: 10 }).fill(this.topUpAccent())
+        }
+      }
+      .width(20)
+      .height(20)
+      .borderRadius(10)
+      .border({ width: 1.5, color: this.topUpIndex === index ? this.topUpAccent() : this.subTextColor() })
+      Column({ space: AppSpacing.XXS }) {
+        Row({ space: AppSpacing.SM }) {
+          Text(`充 ${plan.tiers.join(' + ')} 点`)
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primaryTextColor())
+          if (this.topUpPill(plan)) {
+            Text(this.topUpPill(plan))
+              .fontSize(AppFontSize.MICRO)
+              .fontColor(plan.kind === 'RECOMMENDED' ? ThemeRuntime.onAccentColor(this.topUpAccent()) :
+                this.subTextColor())
+              .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: 1, bottom: 1 })
+              .borderRadius(4)
+              .backgroundColor(plan.kind === 'RECOMMENDED' ? this.topUpAccent() : this.inputColor())
+          }
+        }
+        Text(this.topUpPlanDetail(plan))
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      Text(this.topUpYuan(plan.points))
+        .fontSize(AppFontSize.SUBTITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.topUpAccent())
+    }
+    .width('100%')
+    .padding(AppSpacing.LG)
+    .borderRadius(ThemeRuntime.largeRadius())
+    .border({ width: 1.5, color: this.topUpIndex === index ? this.topUpAccent() : this.dividerColor() })
+    .backgroundColor(this.topUpIndex === index ? this.topUpTint() : Color.Transparent)
+    .accessibilityText(`充${plan.tiers.join('加')}点，${this.topUpYuan(plan.points)}，${this.topUpPlanDetail(plan)}`)
+    .onClick(() => {
+      this.topUpIndex = index;
+    })
+  }
+
+  @Builder
+  topUpStep(step: number) {
+    Row({ space: AppSpacing.MD }) {
+      Stack() {
+        if (this.topUpStepState(step) === 'RUN') {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color(this.topUpAccent())
+        } else {
+          Text(this.topUpStepState(step) === 'DONE' ? '✓' : this.topUpStepState(step) === 'ERR' ? '!' : `${step}`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.topUpStepState(step) === 'PENDING' ? this.subTextColor() : '#FFFFFF')
+        }
+      }
+      .width(22)
+      .height(22)
+      .borderRadius(11)
+      .backgroundColor(this.topUpStepState(step) === 'DONE' ? ThemeRuntime.successColor(this.appDarkMode) :
+        this.topUpStepState(step) === 'ERR' ? ThemeRuntime.warningColor(this.appDarkMode) :
+          this.topUpStepState(step) === 'RUN' ? this.topUpTint() : this.inputColor())
+      Column({ space: AppSpacing.XXS }) {
+        Text(this.topUpStepText(step))
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.primaryTextColor())
+        if (this.topUpStepNote(step)) {
+          Text(this.topUpStepNote(step))
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  topUpButtons() {
+    Column({ space: AppSpacing.MD }) {
+      if (this.topUpStage === 'CHOOSE') {
+        Text('多充的点数留在充值点，可用于以后开通会员、兑换朗读字数包与主题，不退回。')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width('100%')
+      }
+      Text(this.topUpStage === 'CHOOSE' ?
+        `华为支付 ${this.topUpYuan(this.topUpPlans[this.topUpIndex]?.points ?? 0)} 并${this.topUpAction}` :
+        this.topUpStage === 'STALLED' ? this.topUpRetryLabel() : '请稍候…')
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+        .textAlign(TextAlign.Center)
+        .width('100%')
+        .height(48)
+        .borderRadius(24)
+        .linearGradient({ angle: 90, colors: MembershipIcons.cardGradient(this.topUpSku, this.appDarkMode) })
+        .opacity(this.topUpBusy() ? 0.5 : 1)
+        .onClick(() => {
+          if (this.topUpStage === 'CHOOSE') {
+            this.runTopUp();
+          } else if (this.topUpStage === 'STALLED') {
+            this.topUpRetry();
+          }
+        })
+      if (this.topUpStage === 'STALLED') {
+        Text('稍后再说')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.subTextColor())
+          .textAlign(TextAlign.Center)
+          .width('100%')
+          .height(40)
+          .onClick(() => {
+            this.showTopUpSheet = false;
+          })
+      }
+    }
+    .width('100%')
   }
 
   @Builder
