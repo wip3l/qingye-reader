@@ -82,7 +82,7 @@ Object.assign(p, {
   },
   captureReaderContinuousAnchor() {},
   buildReaderV2RegexStyles: () => [], readerV2HeadingHints: () => [], readerCommentDisplay: () => null,
-  getChapterTitle: () => '测试章', readerLayoutChapterTitle: () => '测试章', clampChapterIndex: index => index,
+  getChapterTitle: () => '测试章', readerLayoutChapterTitle: () => '测试章', readerBodyChapterNamesActive: () => false, clampChapterIndex: index => index,
   isLandscapeDoublePageActive: () => false,
   currentReaderPaginationResult: () => ({ complete: true }),
   getPageStartOffset: index => index * 1800,

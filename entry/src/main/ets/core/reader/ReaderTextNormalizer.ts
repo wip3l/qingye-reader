@@ -142,6 +142,102 @@ export class ReaderTextNormalizer {
     return prev.length < 48 && next.length < 48;
   }
 
+  /**
+   * 智能分段（替换净化内置规则，默认关）：书源把一句话拆成几个段落时接回同一段。和软换行合并不同，这里会跨过
+   * 空行，也不看行长，只看上一段有没有说完：
+   * - 以逗号、顿号、冒号、分号、破折号这类句中标点结尾，或以“，”这样的逗号加后引号结尾，算没说完；
+   * - 不带任何标点结尾的，要够长（短行多半是小标题或分隔），或本身含句中标点，才算没说完；
+   * - 下一段以句中/句末标点开头时总是接上。
+   * 章节标题、图片、带交互标记（段评等，挂在原段落上）的段落、纯符号的分隔行都不参与。输入应是 normalizeChapterBody
+   * 的输出（行已裁掉缩进）；只删换行和空行，不改动文字，所以按非空白字符计数可以在开关前后换算位置。
+   */
+  static mergeBrokenParagraphs(text: string): string {
+    if (!text || text.indexOf('\n') < 0) {
+      return text;
+    }
+    const lines = text.split('\n');
+    const result: string[] = [];
+    let pendingBlank = false;
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) {
+        pendingBlank = result.length > 0;
+        continue;
+      }
+      const lastIndex = result.length - 1;
+      if (lastIndex >= 0 && ReaderTextNormalizer.continuesParagraph(result[lastIndex], line)) {
+        result[lastIndex] += ReaderTextNormalizer.softLineJoiner(result[lastIndex], line) + line;
+      } else {
+        if (pendingBlank) result.push('');
+        result.push(line);
+      }
+      pendingBlank = false;
+    }
+    return result.join('\n');
+  }
+
+  private static continuesParagraph(previous: string, next: string): boolean {
+    if (ReaderActionMarker.has(previous) || ReaderActionMarker.has(next) ||
+      ReaderImageMarker.isMarker(previous) || ReaderImageMarker.isMarker(next)) {
+      return false;
+    }
+    if (ReaderTextNormalizer.isHeadingLike(previous) || ReaderTextNormalizer.isHeadingLike(next) ||
+      ReaderTextNormalizer.isSeparatorLine(previous) || ReaderTextNormalizer.isSeparatorLine(next)) {
+      return false;
+    }
+    if (/^[，,。！？!?；;：:、…）)」』”’]/.test(next)) {
+      return true;
+    }
+    const opensWithQuote = /^[“「『‘《【（(]/.test(next);
+    if (/[，,、：:；;—–\-－（(“「『‘《]$/.test(previous)) {
+      return true;
+    }
+    if (/[，,、][”’」』]$/.test(previous)) {
+      return !opensWithQuote;
+    }
+    // 末尾是文字（汉字、字母、数字）：没写完的半句。短行可能是小标题，只在本身带句中标点时才接。
+    if (/[㐀-鿿A-Za-z0-9０-９]$/.test(previous)) {
+      if (opensWithQuote) return false;
+      return previous.length >= ReaderTextNormalizer.MIN_OPEN_FRAGMENT_LENGTH || /[，,、：:；;]/.test(previous);
+    }
+    return false;
+  }
+
+  /**
+   * 正文只增删了空白（换行、空行、段首缩进）时换算位置：数 from 里 offset 之前有多少个非空白字符，返回 to 里
+   * 同一个字符的位置。开关智能分段时用它保住阅读位置。
+   */
+  static mapOffsetAcrossWhitespace(from: string, offset: number, to: string): number {
+    const end = Math.max(0, Math.min(offset, from.length));
+    let count = 0;
+    for (let index = 0; index < end; index++) {
+      if (!ReaderTextNormalizer.isTrimChar(from.charAt(index))) count++;
+    }
+    let position = 0;
+    while (position < to.length) {
+      if (!ReaderTextNormalizer.isTrimChar(to.charAt(position))) {
+        if (count === 0) return position;
+        count--;
+      }
+      position++;
+    }
+    return to.length;
+  }
+
+  /** 智能分段里不带标点结尾的段落至少多长才当作没写完的半句。 */
+  private static readonly MIN_OPEN_FRAGMENT_LENGTH: number = 6;
+
+  private static isHeadingLike(line: string): boolean {
+    return ReaderTextNormalizer.HEADING_PREFIX.test(line) ||
+      /^[第卷章节回番外序楔引尾]\s*[\d一二三四五六七八九十百千万零〇壹贰叁肆伍陆柒捌玖拾]/.test(line) ||
+      /^(?:序章|序言|楔子|引子|尾声|后记|番外|终章)(?:$|[\s:：·\-—])/.test(line);
+  }
+
+  /** 只有符号的行（***、———、◆◇◆），当作场景分隔。 */
+  private static isSeparatorLine(line: string): boolean {
+    return !/[㐀-鿿A-Za-z0-9０-９]/.test(line);
+  }
+
   /** matcher 给出按段落开头另设缩进的规则（正则字体规则的“段首缩进”）；没有时所有段落用 indentChars。 */
   static indentChapterBody(text: string, indentChars: number = ReaderParagraphIndent.DEFAULT,
     matcher: ReaderParagraphIndentMatcher | null = null): string {

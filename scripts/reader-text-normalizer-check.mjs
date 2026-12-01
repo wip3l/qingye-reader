@@ -121,6 +121,33 @@ try {
   equal(N.sameTitle('第一卷：戏中人', `第一卷：${zwsp}戏中人 `), true, '标题比较忽略空白与零宽字符');
   equal(N.sameTitle('第一卷：戏中人', '第1章 戏鬼回家'), false, '不同标题');
 
+  // ---- 智能分段 ----
+  const M = (text) => N.mergeBrokenParagraphs(N.normalizeChapterBody(text));
+  equal(M('天刚亮，院子里的鸡就叫了起来，\n\n　　林晚揉着眼睛坐起身，\n\n　　发现枕边多了一张\n\n　　叠得方方正正的纸条。\n\n　　她愣了一下。'),
+    '天刚亮，院子里的鸡就叫了起来，林晚揉着眼睛坐起身，发现枕边多了一张叠得方方正正的纸条。\n\n她愣了一下。',
+    '智能分段：跨空行、带缩进的半句接回同一段');
+  equal(M('上面只有几个字：\n\n　　“妈妈，我们去河边了，\n\n　　很快回来。”\n\n　　林晚失笑。'),
+    '上面只有几个字：“妈妈，我们去河边了，很快回来。”\n\n林晚失笑。', '智能分段：冒号后的引语、引号里的半句');
+  equal(M('“你先走，”\n\n　　他说完就转身了。'), '“你先走，”他说完就转身了。', '智能分段：逗号加后引号接下一段');
+  equal(M('“你先走，”\n\n　　“我随后就来。”'), '“你先走，”\n\n“我随后就来。”', '智能分段：逗号加后引号、下一段是新引语时不接');
+  equal(M('他走了。\n\n　　门关上了。'), '他走了。\n\n门关上了。', '智能分段：句末标点结尾不接');
+  equal(M('初遇\n\n　　天刚亮，鸡就叫了。'), '初遇\n\n天刚亮，鸡就叫了。', '智能分段：短的无标点行当小标题不接');
+  equal(M('他看着窗外很久很久\n\n　　“你在看什么？”'), '他看着窗外很久很久\n\n“你在看什么？”', '智能分段：无标点结尾、下一段是引语时不接');
+  equal(M('他刚说到一半，\n\n第十二章 归来\n\n　　正文。'), '他刚说到一半，\n\n第十二章 归来\n\n正文。', '智能分段：章节标题不接');
+  equal(M('他刚说到一半，\n\n＊＊＊\n\n　　天亮了。'), '他刚说到一半，\n\n＊＊＊\n\n天亮了。', '智能分段：分隔行不接');
+  equal(M(`他说，${action}\n\n　　然后走了。`), `他说，${action}\n\n然后走了。`, '智能分段：带段评标记的段落不接');
+  const picture = ReaderImageMarker.create('https://example.invalid/a.png');
+  equal(M(`他说，\n\n${picture}\n\n　　然后走了。`), `他说，\n\n${picture}\n\n然后走了。`, '智能分段：图片不接');
+  equal(M('The quick brown fox jumps\n\n　　over the lazy dog.'), 'The quick brown fox jumps over the lazy dog.', '智能分段：英文补空格');
+  {
+    const before = '　　天刚亮，\n\n　　林晚坐起身，\n\n　　发现纸条。\n\n　　她愣了一下。';
+    const after = '　　天刚亮，林晚坐起身，发现纸条。\n\n　　她愣了一下。';
+    equal(N.mapOffsetAcrossWhitespace(before, before.indexOf('她'), after), after.indexOf('她'), '智能分段：位置换算到同一个字');
+    equal(N.mapOffsetAcrossWhitespace(before, before.indexOf('发'), after), after.indexOf('发'), '智能分段：段中位置换算');
+    equal(N.mapOffsetAcrossWhitespace(after, after.indexOf('林'), before), before.indexOf('林'), '智能分段：反向换算');
+    equal(N.mapOffsetAcrossWhitespace(before, before.length, after), after.length, '智能分段：末尾换算');
+  }
+
   // ---- 分页起止裁剪 ----
   const source = '\n　　甲乙丙\n\n　　丁戊';
   let pages = [], starts = [], ends = [];

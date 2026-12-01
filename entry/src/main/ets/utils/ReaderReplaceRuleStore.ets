@@ -117,6 +117,9 @@ export class ReaderReplaceRuleStore {
   /** 内置“移除重复标题”：正文开头重复章节名时去掉那一行（或那一截），默认开启。 */
   static readonly BUILTIN_REMOVE_DUPLICATE_TITLE: string = 'removeDuplicateTitle';
   private static readonly BUILTIN_REMOVE_DUPLICATE_TITLE_ID: number = 8888000000002;
+  /** 内置“智能分段”：把书源拆碎的半句接回同一段，默认关闭；只对网络书和 TXT 生效。 */
+  static readonly BUILTIN_SMART_PARAGRAPH: string = 'smartParagraph';
+  private static readonly BUILTIN_SMART_PARAGRAPH_ID: number = 8888000000003;
 
   static async load(context: Context, force: boolean = false): Promise<ReaderReplaceRule[]> {
     if (!force && ReaderReplaceRuleStore.cachedRules && ReaderReplaceRuleStore.bookKindsLoaded) {
@@ -223,7 +226,22 @@ export class ReaderReplaceRuleStore {
         ReaderReplaceRuleStore.matchesBookScope(rule, book));
   }
 
+  /**
+   * 本书是否启用了内置“智能分段”（同样受特定范围、排除范围限制）。EPUB、PDF 等有自己的段落结构，不参与，
+   * 这一点不随“生效范围”变化。
+   */
+  static mergesBrokenParagraphs(rules: ReaderReplaceRule[], book: Book | null): boolean {
+    const kind = ReaderReplaceBookKind.of(book);
+    if (kind !== ReaderReplaceBookKind.ONLINE && kind !== ReaderReplaceBookKind.TXT) return false;
+    return rules.some((rule: ReaderReplaceRule): boolean =>
+      rule.builtin === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH && rule.enabled !== false &&
+        ReaderReplaceRuleStore.matchesBookScope(rule, book));
+  }
+
   static builtinDescription(rule: ReaderReplaceRule): string {
+    if (rule.builtin === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH) {
+      return '书源把一句话拆成好几段时接回同一段，只对网络书和 TXT 生效';
+    }
     if (rule.builtin === ReaderReplaceRuleStore.BUILTIN_REMOVE_TITLE) {
       return '正文顶部不显示章节名，顶栏和目录照常显示';
     }
@@ -573,7 +591,8 @@ export class ReaderReplaceRuleStore {
     // 倒序 unshift，补回后的顺序与这里列出的一致。
     const defaults: ReaderReplaceRule[] = [
       ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_REMOVE_TITLE_ID, false),
-      ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE_ID, true)
+      ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE_ID, true),
+      ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH_ID, false)
     ];
     for (let index = defaults.length - 1; index >= 0; index--) {
       if (!seen.includes(defaults[index].builtin)) result.unshift(defaults[index]);
@@ -612,6 +631,10 @@ export class ReaderReplaceRuleStore {
       rule.id === ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE_ID) {
       ReaderReplaceRuleStore.fixBuiltin(rule, ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE_ID,
         ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE, '移除重复标题', false, true);
+    } else if (source?.builtin === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH ||
+      rule.id === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH_ID) {
+      ReaderReplaceRuleStore.fixBuiltin(rule, ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH_ID,
+        ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH, '智能分段', false, true);
     }
     return rule;
   }
