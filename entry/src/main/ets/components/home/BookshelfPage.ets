@@ -7306,27 +7306,46 @@ export struct BookshelfPage {
   @Builder
   shelfHardcoverFolder(previewBooks: Book[], elementId: string) {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.useThemeShelfFolder() || previewBooks.length === 0) {
-        // 主题文件夹图没有单本封面可张开，做成一本以文件夹图为封面的精装书。
+      if (this.useThemeShelfFolder()) {
+        // 主题文件夹插画本身画好了一整个书柜或一叠书，再包成精装书就是书里套书：不加书页、书脊与打光，
+        // 也不侧转，原样平放，大小与落地投影跟单本书一致。错落摆放时摆在投影后封面的水平中心。
         Stack({ alignContent: Alignment.TopStart }) {
-          this.shelfHardcoverSide(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2)
-          Stack({ alignContent: Alignment.TopStart }) {
-            if (this.useThemeShelfFolder() && this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
+          Stack() {
+            if (this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
               ThemeCroppedImage({ src: this.activeThemeShelfFolder(),
                 crop: this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder()) as ThemeImageCrop })
                 .width('100%')
                 .height('100%')
-            } else if (this.useThemeShelfFolder()) {
+            } else {
               Image(this.activeThemeShelfFolder())
                 .width('100%')
                 .height('100%')
                 .objectFit(ImageFit.Fill)
-            } else {
-              Column()
-                .width('100%')
-                .height('100%')
-                .backgroundColor(this.shelfHardcoverBoardColor())
             }
+          }
+          .width(this.shelfTileHardcoverWidth())
+          .height(this.shelfTileHardcoverHeight())
+          .position({ x: this.shelfBookShape(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2).coverX, y: 0 })
+          .borderRadius(3)
+          .clip(true)
+          .shadow(this.shelfHardcoverCoverShadow(this.shelfTileHardcoverWidth()))
+        }
+        .width(this.shelfBookShape(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2).stageWidth)
+        .height(this.shelfTileHardcoverHeight() + 4)
+        .position({
+          x: Math.round((this.shelfTileColumnWidth() -
+            this.shelfBookShape(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2).stageWidth) / 2),
+          y: 0
+        })
+      } else if (previewBooks.length === 0) {
+        // 空分组没有单本封面可张开，做成一本空的精装书。
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.shelfHardcoverSide(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2)
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column()
+              .width('100%')
+              .height('100%')
+              .backgroundColor(this.shelfHardcoverBoardColor())
             this.shelfHardcoverCoverLight(this.shelfTileHardcoverWidth())
           }
           .width(this.shelfTileHardcoverWidth())
