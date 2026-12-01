@@ -6389,6 +6389,7 @@ struct ReadBookPage {
     ReaderCacheDialogContent({
       chapterMode: chapterMode,
       book: this.book,
+      readingChapterIndex: this.currentChapterIndex,
       controller: this.fullTextCacheController(),
       onStartFullTextCache: (): void => this.startFullTextCache(),
       onOpenChapterMode: (): void => this.openReaderChapterCacheDialog(),

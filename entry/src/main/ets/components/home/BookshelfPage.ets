@@ -86,6 +86,7 @@ import { PrivateShelfStore } from '../../utils/PrivateShelfStore';
 import { BiometricAuth, BiometricAuthOutcome } from '../../utils/BiometricAuth';
 import { RecentReadCardUpdater } from '../../utils/RecentReadCardUpdater';
 import { AppFontSize } from '../../theme/AppFontSize';
+import { ReaderChapterRange } from '../../core/reader/ReaderChapterRange';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { CloudAutoSync } from '../../account/CloudAutoSync';
 import { CloudDownloadQueue } from '../../account/CloudDownloadQueue';
@@ -9420,6 +9421,59 @@ export struct BookshelfPage {
         })
     }
     .padding({ left: 18, right: 18, top: 18, bottom: 18 })
+  }
+
+  // 与阅读页缓存弹窗的"从阅读位置缓存"一致：从这本书的阅读进度所在章缓存到末尾，已缓存的跳过。
+  @Builder
+  readingPositionCacheItem() {
+    Button() {
+      Column({ space: 1 }) {
+        Text(this.cacheTargetIsAudio() ? '从阅读位置下载' : '从阅读位置缓存')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.primaryTextColor())
+        if (this.cacheChapters.length > 0) {
+          Text(this.readingPositionCacheHint())
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+        }
+      }
+      .alignItems(HorizontalAlign.Center)
+    }
+    .width('100%')
+    .height(this.cacheChapters.length > 0 ? 52 : 44)
+    .margin({ top: AppSpacing.SM })
+    .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode))
+    .enabled(!this.isCacheTargetBookCaching())
+    .opacity(this.isCacheTargetBookCaching() ? 0.5 : 1)
+    .onClick(() => {
+      this.cacheFromReadingPosition();
+    })
+  }
+
+  private readingPositionCacheStart(): number {
+    const index = this.cacheTargetBook?.durChapterIndex || 0;
+    return Math.max(0, Math.min(index, this.cacheChapters.length - 1));
+  }
+
+  private readingPositionCacheHint(): string {
+    const audio = this.cacheTargetIsAudio();
+    return ReaderChapterRange.fromPositionHint(this.cacheChapters, this.readingPositionCacheStart(),
+      audio ? '待下载' : '待缓存', audio ? '已全部下载' : '已全部缓存');
+  }
+
+  async cacheFromReadingPosition(): Promise<void> {
+    if (Date.now() - this.cacheDialogOpenedAt < 300) return;
+    const book = this.cacheTargetBook;
+    if (!book) return;
+    if (this.cacheChapters.length === 0 && !await this.loadCacheChapters(book)) return;
+    const indexes = ReaderChapterRange.uncachedFrom(this.cacheChapters, this.readingPositionCacheStart());
+    if (indexes.length === 0) {
+      HdsFeedback.showToast(this.cacheTargetIsAudio() ? '阅读位置之后的章节均已下载' : '阅读位置之后的章节均已缓存');
+      return;
+    }
+    const caching = this.isBookCaching(book);
+    await this.startScopedShelfCache(indexes, '章节');
+    if (!caching && this.isBookCaching(book)) this.closeCacheDialog();
   }
 
   @Builder

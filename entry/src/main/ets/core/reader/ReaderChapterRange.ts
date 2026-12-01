@@ -30,4 +30,25 @@ export class ReaderChapterRange {
     }
     return Array.from(result).sort((left: number, right: number) => left - right);
   }
+
+  /** 从 start 下标（含）到目录末尾里还没缓存的章节下标，供"从阅读位置缓存"使用。 */
+  static uncachedFrom(chapters: CacheMarked[], start: number): number[] {
+    const result: number[] = [];
+    for (let index = Math.max(0, start); index < chapters.length; index++) {
+      if (!(chapters[index].cacheDate > 0)) result.push(index);
+    }
+    return result;
+  }
+
+  /** "从阅读位置缓存"按钮下的说明，如 "第848章起 · 116章待缓存"。章号按目录顺序从 1 数，与范围输入一致。 */
+  static fromPositionHint(chapters: CacheMarked[], start: number, pendingWord: string = '待缓存',
+    doneText: string = '已全部缓存'): string {
+    const pending = ReaderChapterRange.uncachedFrom(chapters, start).length;
+    return `第${Math.max(0, start) + 1}章起 · ${pending > 0 ? `${pending}章${pendingWord}` : doneText}`;
+  }
+}
+
+/** 只关心是否已缓存的章节形状（BookChapter 满足）。 */
+export interface CacheMarked {
+  cacheDate: number;
 }

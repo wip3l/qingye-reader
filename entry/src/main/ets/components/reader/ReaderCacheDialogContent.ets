@@ -22,6 +22,8 @@ export struct ReaderCacheDialogContent {
   /** true：章节选择列表；false：入口菜单。 */
   chapterMode: boolean = false;
   book: Book | null = null;
+  /** 当前阅读的章节序号，"从阅读位置缓存"从这一章开始。 */
+  readingChapterIndex: number = 0;
   controller: ReaderFullTextCacheController | null = null;
   // 对话框表面是系统材质，深浅跟随应用主题而不是阅读主题，文字和按钮颜色也必须取应用主题的，
   // 否则"应用浅色 + 阅读深色"会出现浅字配浅底。
@@ -122,6 +124,20 @@ export struct ReaderCacheDialogContent {
     this.startScopedCache(indexes);
   }
 
+  private readingStartIndex(): number {
+    return Math.max(0, Math.min(this.readingChapterIndex, this.chapters.length - 1));
+  }
+
+  private cacheFromReadingPosition(): void {
+    const indexes = ReaderChapterRange.uncachedFrom(this.chapters, this.readingStartIndex());
+    if (indexes.length === 0) {
+      HdsFeedback.showToast(this.chapters.length === 0 ? '暂未获取到目录' : '阅读位置之后的章节均已缓存');
+      return;
+    }
+    this.startScopedCache(indexes);
+    this.onClose();
+  }
+
   // Selected chapters are cached by the same background task as the whole book: it keeps running with the
   // dialog closed or the app in the background, and reports to the notification panel.
   private startScopedCache(indexes: number[]): void {
@@ -196,6 +212,7 @@ export struct ReaderCacheDialogContent {
       this.actionItem(this.caching ? '正在缓存...' : '缓存全文', () => {
         this.onStartFullTextCache();
       }, this.caching)
+      this.readingPositionItem()
       this.actionItem('缓存指定章节', () => {
         this.onOpenChapterMode();
       }, this.caching)
@@ -225,6 +242,31 @@ export struct ReaderCacheDialogContent {
       .enabled(!disabled)
       .opacity(disabled ? 0.5 : 1)
       .onClick(action)
+  }
+
+  // Second line tells how many chapters the tap will fetch; it only appears once the catalogue is loaded.
+  @Builder
+  readingPositionItem() {
+    Button() {
+      Column({ space: 1 }) {
+        Text('从阅读位置缓存')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.textColor())
+        if (this.chapters.length > 0) {
+          Text(ReaderChapterRange.fromPositionHint(this.chapters, this.readingStartIndex()))
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+        }
+      }
+      .alignItems(HorizontalAlign.Center)
+    }
+    .width('100%')
+    .height(this.chapters.length > 0 ? 52 : 44)
+    .margin({ top: AppSpacing.SM })
+    .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode))
+    .enabled(!this.caching)
+    .opacity(this.caching ? 0.5 : 1)
+    .onClick(() => this.cacheFromReadingPosition())
   }
 
   @Builder
