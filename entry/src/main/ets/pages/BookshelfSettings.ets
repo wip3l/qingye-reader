@@ -61,6 +61,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfImmersive') bookshelfImmersive: boolean = false;
   @StorageLink('bookshelfImmersiveButtons') bookshelfImmersiveButtons: string = 'pull';
   @StorageLink('bookshelfRememberGroup') bookshelfRememberGroup: boolean = false;
+  @StorageLink('bookshelfContinueReadingOnLaunch') bookshelfContinueReadingOnLaunch: boolean = false;
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   @StorageProp('accountDisplayName') accountDisplayName: string = '';
   @StorageProp('shelfTodayReadMs') shelfTodayReadMs: number = 0;
@@ -312,6 +313,17 @@ struct BookshelfSettingsPage {
         this.onDisplaySettingChanged();
       }
     })
+    this.itemDivider()
+    SettingSwitchRow({
+      title: '继续阅读',
+      description: '打开应用时直接进入上次阅读的书，返回即回到书架；隐私书架里的书不会自动打开',
+      isOn: this.bookshelfContinueReadingOnLaunch,
+      showDivider: false,
+      onChange: (value: boolean) => {
+        this.bookshelfContinueReadingOnLaunch = value;
+        this.onDisplaySettingChanged();
+      }
+    })
     }
     .width('calc(100% - 24vp)')
     .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
@@ -503,6 +515,7 @@ struct BookshelfSettingsPage {
       this.bookshelfImmersive = settings.immersive;
       this.bookshelfImmersiveButtons = settings.immersiveButtons;
       this.bookshelfRememberGroup = settings.rememberGroup;
+      this.bookshelfContinueReadingOnLaunch = settings.continueReadingOnLaunch;
     } catch (e) {
       console.warn('重新加载书架显示设置失败:', e);
     }
@@ -700,6 +713,7 @@ struct BookshelfSettingsPage {
     settings.immersive = this.bookshelfImmersive;
     settings.immersiveButtons = this.bookshelfImmersiveButtons;
     settings.rememberGroup = this.bookshelfRememberGroup;
+    settings.continueReadingOnLaunch = this.bookshelfContinueReadingOnLaunch;
     BookshelfDisplaySettingsStore.applyToStorage(settings);
     BookshelfDisplaySettingsStore.save(getContext(this), settings).catch((e: Error) => {
       console.warn('保存书架显示设置失败:', e);

@@ -3,7 +3,10 @@ import { Book, BookGroup } from '@legado/sourceengine';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { BookshelfDisplaySettingsStore } from './BookshelfDisplaySettingsStore';
 import { BookshelfStateStore } from './BookshelfStateStore';
+import { ContinueReadingLaunchGuard } from './ContinueReadingLaunchGuard';
+import { HdsFeedback } from './HdsFeedback';
 import { PrivateShelfStore } from './PrivateShelfStore';
+import { RecentReadShortcut } from './RecentReadShortcut';
 import { ReaderReplaceRuleStore } from './ReaderReplaceRuleStore';
 import { SearchExplorePendingBook } from './SearchExplorePendingBook';
 import { ShelfCoverSlots } from './ShelfCoverSlots';
@@ -35,6 +38,9 @@ export class ShelfPreload {
   private static startedAt: number = 0;
   private static pending: Promise<void> | null = null;
   private static snapshot: ShelfSnapshot | null = null;
+  /** 这次冷启动是从桌面图标正常打开的（没有卡片、接续、导入等别的入口），可以按“继续阅读”直接开书。 */
+  private static plainLaunch: boolean = false;
+  private static continueReading: boolean = false;
 
   static start(context: Context): void {
     if (ShelfPreload.pending) return;
@@ -42,6 +48,14 @@ export class ShelfPreload {
     ShelfPreload.pending = ShelfPreload.run(context).catch((e: Error): void => {
       console.warn('预读书架失败:', e);
     });
+  }
+
+  /**
+   * EntryAbility 判断这次是普通冷启动时调用（预读已在跑，读完后才看这个标记）。
+   * 开了“继续阅读”就把上次读的书交给最近阅读快捷入口，由启动页或首页打开，返回时回到书架。
+   */
+  static markPlainLaunch(): void {
+    ShelfPreload.plainLaunch = true;
   }
 
   /** 预读完成或到了等待上限就返回；没开始预读时立即返回。 */
@@ -104,6 +118,9 @@ export class ShelfPreload {
     await rulesTask;
     await privateTask;
     const state = await stateTask;
+    await ShelfPreload.openLastReadBook(context, storedBooks).catch((e: Error): void => {
+      console.warn('继续阅读打开上次的书失败:', e);
+    });
     // 等待期间书架页已经自己读过了（超过等待上限），以它留下的为准。
     if (ShelfPreload.snapshot) return;
 
@@ -119,6 +136,43 @@ export class ShelfPreload {
     ShelfPreload.snapshot = snapshot;
   }
 
+  /**
+   * 只在启动页等书架的这段时间里做：读得太慢（超过等待上限）时用户可能已经在首页点开了别处，
+   * 这时再跳进阅读页会很突兀，干脆不开。隐私书架的书和还没开始读的书不算。
+   * 上次自动打开就卡死或闪退的书不再自动打开（见 ContinueReadingLaunchGuard），免得每次启动都卡在同一本书上。
+   */
+  private static async openLastReadBook(context: Context, storedBooks: Book[]): Promise<void> {
+    if (!ShelfPreload.plainLaunch || !ShelfPreload.continueReading) return;
+    ShelfPreload.plainLaunch = false;
+    const failedUrl = await ContinueReadingLaunchGuard.takeFailedBookUrl(context);
+    if (failedUrl) {
+      const failed = storedBooks.find((book: Book) => book.bookUrl === failedUrl);
+      const name = failed && failed.name ? `《${failed.name}》` : '上次的书';
+      // 首页第一帧之后再提示，启动页上弹出来会被切页盖掉。
+      setTimeout((): void => {
+        HdsFeedback.showToast(`上次自动打开${name}没有成功，这次先停在书架`);
+      }, 1200);
+      return;
+    }
+    if (Date.now() - ShelfPreload.startedAt > ShelfPreload.WAIT_LIMIT_MS) return;
+    // 这期间别的入口（小艺意图、外部文件等）已经要求打开别的内容时让给它。
+    if (RecentReadShortcut.isPending() || AppStorage.get<string>('pendingBookSourceImportUri') ||
+      AppStorage.get<string>('pendingLocalBookImportUri') || AppStorage.get<string>('pendingThemeImportUri') ||
+      (AppStorage.get<string>('globalSearchPendingKeyword') || '').trim()) {
+      return;
+    }
+    let latest: Book | null = null;
+    for (const book of PrivateShelfStore.publicBooks(storedBooks)) {
+      if (SearchExplorePendingBook.isPendingAddToShelf(book) || !Book.hasStartedReading(book)) continue;
+      if (!latest || book.durChapterTime > latest.durChapterTime) latest = book;
+    }
+    if (!latest || await ContinueReadingLaunchGuard.isBlocked(context, latest)) return;
+    await ContinueReadingLaunchGuard.arm(context, latest);
+    // 写盘期间别的入口抢先要求打开别的内容时让给它；这次没开书，记录随计时擦掉。
+    if (RecentReadShortcut.isPending()) return;
+    RecentReadShortcut.requestBook(latest.bookUrl);
+  }
+
   /** 显示设置、排序、分类栏展开状态直接放进 AppStorage，书架页挂载时读到的就是最终值。 */
   private static async restoreState(context: Context): Promise<ShelfSnapshot> {
     const state = new ShelfSnapshot();
@@ -126,6 +180,7 @@ export class ShelfPreload {
       const settings = await BookshelfDisplaySettingsStore.load(context);
       BookshelfDisplaySettingsStore.applyToStorage(settings);
       state.rememberGroup = settings.rememberGroup;
+      ShelfPreload.continueReading = settings.continueReadingOnLaunch;
     } catch (e) {
       console.warn('预读书架显示设置失败:', e);
     }

@@ -49,6 +49,8 @@ export class BookshelfDisplaySettings {
   immersiveButtons: string = 'pull';
   // 冷启动时回到上次所在的分组和书籍分类；关闭后每次都从书架首页开始。
   rememberGroup: boolean = false;
+  // 冷启动（不是从卡片、接续、导入等入口打开）时直接打开上次阅读的书，返回即回到书架。
+  continueReadingOnLaunch: boolean = false;
 }
 
 export class BookshelfDisplaySettingsStore {
@@ -82,6 +84,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_IMMERSIVE: string = 'bookshelfImmersive';
   private static readonly KEY_IMMERSIVE_BUTTONS: string = 'bookshelfImmersiveButtons';
   private static readonly KEY_REMEMBER_GROUP: string = 'bookshelfRememberGroup';
+  private static readonly KEY_CONTINUE_READING: string = 'bookshelfContinueReadingOnLaunch';
   static readonly DEFAULT_COMPANION_SECTION_TITLE: string = '书架里，还有故事';
   static readonly COMPANION_SECTION_TITLE_MAX_LENGTH: number = 20;
   // 4.4.956 起书架默认使用“陪伴”布局：升级后把已有设置统一改一次，之后用户自己改的布局不再动。
@@ -155,6 +158,8 @@ export class BookshelfDisplaySettingsStore {
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS, 'pull'));
     settings.rememberGroup = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP, false);
+    settings.continueReadingOnLaunch = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_CONTINUE_READING, false);
     if (!(await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_LAYOUT_MIGRATED, false))) {
       settings.layoutMode = 'companion';
@@ -204,6 +209,7 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS,
       BookshelfDisplaySettingsStore.normalizeImmersiveButtons(settings.immersiveButtons));
     await store.put(BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP, settings.rememberGroup === true);
+    await store.put(BookshelfDisplaySettingsStore.KEY_CONTINUE_READING, settings.continueReadingOnLaunch === true);
     await store.flush();
     BookshelfDisplaySettingsStore.cachedSettings = BookshelfDisplaySettingsStore.clone(settings);
     CloudSyncChangeTracker.markApplicationPreferenceChanged();
@@ -275,6 +281,8 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS,
       BookshelfDisplaySettingsStore.normalizeImmersiveButtons(settings.immersiveButtons));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP, settings.rememberGroup === true);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_CONTINUE_READING,
+      settings.continueReadingOnLaunch === true);
   }
 
   static fromStorage(): BookshelfDisplaySettings {
@@ -320,6 +328,8 @@ export class BookshelfDisplaySettingsStore {
     settings.immersiveButtons = BookshelfDisplaySettingsStore.normalizeImmersiveButtons(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_IMMERSIVE_BUTTONS) ?? 'pull');
     settings.rememberGroup = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_REMEMBER_GROUP) ?? false;
+    settings.continueReadingOnLaunch =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_CONTINUE_READING) ?? false;
     return settings;
   }
 
@@ -406,6 +416,7 @@ export class BookshelfDisplaySettingsStore {
     settings.immersive = source.immersive === true;
     settings.immersiveButtons = BookshelfDisplaySettingsStore.normalizeImmersiveButtons(source.immersiveButtons);
     settings.rememberGroup = source.rememberGroup === true;
+    settings.continueReadingOnLaunch = source.continueReadingOnLaunch === true;
     return settings;
   }
 }
