@@ -9392,6 +9392,7 @@ export struct BookshelfPage {
         (this.cacheTargetIsAudio() ? '下载全部音频' : '缓存全文'), this.primaryTextColor(), () => {
         this.cacheWholeBook();
       })
+      this.readingPositionCacheItem()
       this.actionItem(this.cacheTargetIsAudio() ? '下载指定章节' : '缓存指定章节', this.primaryTextColor(), () => {
         this.showCacheDialog = false;
         this.showChapterCacheDialog = true;
