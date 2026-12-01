@@ -47,6 +47,7 @@ import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { BookTileLayout } from '../../utils/BookTileLayout';
 import { AnimatedImagePolicy } from '../../utils/AnimatedImagePolicy';
 import { ShelfCoverThumbs } from '../../utils/ShelfCoverThumbs';
+import { SharedImageBitmaps } from '../../utils/SharedImageBitmaps';
 import { BookCoverCache } from '../../utils/BookCoverCache';
 import { CoverAlbum, CoverGallerySettings } from '../../utils/CoverGallerySettings';
 import { BookshelfDisplaySettingsStore } from '../../utils/BookshelfDisplaySettingsStore';
@@ -8114,6 +8115,8 @@ export struct BookshelfPage {
       opening.cover = cover ? this.imageCover(cover) : '';
     }
     opening.frame = this.activeThemeShelfFrame();
+    // 翻开的封面放大到整屏，用的是原图；趁阅读页还在建，先在后台解码好，首帧不在主线程解。
+    SharedImageBitmaps.warm(opening.cover);
     return opening;
   }
 
@@ -8825,10 +8828,10 @@ export struct BookshelfPage {
     return wanted && !this.shelfCoverAsyncDecode && Date.now() - this.shelfScrolledAt > 150;
   }
 
-  /** 书架格子里的主题封面换成缩略图（见 ShelfCoverThumbs）；开书翻开的封面、扉页仍用原图。 */
-  shelfThemeCoverImage(cover: ResourceStr): ResourceStr {
+  /** 书架格子里的主题封面换成缩略图的共用位图（见 ShelfCoverThumbs）；开书翻开的封面、扉页仍用原图。 */
+  shelfThemeCoverImage(cover: ResourceStr): image.PixelMap | ResourceStr {
     if (typeof cover !== 'string' || this.shelfCoverThumbRevision < 0) return cover;
-    return ShelfCoverThumbs.display(getContext(this), cover);
+    return ShelfCoverThumbs.content(getContext(this), cover);
   }
 
   @Builder

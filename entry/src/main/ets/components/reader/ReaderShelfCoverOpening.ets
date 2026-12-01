@@ -4,6 +4,8 @@ import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
 import { ThemeImageSlots } from '../../theme/ThemePackRegistry';
 import { ThemeImageCrop } from '../../theme/share/ThemePackageFormat';
 import { ThemeCroppedImage } from '../theme/ThemeCroppedImage';
+import { SharedImageBitmaps } from '../../utils/SharedImageBitmaps';
+import image from '@ohos.multimedia.image';
 
 /** 书架点开书时交给阅读页的封面外观与位置，只在进程内经 AppStorage 传递。 */
 export interface ShelfOpeningCover {
@@ -169,6 +171,8 @@ export struct ReaderShelfCoverOpening {
    */
   @Prop cropAspect: number = 0;
   @State imageAspect: number = 0;
+  /** 封面在后台解好时递增，改用共用位图（书架点书时已开始解，见 SharedImageBitmaps）。 */
+  @StorageProp('sharedImageBitmapRevision') sharedBitmapRevision: number = 0;
   /** 这一层自己的尺寸（vp），量到之前用书架交来的窗口尺寸。 */
   @State layerWidth: number = 0;
   @State layerHeight: number = 0;
@@ -183,8 +187,9 @@ export struct ReaderShelfCoverOpening {
 
   /** 图宽高比与封面宽高比之比，大于 1 时图比封面宽、左右裁掉，小于 1 时上下裁掉；不需要裁切时为 1。 */
   croppedImageRatio(): number {
-    if (!this.fillImage || this.cropAspect <= 0 || this.imageAspect <= 0) return 1;
-    return this.imageAspect / this.cropAspect;
+    const aspect = this.imageAspect > 0 ? this.imageAspect : this.bitmapAspect();
+    if (!this.fillImage || this.cropAspect <= 0 || aspect <= 0) return 1;
+    return aspect / this.cropAspect;
   }
 
   dimOpacity(): number {
@@ -219,6 +224,17 @@ export struct ReaderShelfCoverOpening {
     return boxHeight > 0 && height > 0 ? height / boxHeight : 1;
   }
 
+  /** 封面图交给 Image 的内容：后台解好了用共用位图，同一张图开书过程中不再在主线程解（含尺寸变化后的重解）。 */
+  coverContent(): image.PixelMap | ResourceStr {
+    if (this.sharedBitmapRevision < 0) return this.cover.cover;
+    return SharedImageBitmaps.bitmap(this.cover.cover) ?? this.cover.cover;
+  }
+
+  /** 用位图显示时 onComplete 不一定回报尺寸，宽高比从共用位图取。 */
+  bitmapAspect(): number {
+    return this.sharedBitmapRevision >= 0 ? SharedImageBitmaps.aspect(this.cover.cover) : 0;
+  }
+
   @Builder
   frameLayer() {
     if (this.frameBoxHeight() > 0) {
@@ -250,12 +266,13 @@ export struct ReaderShelfCoverOpening {
           .width('100%')
           .height('100%')
       } else if (this.cover.cover) {
-        Image(this.cover.cover)
+        Image(this.coverContent())
           .width('100%')
           .height('100%')
           .objectFit(this.fillImage ? ImageFit.Fill : ImageFit.Cover)
           .scale({ x: Math.max(1, this.croppedImageRatio()), y: Math.max(1, 1 / this.croppedImageRatio()) })
-          // 同步解码：异步加载时首帧只有底色，书架格子上会先闪一块纯色再出封面。封面是本地缓存文件，解码落在首帧建页面的时间里。
+          // 同步解码：异步加载时首帧只有底色，书架格子上会先闪一块纯色再出封面。书架点书时已在后台解码（SharedImageBitmaps），
+          // 多半赶在首次布局前换成位图；没赶上才在首帧里解。
           .syncLoad(true)
           .draggable(false)
           .onComplete((event) => {

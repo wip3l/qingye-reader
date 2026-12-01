@@ -3,6 +3,7 @@ import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { ReaderThemeDecorationLayout } from '../core/reader/ReaderThemeDecorationLayout';
 import { ReaderRasterAssets } from '../core/reader/ReaderRasterAssets';
 import { ReaderBackgroundDisplay } from '../utils/ReaderBackgroundDisplay';
+import { SharedImageBitmaps } from '../utils/SharedImageBitmaps';
 
 /**
  * Responsive reader background for builtin themes.
@@ -31,6 +32,8 @@ export struct ReaderThemeBackground {
   // 实际铺出来的大小。取景偏移按它算：根背景会延伸进安全区，比 viewport 提示略大。
   @State measuredWidth: number = 0;
   @State measuredHeight: number = 0;
+  /** 背景图在后台解好时递增，整图改用共用位图（见 SharedImageBitmaps）。 */
+  @StorageProp('sharedImageBitmapRevision') sharedBitmapRevision: number = 0;
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -97,7 +100,7 @@ export struct ReaderThemeBackground {
           .hitTestBehavior(HitTestMode.None)
       }
       if (this.positionedCover()) {
-        Image(this.imageSource())
+        Image(this.imageContent())
           .width(this.coverRect()[2])
           .height(this.coverRect()[3])
           .position({ x: this.coverRect()[0], y: this.coverRect()[1] })
@@ -106,7 +109,7 @@ export struct ReaderThemeBackground {
           .draggable(false)
           .hitTestBehavior(HitTestMode.None)
       } else {
-        Image(this.imageSource())
+        Image(this.imageContent())
           .width('100%')
           .height('100%')
           .objectFit(this.objectFit())
@@ -120,6 +123,16 @@ export struct ReaderThemeBackground {
   imageSource(): ResourceStr {
     if (this.customImage) return this.customImage;
     return ThemeAssetRegistry.readerBackgroundImage(this.backgroundAssetId);
+  }
+
+  /**
+   * 整图背景交给 Image 的内容：后台解好了就用共用位图，阅读页里几份背景和书架背景共用一份，主线程不再各解一遍；
+   * 没解好时用原地址同步解码，第一帧照样有图。
+   */
+  imageContent(): image.PixelMap | ResourceStr {
+    const source = this.imageSource();
+    if (this.sharedBitmapRevision < 0) return source;
+    return SharedImageBitmaps.bitmap(source) ?? source;
   }
 
   private sourcePath(): string {

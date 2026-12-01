@@ -7,6 +7,9 @@ class ShelfCoverThumbEntry {
   /** 缩略图的 file:// 地址；不需要缩、还没生成或生成失败时为空，照原图显示。 */
   thumb: string = '';
   pending: boolean = false;
+  /** 缩略图在后台解好的位图，书架上用这张图的书共用；没解好或被淘汰时为 null。 */
+  bitmap: image.PixelMap | null = null;
+  bitmapPending: boolean = false;
 }
 
 /**
@@ -28,7 +31,12 @@ export class ShelfCoverThumbs {
   /** 原图最长边不超过 MAX_EDGE 的这个倍数就不缩，省得缩出一张差不多大的图。 */
   private static readonly SKIP_RATIO: number = 1.25;
 
+  /** 同时留着的缩略图位图上限：一张 480x720 约 1.4MB，主题封面一般不到十张。 */
+  private static readonly MAX_BITMAPS: number = 24;
+
   private static entries: Map<string, ShelfCoverThumbEntry> = new Map();
+  /** 有位图的条目，按最近使用排序（最久没用的在前）。 */
+  private static bitmapOrder: Map<string, ShelfCoverThumbEntry> = new Map();
   private static revisionTimer: number = -1;
 
   /**
@@ -69,14 +77,71 @@ export class ShelfCoverThumbs {
     return src;
   }
 
+  /**
+   * 书架封面 Image 的内容：缩略图解好了用共用位图，否则同 display。
+   *
+   * 书多时同一张主题封面挂在很多本书上，用文件地址时每个 Image 节点各在主线程同步解一遍：滑动起步、点书时书架重建、
+   * 轮播自动换下一张（静止时也在换）都会卡一下。位图在后台解一次，所有书共用，主线程不再解码。
+   */
+  static content(context: Context, src: string): image.PixelMap | string {
+    const shown = ShelfCoverThumbs.display(context, src);
+    const entry = ShelfCoverThumbs.entries.get(src);
+    if (!entry || !entry.thumb) return shown;
+    if (entry.bitmap) {
+      ShelfCoverThumbs.bitmapOrder.delete(src);
+      ShelfCoverThumbs.bitmapOrder.set(src, entry);
+      return entry.bitmap;
+    }
+    if (!entry.bitmapPending) ShelfCoverThumbs.decodeBitmap(src, entry);
+    return shown;
+  }
+
   /** 显示缩略图出错（比如缓存目录被系统清掉）时调用：这张原图本进程内改回显示原图。 */
-  static failed(displayed: ResourceStr): void {
-    if (typeof displayed !== 'string' || !displayed) return;
-    for (const entry of ShelfCoverThumbs.entries.values()) {
-      if (entry.thumb === displayed) {
+  static failed(displayed: image.PixelMap | ResourceStr): void {
+    if (!displayed) return;
+    for (const item of ShelfCoverThumbs.entries.entries()) {
+      const entry = item[1];
+      if ((typeof displayed === 'string' && entry.thumb === displayed) || entry.bitmap === displayed) {
         entry.thumb = '';
+        entry.bitmap = null;
+        ShelfCoverThumbs.bitmapOrder.delete(item[0]);
         ShelfCoverThumbs.bumpRevision();
       }
+    }
+  }
+
+  private static decodeBitmap(src: string, entry: ShelfCoverThumbEntry): void {
+    entry.bitmapPending = true;
+    const thumb = entry.thumb;
+    ShelfCoverThumbs.decodeFile(thumb).then((bitmap: image.PixelMap): void => {
+      if (entry.thumb !== thumb) return;
+      entry.bitmap = bitmap;
+      ShelfCoverThumbs.bitmapOrder.set(src, entry);
+      // 淘汰时不 release：界面上可能还有封面正拿着它画，交给垃圾回收。
+      while (ShelfCoverThumbs.bitmapOrder.size > ShelfCoverThumbs.MAX_BITMAPS) {
+        const oldest = ShelfCoverThumbs.bitmapOrder.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        const dropped = ShelfCoverThumbs.bitmapOrder.get(oldest);
+        if (dropped) dropped.bitmap = null;
+        ShelfCoverThumbs.bitmapOrder.delete(oldest);
+      }
+      ShelfCoverThumbs.bumpRevision();
+    }).catch((error: Error): void => {
+      console.warn('解码书架封面缩略图失败:', error.message);
+    }).finally((): void => {
+      entry.bitmapPending = false;
+    });
+  }
+
+  private static async decodeFile(uri: string): Promise<image.PixelMap> {
+    const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let source: image.ImageSource | null = null;
+    try {
+      source = image.createImageSource(file.fd);
+      return await source.createPixelMap();
+    } finally {
+      if (source) await source.release();
+      await fs.close(file);
     }
   }
 
