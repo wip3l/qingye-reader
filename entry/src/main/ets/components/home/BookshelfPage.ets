@@ -7300,43 +7300,95 @@ export struct BookshelfPage {
     .rotate({ angle: this.shelfFolderFanAngle(slot), centerX: '50%', centerY: '100%' })
   }
 
+  /** 主题插画后面叠的书：槽位 1、2 依次放组里最近读的第一、二本，先画最后面那本。 */
+  shelfThemeFolderBackSlots(previewBooks: Book[]): number[] {
+    const count = Math.min(2, previewBooks.length);
+    return count >= 2 ? [2, 1] : (count === 1 ? [1] : []);
+  }
+
   /**
-   * 陪伴布局的分组：最多三本精装书以书底为轴扇形张开。打开分组时按 elementId 量这叠书的中心，作为整页缩放的中心。
+   * 主题文件夹插画：本身画好了书柜、书箱或封面，不再包成精装书（书页、书脊、压槽都不画），只铺满外层并补上斜光；
+   * 斜光与高光带跟着“封面阴影”开关走。外层负责尺寸、圆角、裁切与投影。
+   */
+  @Builder
+  shelfThemeFolderArt() {
+    if (this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
+      ThemeCroppedImage({ src: this.activeThemeShelfFolder(),
+        crop: this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder()) as ThemeImageCrop })
+        .width('100%')
+        .height('100%')
+    } else {
+      Image(this.activeThemeShelfFolder())
+        .width('100%')
+        .height('100%')
+        .objectFit(ImageFit.Fill)
+    }
+    if (this.bookshelfCompanionCoverShadow) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 118,
+          colors: [['#33FFFFFF', 0], ['#00FFFFFF', 0.34], ['#00000000', 0.6], ['#29000000', 1]]
+        })
+        .hitTestBehavior(HitTestMode.None)
+      Column()
+        .width('100%')
+        .height('100%')
+        .linearGradient({
+          angle: 104,
+          colors: [['#00FFFFFF', 0.4], ['#1FFFFFFF', 0.47], ['#00FFFFFF', 0.54]]
+        })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    Column()
+      .width('100%')
+      .height(1)
+      .backgroundColor('#4DFFFFFF')
+      .hitTestBehavior(HitTestMode.None)
+  }
+
+  /**
+   * 陪伴布局的分组：最多三本精装书以书底为轴扇形张开（关闭错落摆放时向右上阶梯错开）。用主题插画的分组，
+   * 插画站在最前面那本的位置，后面叠组里的两本书。打开分组时按 elementId 量这叠书的中心，作为整页缩放的中心。
    */
   @Builder
   shelfHardcoverFolder(previewBooks: Book[], elementId: string) {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.useThemeShelfFolder()) {
-        // 主题文件夹插画本身画好了一整个书柜或一叠书，再包成精装书就是书里套书：不加书页、书脊与打光，
-        // 也不侧转，原样平放，大小与落地投影跟单本书一致。错落摆放时摆在投影后封面的水平中心。
+      if (this.useThemeShelfFolder() && previewBooks.length === 0) {
+        // 空分组只有插画：占一本书的整体宽度（封面加书口），不再画书页与书脊。
         Stack({ alignContent: Alignment.TopStart }) {
-          Stack() {
-            if (this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
-              ThemeCroppedImage({ src: this.activeThemeShelfFolder(),
-                crop: this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder()) as ThemeImageCrop })
-                .width('100%')
-                .height('100%')
-            } else {
-              Image(this.activeThemeShelfFolder())
-                .width('100%')
-                .height('100%')
-                .objectFit(ImageFit.Fill)
-            }
-          }
-          .width(this.shelfTileHardcoverWidth())
-          .height(this.shelfTileHardcoverHeight())
-          .position({ x: this.shelfBookShape(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2).coverX, y: 0 })
-          .borderRadius(3)
-          .clip(true)
-          .shadow(this.shelfHardcoverCoverShadow(this.shelfTileHardcoverWidth()))
+          this.shelfThemeFolderArt()
         }
         .width(this.shelfBookShape(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2).stageWidth)
-        .height(this.shelfTileHardcoverHeight() + 4)
+        .height(this.shelfTileHardcoverHeight())
         .position({
           x: Math.round((this.shelfTileColumnWidth() -
             this.shelfBookShape(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2).stageWidth) / 2),
           y: 0
         })
+        .borderRadius({ topLeft: 2, bottomLeft: 2, topRight: 3, bottomRight: 3 })
+        .clip(true)
+        .shadow(this.shelfHardcoverCoverShadow(this.shelfTileHardcoverWidth()))
+      } else if (this.useThemeShelfFolder()) {
+        // 插画在最前，组里最近读的两本书叠在后面，摆法与普通分组相同（阶梯错开或扇形张开），一眼看出是一组书。
+        ForEach(this.shelfThemeFolderBackSlots(previewBooks), (slot: number) => {
+          this.shelfFolderFanBook(previewBooks[slot - 1], elementId, slot)
+        }, (slot: number) => this.shelfBookRenderKey(previewBooks[slot - 1], `group_theme_${elementId}_${slot}`))
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.shelfThemeFolderArt()
+        }
+        .width(this.shelfBookShape(this.shelfFolderBookWidth(), this.shelfFolderBookHeight(), 24, 0.2).stageWidth)
+        .height(this.shelfFolderBookHeight())
+        .position({
+          x: Math.round((this.shelfTileColumnWidth() -
+            this.shelfBookShape(this.shelfFolderBookWidth(), this.shelfFolderBookHeight(), 24, 0.2).stageWidth) / 2) +
+            this.shelfFolderFanShift(0),
+          y: this.shelfTileHardcoverHeight() - this.shelfFolderBookHeight() - this.shelfFolderFanRise(0)
+        })
+        .borderRadius({ topLeft: 2, bottomLeft: 2, topRight: 3, bottomRight: 3 })
+        .clip(true)
+        .shadow(this.shelfHardcoverCoverShadow(this.shelfFolderBookWidth()))
       } else if (previewBooks.length === 0) {
         // 空分组没有单本封面可张开，做成一本空的精装书。
         Stack({ alignContent: Alignment.TopStart }) {
