@@ -110,6 +110,7 @@ console.log('PASS: identities and intro cleanup');
 
 // 接线：分页缓存键带扉页标识，第一章的翻页文档挂扉页，滚动阅读第一块挂扉页
 assert.match(method('buildReaderPaginationCacheKey'), /readerFrontPageKeyIdentity\(chapterIndex\)/);
-assert.match(method('createIncrementalReaderV2Pagination'), /document\.frontPage = this\.readerFrontPageCount\(chapterIndex\) > 0/);
+// 翻页模式的分页会话由 buildReaderV2PaginationSession 建，第一章前加扉页。
+assert.match(method('buildReaderV2PaginationSession'), /document\.frontPage = this\.readerFrontPageCount\(chapterIndex\) > 0/);
 assert.match(method('runReaderContinuousLayout'), /if \(request\.index === 0\) document\.frontPage = this\.readerFrontPageSpecFor/);
 console.log('PASS: wiring');

@@ -45,6 +45,8 @@ function fixture(current = 0) {
     currentPageIndex: 0, readerContinuousCommitChapter: -1, readerComicChapterSwitching: false,
     pendingRestorePageIndex: -1, readerComicScrollRestoring: false, readerPageVisible: true,
     quickJumpBusy: false, readerContinuousReachedEnd: false,
+    // 跨章后的列表整理等滑停再做；这里不验证整理，直接丢掉。
+    runWhenReaderIdle() {},
     readerContinuousLastListStart: data.offsetOf(current), readerContinuousLastListEnd: data.offsetOf(current),
     contentPages: segments[current].pages, pagedContentText: segments[current].source,
     readerContinuousMetricsChapter: current, readerContinuousMetricsSource: segments[current].source,
