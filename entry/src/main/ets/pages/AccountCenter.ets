@@ -2171,9 +2171,7 @@ struct AccountCenterPage {
   @Builder
   compareEntry() {
     Column() {
-      this.serviceRow($r('sys.symbol.list_bullet'), '权益对比', '查看各档会员权益', false, () => {
-        this.compareExpanded = true;
-      })
+      this.compareToggleRow(false)
     }
     .width('100%')
     .borderRadius(ThemeRuntime.cardRadius())
@@ -2181,29 +2179,71 @@ struct AccountCenterPage {
     .backgroundColor(this.cardColor())
   }
 
+  /**
+   * 终身超级会员的权益对比开合行：收起时是卡片里的一行，展开后留在原位当标题，只有箭头由下翻上，像这一行原地打开。
+   * 就地展开用上下箭头，和其他跳转行的向右箭头区分开。
+   */
+  @Builder
+  compareToggleRow(expanded: boolean) {
+    Row({ space: AppSpacing.LG }) {
+      SymbolGlyph($r('sys.symbol.list_bullet'))
+        .fontSize(22)
+        .fontColor([this.accentColor()])
+        .width(28)
+      Column({ space: AppSpacing.XXS }) {
+        Text('权益对比')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.primaryTextColor())
+        Text(expanded ? '每档包含上一档全部' : '查看各档会员权益')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      // $r 只收字面量，两个方向分开写。
+      if (expanded) {
+        SymbolGlyph($r('sys.symbol.chevron_up'))
+          .fontSize(18)
+          .fontColor([this.subTextColor()])
+      } else {
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(18)
+          .fontColor([this.subTextColor()])
+      }
+    }
+    .width('100%')
+    // 展开后在卡片的 16vp 内边距里，左右不再留白、上移半格，图标和箭头与收起时落在同一位置。
+    .constraintSize({ minHeight: expanded ? 44 : 60 })
+    .padding(expanded ? { top: 0, bottom: 0 } :
+      { left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.MD })
+    .margin({ top: expanded ? -AppSpacing.MD : 0 })
+    .alignItems(VerticalAlign.Center)
+    .accessibilityText(expanded ? '权益对比，收起' : '权益对比，展开查看各档会员权益')
+    .onClick(() => {
+      this.compareExpanded = !expanded;
+    })
+  }
+
   @Builder
   benefitsCard() {
     Column({ space: AppSpacing.MD }) {
-      Row() {
-        Text('权益对比')
-          .fontSize(AppFontSize.BODY_LARGE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.primaryTextColor())
-          .layoutWeight(1)
-        if (this.isSuperMember()) {
-          Text('收起')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(this.accentColor())
-            .onClick(() => {
-              this.compareExpanded = false;
-            })
-        } else {
+      if (this.isSuperMember()) {
+        this.compareToggleRow(true)
+      } else {
+        Row() {
+          Text('权益对比')
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.primaryTextColor())
+            .layoutWeight(1)
           Text('每档包含上一档全部')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
         }
+        .width('100%')
       }
-      .width('100%')
 
       Text(`免费：系统音色、自定义音色朗读，自定义方案 ${CustomThemeQuota.forSku('')} 套`)
         .fontSize(AppFontSize.CAPTION)
