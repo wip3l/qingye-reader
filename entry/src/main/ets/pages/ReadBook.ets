@@ -9377,7 +9377,7 @@ struct ReadBookPage {
     this.readerTodayReadFetchedAt = Date.now();
     const serial = ++this.readerTodayReadSerial;
     const ownerId = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
-    // 库查询的回调落在主线程，翻页动画中途回来会掉帧，等动画停了再查。
+    // 库查询的回调落在主线程，翻页动画或滚动阅读正在滑时回来会掉帧，等停了再查。滚动阅读每次跨章都会走到这里。
     this.runWhenReaderIdle((): void => {
       readStatsTracker.flushAndWait()
         .then((): Promise<number> => AppDatabase.getInstance().getBookReadMsOnDay(bookUrl,
@@ -9388,12 +9388,29 @@ struct ReadBookPage {
           this.readerTodayReadMs = ms;
           if (!changed) return;
           this.readerChapterEndVersion++;
-          this.refreshReaderPageDecorations();
+          this.refreshReaderChapterEndDecorations();
         })
         .catch((error: Error): void => {
           console.warn('读取今天的阅读时长失败:', error);
         });
-    }, 1500, (): boolean => this.isReaderPageMotionActive());
+    }, 1500, (): boolean => this.isReaderPageMotionActive() || this.isReaderContinuousScrollMoving());
+  }
+
+  /** 跨章后整理滚动列表：只留当前章前后各一章，并提前接上相邻章（继续往同一方向读时马上要用）。 */
+  settleReaderContinuousWindow(): void {
+    if (!this.readerPageVisible || !this.isReaderContinuousScrollSurfaceActive() ||
+      this.readerContinuousCommitChapter >= 0 || this.contentPages.length === 0) return;
+    // 等的这段时间里又滑进了别的章：那边的提交会自己整理。
+    const top = this.readerContinuousFirstVisiblePage();
+    if (top && top.chapterIndex !== this.currentChapterIndex) return;
+    this.readerComicPageDataSource.trim(this.currentChapterIndex - 1, this.currentChapterIndex + 1);
+    this.ensureReaderContinuousNeighbors(this.readerContinuousLastListStart, this.readerContinuousLastListEnd, true);
+  }
+
+  /** 滚动阅读正按着或还在滑（含惯性）。 */
+  isReaderContinuousScrollMoving(): boolean {
+    return this.isReaderNovelContinuousScrollModeActive() &&
+      (this.readerContinuousPointerDown || Date.now() - this.readerContinuousLastScrollAt < 200);
   }
 
   getReaderInfoBarContext(): ReaderInfoBarContext {
@@ -10216,9 +10233,11 @@ struct ReadBookPage {
     this.scheduleReaderComicProgressSave();
     const top = this.readerContinuousFirstVisiblePage();
     if (!top || top.chapterIndex === chapterIndex) {
-      this.readerComicPageDataSource.trim(chapterIndex - 1, chapterIndex + 1);
-      // 继续往同一方向读时下一个相邻章节马上就要用到，趁读者还在这一章就接上。
-      this.ensureReaderContinuousNeighbors(this.readerContinuousLastListStart, this.readerContinuousLastListEnd, true);
+      // 去掉远处章节、接上相邻章会让列表按保持可见内容重新定位，一次布局约 13–15ms。跨章多半发生在滑动途中，
+      // 等手指离开、惯性停下再做；没在滑（条漫、程序跳转）时照旧立即做。读到下一章开头附近时 onScrollIndex
+      // 还会按需接上相邻章，等这一下不会让列表滑到尽头。
+      this.runWhenReaderIdle((): void => this.settleReaderContinuousWindow(), 8000,
+        (): boolean => this.isReaderContinuousScrollMoving());
     }
     if (holdTts) {
       this.refreshTtsViewDetached(true);
@@ -22615,6 +22634,28 @@ ${leading}` : leading;
     this.readerAnnotationVersion++;
     this.readerAnnotationResolved.clear();
     this.refreshReaderPageDecorations();
+  }
+
+  /**
+   * 只有章末卡片的数字（今天已读）变了。滚动阅读只重画带章末卡片的块：挂着的其余块画面不变，它们的版本串在下次
+   * 取用时原地补上（readerContinuousV2Layout）。整列重画时跨章那一帧要把五六块正文全部重新录一遍，约 17ms。
+   */
+  refreshReaderChapterEndDecorations(): void {
+    if (!this.usesReaderContinuousV2()) {
+      this.refreshReaderPageDecorations();
+      return;
+    }
+    for (const entry of this.readerContinuousV2Layouts.entries()) {
+      const layout = entry[1];
+      if (layout.chapterEndMode <= 0) continue;
+      // 排版键以“章_块_”开头，原生节点控制器的键是“章_块”。
+      const parts = entry[0].split('_');
+      const chapter = Number(parts[0]);
+      if (parts.length < 2 || !Number.isFinite(chapter)) continue;
+      this.decorateReaderV2Page(layout, this.readerContinuousV2Documents.get(layout.identity), chapter,
+        this.readerContinuousSourceOf(chapter), this.readerContinuousV2Sources.get(layout.identity) ?? -1);
+      this.readerContinuousV2Controllers.get(`${parts[0]}_${parts[1]}`)?.repaint();
+    }
   }
 
   /** 划线或文字划线变了：按新版本重新填页对象、重画常驻页，丢掉已截好的翻页纹理。不重新分页。 */
