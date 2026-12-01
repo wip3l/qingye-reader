@@ -42,15 +42,29 @@ import {
   checkExternalRecharge, EXTERNAL_RECHARGE_AVAILABLE, ExternalRechargeResult, redeemRechargeCode, startExternalRecharge
 } from '../platform/Payments';
 
-class BenefitCompareRow {
-  title: string;
-  note: string;
-  values: string[];
+class BenefitLadderLine {
+  /** 月度一档按类别分行时的类别名；其余档位为空，行首画对勾。 */
+  label: string;
+  text: string;
+  /** 接在 text 后加粗显示的数值。 */
+  emphasis: string;
 
-  constructor(title: string, note: string, values: string[]) {
-    this.title = title;
-    this.note = note;
-    this.values = values;
+  constructor(label: string, text: string, emphasis: string = '') {
+    this.label = label;
+    this.text = text;
+    this.emphasis = emphasis;
+  }
+}
+
+class BenefitLadderStep {
+  sku: string;
+  lead: string;
+  lines: BenefitLadderLine[];
+
+  constructor(sku: string, lead: string, lines: BenefitLadderLine[]) {
+    this.sku = sku;
+    this.lead = lead;
+    this.lines = lines;
   }
 }
 
@@ -74,7 +88,7 @@ struct AccountCenterPage {
   @State products: RechargeProduct[] = AccountCommerceConfig.rechargeProducts();
   @State memberProducts: MembershipProduct[] = [];
   @State membership: MembershipSnapshot = new MembershipSnapshot();
-  @State @Watch('revealSelectedCompareColumn') selectedSku: string = 'ANNUAL';
+  @State selectedSku: string = 'ANNUAL';
   @State memberBusy: boolean = false;
   @State agreed: boolean = false;
   @State memberError: string = '';
@@ -114,14 +128,6 @@ struct AccountCenterPage {
   private cropPanOriginY: number = 0;
   private readonly cropBoxSize: number = 280;
   private readonly purchaseBarHeight: number = 116;
-  // 权益对比表：左侧权益名固定，五个档位列横向滑动；行高固定，两边才能对齐。
-  private readonly compareTitleWidth: number = 112;
-  // 列宽按可视宽度决定一屏显示几列，见 Scroll 的 onAreaChange。
-  @State compareColumnWidth: number = 88;
-  private readonly compareHeaderHeight: number = 84;
-  private readonly compareRowHeight: number = 54;
-  private compareScroller: Scroller = new Scroller();
-  private compareViewportWidth: number = 0;
   private pointsUsageDialogSession: SystemDialogSession = new SystemDialogSession();
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   /** 上次显示时是否已登录：从用户名登录页回来要补做登录后的刷新，申请注销后回来要清掉会员信息。 */
@@ -1059,7 +1065,7 @@ struct AccountCenterPage {
     return '1. 会员使用充值点开通，赠送点不可抵扣，不自动续费；确认前会显示服务端报价和实际扣点。\n' +
       '2. 月度、年度会员可叠加续费，有效期顺延；终身会员不重复购买，可补差价升级为终身超级会员。定期会员升级终身时，按尚未使用的时长折算抵扣，抵扣不退回、不提现。\n' +
       '3. 会员主题包含现有及以后加入会员主题库的主题，单独售卖的主题除外；已单独购买的主题保留原有效期。\n' +
-      '4. 月度会员不含每月朗读礼包。年度会员每月标准 5000 字或精品 2500 字，终身会员 8000/4000 字，终身超级会员 12000/6000 字。按北京时间自然月（每月1日至月末）领取，每个账号每月标准或精品二选一，升级或重新开通不重复领取，未领不补发。领取时须有有效的年度或终身权益；年度会员用月度续费延长的时段不含礼包。已领字数可累计，在连续会员期内有效，到期后重新开通不恢复旧周期额度。\n' +
+      '4. 系统音色、离线音色朗读不限字数；以下为云端音色的在线朗读字数赠送。月度会员不含每月赠送。年度会员每月标准 5000 字或精品 2500 字，终身会员 8000/4000 字，终身超级会员 12000/6000 字。按北京时间自然月（每月1日至月末）领取，每个账号每月标准或精品二选一，升级或重新开通不重复领取，未领不补发。领取时须有有效的年度或终身权益；年度会员用月度续费延长的时段不含赠送。已领字数可累计，在连续会员期内有效，到期后重新开通不恢复旧周期额度。\n' +
       '5. 终身超级会员的云空间为书籍、字体、自定义主题与同步配置共用 1GB。下载额度按北京时间自然月计算，每月 1GB，每月1日零点重置，未用额度不结转。\n' +
       '6. 发生内购退款形成欠款时，会员权益暂停，补齐后恢复。\n' +
       '7. 自定义主题方案上限：普通用户 5 套、月度会员 10 套、年度会员 20 套、终身会员 50 套、终身超级会员 100 套。会员到期、退出登录或权益降级后，已有方案保留并可继续编辑使用，达到当前上限时不能新增。\n' +
@@ -1147,7 +1153,7 @@ struct AccountCenterPage {
     if (!this.accountLoggedIn) return '登录后查看会员、点数与主题权益';
     if (this.membership.restricted) return '权益暂停中';
     const state = this.membership.state;
-    if (!this.membershipSku || !state) return '开通会员畅享主题库，年度及终身会员每月领朗读礼包';
+    if (!this.membershipSku || !state) return '开通会员畅享主题库与离线音色，年度及终身会员每月另送在线朗读字数';
     if (state.expiresAt === null) return '永久有效';
     return `有效期至 ${this.formatDate(state.expiresAt)} · 不自动续费`;
   }
@@ -1165,7 +1171,7 @@ struct AccountCenterPage {
       SuperExclusiveThemes.IDS.filter((id: string) => !AccountSessionStore.hasOwnedEntitlement(id)).length : 0;
     const total = (gift ? 1 : 0) + themes;
     if (total > 1) return `${total} 项权益待领取`;
-    if (gift) return '本期礼包待领取';
+    if (gift) return '在线朗读字数待领取';
     if (themes) return '专属主题待领取';
     return '';
   }
@@ -1560,16 +1566,16 @@ struct AccountCenterPage {
     }
     if (!product.salesEnabled) return '准备中';
     if (promotion && this.discounted(product)) return `${promotion.label} · 至${this.promotionLastDay(promotion)}`;
-    if (product.months === null) return '永久有效 · 每月礼包';
-    if (product.sku === 'MONTHLY') return '1 个月 · 不含礼包';
-    return `${product.months} 个月 · 每月礼包`;
+    if (product.months === null) return '永久有效 · 每月送字数';
+    if (product.sku === 'MONTHLY') return '1 个月 · 不送字数';
+    return `${product.months} 个月 · 每月送字数`;
   }
 
   memberCardBenefits(): string {
-    if (!this.membershipSku) return '会员主题库 · 朗读礼包 · 在线朗读优先';
-    const items: string[] = ['会员主题库'];
+    if (!this.membershipSku) return '会员主题库 · 离线音色不限字数 · 在线朗读优先';
+    const items: string[] = ['会员主题库', '离线音色不限字数'];
     if (this.isSuperMember()) items.push('专属主题');
-    if (MembershipGiftRules.included(this.membership, this.membershipSku)) items.push('每月朗读礼包');
+    if (MembershipGiftRules.included(this.membership, this.membershipSku)) items.push('每月在线朗读字数');
     items.push('在线朗读优先');
     if (this.isSuperMember()) items.push('1GB 云空间');
     return items.join(' · ');
@@ -1585,102 +1591,42 @@ struct AccountCenterPage {
     return '';
   }
 
-  // 对比表的五列：免费、月度、年度、终身、终身超级。单元格 '✓' 表示包含，'—' 表示没有。
-  compareRows(): BenefitCompareRow[] {
+  // 权益阶梯：每档只列比上一档多出或提升的权益，月度一档列出会员共有的全部权益。
+  ladderSteps(): BenefitLadderStep[] {
+    const syncShown = WebParseSettingsStore.enabled();
     const limits = this.sourceUsage.membershipLimitsEnabled;
-    const rows: BenefitCompareRow[] = [
-      new BenefitCompareRow('会员主题库', '现有及新增会员主题', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('专属主题', '曜金藏书、星穹御藏 · 各领一年', ['—', '—', '—', '—', '✓']),
-      new BenefitCompareRow('每月朗读礼包', '标准 / 精品（字）', ['—', '—', '5000\n2500', '8000\n4000', '12000\n6000']),
-      new BenefitCompareRow('在线朗读优先排队', '高峰期优先', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('AI超分', '增强低清漫画与 PDF 扫描页', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('AI着色', '借助AI为黑白漫画着色', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('AI 字幕', '听书时本机把音频识别成字幕', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('AI翻译', '漫画对白繁→简；日→中、韩→中即将推出', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('功能尝鲜', '新功能优先试用', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('自定义主题方案', '最多保存套数',
-        ['', 'MONTHLY', 'ANNUAL', 'LIFETIME', 'SUPER_LIFETIME'].map((sku: string): string =>
-          `${CustomThemeQuota.forSku(sku)} 套`)),
-      new BenefitCompareRow('高级主题自定义', '逐项配色、上传素材、界面字体、圆角等', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('主题分享 Beta', '导出、导入 .qytheme 主题包', ['—', '✓', '✓', '✓', '✓']),
-      new BenefitCompareRow('有效期', '不自动续费', ['—', '1 个月', '12 个月', '永久', '永久'])
+    const monthly: BenefitLadderLine[] = [
+      new BenefitLadderLine('主题', '会员主题库、高级自定义、主题分享'),
+      new BenefitLadderLine('方案', `自定义主题方案 ${CustomThemeQuota.forSku('MONTHLY')} 套`),
+      new BenefitLadderLine('朗读', '离线音色不限字数，在线朗读优先排队'),
+      new BenefitLadderLine('AI', '超分、着色、字幕、翻译，新功能尝鲜')
     ];
-    // 配置同步的额度只是云同步的容量说明，不作为会员卖点；没开启网页解析的用户用不到，不列出。
-    if (WebParseSettingsStore.enabled()) {
-      if (limits) {
-        rows.push(new BenefitCompareRow('配置同步数量', '', ['50 个', '500 个', '500 个', '500 个', '不限']));
-      }
-      rows.push(new BenefitCompareRow('单个配置大小', '云同步上限',
-        limits ? ['50KB', '512KB', '512KB', '512KB', '960KB'] : ['512KB', '512KB', '512KB', '512KB', '960KB']));
+    // 配置同步的额度只是云同步的容量说明，没开启网页解析的用户用不到，不列出；不限额时与免费相同，也不列。
+    if (syncShown && limits) monthly.push(new BenefitLadderLine('同步', '配置同步 500 个，单个 512KB'));
+    monthly.push(new BenefitLadderLine('期限', `1 个月`));
+    const superLines: BenefitLadderLine[] = [
+      new BenefitLadderLine('', '专属主题曜金藏书、星穹御藏，各领一年'),
+      new BenefitLadderLine('', '每月在线朗读字数 ', '+12000 / +6000'),
+      new BenefitLadderLine('', '1GB 云空间：字体、本地书、自定义主题换机恢复，每月下载 1GB'),
+      new BenefitLadderLine('', `自定义方案 ${CustomThemeQuota.forSku('SUPER_LIFETIME')} 套`)
+    ];
+    if (syncShown) {
+      superLines.push(new BenefitLadderLine('', limits ? '配置同步不限个数，单个 960KB' : '单个同步配置 960KB'));
     }
-    rows.push(new BenefitCompareRow('动态头像', 'GIF / WebP 动图', ['—', '—', '—', '✓', '✓']));
-    rows.push(new BenefitCompareRow('上传字体云端同步', '导入即上传，换机可选', ['—', '—', '—', '—', '✓']));
-    rows.push(new BenefitCompareRow('本地书籍云端同步', '加入书架即上传', ['—', '—', '—', '—', '✓']));
-    rows.push(new BenefitCompareRow('自定义主题云同步', '素材与启动封面，换机自动恢复', ['—', '—', '—', '—', '✓']));
-    rows.push(new BenefitCompareRow('云端空间', '书籍、字体、自定义主题共用', ['—', '—', '—', '—', '1GB']));
-    rows.push(new BenefitCompareRow('每月下载额度', '云空间下载', ['—', '—', '—', '—', '1GB']));
-    return rows;
-  }
-
-  compareColumnForSku(sku: string): number {
-    const index = MembershipIcons.SKUS.indexOf(sku);
-    return index < 0 ? 0 : index + 1;
-  }
-
-  compareColumnSku(column: number): string {
-    return column > 0 ? MembershipIcons.SKUS[column - 1] : '';
-  }
-
-  compareColumnTitle(column: number): string {
-    return ['免费', '月度', '年度', '终身', '终身超级'][column];
-  }
-
-  compareHeadline(): string {
-    const selected = this.compareColumnForSku(this.selectedSku);
-    const current = this.compareColumnForSku(this.membershipSku);
-    const selectedLabel = MembershipIcons.label(this.selectedSku) || '会员';
-    if (current > 0 && selected === current) return `你正在享有的${MembershipIcons.label(this.membershipSku)}权益`;
-    if (selected < current) return `当前${MembershipIcons.label(this.membershipSku)}已包含${selectedLabel}的全部权益`;
-    return current > 0 ? `升级为${selectedLabel}，将新增或提升` : `开通${selectedLabel}，即可获得`;
-  }
-
-  /** 选中档位相对当前档位多出来的权益；同档时列出当前享有的全部权益。 */
-  compareHighlights(): string[] {
-    const selected = this.compareColumnForSku(this.selectedSku);
-    const current = this.compareColumnForSku(this.membershipSku);
-    if (selected < current) return [];
-    const result: string[] = [];
-    for (const row of this.compareRows()) {
-      const value = row.values[selected];
-      if (value === '—' || (selected !== current && value === row.values[current])) continue;
-      const title = row.note === '即将推出' ? `${row.title}（即将推出）` : row.title;
-      result.push(value === '✓' ? title : `${title} ${value.replace('\n', '/')}`);
-    }
-    return result;
-  }
-
-  /** 选中档位的列滑出可视区时，把它滑回来并多露出半列，看得出两边还有内容。 */
-  revealSelectedCompareColumn(): void {
-    if (this.compareViewportWidth <= 0) return;
-    const width = this.compareColumnWidth;
-    const left = this.compareColumnForSku(this.selectedSku) * width;
-    const offset = this.compareScroller.currentOffset().xOffset;
-    let target = offset;
-    if (left < offset) {
-      target = left - width / 2;
-    } else if (left + width > offset + this.compareViewportWidth) {
-      target = left + width * 1.5 - this.compareViewportWidth;
-    }
-    target = Math.max(0, Math.min(target, width * 5 - this.compareViewportWidth));
-    if (target !== offset) {
-      this.compareScroller.scrollTo({ xOffset: target, yOffset: 0, animation: { duration: 260, curve: Curve.EaseOut } });
-    }
-  }
-
-  compareColumnTint(column: number): string {
-    if (column !== this.compareColumnForSku(this.selectedSku)) return '#00000000';
-    const accent = MembershipIcons.accent(this.compareColumnSku(column), this.appDarkMode);
-    return (this.appDarkMode ? '#33' : '#1F') + accent.substring(1);
+    return [
+      new BenefitLadderStep('MONTHLY', '', monthly),
+      new BenefitLadderStep('ANNUAL', '月度全部，另加', [
+        new BenefitLadderLine('', '每月在线朗读字数 ', '+5000 / +2500'),
+        new BenefitLadderLine('', `自定义方案 ${CustomThemeQuota.forSku('ANNUAL')} 套`),
+        new BenefitLadderLine('', `有效期 12 个月`)
+      ]),
+      new BenefitLadderStep('LIFETIME', '年度全部，另加', [
+        new BenefitLadderLine('', '每月在线朗读字数 ', '+8000 / +4000'),
+        new BenefitLadderLine('', `动态头像，自定义方案 ${CustomThemeQuota.forSku('LIFETIME')} 套`),
+        new BenefitLadderLine('', '永久有效')
+      ]),
+      new BenefitLadderStep('SUPER_LIFETIME', '终身全部，另加', superLines)
+    ];
   }
 
   @Builder
@@ -1698,7 +1644,7 @@ struct AccountCenterPage {
 
   @Builder
   benefitsCard() {
-    Column({ space: AppSpacing.LG }) {
+    Column({ space: AppSpacing.MD }) {
       Row() {
         Text('权益对比')
           .fontSize(AppFontSize.BODY_LARGE)
@@ -1713,79 +1659,27 @@ struct AccountCenterPage {
               this.compareExpanded = false;
             })
         } else {
-          Text('左右滑动 · 点按列切换方案')
+          Text('每档包含上一档全部')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
         }
       }
       .width('100%')
 
-      this.compareHighlightPanel()
+      Text(`免费：系统音色、自定义音色朗读，自定义方案 ${CustomThemeQuota.forSku('')} 套`)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+        .width('100%')
+        .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
 
-      Row() {
-        Column() {
-          Column()
-            .height(this.compareHeaderHeight)
-          ForEach(this.compareRows(), (row: BenefitCompareRow) => {
-            Column({ space: 2 }) {
-              Text(row.title)
-                .fontSize(AppFontSize.CAPTION)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.primaryTextColor())
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-              if (row.note) {
-                Text(row.note)
-                  .fontSize(AppFontSize.MICRO)
-                  .fontColor(this.subTextColor())
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-              }
-            }
-            .width('100%')
-            .height(this.compareRowHeight)
-            .padding({ right: AppSpacing.SM })
-            .alignItems(HorizontalAlign.Start)
-            .justifyContent(FlexAlign.Center)
-            .border({ width: { top: 0.5 }, color: this.dividerColor() })
-          }, (row: BenefitCompareRow) => row.title)
-        }
-        .width(this.compareTitleWidth)
-
-        Scroll(this.compareScroller) {
-          Column() {
-            Row() {
-              ForEach([0, 1, 2, 3, 4], (column: number) => {
-                this.compareHeaderCell(column)
-              }, (column: number) => `head_${column}`)
-            }
-            ForEach(this.compareRows(), (row: BenefitCompareRow, index: number) => {
-              Row() {
-                ForEach([0, 1, 2, 3, 4], (column: number) => {
-                  this.compareValueCell(row, column, index === this.compareRows().length - 1)
-                }, (column: number) => `${row.title}_${column}`)
-              }
-              .border({ width: { top: 0.5 }, color: this.dividerColor() })
-            }, (row: BenefitCompareRow) => row.title + row.values.join('|'))
-          }
-        }
-        .scrollable(ScrollDirection.Horizontal)
-        .scrollBar(BarState.Off)
-        .edgeEffect(EdgeEffect.Spring)
-        .layoutWeight(1)
-        .align(Alignment.TopStart)
-        .onAreaChange((_old: Area, area: Area) => {
-          this.compareViewportWidth = Number(area.width);
-          // 每列约 96vp：放得下五列就平分不滑动；放不下就显示能放下的整列再多露半列，提示可以滑动。
-          const fit = Math.floor(this.compareViewportWidth / 96);
-          this.compareColumnWidth = fit >= 5 ? this.compareViewportWidth / 5 :
-            this.compareViewportWidth / (Math.max(2, fit) + 0.5);
-        })
+      Column({ space: AppSpacing.XS }) {
+        ForEach(this.ladderSteps(), (step: BenefitLadderStep, index: number) => {
+          this.ladderStep(step, index === MembershipIcons.SKUS.length - 1)
+        }, (step: BenefitLadderStep) => `${step.sku}_${step.lines.map((line: BenefitLadderLine) => line.text).join('|')}`)
       }
       .width('100%')
-      .alignItems(VerticalAlign.Top)
 
-      Text('超级会员的同步配置与云文件共用 1GB；单个配置 960KB 为技术上限。单独售卖的主题不在会员主题库内。')
+      Text('系统音色、离线音色朗读不限字数；在线朗读字数只用于云端音色，自定义音色与 MiMo 不占用。单独售卖的主题不在会员主题库内。')
         .fontSize(AppFontSize.MICRO)
         .lineHeight(15)
         .fontColor(this.subTextColor())
@@ -1797,112 +1691,112 @@ struct AccountCenterPage {
     .backgroundColor(this.cardColor())
   }
 
+  /**
+   * 阶梯的一档：档位图标与名称一行，下面是权益；左侧细线从图标下方连到这一档末尾，几档连起来像一条阶梯。
+   * 选中的档位铺该档渐变，点按切换上方的购买方案。
+   */
   @Builder
-  compareHighlightPanel() {
-    Column({ space: AppSpacing.MD }) {
+  ladderStep(step: BenefitLadderStep, last: boolean) {
+    Column({ space: AppSpacing.XS }) {
       Row({ space: AppSpacing.MD }) {
-        Image(MembershipIcons.forSku(this.selectedSku))
+        Image(MembershipIcons.forSku(step.sku))
           .width(36)
           .height(36)
           .objectFit(ImageFit.Contain)
-        Text(this.compareHeadline())
-          .fontSize(AppFontSize.BODY)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-          .layoutWeight(1)
+        Text(MembershipIcons.label(step.sku))
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(MembershipIcons.nameColor(step.sku, this.appDarkMode))
+        if (this.ladderPill(step.sku)) {
+          Text(this.ladderPill(step.sku))
+            .fontSize(AppFontSize.MICRO)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(step.sku === this.selectedSku && step.sku !== this.membershipSku ?
+              this.cardColor() : this.ladderSubColor(step.sku))
+            .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: 1, bottom: 1 })
+            .borderRadius(8)
+            .backgroundColor(step.sku === this.selectedSku && step.sku !== this.membershipSku ?
+              MembershipIcons.accent(step.sku, this.appDarkMode) : (this.appDarkMode ? '#1AFFFFFF' : '#0F000000'))
+        }
+        if (step.lead) {
+          Text(step.lead)
+            .fontSize(AppFontSize.MICRO)
+            .fontColor(this.ladderSubColor(step.sku))
+            .layoutWeight(1)
+            .maxLines(1)
+        }
       }
       .width('100%')
-      if (this.compareHighlights().length > 0) {
-        Flex({ wrap: FlexWrap.Wrap }) {
-          ForEach(this.compareHighlights(), (item: string) => {
-            Row({ space: AppSpacing.XS }) {
-              SymbolGlyph($r('sys.symbol.checkmark'))
-                .fontSize(12)
-                .fontColor([MembershipIcons.nameColor(this.selectedSku, this.appDarkMode)])
-              Text(item)
-                .fontSize(AppFontSize.CAPTION)
-                .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
+
+      Row() {
+        Column()
+          .width(17)
+        Column({ space: AppSpacing.XS }) {
+          ForEach(step.lines, (line: BenefitLadderLine) => {
+            Row({ space: AppSpacing.SM }) {
+              if (line.label) {
+                Text(line.label)
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(this.ladderSubColor(step.sku))
+                  .width(28)
+              } else {
+                // 对勾占与类别名相同的宽度，各档权益文字左边对齐。
+                Row() {
+                  SymbolGlyph($r('sys.symbol.checkmark'))
+                    .fontSize(12)
+                    .fontColor([MembershipIcons.nameColor(step.sku, this.appDarkMode)])
+                }
+                .width(28)
+                .margin({ top: 3 })
+              }
+              Text() {
+                Span(line.text)
+                Span(line.emphasis)
+                  .fontWeight(FontWeight.Bold)
+              }
+              .fontSize(AppFontSize.CAPTION)
+              .lineHeight(18)
+              .fontColor(this.ladderTextColor(step.sku))
+              .layoutWeight(1)
             }
-            .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: AppSpacing.XS, bottom: AppSpacing.XS })
-            .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
-            .borderRadius(12)
-            .backgroundColor(this.appDarkMode ? '#26FFFFFF' : '#8CFFFFFF')
-          }, (item: string) => item)
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
+          }, (line: BenefitLadderLine) => `${line.label}_${line.text}${line.emphasis}`)
         }
-        .width('100%')
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 28, bottom: last ? 0 : AppSpacing.XS })
+        .border({ width: { left: last ? 0 : 1.5 }, color: this.dividerColor() })
       }
+      // 细线落在图标中线上（图标 36 宽）。用占位列让出左边，不用 margin：宽 100% 加 margin 会把右侧挤出卡片。
+      .width('100%')
+      .alignItems(VerticalAlign.Top)
     }
     .width('100%')
-    .padding(AppSpacing.LG)
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: AppSpacing.SM, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.LG })
     .borderRadius(ThemeRuntime.largeRadius())
-    .linearGradient({ angle: 135, colors: MembershipIcons.cardGradient(this.selectedSku, this.appDarkMode) })
-  }
-
-  @Builder
-  compareHeaderCell(column: number) {
-    Column({ space: AppSpacing.XXS }) {
-      if (column === 0) {
-        SymbolGlyph($r('sys.symbol.person'))
-          .fontSize(24)
-          .fontColor([this.subTextColor()])
-          .height(36)
-      } else {
-        Image(MembershipIcons.forSku(this.compareColumnSku(column)))
-          .width(36)
-          .height(36)
-          .objectFit(ImageFit.Contain)
-      }
-      Text(this.compareColumnTitle(column))
-        .fontSize(AppFontSize.CAPTION)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(column === 0 ? this.subTextColor() :
-          MembershipIcons.nameColor(this.compareColumnSku(column), this.appDarkMode))
-        .maxLines(1)
-      Text(this.compareColumnForSku(this.membershipSku) === column && (column > 0 || this.accountLoggedIn) ?
-        '当前' : ' ')
-        .fontSize(AppFontSize.MICRO)
-        .fontColor(this.subTextColor())
-    }
-    .width(this.compareColumnWidth)
-    .height(this.compareHeaderHeight)
-    .justifyContent(FlexAlign.End)
-    .padding({ top: AppSpacing.MD, bottom: AppSpacing.XS })
-    .backgroundColor(this.compareColumnTint(column))
-    .borderRadius({ topLeft: ThemeRuntime.mediumRadius(), topRight: ThemeRuntime.mediumRadius() })
+    .linearGradient({ angle: 135, colors: step.sku === this.selectedSku ?
+      MembershipIcons.cardGradient(step.sku, this.appDarkMode) : [['#00000000', 0], ['#00000000', 1]] })
+    .accessibilityText(`${MembershipIcons.label(step.sku)}${this.ladderPill(step.sku) ? '，' + this.ladderPill(step.sku) : ''}` +
+      `${step.lead ? '，' + step.lead : ''}：${step.lines.map((line: BenefitLadderLine) =>
+        line.text + line.emphasis).join('；')}`)
     .onClick(() => {
-      if (column > 0 && !this.memberBusy) this.selectedSku = this.compareColumnSku(column);
+      if (!this.memberBusy) this.selectedSku = step.sku;
     })
   }
 
-  @Builder
-  compareValueCell(row: BenefitCompareRow, column: number, last: boolean) {
-    Column() {
-      if (row.values[column] === '✓') {
-        SymbolGlyph($r('sys.symbol.checkmark'))
-          .fontSize(18)
-          .fontColor([MembershipIcons.nameColor(this.compareColumnSku(column), this.appDarkMode)])
-      } else {
-        Text(row.values[column])
-          .fontSize(AppFontSize.CAPTION)
-          .fontWeight(row.values[column] !== '—' && column === this.compareColumnForSku(this.selectedSku) ?
-            FontWeight.Bold : FontWeight.Normal)
-          .fontColor(row.values[column] === '—' ? this.subTextColor() :
-            // 比左边一档多出或提升的权益用该档颜色标出。
-            (column >= 2 && row.values[column] !== row.values[column - 1] ?
-              MembershipIcons.nameColor(this.compareColumnSku(column), this.appDarkMode) : this.primaryTextColor()))
-          .textAlign(TextAlign.Center)
-          .maxLines(2)
-      }
-    }
-    .width(this.compareColumnWidth)
-    .height(this.compareRowHeight)
-    .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
-    .justifyContent(FlexAlign.Center)
-    .backgroundColor(this.compareColumnTint(column))
-    .borderRadius(last ? { bottomLeft: ThemeRuntime.mediumRadius(), bottomRight: ThemeRuntime.mediumRadius() } : 0)
-    .onClick(() => {
-      if (column > 0 && !this.memberBusy) this.selectedSku = this.compareColumnSku(column);
-    })
+  ladderPill(sku: string): string {
+    if (sku === this.membershipSku) return '当前';
+    return sku === this.selectedSku ? '已选' : '';
+  }
+
+  ladderTextColor(sku: string): string {
+    return sku === this.selectedSku ? MembershipIcons.cardTextColor(this.appDarkMode) : this.primaryTextColor();
+  }
+
+  ladderSubColor(sku: string): string {
+    return sku === this.selectedSku ? MembershipIcons.cardSubTextColor(this.appDarkMode) : this.subTextColor();
   }
 
   @Builder
@@ -2003,7 +1897,7 @@ struct AccountCenterPage {
           router.pushUrl({ url: 'pages/MemberSettings' });
         })
       }
-      this.serviceRow($r('sys.symbol.info_circle'), '会员权益与购买说明', '开通、续费、礼包与云空间规则', false, () => {
+      this.serviceRow($r('sys.symbol.info_circle'), '会员权益与购买说明', '开通、续费、在线朗读字数与云空间规则', false, () => {
         this.showPurchaseTerms();
       })
     }

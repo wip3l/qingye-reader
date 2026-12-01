@@ -42,7 +42,7 @@ for (const [tier, chars] of [['STANDARD', 2000], ['PREMIUM', 1000]]) {
     benefits: { standardGiftChars: 0, premiumGiftChars: 0 } };
   assert.equal(page.giftChars(tier), chars);
   assert.equal(page.giftIncluded(), false, 'old claim must not confer current gift eligibility');
-  assert.doesNotMatch(page.memberCardBenefits(), /每月朗读礼包/);
+  assert.doesNotMatch(page.memberCardBenefits(), /每月在线朗读字数/);
 }
 page.membershipSku = 'SUPER_LIFETIME';
 page.membership = { active: true, restricted: false, claim: { tier: 'STANDARD', chars: 5000 },

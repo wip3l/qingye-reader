@@ -134,7 +134,7 @@ struct MemberBenefitsPage {
           .fontSize(AppFontSize.BODY_LARGE)
           .fontWeight(FontWeight.Bold)
           .fontColor(MembershipIcons.cardTextColor(this.appDarkMode))
-        Text(!this.membershipSku ? '开通或恢复会员后，可在这里领取每月礼包与专属主题' :
+        Text(!this.membershipSku ? '开通或恢复会员后，可在这里领取每月在线朗读字数与专属主题' :
           (this.pendingCount() > 0 ? `${this.pendingCount()} 项权益待领取` : '本期权益都已领取'))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
@@ -192,8 +192,9 @@ struct MemberBenefitsPage {
 
   async confirmClaim(tier: string, title: string): Promise<void> {
     const decision = await ThemedDialog.showDialog(this.getUIContext(), {
-      title: '领取本期礼包',
-      message: `领取${title} ${this.giftChars(tier)} 字？每个自然月只能二选一，领取后不能更换；已领字数可累计使用。`,
+      title: '领取本期在线朗读字数',
+      message: `领取${title} ${this.giftChars(tier)} 字？只用于云端音色，系统与离线音色本来就不限字数。` +
+        '每个自然月只能二选一，领取后不能更换；已领字数可累计使用。',
       buttons: [{ text: '取消', color: this.subTextColor() }, { text: '领取', color: this.accentColor() }]
     });
     if (decision.index === 1) await this.claimGift(tier);
@@ -210,7 +211,8 @@ struct MemberBenefitsPage {
       account.membership = result.membership;
       account.memberVerifiedAt = Date.now();
       await AccountSessionStore.updateSnapshot(this.context, account);
-      HdsFeedback.showToast('朗读额度已到账');
+      const chars = result.membership.claim?.chars ?? 0;
+      HdsFeedback.showToast(chars > 0 ? `在线朗读字数已到账 +${chars}` : '在线朗读字数已到账');
     } catch (e) {
       HdsFeedback.showToast(this.errorMessage(e, '领取失败，请刷新后重试'));
     } finally {
@@ -225,11 +227,11 @@ struct MemberBenefitsPage {
         .fontSize(20)
         .fontColor([MembershipIcons.nameColor('ANNUAL', this.appDarkMode)])
       Column({ space: AppSpacing.XXS }) {
-        Text('月度会员不含每月朗读礼包')
+        Text('月度会员不送在线朗读字数')
           .fontSize(AppFontSize.BODY)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
-        Text('年度会员起每月可领标准 5000 字或精品 2500 字')
+        Text('离线音色照常不限字数；年度会员起每月另送标准 5000 字或精品 2500 字')
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
       }
@@ -253,7 +255,7 @@ struct MemberBenefitsPage {
     Column({ space: AppSpacing.MD }) {
       Row() {
         Column({ space: AppSpacing.XXS }) {
-          Text('本期朗读礼包')
+          Text('本期在线朗读字数')
             .fontSize(AppFontSize.BODY_LARGE)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.primaryTextColor())
@@ -271,10 +273,11 @@ struct MemberBenefitsPage {
       }
       .width('100%')
       Row({ space: AppSpacing.MD }) {
-        this.giftTile('STANDARD', '标准音色')
-        this.giftTile('PREMIUM', '精品音色')
+        this.giftTile('STANDARD', '云端标准音色', '云端标准')
+        this.giftTile('PREMIUM', '云端精品音色', '云端精品')
       }
       .width('100%')
+      this.giftVoiceLegend()
       if (this.giftLegacyClaimText()) {
         Text(this.giftLegacyClaimText())
           .fontSize(AppFontSize.CAPTION)
@@ -291,10 +294,50 @@ struct MemberBenefitsPage {
     .backgroundColor(this.cardColor())
   }
 
+  /**
+   * 四类音色各自怎么算：只有云端音色消耗这里领的字数。不写这张表，用户容易把每月字数当成朗读上限。
+   */
   @Builder
-  giftTile(tier: string, title: string) {
+  giftVoiceLegend() {
+    Column() {
+      ForEach([
+        ['系统音色', '不限字数'],
+        ['离线音色', '本机合成，不限字数'],
+        ['自定义音色 / MiMo', '走你自己的服务，不占用'],
+        ['云端音色', '消耗在线朗读字数']
+      ], (item: string[], index: number) => {
+        Row({ space: AppSpacing.MD }) {
+          Text(item[0])
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(index === 3 ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(index === 3 ? this.accentColor() : this.primaryTextColor())
+          Text(item[1])
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(index === 3 ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(index === 3 ? this.accentColor() : this.subTextColor())
+            .textAlign(TextAlign.End)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: 7, bottom: 7 })
+        .border({ width: { top: index === 0 ? 0 : 0.5 }, color: this.dividerColor() })
+      }, (item: string[]) => item[0])
+    }
+    .width('100%')
+    .borderRadius(ThemeRuntime.mediumRadius())
+    .border({ width: 0.5, color: this.dividerColor() })
+    .clip(true)
+  }
+
+  @Builder
+  giftTile(tier: string, title: string, shortTitle: string) {
     Column({ space: AppSpacing.XXS }) {
       Row({ space: AppSpacing.XS }) {
+        Text('+')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.subTextColor())
+          .margin({ right: -2 })
         Text(`${this.giftChars(tier)}`)
           .fontSize(AppFontSize.TITLE)
           .fontWeight(FontWeight.Bold)
@@ -305,7 +348,7 @@ struct MemberBenefitsPage {
           .fontColor(this.subTextColor())
       }
       .alignItems(VerticalAlign.Bottom)
-      Text(this.membership.claim?.tier === tier ? `${title} · 已领取` : title)
+      Text(this.membership.claim?.tier === tier ? `${shortTitle} · 已领取` : title)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.membership.claim?.tier === tier ? ThemeRuntime.successColor(this.appDarkMode) :
           this.subTextColor())
