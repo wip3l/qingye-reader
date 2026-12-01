@@ -36,6 +36,7 @@ import { ExploreSourceOptionDataSource, ExploreMetadataTask } from '../../core/b
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ExploreRankStyle } from '../../utils/ExploreRankStyle';
+import { WindowWidthTracker } from '../../utils/WindowWidthTracker';
 import { BookCover } from '../book/BookCover';
 
 class ExplorePageSnapshot {
@@ -129,6 +130,8 @@ export struct ExplorePage {
   @State exploreSourceFilterInput: string = '';
   @State exploreSourceFilterKeyword: string = '';
   @State exploreViewportWidth: number = 360;
+  private exploreViewportMeasured: boolean = false;
+  private exploreWindowWidthTracker: WindowWidthTracker | null = null;
   @State exploreViewportHeight: number = 720;
   @State books: SearchBook[] = [];
   /** 分类会话同时保留结果、分页、封面和滚动位置；切回不重走加载流程。 */
@@ -206,6 +209,11 @@ export struct ExplorePage {
   private exploreMetadataActive: number = 0;
 
   aboutToAppear() {
+    // 转屏时先按窗口变化量改平铺列数，第一帧就按新列数排；量过一次才有可加的基准。
+    this.exploreWindowWidthTracker = new WindowWidthTracker(this.getUIContext(), (delta: number): void => {
+      if (this.exploreViewportMeasured) this.exploreViewportWidth = Math.max(1, this.exploreViewportWidth + delta);
+    });
+    this.exploreWindowWidthTracker.start();
     if (this.isActive) {
       this.ensureLoaded();
     }
@@ -238,6 +246,8 @@ export struct ExplorePage {
   }
 
   aboutToDisappear(): void {
+    this.exploreWindowWidthTracker?.stop();
+    this.exploreWindowWidthTracker = null;
     this.cancelExploreLoad();
     this.cancelExploreOverview();
   }
@@ -733,6 +743,7 @@ export struct ExplorePage {
       const width = typeof newValue.width === 'number' ? newValue.width : Number.parseFloat(`${newValue.width}`);
       if (Number.isFinite(width) && width > 0) {
         this.exploreViewportWidth = width;
+        this.exploreViewportMeasured = true;
       }
       const height = typeof newValue.height === 'number' ? newValue.height : Number.parseFloat(`${newValue.height}`);
       if (Number.isFinite(height) && height > 0) {

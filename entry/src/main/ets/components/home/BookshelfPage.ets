@@ -45,6 +45,7 @@ import { SourceShelfEvents } from '../../utils/SourceShelfEvents';
 import { BookDisplayHelper } from '../../utils/BookDisplayHelper';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { BookTileLayout } from '../../utils/BookTileLayout';
+import { WindowWidthTracker } from '../../utils/WindowWidthTracker';
 import { AnimatedImagePolicy } from '../../utils/AnimatedImagePolicy';
 import { ShelfCoverThumbs } from '../../utils/ShelfCoverThumbs';
 import { SharedImageBitmaps } from '../../utils/SharedImageBitmaps';
@@ -629,8 +630,10 @@ export struct BookshelfPage {
   @State contextViewportWidth: number = 360;
   @State contextViewportHeight: number = 720;
   // 陪伴布局的书按这个宽度算好尺寸、按值传进 shelfHardcoverBook，宽度变了已建好的格子不会跟着变，
-  // 所以渲染 key 里带上它，变化时重载数据源让格子重建（见 onShelfTileViewportWidthChanged）。
+  // 所以陪伴布局的渲染 key 里带上它，变化时重载数据源让格子重建（见 onShelfTileViewportWidthChanged）。
+  // 普通平铺的格子按百分比和宽高比排，换列数只需重新排版，不重建。
   @State @Watch('onShelfTileViewportWidthChanged') shelfTileViewportWidth: number = 360;
+  private shelfWindowWidthTracker: WindowWidthTracker | null = null;
   @State cacheTargetBook: Book | null = null;
   @State cacheChapters: BookChapter[] = [];
   @State cacheStatus: string = '';
@@ -872,6 +875,11 @@ export struct BookshelfPage {
     this.shelfAppliedSearchKeyword = BookshelfPage.normalizeShelfSearchText(this.shelfSearchKeyword);
     this.reloadDisplaySettings();
     this.seedShelfViewportWidth();
+    // 转屏时先按窗口变化量改列数，第一帧就按新列数排，不等 onAreaChange 晚一帧再换。
+    this.shelfWindowWidthTracker = new WindowWidthTracker(this.getUIContext(), (delta: number): void => {
+      this.shelfTileViewportWidth = Math.max(1, this.shelfTileViewportWidth + delta);
+    });
+    this.shelfWindowWidthTracker.start();
     const snapshot = ShelfPreload.take();
     if (snapshot) {
       // 排序和分类栏展开状态已由预读（或上一个书架页实例）放进 AppStorage。
@@ -905,6 +913,8 @@ export struct BookshelfPage {
 
   aboutToDisappear(): void {
     this.shelfComponentActive = false;
+    this.shelfWindowWidthTracker?.stop();
+    this.shelfWindowWidthTracker = null;
     this.batchSwitch?.stop();
     if (this.shelfLoadingHintTimer >= 0) {
       clearTimeout(this.shelfLoadingHintTimer);
@@ -1043,7 +1053,13 @@ export struct BookshelfPage {
   }
 
   onShelfTileViewportWidthChanged(): void {
-    this.reloadShelfDataSources(true);
+    // 只有陪伴布局的格子要按新宽度重建；普通平铺重排数据源、重建整架书要半秒多，转屏时旧列数会停在屏上。
+    if (this.isCompanionLayout()) this.reloadShelfDataSources(true);
+  }
+
+  /** 陪伴布局的渲染 key 带上书架宽度，宽度变了格子才会重建；其他布局不随宽度重建。 */
+  shelfTileWidthKey(): string {
+    return this.isCompanionLayout() ? `_vw_${Math.round(this.shelfTileViewportWidth)}` : '';
   }
 
   /**
@@ -2226,7 +2242,7 @@ export struct BookshelfPage {
       `badges_${book.getVariable('shelfHasUpdate')}_${book.origin}_${book.originName}_` +
       `${progressChapterIndex}_${progressPageCount}_cover_${this.shelfCoverRenderVersions.get(book.bookUrl) || 0}_` +
       `stagger_${this.bookshelfCompanionStagger ? '1' : '0'}_shadow_${this.bookshelfCompanionCoverShadow ? '1' : '0'}_` +
-      `frame_${this.bookshelfTileCoverFrame ? '1' : '0'}_vw_${Math.round(this.shelfTileViewportWidth)}`;
+      `frame_${this.bookshelfTileCoverFrame ? '1' : '0'}${this.shelfTileWidthKey()}`;
   }
 
   openCustomNetworkCoverDialog(): void {
@@ -6572,7 +6588,7 @@ export struct BookshelfPage {
           this.shelfBookRenderKey(entry.book, entry.key) :
           `${entry.key}_stagger_${this.bookshelfCompanionStagger ? '1' : '0'}_` +
             `shadow_${this.bookshelfCompanionCoverShadow ? '1' : '0'}_frame_${this.bookshelfTileCoverFrame ? '1' : '0'}_` +
-            `pin_${entry.pinned ? '1' : '0'}_vw_${Math.round(this.shelfTileViewportWidth)}`)
+            `pin_${entry.pinned ? '1' : '0'}${this.shelfTileWidthKey()}`)
       } else {
         LazyForEach(this.shelfTileBookDataSource(pageKey), (book: Book) => {
           GridItem() {

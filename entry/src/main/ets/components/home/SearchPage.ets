@@ -28,6 +28,7 @@ import { PopupMenuAction } from '../common/PopupMenuAction';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ExploreRankStyle } from '../../utils/ExploreRankStyle';
+import { WindowWidthTracker } from '../../utils/WindowWidthTracker';
 import { SearchChineseScriptRuntime } from '../../core/book/SearchChineseScriptRuntime';
 
 const SEARCH_CATEGORY_ALL = 'all';
@@ -95,6 +96,8 @@ export struct SearchPage {
   @StorageLink('bookSourceGroupOrder') @Watch('onSourceGroupOrderChanged') sourceGroupOrderRaw: string = '';
   @State sourceGroups: string[] = [];
   @State searchViewportWidth: number = 360;
+  private searchViewportMeasured: boolean = false;
+  private searchWindowWidthTracker: WindowWidthTracker | null = null;
   /** 搜索框的实际宽度：沉浸光感底板需要具体数值。 */
   @State searchFieldWidth: number = 0;
   /** 结果分类栏的实际宽度：沉浸材质底板需要具体数值。 */
@@ -163,11 +166,21 @@ export struct SearchPage {
   private searchSourcePickerOpening: boolean = false;
 
   aboutToAppear() {
+    // 转屏时先按窗口变化量改平铺列数，第一帧就按新列数排；量过一次才有可加的基准。
+    this.searchWindowWidthTracker = new WindowWidthTracker(this.getUIContext(), (delta: number): void => {
+      if (this.searchViewportMeasured) this.searchViewportWidth = Math.max(1, this.searchViewportWidth + delta);
+    });
+    this.searchWindowWidthTracker.start();
     if (this.isActive) {
       this.initPage();
       // 冷启动直接打开搜索层时（小艺搜索），搜索词已先写好，没有页签切换事件来触发。
       this.consumePendingGlobalSearch();
     }
+  }
+
+  aboutToDisappear(): void {
+    this.searchWindowWidthTracker?.stop();
+    this.searchWindowWidthTracker = null;
   }
 
   onActiveChanged(): void {
@@ -727,6 +740,7 @@ export struct SearchPage {
       const width = typeof newValue.width === 'number' ? newValue.width : Number.parseFloat(`${newValue.width}`);
       if (Number.isFinite(width) && width > 0) {
         this.searchViewportWidth = width;
+        this.searchViewportMeasured = true;
       }
     })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
