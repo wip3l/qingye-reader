@@ -41,7 +41,8 @@ assert.match(method('buildReaderPaginationCacheKey'), /readerChapterEndKeyIdenti
 assert.match(method('readerChapterEndKeyIdentity'), /'_end2'/, '本章说包进卡片后排法变了，键要换版本');
 assert.doesNotMatch(method('readerChapterEndKeyIdentity'), /readerTodayReadMs|readerAnnotations/,
   '会变的数字不进缓存键，否则取分页时键对不上');
-assert.match(method('createIncrementalReaderV2Pagination'), /document\.chapterEnd = this\.readerChapterEndSpecFor\(chapterIndex, source\)/);
+assert.match(method('createIncrementalReaderV2Pagination'), /this\.buildReaderV2PaginationSession\(source, chapterIndex\)/);
+assert.match(method('buildReaderV2PaginationSession'), /document\.chapterEnd = this\.readerChapterEndSpecFor\(chapterIndex, source\)/);
 assert.match(method('runReaderContinuousLayout'), /readerContinuousEndsOf\(request\.chapter\)\.length - 1/);
 assert.match(method('readerAnnotationStamp'), /readerChapterEndVersion/);
 assert.match(method('decorateReaderV2Page'), /page\.chapterEndMode > 0\) this\.refreshReaderChapterEndCard/);

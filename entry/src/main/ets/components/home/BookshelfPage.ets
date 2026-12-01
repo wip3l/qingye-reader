@@ -1,3 +1,4 @@
+import { ShelfCoverDecode } from '../../utils/ShelfCoverDecode';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { SharedElementMotion } from '../../utils/SharedElementMotion';
 import { ShelfCoverLocator, ShelfCoverLook } from '../../utils/ShelfCoverLocator';
@@ -327,6 +328,8 @@ interface ShelfFullTextCacheTask {
 /** 首页"书架"页签：书架展示、分组与排序、封面加载、更新检查、全文缓存与书籍操作。 */
 @Component
 export struct BookshelfPage {
+  // 首页被盖住时封面改后台解码，见 ShelfCoverDecode。
+  @StorageProp('shelfCoverAsyncDecode') shelfCoverAsyncDecode: boolean = false;
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   /** 标题下方“全部 / 网络 / 本地”胶囊的高度。 */
   /** 立体书舞台比封面高出的一截，留给书底的底板。斜靠以舞台底边中点为轴，算封面四角时要用同一个数。 */
@@ -8809,6 +8812,11 @@ export struct BookshelfPage {
     return intro;
   }
 
+  /** 书架可见时按 wanted 决定同步解码；被盖住时一律后台解码。 */
+  shelfCoverSync(wanted: boolean): boolean {
+    return wanted && !this.shelfCoverAsyncDecode;
+  }
+
   @Builder
   coverView(book: Book, width: Length, height: Length, imageFit: ImageFit, animateCovers: boolean = true, measure: boolean = true,
     idScope: string = '', radius: number = 8, spineInset: number = -1, syncDecode: boolean = false,
@@ -8820,7 +8828,7 @@ export struct BookshelfPage {
           // 主题包动图封面取景时只记了显示区域，按区域画。不轮播的地方取轮播正停着的那张，书挪进卡片不换图。
           ThemeCroppedImage({ src: this.themeCoverShown(book),
             crop: this.themeImageCrop(ThemeImageSlots.COVER, this.themeCoverShown(book)) as ThemeImageCrop,
-            syncLoad: syncDecode || !this.tileGroupAwaitCovers,
+            syncLoad: this.shelfCoverSync(syncDecode || !this.tileGroupAwaitCovers),
             onLoaded: () => this.tileGroupPendingCovers.delete(book.bookUrl),
             onFailed: () => this.tileGroupPendingCovers.delete(book.bookUrl) })
             .width(width)
@@ -8835,7 +8843,7 @@ export struct BookshelfPage {
             .objectFit(animateCovers ? ImageFit.Fill : imageFit)
             // 返回书架后进度变了的卡片会整体重建，封面异步加载会先空一帧；本地封面同步解码，让关书动画落地后无缝。
             // 打开分组时例外：分组页一屏的主题封面在后台解码，解码完分组页才浮起（见 afterTileGroupCoversReady）。
-            .syncLoad(syncDecode || !this.tileGroupAwaitCovers)
+            .syncLoad(this.shelfCoverSync(syncDecode || !this.tileGroupAwaitCovers))
             .onAppear(() => {
               if (this.tileGroupAwaitCovers && !syncDecode) this.tileGroupPendingCovers.add(book.bookUrl);
             })
@@ -8846,7 +8854,7 @@ export struct BookshelfPage {
             ForEach(this.activeThemeBookCovers(book), (cover: ResourceStr, index: number) => {
               if (this.themeImageCrop(ThemeImageSlots.COVER, cover)) {
                 ThemeCroppedImage({ src: cover, crop: this.themeImageCrop(ThemeImageSlots.COVER, cover) ?? new ThemeImageCrop(),
-                  syncLoad: !this.tileGroupAwaitCovers,
+                  syncLoad: this.shelfCoverSync(!this.tileGroupAwaitCovers),
                   onLoaded: () => {
                     if (index === 0) this.tileGroupPendingCovers.delete(`${book.bookUrl}#theme`);
                   },
@@ -8865,7 +8873,7 @@ export struct BookshelfPage {
                   .objectFit(ImageFit.Fill)
                   // 返回书架后进度变了的卡片会整体重建，封面异步加载会先空一帧；本地封面同步解码，让关书动画落地后无缝。
                   // 打开分组时改后台解码，分组页等开头显示的第一张解码完再浮起。
-                  .syncLoad(!this.tileGroupAwaitCovers)
+                  .syncLoad(this.shelfCoverSync(!this.tileGroupAwaitCovers))
                   .onAppear(() => {
                     if (this.tileGroupAwaitCovers && index === 0) this.tileGroupPendingCovers.add(`${book.bookUrl}#theme`);
                   })
@@ -8904,8 +8912,8 @@ export struct BookshelfPage {
           .height(height)
           .objectFit(imageFit)
           // 分组开合时新建的封面同步解码：陪伴布局的书底板和书页先画出来，封面晚一两帧就是一本空书一闪。
-          .syncLoad(this.shelfCoverSyncLoad(this.imageCover(this.getShelfCover(book, animateCovers)),
-            syncDecode || book.bookUrl === this.shelfLastOpenedBookUrl))
+          .syncLoad(this.shelfCoverSync(this.shelfCoverSyncLoad(this.imageCover(this.getShelfCover(book, animateCovers)),
+            syncDecode || book.bookUrl === this.shelfLastOpenedBookUrl)))
           // 打开分组时分组页的封面在后台解码，解码完才淡入（见 afterTileGroupCoversReady）。
           .onAppear(() => this.noteTileGroupCoverMounted(book, this.imageCover(this.getShelfCover(book, animateCovers)),
             this.shelfCoverSyncLoad(this.imageCover(this.getShelfCover(book, animateCovers)),
@@ -8920,7 +8928,7 @@ export struct BookshelfPage {
               .height(height)
               .objectFit(imageFit)
               // 返回书架后进度变了的卡片会整体重建，封面异步加载会先空一帧；本地封面同步解码，让关书动画落地后无缝。
-              .syncLoad(this.coverSyncLoadable(this.imageCover(cover)))
+              .syncLoad(this.shelfCoverSync(this.coverSyncLoadable(this.imageCover(cover))))
           }, (cover: string) => cover)
         }
         .width(width)

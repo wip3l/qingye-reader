@@ -163,7 +163,37 @@ export class ReaderV2ActionHitArea {
   rect: ReaderV2Rect = new ReaderV2Rect();
 }
 
+/**
+ * 排一页之前分页器的光标。断页只取决于排版参数和正文，与颜色无关：换配色（日夜切换）时从每页记下的光标
+ * 按新配色重排同一页，不必从章首整章重排，见 ReaderV2Paginator.recolorPageAsync。
+ */
+export class ReaderV2PageCursor {
+  blockIndex: number = 0;
+  lineIndex: number = 0;
+  dropPart: number = 0;
+  pageIndex: number = 0;
+  frontDone: boolean = false;
+
+  static capture(blockIndex: number, lineIndex: number, dropPart: number, pageIndex: number,
+    frontDone: boolean): ReaderV2PageCursor {
+    const cursor = new ReaderV2PageCursor();
+    cursor.blockIndex = blockIndex;
+    cursor.lineIndex = lineIndex;
+    cursor.dropPart = dropPart;
+    cursor.pageIndex = pageIndex;
+    cursor.frontDone = frontDone;
+    return cursor;
+  }
+
+  same(other: ReaderV2PageCursor): boolean {
+    return this.blockIndex === other.blockIndex && this.lineIndex === other.lineIndex &&
+      this.dropPart === other.dropPart && this.pageIndex === other.pageIndex && this.frontDone === other.frontDone;
+  }
+}
+
 export class ReaderV2PageLayout implements ReaderPaginationBoundary {
+  /** 排这一页之前的分页光标；只有翻页模式的页有。 */
+  startCursor: ReaderV2PageCursor | null = null;
   pageIndex: number = 0;
   columnIndex: number = 0;
   displayStart: number = 0;

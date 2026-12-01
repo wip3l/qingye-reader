@@ -4,6 +4,7 @@ import { ReaderV2Block, ReaderV2Document, ReaderV2InlineAction } from './ReaderV
 import { ReaderV2LayoutSnapshot, ReaderV2Rect } from './ReaderV2LayoutSnapshot';
 import {
   ReaderV2ActionHitArea,
+  ReaderV2PageCursor,
   ReaderV2PageDecoration,
   ReaderV2PageFragment,
   ReaderV2PageLayout,
@@ -324,76 +325,168 @@ export class ReaderV2Paginator {
     const limit = Math.max(1, Math.round(maxPages));
     let appended = 0;
     while (session.blockIndex < session.document.blocks.length && appended < limit) {
-      const columnIndex = session.pageIndex % session.snapshot.columnRects.length;
-      const column = session.snapshot.columnRects[columnIndex];
-      const front = session.document.frontPage;
-      if (front !== null && !session.continuous && !session.frontDone && session.pageIndex === 0) {
-        session.frontDone = true;
-        const frontPage = ReaderFrontPage.page(front, session.snapshot, column, session.pageIndex, columnIndex);
-        frontPage.identity = `${session.document.identity}_${session.snapshot.identity}_front_${front.identity()}`;
-        result.pages.push(frontPage);
-        session.pageIndex++;
-        appended++;
-        continue;
-      }
-      if (!session.continuous && session.snapshot.titleSinglePage &&
-        session.document.blocks[session.blockIndex].title && session.lineIndex === 0) {
-        const titlePage = ReaderV2Paginator.buildTitlePage(session, column);
-        if (titlePage) {
-          result.pages.push(titlePage);
-          session.pageIndex++;
-          appended++;
-          continue;
-        }
-      }
-      const draft = ReaderV2Paginator.layoutPageAligned(session, column, columnIndex);
-      if (!draft.hasContent) break;
-      const page = draft.page;
-      const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;
-      const y = draft.y;
-      ReaderV2Paginator.finalizePageSelection(page);
-      for (const fragment of page.fragments) {
-        page.contentBottomPx = Math.max(page.contentBottomPx, fragment.clipRect.bottom);
-      }
-      if (session.continuous && session.snapshot.titleSinglePage) {
-        page.contentBottomPx = Math.max(page.contentBottomPx, y);
-      }
-      const lastFragment = page.fragments[page.fragments.length - 1];
-      if (lastFragment.titleEnd && !session.snapshot.titleSinglePage && session.titleMarginBottomPx > 0) {
-        page.contentBottomPx = Math.min(columnBottom, Math.max(page.contentBottomPx,
-          lastFragment.paragraphY + lastFragment.paragraphHeight + session.titleMarginBottomPx));
-      }
-      // 单独成页的标题已在自己的排版里放好饰图（那里的字号可能缩过）。
-      if (page.decorations.length === 0) {
-        ReaderV2ChapterHeadLayout.place(page, session.snapshot, session.chapterHead, column);
-      }
-      ReaderV2Paginator.placeDropCap(page, session, column);
-      if (session.continuous && front !== null && !session.frontDone && session.pageIndex === 0) {
-        // 滚动阅读：正文从下移一屏处排起（见 continuousFrontInset），这里把扉页画进空出来的那一屏。
-        session.frontDone = true;
-        const area = new ReaderV2Rect(column.left, column.top, column.right, column.top + column.height());
-        for (const decoration of ReaderFrontPage.decorations(front, session.snapshot, area)) {
-          page.decorations.push(decoration);
-        }
-        page.contentBottomPx = Math.max(page.contentBottomPx, area.bottom);
-      }
-      const chapterEnd = session.document.chapterEnd;
-      if (chapterEnd !== null && session.blockIndex >= session.document.blocks.length) {
-        // 一章的最后一页：卡片只用正文下方的留白，放不下就不放，滚动阅读接在正文后面。
-        const used = ReaderChapterEnd.place(page, chapterEnd, session.snapshot, column.left, column.right,
-          page.contentBottomPx, session.continuous ? Number.POSITIVE_INFINITY : column.bottom - page.contentBottomPx);
-        if (used > 0 && session.continuous) page.contentBottomPx += used;
-      }
-      page.sourceStart = session.document.sourceOffsetForDisplay(page.displayStart);
-      page.sourceEnd = session.document.sourceOffsetForDisplay(page.displayEnd);
-      page.identity = `${session.document.identity}_${session.snapshot.identity}_${session.pageIndex}_` +
-        `${page.displayStart}_${page.displayEnd}`;
+      const page = ReaderV2Paginator.buildNextPage(session);
+      if (!page) break;
       result.pages.push(page);
       session.pageIndex++;
       appended++;
     }
     result.complete = session.blockIndex >= session.document.blocks.length;
     return appended;
+  }
+
+  /**
+   * 沿用 source 已排好的页（断页位置、页数），换成 target 的配色：先把旧页整体接过来，再由
+   * recolorPageAsync 逐页按新配色重排替换。只用于已排完的章节，两边的正文与排版参数必须相同、只差颜色。
+   */
+  static adoptPages(target: ReaderV2PaginationSession, source: ReaderV2PaginationSession): boolean {
+    if (!source.pageSet.complete || source.continuous || target.continuous ||
+      source.document.blocks.length !== target.document.blocks.length ||
+      source.document.displayText.length !== target.document.displayText.length ||
+      source.pageSet.pages.some((page: ReaderV2PageLayout): boolean => !page.startCursor)) return false;
+    target.pageSet.pages = source.pageSet.pages.slice();
+    target.pageSet.complete = true;
+    target.blockIndex = source.blockIndex;
+    target.lineIndex = source.lineIndex;
+    target.dropPart = source.dropPart;
+    target.pageIndex = source.pageIndex;
+    target.frontDone = source.frontDone;
+    target.measuredBlock = null;
+    return true;
+  }
+
+  /**
+   * 从第 index 页记下的光标按本会话（新配色）重排这一页并替换旧页。新页的起止位置和排完后的光标必须与原来
+   * 完全一致，否则说明排版其实变了（例如浅色、深色的强调气泡样式不同），返回 false，调用方要整章重排。
+   * 段落排版要等异步回调，期间会话光标保持原样；只给已排完的会话用，不会和补排链抢光标。
+   * syncLayout：段落当场 layoutSync，不等回调。换配色时屏幕被截图盖着、系统颜色过渡占满每一帧，异步回调要等
+   * 好几秒；眼前这几页用同步排版几十毫秒就好（同 appendPageAsync 的 syncLayout）。
+   */
+  static async recolorPageAsync(session: ReaderV2PaginationSession, index: number,
+    isCurrent: () => boolean = (): boolean => true, syncLayout: boolean = false): Promise<boolean> {
+    const pages = session.pageSet.pages;
+    const old = index >= 0 && index < pages.length ? pages[index] : null;
+    const cursor = old ? old.startCursor : null;
+    if (!old || !cursor || !session.pageSet.complete) return false;
+    const next = index + 1 < pages.length ? pages[index + 1].startCursor : null;
+    if (index + 1 < pages.length && !next) return false;
+    const saved = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
+      session.pageIndex, session.frontDone);
+    const savedMeasured = session.measuredBlock;
+    const cache = new ReaderV2ParagraphCache();
+    try {
+      while (!session.cancelled && isCurrent()) {
+        session.blockIndex = cursor.blockIndex;
+        session.lineIndex = cursor.lineIndex;
+        session.dropPart = cursor.dropPart;
+        session.pageIndex = cursor.pageIndex;
+        session.frontDone = cursor.frontDone;
+        session.measuredBlock = null;
+        session.lineStretchPx = 0;
+        session.paragraphCache = cache;
+        let page: ReaderV2PageLayout | null = null;
+        try {
+          page = ReaderV2Paginator.buildNextPage(session);
+        } catch (error) {
+          if (!(error instanceof ReaderV2PendingLayout)) throw error as Error;
+          const pending = error as ReaderV2PendingLayout;
+          session.paragraphCache = null;
+          if (syncLayout) pending.paragraph.layoutSync(pending.width);
+          else await pending.paragraph.layout(pending.width);
+          if (!session.cancelled && isCurrent()) cache.ready.set(pending.key, pending.paragraph);
+          continue;
+        }
+        if (!page || page.displayStart !== old.displayStart || page.displayEnd !== old.displayEnd) return false;
+        const after = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
+          session.pageIndex + 1, session.frontDone);
+        if (next ? !after.same(next) : session.blockIndex < session.document.blocks.length) return false;
+        // 页码索引（ReaderPaginationIndex）已按旧页校正过源文偏移，新页照搬。
+        page.sourceStart = old.sourceStart;
+        page.sourceEnd = old.sourceEnd;
+        pages[index] = page;
+        return true;
+      }
+      return false;
+    } finally {
+      session.paragraphCache = null;
+      session.lineStretchPx = 0;
+      session.blockIndex = saved.blockIndex;
+      session.lineIndex = saved.lineIndex;
+      session.dropPart = saved.dropPart;
+      session.pageIndex = saved.pageIndex;
+      session.frontDone = saved.frontDone;
+      session.measuredBlock = savedMeasured;
+      cache.ready.clear();
+      cache.measurements.clear();
+    }
+  }
+
+  /** 按会话光标排出下一页（不推进 pageIndex、不放进页集）；排不出内容时返回 null。 */
+  private static buildNextPage(session: ReaderV2PaginationSession): ReaderV2PageLayout | null {
+    const cursor = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
+      session.pageIndex, session.frontDone);
+    const columnIndex = session.pageIndex % session.snapshot.columnRects.length;
+    const column = session.snapshot.columnRects[columnIndex];
+    const front = session.document.frontPage;
+    if (front !== null && !session.continuous && !session.frontDone && session.pageIndex === 0) {
+      session.frontDone = true;
+      const frontPage = ReaderFrontPage.page(front, session.snapshot, column, session.pageIndex, columnIndex);
+      frontPage.identity = `${session.document.identity}_${session.snapshot.identity}_front_${front.identity()}`;
+      frontPage.startCursor = cursor;
+      return frontPage;
+    }
+    if (!session.continuous && session.snapshot.titleSinglePage &&
+      session.document.blocks[session.blockIndex].title && session.lineIndex === 0) {
+      const titlePage = ReaderV2Paginator.buildTitlePage(session, column);
+      if (titlePage) {
+        titlePage.startCursor = cursor;
+        return titlePage;
+      }
+    }
+    const draft = ReaderV2Paginator.layoutPageAligned(session, column, columnIndex);
+    if (!draft.hasContent) return null;
+    const page = draft.page;
+    const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;
+    const y = draft.y;
+    ReaderV2Paginator.finalizePageSelection(page);
+    for (const fragment of page.fragments) {
+      page.contentBottomPx = Math.max(page.contentBottomPx, fragment.clipRect.bottom);
+    }
+    if (session.continuous && session.snapshot.titleSinglePage) {
+      page.contentBottomPx = Math.max(page.contentBottomPx, y);
+    }
+    const lastFragment = page.fragments[page.fragments.length - 1];
+    if (lastFragment.titleEnd && !session.snapshot.titleSinglePage && session.titleMarginBottomPx > 0) {
+      page.contentBottomPx = Math.min(columnBottom, Math.max(page.contentBottomPx,
+        lastFragment.paragraphY + lastFragment.paragraphHeight + session.titleMarginBottomPx));
+    }
+    // 单独成页的标题已在自己的排版里放好饰图（那里的字号可能缩过）。
+    if (page.decorations.length === 0) {
+      ReaderV2ChapterHeadLayout.place(page, session.snapshot, session.chapterHead, column);
+    }
+    ReaderV2Paginator.placeDropCap(page, session, column);
+    if (session.continuous && front !== null && !session.frontDone && session.pageIndex === 0) {
+      // 滚动阅读：正文从下移一屏处排起（见 continuousFrontInset），这里把扉页画进空出来的那一屏。
+      session.frontDone = true;
+      const area = new ReaderV2Rect(column.left, column.top, column.right, column.top + column.height());
+      for (const decoration of ReaderFrontPage.decorations(front, session.snapshot, area)) {
+        page.decorations.push(decoration);
+      }
+      page.contentBottomPx = Math.max(page.contentBottomPx, area.bottom);
+    }
+    const chapterEnd = session.document.chapterEnd;
+    if (chapterEnd !== null && session.blockIndex >= session.document.blocks.length) {
+      // 一章的最后一页：卡片只用正文下方的留白，放不下就不放，滚动阅读接在正文后面。
+      const used = ReaderChapterEnd.place(page, chapterEnd, session.snapshot, column.left, column.right,
+        page.contentBottomPx, session.continuous ? Number.POSITIVE_INFINITY : column.bottom - page.contentBottomPx);
+      if (used > 0 && session.continuous) page.contentBottomPx += used;
+    }
+    page.sourceStart = session.document.sourceOffsetForDisplay(page.displayStart);
+    page.sourceEnd = session.document.sourceOffsetForDisplay(page.displayEnd);
+    page.identity = `${session.document.identity}_${session.snapshot.identity}_${session.pageIndex}_` +
+      `${page.displayStart}_${page.displayEnd}`;
+    if (!session.continuous) page.startCursor = cursor;
+    return page;
   }
 
   /**

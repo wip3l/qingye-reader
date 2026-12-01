@@ -28,6 +28,7 @@ import { HomeTtsAccessory } from '../components/home/HomeTtsAccessory';
 import { ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
 import { TtsCatalogSheet, CatalogTitleDataSource } from '../components/TtsCatalogSheet';
 import { BlankTabPage } from '../components/home/HomeTabShells';
+import { ShelfCoverDecode } from '../utils/ShelfCoverDecode';
 import { BookshelfPage } from '../components/home/BookshelfPage';
 import { ExplorePage } from '../components/home/ExplorePage';
 import { SearchPage } from '../components/home/SearchPage';
@@ -211,6 +212,8 @@ struct Index {
   }
 
   onPageShow(): void {
+    // 书架重新可见：之后新建的封面恢复同步解码（关书落地时卡片重建不闪空图）。
+    ShelfCoverDecode.setCovered(false);
     this.shortcutRoutingActive = true;
     // 从后台被桌面卡片/快捷方式唤起时，onNewWant 先于 onPageShow 写入 launchShortcutNonce，
     // 那时页面仍处于隐藏状态，@Watch 会把请求忽略掉，所以页面重新可见时要再检查一次。
@@ -296,6 +299,8 @@ struct Index {
   onPageHide(): void {
     this.shortcutRoutingActive = false;
     this.homeHiddenByRoute = Number(router.getLength()) > 1;
+    // 被阅读页、设置页盖住时书架封面改后台解码，见 ShelfCoverDecode。
+    ShelfCoverDecode.setCovered(this.homeHiddenByRoute);
     this.syncHomeHoldingHandTracking();
   }
 

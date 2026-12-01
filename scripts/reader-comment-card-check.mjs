@@ -86,9 +86,11 @@ try {
       FontCollection: { getGlobalInstance: () => ({}) }, ParagraphBuilder,
       PlaceholderAlignment: { CENTER_OF_ROW_BOX: 5 }, TextBaseline: { ALPHABETIC: 0 }
     },
-    ReaderEmojiImages: { prepared: [], prepare(url, size) { this.prepared.push([url, size]); }, get() { return null; } }
+    ReaderEmojiImages: { prepared: [], prepare(url, size) { this.prepared.push([url, size]); }, get() { return null; } },
+    // 标点挤压要量字形空白；这里的等宽假字体没有空白，挤压量为 0，不影响本脚本的断行。
+    ReaderPunctuationMetrics: { spaceOf() { return null; } }
   });
-  vm.runInContext(['core/reader/ReaderV2Document.ets', 'core/reader/ReaderV2LayoutSnapshot.ets',
+  vm.runInContext(['core/reader/ReaderPunctuationSqueeze.ts', 'core/reader/ReaderV2Document.ets', 'core/reader/ReaderV2LayoutSnapshot.ets',
     'core/reader/ReaderCommentEmoji.ets', 'core/reader/ReaderV2CommentCard.ets', 'core/reader/ReaderV2PageLayout.ets', 'core/reader/ReaderV2ChapterHead.ets',
     'core/reader/ReaderV2Paginator.ets']
     .map(file => compile(read(file))).join('\n') + `

@@ -1511,6 +1511,10 @@ struct ReadBookPage {
   private readerThemeRefreshTimerId: number = -1;
   private readerThemeRefreshOffset: number = -1;
   private readerThemeRefreshLayoutIdentity: string = '';
+  /** 换配色沿用原断页重排的序号；新的一次换配色或整章重排让旧的补排停下。 */
+  private readerRecolorSerial: number = 0;
+  /** 换配色时眼前几页还在按新配色重排，揭开动画要等它。 */
+  private readerThemeRecoloring: boolean = false;
   private readerPageContentTopPaddingSnapshot: number = -1;
   private readerLayoutCommitInProgress: boolean = false;
   private readerTypographyDraftPending: boolean = false;
@@ -5980,8 +5984,8 @@ struct ReadBookPage {
 
   /** 按新配色的重新分页已经落到当前页（不再显示排版前的纯文本占位）。 */
   private isReaderThemeSwitchSettled(): boolean {
-    return this.readerThemeRefreshTimerId < 0 && this.readerTypographyRestoreOffset < 0 &&
-      this.pendingRestorePageIndex < 0;
+    return this.readerThemeRefreshTimerId < 0 && !this.readerThemeRecoloring &&
+      this.readerTypographyRestoreOffset < 0 && this.pendingRestorePageIndex < 0;
   }
 
   @Builder
@@ -12766,6 +12770,9 @@ struct ReadBookPage {
   }
 
   invalidateReaderTypographyLayout(): void {
+    // 进行中的换配色重排作废：这次失效之后的分页由调用方重新排。
+    this.readerRecolorSerial++;
+    this.readerThemeRecoloring = false;
     this.cancelReaderContinuousLayouts(true);
     this.cancelReaderContinuousMetricsTimers();
     this.cancelManualReaderTurn();
@@ -12995,11 +13002,25 @@ struct ReadBookPage {
         return;
       }
       this.enterReaderImmersive();
-      this.readerTypographyRestoreOffset = readingOffset;
-      this.invalidateReaderTypographyLayout();
-      this.refreshReaderTextRender();
-      this.paginateContent(this.content);
-      if (typographyChanged) this.scheduleReaderLayoutStabilization(readingOffset);
+      this.readerRecolorSerial++;
+      const recolorSource = typographyChanged ? null : this.readerRecolorSource();
+      if (recolorSource) {
+        // 只换了颜色：断页位置不变，沿用原分页按新配色重排，页码和阅读位置都不动。
+        const serial = this.readerRecolorSerial;
+        this.readerThemeRecoloring = true;
+        this.recolorReaderPagination(recolorSource, serial).catch((error: Error): boolean => {
+          console.warn('按新配色重排失败，改为整章重排:', error);
+          return false;
+        }).then((handled: boolean): void => {
+          if (serial !== this.readerRecolorSerial) return;
+          this.readerThemeRecoloring = false;
+          if (!handled && this.readerEntryAlive && this.content) {
+            this.relayoutReaderForTheme(this.getReaderStableReflowOffset(), false);
+          }
+        });
+      } else {
+        this.relayoutReaderForTheme(readingOffset, typographyChanged);
+      }
       this.saveReadingProgress();
       if (this.showReaderCommentPanel && !this.readerInlinePageMode) {
         this.readerCommentPanelLoadSerial++;
@@ -13009,6 +13030,142 @@ struct ReadBookPage {
       }
       this.onTtsCoverSettingsChanged();
     }, 32);
+  }
+
+  /** 换配色的整章重排：按阅读位置重新分页；排版也变了时再补一轮稳定重排。 */
+  private relayoutReaderForTheme(readingOffset: number, typographyChanged: boolean): void {
+    this.readerTypographyRestoreOffset = readingOffset;
+    this.invalidateReaderTypographyLayout();
+    this.refreshReaderTextRender();
+    this.paginateContent(this.content);
+    if (typographyChanged) this.scheduleReaderLayoutStabilization(readingOffset);
+  }
+
+  /**
+   * 能沿用原断页按新配色重排的本章分页：翻页模式、已排完、屏幕上正显示它、没有待恢复的位置。
+   * 滚动阅读、漫画、还在补排的章节都走整章重排。
+   */
+  private readerRecolorSource(): ReaderPaginationResult | null {
+    if (!this.hasPagedReaderArea() || this.isReaderComicModeActive() ||
+      this.isReaderNovelContinuousScrollModeActive() || !this.readerInitialPageReady ||
+      this.pendingRestorePageIndex >= 0 || this.readerTypographyRestoreOffset >= 0 || !this.pagedContentText ||
+      this.displayPageChapterIndex !== this.currentChapterIndex ||
+      this.buildPagedSourceText(this.currentChapterIndex, this.content) !== this.pagedContentText) return null;
+    for (const result of this.readerPaginationCache.values()) {
+      const session = result.v2Session;
+      if (session && result.complete && session.pageSet.complete && !session.continuous &&
+        result.source === this.pagedContentText && session.document.chapterIndex === this.currentChapterIndex &&
+        result.pages.length === session.pageSet.pages.length &&
+        result.pages.length === this.contentPages.length) return result;
+    }
+    return null;
+  }
+
+  /**
+   * 沿用 old 的断页按新配色重排：先排好眼前这一屏和前后各一屏再发布（揭开动画只等这几页），其余页发布后
+   * 在后台按离当前页由近到远补。任何一页排出来断页对不上就返回 false，由调用方整章重排；被新的换配色
+   * 或别的重排取代时返回 true（不用再管）。
+   */
+  private async recolorReaderPagination(old: ReaderPaginationResult, serial: number): Promise<boolean> {
+    const oldSession = old.v2Session;
+    if (!oldSession) return false;
+    const chapterIndex = this.currentChapterIndex;
+    const source = old.source;
+    const session = this.buildReaderV2PaginationSession(source, chapterIndex);
+    if (!ReaderV2Paginator.adoptPages(session, oldSession)) return false;
+    const superseded = (): boolean => serial !== this.readerRecolorSerial || !this.readerEntryAlive;
+    const valid = (): boolean => !superseded() && this.currentChapterIndex === chapterIndex &&
+      this.pagedContentText === source;
+    const span = this.isLandscapeDoublePageActive() ? 2 : 1;
+    const pending = new Set<number>();
+    for (let index = 0; index < session.pageSet.pages.length; index++) pending.add(index);
+    const first = this.normalizeReaderSpreadPageIndex(this.currentPageIndex);
+    for (let step = 0; step < span * 3 && pending.size > 0; step++) {
+      const index = this.nearestReaderRecolorPage(pending, first, span);
+      pending.delete(index);
+      if (!await ReaderV2Paginator.recolorPageAsync(session, index, valid, true)) return superseded();
+    }
+    if (!valid()) return true;
+    let stillOwned = false;
+    for (const result of this.readerPaginationCache.values()) {
+      if (result === old) stillOwned = true;
+    }
+    // 等待期间别的重排已经换掉了这份分页，它会自己按新配色排。
+    if (!stillOwned) return true;
+    this.invalidateReaderTypographyLayout();
+    const result: ReaderPaginationResult = {
+      source: source,
+      pages: [...old.pages],
+      starts: [...old.starts],
+      ends: [...old.ends],
+      cursor: old.cursor,
+      complete: true,
+      v2Session: session
+    };
+    const key = this.buildReaderPaginationCacheKey(chapterIndex, source);
+    this.readerPaginationCache.set(key, result);
+    this.registerReaderV2PaginationSession(source, chapterIndex, session);
+    this.refreshReaderTextRender();
+    this.paginateContent(this.content);
+    if (pending.size > 0) {
+      this.continueReaderRecolor(result, key, pending, span, this.readerRecolorSerial).catch((error: Error): void => {
+        console.warn('后台按新配色重排失败:', error);
+      });
+    }
+    return true;
+  }
+
+  /** 发布后补排其余旧配色的页，每次挑离当前页最近的一页，翻页动画进行时让到空闲帧。 */
+  private async continueReaderRecolor(result: ReaderPaginationResult, key: string, pending: Set<number>,
+    span: number, serial: number): Promise<void> {
+    const session = result.v2Session;
+    if (!session) return;
+    const chapterIndex = session.document.chapterIndex;
+    const alive = (): boolean => serial === this.readerRecolorSerial && this.readerEntryAlive &&
+      this.readerPaginationCache.get(key) === result;
+    while (pending.size > 0) {
+      if (this.isReaderPageTurnMotionActive()) {
+        await ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS);
+      } else {
+        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, 1); });
+      }
+      if (!alive()) return;
+      const near = chapterIndex === this.currentChapterIndex ? this.normalizeReaderSpreadPageIndex(this.currentPageIndex) : 0;
+      const index = this.nearestReaderRecolorPage(pending, near, span);
+      pending.delete(index);
+      const done = await ReaderV2Paginator.recolorPageAsync(session, index, alive);
+      if (!alive()) return;
+      if (!done) {
+        // 排到后面才发现断页对不上：这份分页作废，当前章按阅读位置整章重排。
+        if (chapterIndex === this.currentChapterIndex) {
+          this.relayoutReaderForTheme(this.getReaderStableReflowOffset(), false);
+        } else {
+          this.readerPaginationCache.delete(key);
+          this.readerV2PageSetCache.delete(key);
+          this.readerV2DocumentCache.delete(key);
+        }
+        return;
+      }
+      // 刚换掉的页正挂在屏幕上或翻页预览里，重画一次。
+      if (chapterIndex === this.currentChapterIndex && Math.abs(index - near) <= span * 2) {
+        this.refreshReaderTextRender();
+      }
+    }
+  }
+
+  /** pending 里离 first 开始的这一屏最近的一页（同距离先取后面的页，往后翻更常见）。 */
+  private nearestReaderRecolorPage(pending: Set<number>, first: number, span: number): number {
+    const center = first + (span - 1) / 2;
+    let best = -1;
+    let bestDistance = Number.MAX_SAFE_INTEGER;
+    for (const index of pending) {
+      const distance = Math.abs(index - center) - (index > center ? 0.25 : 0);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = index;
+      }
+    }
+    return best;
   }
 
   onTtsCoverSettingsChanged(): void {
@@ -21980,14 +22137,7 @@ ${leading}` : leading;
 
   createIncrementalReaderV2Pagination(source: string, chapterIndex: number,
     initialPageCount: number, registerSession: boolean = true): ReaderPaginationResult {
-    const snapshot = this.buildReaderV2Snapshot();
-    const document = ReaderV2DocumentParser.parse(source, chapterIndex, this.readerLayoutChapterTitle(chapterIndex),
-      this.readerV2HeadingHints(chapterIndex), ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw),
-      this.readerCommentDisplay());
-    // 翻页模式的第一章前面加书封扉页（滚动阅读的扉页在第一块正文里，见 runReaderContinuousLayout）。
-    document.frontPage = this.readerFrontPageCount(chapterIndex) > 0 ? this.readerFrontPageSpecFor(chapterIndex) : null;
-    document.chapterEnd = this.readerChapterEndSpecFor(chapterIndex, source);
-    const session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
+    const session = this.buildReaderV2PaginationSession(source, chapterIndex);
     const result: ReaderPaginationResult = {
       source: source,
       pages: [],
@@ -22009,6 +22159,18 @@ ${leading}` : leading;
     ReaderOpenTrace.mark(this.bookUrl, 'v2-session-ready',
       `pages=${result.pages.length} complete=${result.complete} offset=${targetOffset}`);
     return result;
+  }
+
+  /** 按当前排版与配色新建本章的分页会话（还没排任何页）。 */
+  buildReaderV2PaginationSession(source: string, chapterIndex: number): ReaderV2PaginationSession {
+    const snapshot = this.buildReaderV2Snapshot();
+    const document = ReaderV2DocumentParser.parse(source, chapterIndex, this.readerLayoutChapterTitle(chapterIndex),
+      this.readerV2HeadingHints(chapterIndex), ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw),
+      this.readerCommentDisplay());
+    // 翻页模式的第一章前面加书封扉页（滚动阅读的扉页在第一块正文里，见 runReaderContinuousLayout）。
+    document.frontPage = this.readerFrontPageCount(chapterIndex) > 0 ? this.readerFrontPageSpecFor(chapterIndex) : null;
+    document.chapterEnd = this.readerChapterEndSpecFor(chapterIndex, source);
+    return ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
   }
 
   registerReaderV2PaginationSession(source: string, chapterIndex: number,

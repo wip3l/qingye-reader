@@ -138,6 +138,8 @@ export class AppThemeSettingsStore {
   static readonly DEFAULT_DARK_BUTTON_COLOR: string = '#3F8CFF';
   private static readonly STORE_NAME: string = 'app_theme_settings';
   private static cachedSettings: AppThemeSettings | null = null;
+  /** 当前发布的自定义主题按哪种深浅色组成；不是自定义主题时为 null。 */
+  private static appliedCustomDark: boolean | null = null;
 
   static async load(context: Context): Promise<AppThemeSettings> {
     if (AppThemeSettingsStore.cachedSettings) {
@@ -329,8 +331,10 @@ export class AppThemeSettingsStore {
   static applyToStorage(settings: AppThemeSettings): void {
     const normalized = AppThemeSettingsStore.clone(settings);
     AppThemeSettingsStore.cachedSettings = AppThemeSettingsStore.clone(normalized);
+    const dark = AppStorage.get<boolean>('appDarkMode') || false;
+    AppThemeSettingsStore.appliedCustomDark = normalized.themeId === ThemeIds.CUSTOM ? dark : null;
     const theme = normalized.themeId === ThemeIds.CUSTOM ?
-      AppThemeSettingsStore.customTheme(normalized, AppStorage.get<boolean>('appDarkMode') || false) :
+      AppThemeSettingsStore.customTheme(normalized, dark) :
       BuiltinThemeRegistry.findById(normalized.themeId);
     if (normalized.themeId === ThemeIds.CUSTOM) {
       AppThemeSettingsStore.applyCustomAppearance(theme, normalized);
@@ -783,6 +787,9 @@ export class AppThemeSettingsStore {
       AppThemeSettingsStore.cachedSettings.themeId !== ThemeIds.CUSTOM) {
       return;
     }
+    // 已经按这种深浅色组好的不再重发：重发会让主题版本号加一，阅读页当成换了主题、各页面整体重建。
+    // 回到前台时只凭“主题 ID + 深浅色”判断会误判（冷启动时主题还没载入，记下的是默认主题）。
+    if (AppThemeSettingsStore.appliedCustomDark === darkMode) return;
     AppThemeSettingsStore.applyToStorage(AppThemeSettingsStore.cachedSettings);
   }
 
