@@ -12,6 +12,17 @@ const voiceSource=fs.readFileSync(new URL('../entry/src/main/ets/core/mimo/MimoV
   .replace(/^import .*;\r?\n/gm,'').replace(/^export \{.*;\r?\n/gm,'').replaceAll('export ','');
 const voicePolicy=vm.runInNewContext(stripTypeScriptTypes(voiceSource+'\n({MimoVoicePolicy,MIMO_AGES,MIMO_GENDERS})'),
   {MimoRole,MimoVoicePreset:policy.MimoVoicePreset,MIMO_VOICES:['白桦','苏打','茉莉','冰糖']});
+// 风格提示拼成一行、句号不重复，不夹带“照原文读”这类指令（模型偶尔会把它们念出来）。
+{
+  const { MimoVoicePolicy } = voicePolicy;
+  const style = MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', '清亮、天真；\n  短句自然。\n'), '平静', '自然', 1);
+  assert.ok(!/\n/.test(style) && !/。。/.test(style) && !/朗读原文/.test(style), style);
+  assert.ok(style.includes('清亮、天真；短句自然。本段情绪'), style);
+  // 24 kHz PCM16：10 个字正常 2～3 秒；把一百多字的提示念出来要二三十秒。
+  assert.equal(MimoPolicy.audioTooLong(48000 * 3, '荆雨脑中闪过劫运天尊的', 1), false);
+  assert.equal(MimoPolicy.audioTooLong(48000 * 25, '荆雨脑中闪过劫运天尊的', 1), true);
+  assert.equal(MimoPolicy.audioTooLong(48000 * 12, '荆雨脑中闪过劫运天尊的', 0.5), false);
+}
 for (const text of [
   '沈砚说：“雨停了，我们走吧。”\n林晚拿起伞：“等等。”',
   '\n　“你是谁？”……\n',

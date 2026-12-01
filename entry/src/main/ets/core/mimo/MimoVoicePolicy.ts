@@ -174,7 +174,10 @@ export class MimoVoicePolicy {
     const rate = Math.max(0.5, Math.min(3, speed));
     // 倍速按 0.05 一格可调，非整十分位时写两位小数（1.25），其余仍写一位（1.5）。
     const rateText = rate.toFixed(Math.round(rate * 100) % 10 === 0 ? 1 : 2);
-    return '单一说话人，保持基础音色稳定。' + (p.prompt ? p.prompt.trim() + '\n' : '') +
+    // 这段放在 user 消息里，只写音色与语气的描述，拼成一行：混进“照原文读”之类的指令、换行或重复标点时，
+    // 模型偶尔会把它们当正文念出来。
+    const style = (p.prompt || '').replace(/\s*\n+\s*/g, '').trim();
+    return '单一说话人，保持基础音色稳定。' + (style ? style.replace(/[。.！!；;，,、]*$/, '') + '。' : '') +
       `本段情绪：${tone}，${mode === '生动' ? '情绪鲜明' : '自然克制'}。` +
       `最终朗读语速为通常的 ${rateText} 倍，优先于风格中的语速描述。`;
   }

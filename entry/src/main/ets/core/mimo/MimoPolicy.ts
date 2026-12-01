@@ -529,6 +529,16 @@ export class MimoPolicy {
     return group.length + next.length <= 120 && (MimoPolicy.letters(group) < 12 || MimoPolicy.letters(next) < 12);
   }
 
+  /**
+   * 合成音频（24 kHz 单声道 PCM16，每秒 48000 字节）是否明显比正文该有的长：按每个非空白字符 0.5 秒再加 3 秒，
+   * 按风格提示里要求的倍速折算。正常朗读约每字 0.2～0.3 秒，这个上限只拦把提示词整段念出来这类多念。
+   */
+  static audioTooLong(bytes: number, text: string, speed: number): boolean {
+    const rate = Math.max(0.5, Math.min(3, speed || 1));
+    const chars = text.replace(/\s+/g, '').length;
+    return bytes / 48000 > (chars * 0.5 + 3) / rate;
+  }
+
   static emotion(value: string): string {
     return ['平静', '开心', '悲伤', '愤怒', '恐惧', '惊讶', '温柔', '紧张', '低语'].includes(value) ? value : '平静';
   }

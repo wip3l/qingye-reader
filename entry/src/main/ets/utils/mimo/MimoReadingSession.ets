@@ -86,6 +86,10 @@ class MimoSegment {
   voice: string = '';
   presetName: string = '';
   style: string = '';
+  /** 送去 MiMo 合成的文本：原文经 speakText 整理过（去段首缩进、换行、注释编号、装饰符号），空串表示不用读。 */
+  speech: string = '';
+  /** 本段要求的朗读倍速（写在风格提示里），用来估合成音频的正常时长。 */
+  speed: number = 1;
   cachePath: string = '';
   /** 多角色朗读时这段用的离线/自定义音色。 */
   ref: CastVoiceRef = new CastVoiceRef();
@@ -344,6 +348,16 @@ export class MimoReadingSession {
       if (total <= limit) break;
       try { fs.unlinkSync(file.path); total -= file.size; } catch (_) {}
     }
+  }
+  /**
+   * MiMo 偶尔会多念东西（把风格提示念出来、正文前加杂音）。时长明显超出字数应有的长度时不写缓存：
+   * 提前合成的这段轮到时重新请求，正在播的这段至少下次不再放同一份。
+   */
+  private audioPlausible(segment: MimoSegment, pcm: ArrayBuffer): boolean {
+    if (!MimoPolicy.audioTooLong(pcm.byteLength, segment.speech, segment.speed)) return true;
+    console.warn(`[TTS] mimo audio too long, not cached: seconds=${(pcm.byteLength / 48000).toFixed(1)},` +
+      `chars=${segment.speech.length},speed=${segment.speed}`);
+    return false;
   }
   private hasAudio(path: string): boolean {
     try { return fs.statSync(path).size > 0; } catch (_) { return false; }
@@ -613,7 +627,11 @@ export class MimoReadingSession {
       segment.presetName = segment.ref.name;
       return segment;
     }
-    segment.cachePath = audioDir + '/' + MimoStore.hash('pcm24-voice-v2:mimo-v2.5-tts:' + namespace + segment.voice + segment.style + text) + '.pcm';
+    // 和其他朗读方式一样先整理再送：原文段首的缩进空格、换行等直接送给 MiMo 时，它偶尔会在正文前念出
+    // “点号井号斜杠”之类的杂音。v3：整理后的文本与新的风格提示；v2 时期念错的缓存不再取用。
+    segment.speech = options.speakText ? options.speakText(text) : text.trim();
+    segment.speed = options.speed;
+    segment.cachePath = audioDir + '/' + MimoStore.hash('pcm24-voice-v3:mimo-v2.5-tts:' + namespace + segment.voice + segment.style + segment.speech) + '.pcm';
     return segment;
   }
 
@@ -725,6 +743,7 @@ export class MimoReadingSession {
         continue;
       }
       // MiMo 音色：一段一段合成进磁盘缓存，和本章的提前合成一样不并发。
+      if (!/[\p{L}\p{N}]/u.test(segment.speech)) continue;
       if (!this.hasAudio(segment.cachePath) && !ahead.diskTasks.has(segment.cachePath)) {
         const task = this.aheadMimoSegment(key, segment, audioDir, generation);
         ahead.diskTasks.set(segment.cachePath, task);
@@ -739,9 +758,11 @@ export class MimoReadingSession {
   private async aheadMimoSegment(key: string, segment: MimoSegment, audioDir: string, generation: number): Promise<void> {
     const revision = MimoStore.voiceRevision;
     try {
-      const pcm = await this.aheadClient.synthesize(key, segment.unit.text, segment.voice, segment.style,
+      const pcm = await this.aheadClient.synthesize(key, segment.speech, segment.voice, segment.style,
         async (_pcm: ArrayBuffer): Promise<void> => {});
-      if (this.live(generation) && revision === MimoStore.voiceRevision) this.writeAudio(segment.cachePath, pcm, audioDir);
+      if (this.live(generation) && revision === MimoStore.voiceRevision && this.audioPlausible(segment, pcm)) {
+        this.writeAudio(segment.cachePath, pcm, audioDir);
+      }
     } catch (_) {
       // 轮到这一段时照常边合成边播。
     }
@@ -851,14 +872,18 @@ export class MimoReadingSession {
       let prefetchTail: Promise<void> = Promise.resolve();
       let tailQueued = false;
       const prefetch = (segment: MimoSegment): void => {
+        if (!/[\p{L}\p{N}]/u.test(segment.speech)) return;
         if (prefetches.has(segment.cachePath) || this.hasAudio(segment.cachePath)) return;
         const revision = MimoStore.voiceRevision;
         const task = prefetchTail.then(async (): Promise<void> => {
           if (generation !== this.generation || revision !== MimoStore.voiceRevision) return;
           try {
-            const pcm = await this.client.synthesize(key, segment.unit.text, segment.voice, segment.style,
+            const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style,
               async (_pcm: ArrayBuffer): Promise<void> => {});
-            if (generation === this.generation && revision === MimoStore.voiceRevision) this.writeAudio(segment.cachePath, pcm, audioDir);
+            if (generation === this.generation && revision === MimoStore.voiceRevision &&
+              this.audioPlausible(segment, pcm)) {
+              this.writeAudio(segment.cachePath, pcm, audioDir);
+            }
           } catch (_) {
             // The segment is requested again, streaming, when its turn comes.
           }
@@ -910,8 +935,8 @@ export class MimoReadingSession {
         }
         const revision = MimoStore.voiceRevision;
         const segment = this.segment(units, index, limit, options, cast, multi, voiceLibrary.defaultPreset, settings.namespace, audioDir, castOn);
-        const spoken = castOn ? speak(segment.unit.text) : segment.unit.text;
-        if (castOn && !/[\p{L}\p{N}]/u.test(spoken)) { index = segment.last + 1; continue; }
+        const spoken = castOn ? speak(segment.unit.text) : segment.speech;
+        if (!/[\p{L}\p{N}]/u.test(spoken)) { index = segment.last + 1; continue; }
         let ahead = segment.last + 1;
         if (castOn) {
           // 提前合成。离线音色最多提前 CAST_LOCAL_AHEAD 段，并按模型排在一起——离线引擎一次只加载一个模型，
@@ -1025,9 +1050,9 @@ export class MimoReadingSession {
         if (cached) await receive(cached);
         else {
           try {
-            const pcm = await this.client.synthesize(key, segment.unit.text, segment.voice, segment.style, receive);
+            const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style, receive);
             await this.ready(generation);
-            this.writeAudio(segment.cachePath, pcm, audioDir);
+            if (this.audioPlausible(segment, pcm)) this.writeAudio(segment.cachePath, pcm, audioDir);
           } catch (error) {
             // A settings edit before the first audible buffer must not play a stale request or skip text.
             if (!focused && generation === this.generation && revision !== MimoStore.voiceRevision) continue;

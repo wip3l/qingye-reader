@@ -468,8 +468,8 @@ export class MimoClient {
     body.stream = true;
     body.audio = new MimoAudioOptions();
     body.audio.voice = voice;
-    body.messages = [new MimoMessage('user', style + '。严格朗读原文，不增加或省略任何字句。'),
-      new MimoMessage('assistant', text)];
+    // 官方约定：user 只放风格描述（不会被念出来），要念的正文只放 assistant。
+    body.messages = [new MimoMessage('user', style), new MimoMessage('assistant', text)];
     const client = http.createHttp();
     const parser = new MimoSseParser();
     const decoder = util.TextDecoder.create('utf-8');
