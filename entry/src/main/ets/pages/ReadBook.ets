@@ -349,6 +349,8 @@ const READER_RESTORE_SYNC_BURST_MS = 96;
 // 恢复期两批之间的间隔不能是 0：同步排版一路没有原生回调，0ms 定时器在同一轮定时器处理里就会再次到期，
 // 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。至少 1ms 才真正交还主线程。
 const READER_RESTORE_BATCH_GAP_MS = 4;
+// 快速跳转排目标章时同步排版的每批上限：菜单还开着，比开书恢复短一些，转圈动画最多掉两三帧。
+const READER_QUICK_JUMP_SYNC_BURST_MS = 48;
 // 分页批次“尽快接着排”时的间隔：同理不能写 0，否则一批没碰到原生异步回调就会连成一个任务；1ms 已足够交还主线程。
 const READER_PAGINATION_ASAP_GAP_MS = 1;
 // 还没排到存档页时，中间结果最多隔这么久发布一次。
@@ -13932,8 +13934,22 @@ struct ReadBookPage {
       if (offsetOf) sourceOffset = offsetOf(source);
       const key = this.buildReaderPaginationCacheKey(targetChapter, source);
       const cached = this.getCachedReaderPagination(targetChapter, source);
-      // Never append to the active renderer's mutable result while preparing a jump.
-      const result = cached?.complete ? cached : this.createIncrementalReaderPagination(source, targetChapter, 1, false);
+      // 目标章已有排了一半的结果（屏幕上这一章、预排的邻章）就接着排，不从第一页重来。V2 会话同一时刻只跑一页
+      // （appendPageAsync 共用进行中的那次），与后台补排链同时追加也只是轮流推进同一份结果。
+      let reused = !!cached && (cached.complete || !!cached.v2Session);
+      let result = reused && cached ? cached : this.createIncrementalReaderPagination(source, targetChapter, 1, false);
+      // 文字章按比例跳转且目标章还没排完时，换成按字符位置定位：只排到落点那页，其余页提交后在后台补排。
+      // 落点是本章正文的同一比例处，与页脚未排完时按字数出的进度同一口径。比例表示“排到哪页末尾”
+      // （见 ReaderQuickJumpModel.pageIndex），所以取比例处前一个字所在的页。比例为 0 就是章首，只要第一页。
+      // 漫画的页数按图片算，字符比例对不上，照旧排完整章。
+      let ratioAsOffset = false;
+      if (!comic && ratio >= 0 && sourceOffset < 0 && !result.complete && source.length > 0) {
+        if (ratio > 0) {
+          sourceOffset = Math.max(0, Math.min(source.length - 1, Math.ceil(ratio * source.length - 1e-9) - 1));
+          ratioAsOffset = true;
+        }
+        ratio = -1;
+      }
       const deadline = Date.now() + 30000;
       // 按比例跳转要知道总页数，只能排完整章；按位置跳转排到命中那页的下一页（双页时补齐对页）就够了，
       // 其余页提交后在后台补排。否则单章几十万字的书（整本一个文件的 EPUB/MOBI）要等整章排完，会超时。
@@ -13943,11 +13959,30 @@ struct ReadBookPage {
         const hitPage = result.ends.findIndex((end: number) => end > sourceOffset);
         return hitPage >= 0 && hitPage + 1 < result.pages.length;
       };
-      while (!result.complete && (ratio >= 0 || sourceOffset >= 0 || result.pages.length === 0) && !reachedOffset()) {
+      const needsMore = (): boolean => !result.complete &&
+        (ratio >= 0 || sourceOffset >= 0 || result.pages.length === 0) && !reachedOffset();
+      let stalls = 0;
+      while (needsMore()) {
         if (!valid()) return false;
         if (Date.now() > deadline) throw new Error('章节排版超时');
-        await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid);
-        await sleepMs(16);
+        // 同步排版连排一批再让出：异步排版每段要等一次原生回调，再加每页歇一帧，几百页的长章要等好几秒。
+        const burstStartedAt = Date.now();
+        let progressed = false;
+        do {
+          const before = result.pages.length;
+          await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid, true);
+          if (!valid()) return false;
+          if (result.pages.length <= before) break;
+          progressed = true;
+        } while (needsMore() && Date.now() - burstStartedAt < READER_QUICK_JUMP_SYNC_BURST_MS);
+        stalls = progressed || result.complete ? 0 : stalls + 1;
+        if (stalls >= 3 && reused) {
+          // 接手的结果推不动（会话已被取消等），换一份新的从头排。
+          result = this.createIncrementalReaderPagination(source, targetChapter, 1, false);
+          reused = false;
+          stalls = 0;
+        }
+        await sleepMs(stalls > 0 ? 16 : READER_RESTORE_BATCH_GAP_MS);
       }
       if (!valid()) return false;
       if (result.pages.length === 0) throw new Error('目标章节排版失败');
@@ -13957,7 +13992,9 @@ struct ReadBookPage {
         if (page < 0) page = result.pages.length - 1;
       }
       page = this.normalizeReaderQuickJumpPageIndex(page);
-      const offset = sourceOffset >= 0 ? Math.min(sourceOffset, source.length) : (result.starts[page] || 0);
+      // 比例换来的字符位置落在页中间，朗读等从这页页首开始，与按比例取页时一致。
+      const offset = sourceOffset >= 0 && !ratioAsOffset ? Math.min(sourceOffset, source.length) :
+        (result.starts[page] || 0);
       if (mirrored) {
         // The retained owner can use a different viewport: pass a source offset, never its page number.
         const moved = await ReaderTtsFloatingSession.jumpToPreparedPosition(owner, targetChapter, offset, resume);
@@ -26797,7 +26834,8 @@ ${leading}` : leading;
     const deferredNextTurn = this.pageTurnQueue.hasPendingForward() && this.isForwardChapterTurnWaitingForPagination();
     const queuedTurnBusy = !deferredPreviousTurn && !deferredNextTurn && this.pendingRestorePageIndex < 0 &&
       this.pageTurnQueue.hasPending();
-    return (this.shelfOpenAnimating && this.readerInitialPageReady) || this.readerExiting ||
+    // 快速跳转在排目标章：别的补排、预排让路（它们只在已排出足够页数后才让），主线程留给跳转。
+    return this.quickJumpBusy || (this.shelfOpenAnimating && this.readerInitialPageReady) || this.readerExiting ||
       this.showReaderCommentPanel || this.isPageTurning || this.readerPanActive || this.readerTouchActive ||
       this.readerComicPanMoved || this.readerComicBoundaryDirection !== 0 || this.readerComicChapterSwitching ||
       this.pageSlideDirection !== 0 || this.pageTurnAnimating || queuedTurnBusy ||

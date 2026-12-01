@@ -56,8 +56,10 @@ function harness(options={}) {
   };
   const context=vm.createContext({
     ReaderQuickJumpModel:M,ReaderTtsFloatingSession:session,
-    HdsFeedback:{showToast:t=>toasts.push(t)},console:{warn(){}},setTimeout,clearTimeout,
-    sleepMs:async()=>{if(options.onYield) options.onYield(h)}
+    ReaderFrontPageText:{contentPageIndex:(page,front)=>Math.max(0,page-front)},
+    HdsFeedback:{showToast:t=>toasts.push(t)},console:{warn(...a){if(process.env.QJ_DEBUG)console.error(...a)}},setTimeout,clearTimeout,
+    sleepMs:async()=>{if(options.onYield) options.onYield(h)},
+    READER_QUICK_JUMP_SYNC_BURST_MS:48,READER_RESTORE_BATCH_GAP_MS:4
   });
   vm.runInContext(strip(`class ReaderHarness { ${method} }\nglobalThis.ReaderHarness=ReaderHarness;`),context);
   h=new context.ReaderHarness();
@@ -75,22 +77,27 @@ function harness(options={}) {
     ttsFloatingSessionOwnerId:'visible',readerPaginationCache:new Map(),
     isReaderComicModeActive:()=>!!options.comic,hasPagedReaderArea:()=>true,
     readerComicEffectiveMode:()=> 'webtoon',isReaderComicDualPageActive:()=>!!options.doublePage,
-    readerComicChapterSwitching:false,readerContinuousCommitChapter:-1,
+    readerComicChapterSwitching:false,readerContinuousCommitChapter:-1,readerFrontPageCount:()=>0,
+    registerReaderV2PaginationSession:()=>{},
     readerEngine:()=>engine,readerPaginationViewportIdentity:()=>'viewport',
     readerTypographyCacheIdentity:()=>'font',readerEffectivePageTurnMode:()=>2,
     isMirroringActiveTtsForCurrentBook:()=>!!options.mirror,
     ttsReader:{isSpeaking:()=>!!options.owner,isPaused:()=>!!options.owner},pauseReaderAutoScroll:()=>{},
     prepareReaderContentRules:async b=>b,buildPagedSourceText:(_,b)=>b,
-    buildReaderPaginationCacheKey:()=> 'target',getCachedReaderPagination:()=>null,
+    buildReaderPaginationCacheKey:()=> 'target',getCachedReaderPagination:()=>options.cached||null,
     createIncrementalReaderPagination:(body,chapter,count,register)=>{
       assert.equal(register,false,'preflight must not overwrite visible V2 session');
       calls.push('paginate');return options.paginate ? options.paginate(body) : result;
     },
-    appendReaderPaginationBatch:r=>{
+    appendReaderPaginationBatch:(r,_chapter,_max,_budget,_valid,syncLayout)=>{
       assert.equal(h.content,'original','incremental pagination must not publish provisional text');
       assert.equal(h.currentChapterIndex,47);
+      assert.equal(syncLayout,true,'quick jump lays out in synchronous bursts');
+      if(options.onYield) options.onYield(h);
+      if(r.stalled) return;
       const i=r.pages.length;r.pages.push(`p${i}`);r.starts.push(i*10);r.ends.push((i+1)*10);
       r.complete=r.pages.length===25;
+      h.appendedPages=(h.appendedPages||0)+1;
     },
     normalizeReaderSpreadPageIndex:i=>options.doublePage?i-i%2:i,
     normalizeReaderQuickJumpPageIndex:i=>options.doublePage?i-i%2:i,
@@ -110,12 +117,39 @@ function harness(options={}) {
 }
 
 {
+  // 文字章按比例跳：换成字符位置，只排到落点页的下一页，其余交给后台补排；落点页与按页数比例取的一致。
   const {h,calls,engine}=harness();
   assert(await h.performReaderQuickJump(150,.24));
-  assert.equal(h.currentChapterIndex,150);assert.equal(h.currentPageIndex,5);
-  assert.equal(engine.curIdx,150);assert.equal(h.contentPages.length,25);
-  assert.deepEqual(calls,['fetch','paginate','commit','save']);
+  assert.equal(h.currentChapterIndex,150);assert.equal(h.currentPageIndex,M.pageIndex(.24,25));
+  assert.equal(engine.curIdx,150);assert.equal(h.contentPages.length,7);
+  assert.deepEqual(calls,['fetch','paginate','commit','save','background-pagination']);
   assert.equal(h.quickJumpBusy,false);
+}
+for (const ratio of [.04,.2,.5,.96,1]) {
+  const {h}=harness();
+  assert(await h.performReaderQuickJump(150,ratio));
+  assert.equal(h.currentPageIndex,M.pageIndex(ratio,25),`ratio ${ratio}`);
+}
+{
+  // 比例为 0 就是章首，只排第一页。
+  const {h}=harness();
+  assert(await h.performReaderQuickJump(150,0));
+  assert.equal(h.currentPageIndex,0);assert.equal(h.appendedPages||0,0);
+}
+{
+  // 目标章已有排了一半的结果：接着排，不新建。
+  const cached={source:'body',pages:['p0','p1','p2'],starts:[0,10,20],ends:[10,20,30],complete:false,v2Session:{}};
+  const {h,calls}=harness({cached});
+  assert(await h.performReaderQuickJump(150,.24));
+  assert(!calls.includes('paginate'));assert.equal(h.appendedPages,4);
+  assert.equal(h.currentPageIndex,5);
+}
+{
+  // 接手的结果推不动时换一份新的从头排。
+  const cached={source:'body',pages:['p0'],starts:[0],ends:[10],complete:false,v2Session:{},stalled:true};
+  const {h,calls}=harness({cached});
+  assert(await h.performReaderQuickJump(150,.24));
+  assert(calls.includes('paginate'));assert.equal(h.currentPageIndex,5);
 }
 {
   const {h,calls}=harness();
