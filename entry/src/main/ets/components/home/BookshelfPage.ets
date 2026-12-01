@@ -46,6 +46,7 @@ import { BookDisplayHelper } from '../../utils/BookDisplayHelper';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { BookTileLayout } from '../../utils/BookTileLayout';
 import { AnimatedImagePolicy } from '../../utils/AnimatedImagePolicy';
+import { ShelfCoverThumbs } from '../../utils/ShelfCoverThumbs';
 import { BookCoverCache } from '../../utils/BookCoverCache';
 import { CoverAlbum, CoverGallerySettings } from '../../utils/CoverGallerySettings';
 import { BookshelfDisplaySettingsStore } from '../../utils/BookshelfDisplaySettingsStore';
@@ -373,6 +374,8 @@ export struct BookshelfPage {
   @StorageProp('sourceCoverRevision') sourceCoverRevision: number = 0;
   /** 动图开关切换或第一帧静图生成后递增，封面地址重新经过 AnimatedImagePolicy。 */
   @StorageProp('animatedImageRevision') animatedImageRevision: number = 0;
+  /** 主题封面缩略图生成后递增，书架格子里的主题封面重新经过 ShelfCoverThumbs。 */
+  @StorageProp('shelfCoverThumbRevision') shelfCoverThumbRevision: number = 0;
   @Prop statusBarHeight: number = 0;
   @Prop navBarHeight: number = 0;
   @Link isBookMultiSelect: boolean;
@@ -417,6 +420,11 @@ export struct BookshelfPage {
   private shelfContentTouching: boolean = false;
   /** 最近一次触摸或滚动书架的时间，静默检查据此等书架静止。 */
   private shelfLastInteractionAt: number = 0;
+  /**
+   * 书架列表/网格最近一次滚动的时间，停止滚动时清零。不是状态变量：只影响滚动中新建的格子（见 shelfCoverSync），
+   * 已经显示的格子不因开始、停止滚动而重绘。按时间判断，程序跳转滚动位置没有停止回调也不会一直算作滚动中。
+   */
+  private shelfScrolledAt: number = 0;
   @State privateShelfPasswordInput: string = '';
   @State privateShelfPasswordError: string = '';
   private privateShelfUnlockDialogSession: SystemDialogSession = new SystemDialogSession();
@@ -3141,6 +3149,7 @@ export struct BookshelfPage {
             .backgroundColor(this.shelfSurfaceColor())
             .onAppear(() => this.restoreShelfPageScroll(pageKey, false))
             .onDidScroll((delta: number) => {
+              this.shelfScrolledAt = Date.now();
               if (pageKey === this.shelfPageKey()) {
                 const page = this.shelfCategoryPage(pageKey);
                 page.listOffset = page.listScroller.currentOffset().yOffset;
@@ -3148,6 +3157,7 @@ export struct BookshelfPage {
               }
             })
             .onScrollStop(() => {
+              this.shelfScrolledAt = 0;
               if (pageKey === this.shelfPageKey()) this.onShelfListScrollStop(this.shelfListScrollerForPage(pageKey).currentOffset().yOffset);
             })
               .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
@@ -6590,6 +6600,7 @@ export struct BookshelfPage {
     .cachedCount(4)
     .onAppear(() => this.restoreShelfPageScroll(pageKey, true))
     .onDidScroll((delta: number) => {
+      this.shelfScrolledAt = Date.now();
       if (!this.tileGroupAnimating && pageKey === this.shelfPageKey()) {
         const page = this.shelfCategoryPage(pageKey);
         page.tileOffset = page.tileScroller.currentOffset().yOffset;
@@ -6605,6 +6616,7 @@ export struct BookshelfPage {
       }
     })
     .onScrollStop(() => {
+      this.shelfScrolledAt = 0;
       if (!this.tileGroupAnimating && pageKey === this.shelfPageKey() && !this.isTileGroupPageKey(pageKey)) {
         this.onShelfListScrollStop(this.shelfTileScrollerForPage(pageKey).currentOffset().yOffset);
       } else if (!this.tileGroupAnimating && pageKey === this.shelfPageKey()) {
@@ -8808,7 +8820,15 @@ export struct BookshelfPage {
 
   /** 书架可见时按 wanted 决定同步解码；被盖住时一律后台解码。 */
   shelfCoverSync(wanted: boolean): boolean {
-    return wanted && !this.shelfCoverAsyncDecode;
+    // 滚动中新露出的格子也后台解码：网格提前几行预建，解码完时格子多半还没滑进屏幕，同步解码却会把一整行书的
+    // 封面挤进同一帧。关书落地、分组开合时不在滚动，照旧同步。
+    return wanted && !this.shelfCoverAsyncDecode && Date.now() - this.shelfScrolledAt > 150;
+  }
+
+  /** 书架格子里的主题封面换成缩略图（见 ShelfCoverThumbs）；开书翻开的封面、扉页仍用原图。 */
+  shelfThemeCoverImage(cover: ResourceStr): ResourceStr {
+    if (typeof cover !== 'string' || this.shelfCoverThumbRevision < 0) return cover;
+    return ShelfCoverThumbs.display(getContext(this), cover);
   }
 
   @Builder
@@ -8831,7 +8851,7 @@ export struct BookshelfPage {
               if (this.tileGroupAwaitCovers && !syncDecode) this.tileGroupPendingCovers.add(book.bookUrl);
             })
         } else if (this.activeThemeBookCovers(book).length === 1 || !animateCovers) {
-          Image(this.themeCoverShown(book))
+          Image(this.shelfThemeCoverImage(this.themeCoverShown(book)))
             .width(width)
             .height(height)
             .objectFit(animateCovers ? ImageFit.Fill : imageFit)
@@ -8842,7 +8862,10 @@ export struct BookshelfPage {
               if (this.tileGroupAwaitCovers && !syncDecode) this.tileGroupPendingCovers.add(book.bookUrl);
             })
             .onComplete(() => this.tileGroupPendingCovers.delete(book.bookUrl))
-            .onError(() => this.tileGroupPendingCovers.delete(book.bookUrl))
+            .onError(() => {
+              this.tileGroupPendingCovers.delete(book.bookUrl);
+              ShelfCoverThumbs.failed(this.shelfThemeCoverImage(this.themeCoverShown(book)));
+            })
         } else {
           Swiper() {
             ForEach(this.activeThemeBookCovers(book), (cover: ResourceStr, index: number) => {
@@ -8861,7 +8884,7 @@ export struct BookshelfPage {
                     if (this.tileGroupAwaitCovers && index === 0) this.tileGroupPendingCovers.add(`${book.bookUrl}#theme`);
                   })
               } else {
-                Image(cover)
+                Image(this.shelfThemeCoverImage(cover))
                   .width(width)
                   .height(height)
                   .objectFit(ImageFit.Fill)
@@ -8876,6 +8899,7 @@ export struct BookshelfPage {
                   })
                   .onError(() => {
                     if (index === 0) this.tileGroupPendingCovers.delete(`${book.bookUrl}#theme`);
+                    ShelfCoverThumbs.failed(this.shelfThemeCoverImage(cover));
                   })
               }
             }, (cover: ResourceStr, index: number) => `${book.bookUrl}_theme_${index}_${this.themeCoverKey(cover)}`)

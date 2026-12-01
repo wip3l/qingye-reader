@@ -8,7 +8,11 @@ const RIBBON_LINE_HEIGHT = 11;
  * 书架与设置预览共用；不截获封面的点击、长按或滑动。单角最多两项；一般纵排，更新与未读数合为横向胶囊。
  * 四个角用 @Builder 画在同一个组件里：书架连缓存页一屏有七八十本书的封面，四角各拆成子组件时就多出三百多个
  * 自定义组件，进出分组整页重建时光销毁它们就要二三十毫秒，正卡在动画起步那一帧。
+ *
+ * 可复用：书架网格滑动时空闲预建会销毁划出缓存区的格子，每销毁一个本组件主线程要 3–4ms（一次三四个就掉帧），
+ * 复用后放进父组件的复用池，新格子直接取来换参数。组件里除了 @Prop 没有别的实例状态，换参数即可。
  */
+@Reusable
 @Component
 export struct BookshelfCoverBadges {
   @Prop configuration: string = BookshelfCoverBadgeSettings.DEFAULT;
@@ -25,6 +29,20 @@ export struct BookshelfCoverBadges {
    * 更新标识与未读数不再画成小胶囊，改为从所在角的书边垂下（上角）或升起（下角）的丝带书签。
    */
   @Prop spineInset: number = -1;
+
+  /** 复用时按新参数刷新；没传的参数回到默认值（设置页预览只传一部分）。 */
+  aboutToReuse(params: Record<string, Object>): void {
+    this.configuration = (params.configuration as string | undefined) ?? BookshelfCoverBadgeSettings.DEFAULT;
+    this.typeLabel = (params.typeLabel as string | undefined) ?? '书';
+    this.typeColor = (params.typeColor as string | undefined) ?? '#3978C5';
+    this.sourceText = (params.sourceText as string | undefined) ?? '';
+    this.unreadCount = (params.unreadCount as number | undefined) ?? 0;
+    this.updated = (params.updated as boolean | undefined) ?? false;
+    this.pinned = (params.pinned as boolean | undefined) ?? false;
+    this.offline = (params.offline as boolean | undefined) ?? false;
+    this.selecting = (params.selecting as boolean | undefined) ?? false;
+    this.spineInset = (params.spineInset as number | undefined) ?? -1;
+  }
 
   hardcover(): boolean {
     return this.spineInset >= 0;
