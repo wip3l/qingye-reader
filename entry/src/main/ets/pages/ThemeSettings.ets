@@ -1,5 +1,6 @@
 import { MembershipBadge } from '../components/common/MembershipBadge';
 import { promptAction, router, SymbolGlyphModifier } from '@kit.ArkUI';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import deviceInfo from '@ohos.deviceInfo';
 import { HdsListItem, HdsSwipeActionOptions } from '../platform/Hds';
 import { common } from '@kit.AbilityKit';
@@ -2184,76 +2185,29 @@ struct ThemeSettingsPage {
 
   @Builder
   schemeOrganizeBar() {
-    Column() {
-      Divider()
-        .strokeWidth(0.5)
-        .color(ThemeRuntime.dividerColor(this.appDarkMode))
-      Row() {
-        this.schemeBarAction('pin')
-        this.schemeBarAction('share')
-        this.schemeBarAction('delete')
-      }
-      .width('100%')
-      .justifyContent(FlexAlign.SpaceAround)
-      .padding({ top: AppSpacing.SM, bottom: Math.max(AppSpacing.SM, this.navBarHeight) + AppSpacing.XS })
-    }
-    .width('100%')
-    .backgroundColor(this.cardColor())
-    .transition(TransitionEffect.translate({ y: 96 }).animation({ duration: 220, curve: Curve.Friction }))
+    MultiSelectActionBar({
+      actions: this.schemeBarActions(),
+      bottomInset: this.navBarHeight,
+      onAction: (key: string) => this.onSchemeBarAction(key)
+    })
+      .transition(TransitionEffect.translate({ y: 96 }).animation({ duration: 220, curve: Curve.Friction }))
   }
 
-  /**
-   * 整理底栏按钮只收固定的种类，可用状态和文字在这里直接读选中状态：
-   * 按值传进 @Builder 的 enabled/label 只取首次建出时的值（进整理时没选任何方案），之后选了也一直灰着。
-   */
-  @Builder
-  schemeBarAction(kind: string) {
-    Column({ space: AppSpacing.XXS }) {
-      SymbolGlyph(this.schemeBarIcon(kind))
-        .fontSize(22)
-        .fontColor([this.schemeBarColor(kind)])
-      Text(this.schemeBarLabel(kind))
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.schemeBarColor(kind))
-    }
-    .width(80)
-    .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
-    .opacity(this.schemeBarEnabled(kind) ? 1 : 0.35)
-    .enabled(this.schemeBarEnabled(kind))
-    .accessibilityGroup(true)
-    .accessibilityText(this.schemeBarLabel(kind))
-    .accessibilityRole(AccessibilityRoleType.BUTTON)
-    .onClick(() => this.onSchemeBarAction(kind))
+  schemeBarActions(): MultiSelectBarAction[] {
+    const count = this.schemeSelected.length;
+    return [
+      MultiSelectBarAction.of('pin', this.selectedSchemesAllPinned() ? '取消置顶' : '置顶', $r('sys.symbol.pin'), count > 0),
+      MultiSelectBarAction.of('share', '分享', $r('sys.symbol.share'), count === 1),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), count > 0, true)
+    ];
   }
 
-  schemeBarIcon(kind: string): Resource {
-    if (kind === 'pin') return $r('sys.symbol.pin');
-    if (kind === 'share') return $r('sys.symbol.share');
-    return $r('sys.symbol.trash');
-  }
-
-  schemeBarLabel(kind: string): string {
-    if (kind === 'pin') return this.selectedSchemesAllPinned() ? '取消置顶' : '置顶';
-    if (kind === 'share') return '分享';
-    return '删除';
-  }
-
-  schemeBarColor(kind: string): string {
-    return kind === 'delete' ? ThemeRuntime.dangerColor(this.appDarkMode) : this.primaryTextColor();
-  }
-
-  schemeBarEnabled(kind: string): boolean {
-    if (kind === 'share') return this.schemeSelected.length === 1;
-    return this.schemeSelected.length > 0;
-  }
-
-  onSchemeBarAction(kind: string): void {
-    if (!this.schemeBarEnabled(kind)) return;
-    if (kind === 'pin') {
+  onSchemeBarAction(key: string): void {
+    if (key === 'pin') {
       this.batchPinSelectedSchemes();
-    } else if (kind === 'share') {
-      this.requestThemeExport(this.schemeSelected[0]);
-    } else {
+    } else if (key === 'share') {
+      if (this.schemeSelected.length === 1) this.requestThemeExport(this.schemeSelected[0]);
+    } else if (key === 'delete') {
       this.requestDeleteSelectedSchemes();
     }
   }

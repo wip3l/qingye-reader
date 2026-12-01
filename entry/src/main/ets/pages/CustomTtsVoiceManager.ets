@@ -1,5 +1,6 @@
 import { router } from '@kit.ArkUI';
 import picker from '@ohos.file.picker';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import fs from '@ohos.file.fs';
 import { util } from '@kit.ArkTS';
 import { HttpTTS, HttpClient } from '@legado/sourceengine';
@@ -29,7 +30,7 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { CollapsingHeader } from '../utils/CollapsingHeader';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
-import { PopupMenuAction, PopupMenuHeader } from '../components/common/PopupMenuAction';
+import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { LocalTtsModel, LocalTtsModels } from '../utils/localtts/LocalTtsModels';
 import { LocalTtsSelection } from '../utils/localtts/LocalTtsSelection';
 import { LocalTtsEngine } from '../utils/localtts/LocalTtsEngine';
@@ -152,7 +153,6 @@ struct CustomTtsVoiceManagerPage {
   @State editJsEngine: string = '';
   @State editEnabledCookieJar: boolean = false;
   @State showVoiceActionMenu: boolean = false;
-  @State showBatchMoreMenu: boolean = false;
   @State actionVoiceId: string = '';
   @State contextMenuX: number = 16;
   @State contextMenuY: number = 96;
@@ -212,8 +212,9 @@ struct CustomTtsVoiceManagerPage {
 
   build() {
     Stack({ alignContent: Alignment.BottomEnd }) {
-      PageScaffold({ title: '音色管理', scrollable: false, edgeToEdge: true,
+      PageScaffold({ title: this.managerTitle(), scrollable: false, edgeToEdge: true,
         externalCollapse: this.headerCollapse, content: (): void => { this.managerContent(); },
+        onBack: (): void => { if (this.selectionMode) this.exitSelectionMode(); else router.back(); },
         actions: (): void => { this.managerActions(); } })
 
       if (!this.selectionMode && !this.isImporting && !this.isBatchOperating) {
@@ -250,12 +251,28 @@ struct CustomTtsVoiceManagerPage {
 
   @Builder
   managerActions() {
-    ImmersiveHeaderAction({
-      label: this.selectionMode ? '取消' : '批量',
-      accessibilityLabel: this.selectionMode ? '退出音色批量管理' : '批量管理音色',
-      onTap: () => { this.selectionMode ? this.exitSelectionMode() : this.enterSelectionMode(); }
-    })
-      .margin({ right: AppSpacing.XL })
+    if (this.selectionMode) {
+      // 多选时左上返回键退出多选，右上是全选。
+      ImmersiveHeaderAction({
+        label: this.isAllSelected() ? '取消全选' : '全选',
+        tint: this.accentColor(),
+        actionEnabled: !this.isBatchOperating,
+        onTap: () => this.toggleAllVoices()
+      })
+        .margin({ right: AppSpacing.XL })
+    } else {
+      ImmersiveHeaderAction({
+        label: '批量',
+        accessibilityLabel: '批量管理音色',
+        onTap: () => this.enterSelectionMode()
+      })
+        .margin({ right: AppSpacing.XL })
+    }
+  }
+
+  managerTitle(): string {
+    if (!this.selectionMode) return '音色管理';
+    return this.selectedVoiceIds.length > 0 ? `已选 ${this.selectedVoiceIds.length} 个音色` : '选择音色';
   }
 
   @Builder
@@ -265,7 +282,6 @@ struct CustomTtsVoiceManagerPage {
         ListItem() {
           Column() {
             this.searchBar()
-            if (this.selectionMode) { this.selectionHeader() }
           }.width('100%').padding({ top: PageScaffold.BAR_HEIGHT + this.statusBarHeight })
         }
         if (!this.selectionMode && !this.searchText) {
@@ -1340,7 +1356,6 @@ struct CustomTtsVoiceManagerPage {
 
   exitSelectionMode(): void {
     this.stopVoiceSelectionAutoScroll();
-    this.showBatchMoreMenu = false;
     this.selectionMode = false;
     this.headerCollapse = 0;
     this.voiceListScroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -2165,34 +2180,6 @@ struct CustomTtsVoiceManagerPage {
   }
 
   @Builder
-  selectionHeader() {
-    Row() {
-      Text(this.isAllSelected() ? '☑' : '☐')
-        .fontSize(AppFontSize.TITLE)
-        .fontColor(this.accentColor())
-        .width(28)
-        .textAlign(TextAlign.Center)
-        .onClick(() => {
-          this.toggleAllVoices();
-        })
-      Text(`已选择 ${this.selectedVoiceIds.length} 个音色`)
-        .fontSize(AppFontSize.BODY)
-        .fontColor(this.subTextColor())
-        .margin({ left: AppSpacing.MD })
-        .layoutWeight(1)
-      Text(this.isAllSelected() ? '取消全选' : '全选')
-        .fontSize(AppFontSize.BODY)
-        .fontColor(this.accentColor())
-        .onClick(() => {
-          this.toggleAllVoices();
-        })
-    }
-    .width('100%')
-    .height(42)
-    .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
-  }
-
-  @Builder
   voiceListItem(voice: HttpTTS) {
     Row() {
       if (this.selectionMode) {
@@ -2327,67 +2314,33 @@ struct CustomTtsVoiceManagerPage {
 
   @Builder
   batchBar() {
-    Row() {
-      Button('启用')
-        .layoutWeight(1)
-        .height(42)
-        .enabled(this.selectedVoiceIds.length > 0 && !this.isBatchOperating)
-        .backgroundColor(this.buttonColor())
-        .fontColor(ThemeRuntime.onAccentColor())
-        .onClick(() => {
-          this.batchSetEnabled(true);
-        })
-      Button('禁用')
-        .layoutWeight(1)
-        .height(42)
-        .margin({ left: AppSpacing.MD })
-        .enabled(this.selectedVoiceIds.length > 0 && !this.isBatchOperating)
-        .backgroundColor(this.inputColor())
-        .fontColor(this.primaryTextColor())
-        .onClick(() => {
-          this.batchSetEnabled(false);
-        })
-      Button('更多')
-        .layoutWeight(1)
-        .height(42)
-        .margin({ left: AppSpacing.MD })
-        .enabled(this.selectedVoiceIds.length > 0 && !this.isBatchOperating)
-        .backgroundColor(this.inputColor())
-        .fontColor(this.primaryTextColor())
-        .onClick(() => {
-          this.showBatchMoreMenu = true;
-        })
-        .bindPopup(this.showBatchMoreMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-          this.batchMorePopupMenu()
-        }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
-          this.showBatchMoreMenu = false;
-        }))
-    }
-    .width('100%')
-    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: this.navBarHeight + AppSpacing.LG })
-    .backgroundColor(this.cardColor())
+    MultiSelectActionBar({
+      actions: this.voiceBatchActions(),
+      bottomInset: this.navBarHeight,
+      onAction: (key: string) => this.onVoiceBatchAction(key)
+    })
   }
 
-  @Builder
-  batchMorePopupMenu() {
-    Scroll() {
-      Column() {
-        PopupMenuHeader(`已选择 ${this.selectedVoiceIds.length} 个音色`, this.subTextColor())
-        PopupMenuAction($r('sys.symbol.download'), '导出 JSON', this.primaryTextColor(), () => {
-          this.showBatchMoreMenu = false;
-          if (!this.isExporting) this.batchExport();
-        })
-        PopupMenuAction($r('sys.symbol.trash'), '删除', ThemeRuntime.dangerColor(this.appDarkMode), () => {
-          this.showBatchMoreMenu = false;
-          this.batchDelete();
-        })
-      }
-      .width('100%')
+  voiceBatchActions(): MultiSelectBarAction[] {
+    const any = this.selectedVoiceIds.length > 0 && !this.isBatchOperating;
+    return [
+      MultiSelectBarAction.of('enable', '启用', $r('sys.symbol.checkmark_circle'), any),
+      MultiSelectBarAction.of('disable', '禁用', $r('sys.symbol.minus_circle'), any),
+      MultiSelectBarAction.of('export', '导出', $r('sys.symbol.download'), any && !this.isExporting),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), any, true)
+    ];
+  }
+
+  onVoiceBatchAction(key: string): void {
+    if (key === 'enable') {
+      this.batchSetEnabled(true);
+    } else if (key === 'disable') {
+      this.batchSetEnabled(false);
+    } else if (key === 'export') {
+      if (!this.isExporting) this.batchExport();
+    } else if (key === 'delete') {
+      this.batchDelete();
     }
-    .width(188)
-    .constraintSize({ maxHeight: ImmersiveMaterialRuntime.popupMenuMaxHeight() })
-    .scrollBar(BarState.Off)
-    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
   @Builder

@@ -1,5 +1,6 @@
 import deviceInfo from '@ohos.deviceInfo';
 import { HdsListItem, HdsSwipeActionOptions } from '../../platform/Hds';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../common/MultiSelectActionBar';
 import { SymbolGlyphModifier } from '@kit.ArkUI';
 import { Book, BookChapter, Bookmark } from '@legado/sourceengine';
 import { ChapterWordCounts } from '../../core/book/ChapterWordCounts';
@@ -1020,6 +1021,10 @@ export struct ReaderTocPanel {
     }
   }
 
+  private bookmarkBatchActions(): MultiSelectBarAction[] {
+    return [MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), this.selectedBookmarkIds.length > 0, true)];
+  }
+
   private cancelBookmarkMultiSelect(): void {
     this.bookmarkMultiSelectMode = false;
     this.selectedBookmarkIds = [];
@@ -1217,6 +1222,18 @@ export struct ReaderTocPanel {
       } else if (this.tab === 1) {
         this.bookmarkSummary()
         this.bookmarkList()
+        if (this.bookmarkMultiSelectMode) {
+          // 共用的多选底栏，配色跟阅读主题走。
+          MultiSelectActionBar({
+            actions: this.bookmarkBatchActions(),
+            textColor: this.textColor,
+            barColor: '#00000000',
+            lineColor: this.panelBorderColor,
+            onAction: (key: string) => {
+              if (key === 'delete') this.deleteSelectedBookmarks();
+            }
+          })
+        }
       } else {
         this.noteSummary()
         this.noteList()
@@ -1642,26 +1659,23 @@ export struct ReaderTocPanel {
   @Builder
   bookmarkSummary() {
     if (this.bookmarkMultiSelectMode) {
-      Row({ space: AppSpacing.XL }) {
-        Text(`已选 ${this.selectedBookmarkIds.length} 项`)
+      // 多选顶行：左“完成”退出，中间已选数量，右“全选”；删除在底栏。
+      Row({ space: AppSpacing.LG }) {
+        Text('完成')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.textColor)
+          .accessibilityText('退出多选')
+          .onClick(() => this.cancelBookmarkMultiSelect())
+        Text(this.selectedBookmarkIds.length > 0 ? `已选 ${this.selectedBookmarkIds.length} 项` : '选择书签')
+          .fontSize(AppFontSize.BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.textColor)
+          .textAlign(TextAlign.Center)
           .layoutWeight(1)
         Text(this.selectedBookmarkIds.length === this.bookmarks.length ? '取消全选' : '全选')
           .fontSize(AppFontSize.BODY)
           .fontColor(this.accentColor)
           .onClick(() => this.toggleSelectAllBookmarks())
-        Text('删除')
-          .fontSize(AppFontSize.BODY)
-          .fontColor(this.selectedBookmarkIds.length > 0 ? ThemeRuntime.dangerColor(this.appDarkMode) : this.subTextColor)
-          .enabled(this.selectedBookmarkIds.length > 0)
-          .onClick(() => {
-            this.deleteSelectedBookmarks();
-          })
-        Text('取消')
-          .fontSize(AppFontSize.BODY)
-          .fontColor(this.subTextColor)
-          .onClick(() => this.cancelBookmarkMultiSelect())
       }
       .width('100%')
       .height(52)

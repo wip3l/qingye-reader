@@ -1,5 +1,6 @@
 import { ShelfCoverDecode } from '../../utils/ShelfCoverDecode';
 import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../common/MultiSelectActionBar';
 import { SharedElementMotion } from '../../utils/SharedElementMotion';
 import { ShelfCoverLocator, ShelfCoverLook } from '../../utils/ShelfCoverLocator';
 import { ShelfBookPerspective, ShelfBookShape } from '../../utils/ShelfBookPerspective';
@@ -3471,71 +3472,64 @@ export struct BookshelfPage {
     return `另有 ${offscreen.length} 本选中的书在${this.multiSelectPlacesText(offscreen)}，操作会一起处理`;
   }
 
+  /** 多选底栏：共用的多选底栏放“分组 / 删除 / 更多”，“另有 N 本…”提示浮在底栏上方。 */
   @Builder
   bookMultiSelectBar() {
-    Column({ space: 8 }) {
+    Column({ space: AppSpacing.SM }) {
       if (this.multiSelectOffscreenHint().length > 0) {
-        Text(this.multiSelectOffscreenHint())
-          .width('100%')
-          .fontSize(AppFontSize.CAPTION)
-          .lineHeight(18)
-          .fontColor(this.secondaryTextColor())
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: 6, bottom: 6 })
-          .borderRadius(8)
-          .backgroundColor(this.inputColor())
+        Column() {
+          Text(this.multiSelectOffscreenHint())
+            .width('100%')
+            .fontSize(AppFontSize.CAPTION)
+            .lineHeight(18)
+            .fontColor(this.secondaryTextColor())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: 6, bottom: 6 })
+            .borderRadius(8)
+            .backgroundColor(this.cardColor())
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
       }
-      Row({ space: 10 }) {
-        Button('删除', { type: ButtonType.Normal })
-          .layoutWeight(1)
-          .height(42)
-          .fontSize(AppFontSize.BODY)
-          .borderRadius(ThemeRuntime.buttonRadius())
-          .backgroundColor(ThemeRuntime.dangerColor(this.appDarkMode))
-          .fontColor(ThemeRuntime.onAccentColor())
-          .enabled(this.selectedBookUrls.length > 0)
-          .onClick(() => {
-            if (this.selectedBookUrls.length > 0) this.openBatchDeleteDialog();
-          })
-        Button('分组', { type: ButtonType.Normal })
-          .layoutWeight(1)
-          .height(42)
-          .fontSize(AppFontSize.BODY)
-          .borderRadius(ThemeRuntime.buttonRadius())
-          .backgroundColor(this.buttonColor())
-          .fontColor(ThemeRuntime.onAccentColor())
-          .enabled(this.selectedBookUrls.length > 0)
-          .onClick(() => {
-            if (this.selectedBookUrls.length > 0) {
-              this.groupPickerSingleBookUrl = '';
-              this.showBookGroupPicker = true;
-            }
-          })
-        Button('更多', { type: ButtonType.Normal })
-          .layoutWeight(1)
-          .height(42)
-          .fontSize(AppFontSize.BODY)
-          .borderRadius(ThemeRuntime.buttonRadius())
-          .backgroundColor(this.inputColor())
-          .fontColor(this.primaryTextColor())
-          .enabled(this.selectedBookUrls.length > 0)
-          .onClick(() => {
-            if (this.selectedBookUrls.length > 0) this.showMultiSelectMoreMenu = true;
-          })
-          .bindPopup(this.isBookMultiSelect && this.showMultiSelectMoreMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-            this.multiSelectMoreMenu()
-          }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
-            this.showMultiSelectMoreMenu = false;
-          }))
+      // “更多”菜单挂在底栏外层，TopRight 正好指向最右边的“更多”。
+      Column() {
+        MultiSelectActionBar({
+          actions: this.bookMultiSelectActions(),
+          bottomInset: this.navBarHeight,
+          onAction: (key: string) => this.onBookMultiSelectAction(key)
+        })
       }
       .width('100%')
+      .bindPopup(this.isBookMultiSelect && this.showMultiSelectMoreMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+        this.multiSelectMoreMenu()
+      }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
+        this.showMultiSelectMoreMenu = false;
+      }))
     }
     .width('100%')
-    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: 10, bottom: this.multiSelectBottomPadding() })
-    .backgroundColor(this.glassCardColor())
-    .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
     .alignSelf(ItemAlign.End)
+  }
+
+  bookMultiSelectActions(): MultiSelectBarAction[] {
+    const any = this.selectedBookUrls.length > 0;
+    return [
+      MultiSelectBarAction.of('group', '分组', $r('sys.symbol.folder'), any),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), any, true),
+      MultiSelectBarAction.of('more', '更多', $r('sys.symbol.more'), any)
+    ];
+  }
+
+  onBookMultiSelectAction(key: string): void {
+    if (this.selectedBookUrls.length === 0) return;
+    if (key === 'group') {
+      this.groupPickerSingleBookUrl = '';
+      this.showBookGroupPicker = true;
+    } else if (key === 'delete') {
+      this.openBatchDeleteDialog();
+    } else if (key === 'more') {
+      this.showMultiSelectMoreMenu = true;
+    }
   }
 
   /** 多选底栏“更多”菜单：系统菜单贴着按钮向上弹出。 */
@@ -5974,7 +5968,7 @@ export struct BookshelfPage {
     const comfortableGap = 20;
     // 底栏上方有“另有 N 本…”提示时再让出一行提示的高度。
     const multiSelectBarHeight = this.isBookMultiSelect ?
-      104 + (this.multiSelectOffscreenHint().length > 0 ? 38 : 0) : 0;
+      MultiSelectActionBar.HEIGHT + 16 + (this.multiSelectOffscreenHint().length > 0 ? 44 : 0) : 0;
     if (deviceInfo.sdkApiVersion < 23) {
       return comfortableGap + multiSelectBarHeight;
     }
@@ -9414,10 +9408,6 @@ export struct BookshelfPage {
   @Builder
   contextActionItem(icon: Resource, label: string, color: string, action: () => void) {
     PopupMenuAction(icon, label, color, action)
-  }
-
-  multiSelectBottomPadding(): number {
-    return Math.max(this.navBarHeight, 8) + 6;
   }
 
   addEditingTag(): void {

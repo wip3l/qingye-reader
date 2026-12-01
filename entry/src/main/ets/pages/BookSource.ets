@@ -1,5 +1,6 @@
 import { SourceGroupSortList } from '../components/book/SourceGroupSortList';
 import { BookSourceExport } from '../utils/BookSourceExport';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import { NativeSourceService, NativeSourceSpec, BookSource, SearchBook, BookListRule, SearchRule, ExploreRule, BookInfoRule, TocRule, ContentRule, HttpClient, HttpResponse, RawHttpTextClient, VerificationSupport, TlsTrustStore, BookSourceLoginItem, BookSourceScriptRunner, BookSourceLoginCrypto, BookSourceExecutionJournal, BookSourceRuntimeRouter, SourceRuntimeDecision, SourceRuntimeStage, AnalyzeUrl, sleepMs } from '@legado/sourceengine';
 import { AppCookies } from '../platform/Cookies';
 import { router, promptAction } from '@kit.ArkUI';
@@ -137,7 +138,6 @@ const SOURCE_SEARCH_ROW_HEIGHT: number = 40 + AppSpacing.MD * 2;
 // 与左侧返回钮、ImmersiveHeaderAction 同尺寸。
 const SOURCE_HEADER_CONTROL_SIZE: number = ImmersiveHeaderAction.SIZE;
 const SOURCE_SEARCH_INPUT_KEY: string = 'book_source_search_input';
-const SOURCE_SELECTION_ROW_HEIGHT: number = 42;
 
 interface BookSourceHeaderButtonOptions {
   icon: Resource;
@@ -530,40 +530,6 @@ struct BookSourcePage {
             }
           }
 
-          if (this.selectionMode) {
-            Row() {
-              Text(this.isAllSelected() ? '☑' : '☐')
-                .fontSize(AppFontSize.TITLE)
-                .fontColor(this.accentColor())
-                .width(28)
-                .textAlign(TextAlign.Center)
-                .onClick(() => {
-                  if (this.isBatchOperating) {
-                    return;
-                  }
-                  this.toggleAllSources();
-                })
-
-              Text(`已选择 ${this.selectedSourceUrls.length}/${this.sources.length}`)
-                .fontSize(AppFontSize.BODY)
-                .fontColor(this.secondaryTextColor())
-                .margin({ left: AppSpacing.MD })
-                .layoutWeight(1)
-
-              Text(this.isAllSelected() ? '取消全选' : '全选')
-                .fontSize(AppFontSize.BODY)
-                .fontColor(this.isBatchOperating ? this.subTextColor() : this.accentColor())
-                .onClick(() => {
-                  if (this.isBatchOperating) {
-                    return;
-                  }
-                  this.toggleAllSources();
-                })
-            }
-            .width('100%')
-            .height(SOURCE_SELECTION_ROW_HEIGHT)
-            .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
-          }
         }
         .width('100%')
         .translate({ y: -this.sourceHeaderCollapseValue() })
@@ -739,60 +705,20 @@ struct BookSourcePage {
         }
 
         if (this.selectionMode) {
-          Row() {
-            Button('启用')
-              .layoutWeight(1)
-              .height(42)
-              .enabled(this.selectedSourceUrls.length > 0 && !this.isBatchOperating)
-              .backgroundColor(this.buttonColor())
-              .fontColor(ThemeRuntime.onAccentColor())
-              .onClick(() => {
-                this.batchSetEnabled(true);
-              })
-
-            Button('禁用')
-              .layoutWeight(1)
-              .height(42)
-              .margin({ left: AppSpacing.MD })
-              .enabled(this.selectedSourceUrls.length > 0 && !this.isBatchOperating)
-              .backgroundColor(this.inputColor())
-              .fontColor(this.primaryTextColor())
-              .onClick(() => {
-                this.batchSetEnabled(false);
-              })
-
-            Button('分组')
-              .layoutWeight(1)
-              .height(42)
-              .margin({ left: AppSpacing.MD })
-              .enabled(this.selectedSourceUrls.length > 0 && !this.isBatchOperating)
-              .backgroundColor(this.inputColor())
-              .fontColor(this.primaryTextColor())
-              .onClick(() => {
-                this.groupNameInput = this.commonSelectedGroupName();
-                this.showGroupDialog = true;
-              })
-
-            Button('更多')
-              .layoutWeight(1)
-              .height(42)
-              .margin({ left: AppSpacing.MD })
-              .enabled(this.selectedSourceUrls.length > 0 && !this.isBatchOperating)
-              .backgroundColor(this.inputColor())
-              .fontColor(this.primaryTextColor())
-              .onClick(() => {
-                this.showMoreActionDialog = true;
-              })
-              .bindPopup(this.showMoreActionDialog, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-                this.batchMorePopupMenu()
-              }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
-                this.showMoreActionDialog = false;
-              }))
+          // “更多”菜单挂在底栏外层，TopRight 正好指向最右边的“更多”。
+          Column() {
+            MultiSelectActionBar({
+              actions: this.sourceBatchActions(),
+              bottomInset: this.navBarHeight,
+              onAction: (key: string) => this.onSourceBatchAction(key)
+            })
           }
           .width('100%')
-          .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.LG })
-          .backgroundColor(this.glassCardColor())
-          .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
+          .bindPopup(this.showMoreActionDialog, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+            this.batchMorePopupMenu()
+          }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
+            this.showMoreActionDialog = false;
+          }))
         }
       }
       .width('100%')
@@ -890,26 +816,41 @@ struct BookSourcePage {
   @Builder
   bookSourceTitleBar() {
     Row() {
-      ImmersiveBackButton({ iconColor: this.primaryTextColor(), darkMode: this.appDarkMode,
-        buttonSize: 40, containerWidth: 56, materialScale: 0.83, compactLayout: true,
-        onBack: () => router.back() })
-
-      Text('书源管理')
-        .fontSize(AppFontSize.TITLE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.primaryTextColor())
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .layoutWeight(1)
-
       if (this.selectionMode) {
+        // 多选顶栏：左“完成”退出，中间已选数量，右“全选”。
         ImmersiveHeaderAction({
-          label: '取消',
+          label: '完成',
           actionEnabled: !this.isBatchOperating,
           accessibilityLabel: '退出多选',
           onTap: () => this.exitSelectionMode()
         })
+          .margin({ left: AppSpacing.XL })
+        Text(this.selectedSourceUrls.length > 0 ? `已选 ${this.selectedSourceUrls.length} 个书源` : '选择书源')
+          .fontSize(AppFontSize.SUBTITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .layoutWeight(1)
+        ImmersiveHeaderAction({
+          label: this.isAllSelected() ? '取消全选' : '全选',
+          tint: this.accentColor(),
+          actionEnabled: !this.isBatchOperating,
+          onTap: () => this.toggleAllSources()
+        })
       } else {
+        ImmersiveBackButton({ iconColor: this.primaryTextColor(), darkMode: this.appDarkMode,
+          buttonSize: 40, containerWidth: 56, materialScale: 0.83, compactLayout: true,
+          onBack: () => router.back() })
+
+        Text('书源管理')
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
         this.sourceHeaderCircleButton({ icon: $r('sys.symbol.magnifyingglass'),
           active: this.sourceSearchOpen || this.searchText.trim().length > 0,
           label: '搜索书源', badge: '', busy: false, onTap: () => {
@@ -1003,6 +944,33 @@ struct BookSourcePage {
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
+  sourceBatchActions(): MultiSelectBarAction[] {
+    const any = this.selectedSourceUrls.length > 0 && !this.isBatchOperating;
+    return [
+      MultiSelectBarAction.of('enable', '启用', $r('sys.symbol.checkmark_circle'), any),
+      MultiSelectBarAction.of('disable', '禁用', $r('sys.symbol.minus_circle'), any),
+      MultiSelectBarAction.of('group', '分组', $r('sys.symbol.folder'), any),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), any, true),
+      MultiSelectBarAction.of('more', '更多', $r('sys.symbol.more'), any)
+    ];
+  }
+
+  onSourceBatchAction(key: string): void {
+    if (this.selectedSourceUrls.length === 0 || this.isBatchOperating) return;
+    if (key === 'enable') {
+      this.batchSetEnabled(true);
+    } else if (key === 'disable') {
+      this.batchSetEnabled(false);
+    } else if (key === 'group') {
+      this.groupNameInput = this.commonSelectedGroupName();
+      this.showGroupDialog = true;
+    } else if (key === 'delete') {
+      this.showBatchDeleteDialog = true;
+    } else if (key === 'more') {
+      this.showMoreActionDialog = true;
+    }
+  }
+
   @Builder
   batchMorePopupMenu() {
     Scroll() {
@@ -1031,10 +999,6 @@ struct BookSourcePage {
         this.popupActionItem($r('sys.symbol.download'), '导出 JSON', this.primaryTextColor(), () => {
           this.showMoreActionDialog = false;
           this.exportSelectedSources();
-        })
-        this.popupActionItem($r('sys.symbol.trash'), '删除', ThemeRuntime.dangerColor(this.appDarkMode), () => {
-          this.showMoreActionDialog = false;
-          this.showBatchDeleteDialog = true;
         })
       }
       .width('100%')
@@ -2275,8 +2239,8 @@ struct BookSourcePage {
 
   sourceListTopInset(): number {
     // 列表留白和头部占位保持展开时的尺寸；仅平移悬浮控件，避免滚动时列表跳动。
-    // 普通模式只有一行分组/类型组合栏；多选模式改为选择计数行。
-    let extra = this.selectionMode ? SOURCE_SELECTION_ROW_HEIGHT : 0;
+    // 普通模式只有一行分组/类型组合栏；多选模式的计数和全选都在顶栏里。
+    let extra = 0;
     if (!this.selectionMode) {
       extra += SOURCE_FORMAT_BAR_HEIGHT + AppSpacing.MD;
       if (this.showCompatSourceNotice()) extra += COMPAT_SOURCE_NOTICE_HEIGHT + AppSpacing.MD;

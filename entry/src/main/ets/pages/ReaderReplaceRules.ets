@@ -1,5 +1,6 @@
 import { promptAction, router } from '@kit.ArkUI';
 import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { Book, HttpClient, JavaRegexCompat, ReplaceRuleImport } from '@legado/sourceengine';
@@ -531,40 +532,52 @@ struct ReaderReplaceRulesPage {
   @Builder
   titleBar() {
     Row() {
-      ImmersiveBackButton({
-        iconColor: this.primaryTextColor(),
-        darkMode: this.appDarkMode,
-        buttonSize: 40,
-        containerWidth: 56,
-        materialScale: 0.83,
-        compactLayout: true,
-        onBack: () => {
-          if (this.editing) {
-            this.closeEditor();
-          } else if (this.selectionMode) {
-            this.exitRuleSelectionMode();
-          } else {
-            router.back();
-          }
-        }
-      })
-      Text(this.editing ? (this.draft.name ? '编辑替换规则' : '新增替换规则') :
-        (this.previewMode ? '替换净化配置' : '替换净化'))
-        .fontSize(AppFontSize.TITLE)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.primaryTextColor())
-        .layoutWeight(1)
-      if (!this.editing) {
+      if (this.selectionMode && !this.editing) {
+        // 多选顶栏：左“完成”退出，中间已选数量，右“全选”。
+        ImmersiveHeaderAction({ label: '完成', accessibilityLabel: '退出多选', onTap: () => this.exitRuleSelectionMode() })
+          .margin({ left: AppSpacing.XL })
+        Text(this.selectedRuleIds.length > 0 ? `已选 ${this.selectedRuleIds.length} 条规则` : '选择规则')
+          .fontSize(AppFontSize.SUBTITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .layoutWeight(1)
         ImmersiveHeaderAction({
-          label: this.selectionMode ? '取消' : '选择',
-          onTap: () => {
-            if (this.selectionMode) {
+          label: this.areAllVisibleRulesSelected() ? '取消全选' : '全选',
+          tint: this.accentColor(),
+          onTap: () => this.toggleAllVisibleRules()
+        })
+      } else {
+        ImmersiveBackButton({
+          iconColor: this.primaryTextColor(),
+          darkMode: this.appDarkMode,
+          buttonSize: 40,
+          containerWidth: 56,
+          materialScale: 0.83,
+          compactLayout: true,
+          onBack: () => {
+            if (this.editing) {
+              this.closeEditor();
+            } else if (this.selectionMode) {
               this.exitRuleSelectionMode();
             } else {
-              this.enterEmptyRuleSelectionMode();
+              router.back();
             }
           }
         })
+        Text(this.editing ? (this.draft.name ? '编辑替换规则' : '新增替换规则') :
+          (this.previewMode ? '替换净化配置' : '替换净化'))
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .layoutWeight(1)
+        if (!this.editing) {
+          ImmersiveHeaderAction({
+            label: '选择',
+            onTap: () => this.enterEmptyRuleSelectionMode()
+          })
+        }
       }
     }
     .width('100%')
@@ -717,9 +730,7 @@ struct ReaderReplaceRulesPage {
         .margin({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.MD })
         .onChange((value: string) => this.query = value)
 
-      if (this.selectionMode) {
-        this.ruleSelectionHeader()
-      } else {
+      if (!this.selectionMode) {
         this.bookKindScopeRow()
       }
 
@@ -1340,73 +1351,48 @@ struct ReaderReplaceRulesPage {
     return (value || '').replace(/\s+/g, ' ').trim().substring(0, 360) || '（空内容）';
   }
 
-  @Builder
-  ruleSelectionHeader() {
-    Row() {
-      Text(this.areAllVisibleRulesSelected() ? '☑' : '☐')
-        .fontSize(AppFontSize.TITLE)
-        .fontColor(this.accentColor())
-        .width(28)
-        .textAlign(TextAlign.Center)
-        .onClick(() => this.toggleAllVisibleRules())
-      Text(`已选择 ${this.selectedRuleIds.length}/${this.filteredRules().length}`)
-        .fontSize(AppFontSize.BODY)
-        .fontColor(this.subTextColor())
-        .margin({ left: AppSpacing.MD })
-        .layoutWeight(1)
-      Text(this.areAllVisibleRulesSelected() ? '取消全选' : '全选')
-        .fontSize(AppFontSize.BODY)
-        .fontColor(this.accentColor())
-        .onClick(() => this.toggleAllVisibleRules())
-    }
-    .width('100%')
-    .height(42)
-    .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
-  }
-
+  /** “更多”菜单挂在底栏外层，TopRight 正好指向最右边的“更多”。 */
   @Builder
   ruleBatchBar() {
-    Row() {
-      Button('启用')
-        .layoutWeight(1)
-        .height(42)
-        .enabled(this.selectedRuleIds.length > 0 && !this.isBatchOperating)
-        .backgroundColor(this.buttonColor())
-        .fontColor(ThemeRuntime.onAccentColor())
-        .onClick(() => this.batchSetRulesEnabled(true))
-      Button('禁用')
-        .layoutWeight(1)
-        .height(42)
-        .margin({ left: AppSpacing.MD })
-        .enabled(this.selectedRuleIds.length > 0 && !this.isBatchOperating)
-        .backgroundColor(this.inputColor())
-        .fontColor(this.primaryTextColor())
-        .onClick(() => this.batchSetRulesEnabled(false))
-      Button('删除')
-        .layoutWeight(1)
-        .height(42)
-        .margin({ left: AppSpacing.MD })
-        .enabled(this.selectedRuleIds.length > 0 && !this.isBatchOperating)
-        .backgroundColor(ThemeRuntime.dangerColor(this.appDarkMode))
-        .fontColor(ThemeRuntime.onAccentColor())
-        .onClick(() => this.batchDeleteRules())
-      Button('更多')
-        .layoutWeight(1)
-        .height(42)
-        .margin({ left: AppSpacing.MD })
-        .enabled(!this.isBatchOperating)
-        .backgroundColor(this.inputColor())
-        .fontColor(this.primaryTextColor())
-        .onClick(() => this.showRuleMoreDialog = true)
-        .bindPopup(this.showRuleMoreDialog, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
-          this.ruleBatchMorePopupMenu()
-        }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
-          this.showRuleMoreDialog = false;
-        }))
+    Column() {
+      MultiSelectActionBar({
+        actions: this.ruleBatchActions(),
+        bottomInset: this.navBarHeight,
+        onAction: (key: string) => this.onRuleBatchAction(key)
+      })
     }
     .width('100%')
-    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD, bottom: AppSpacing.LG })
-    .backgroundColor(this.cardColor())
+    .bindPopup(this.showRuleMoreDialog, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
+      this.ruleBatchMorePopupMenu()
+    }, Placement.TopRight, this.appDarkMode, this.accentColor(), () => {
+      this.showRuleMoreDialog = false;
+    }))
+  }
+
+  ruleBatchActions(): MultiSelectBarAction[] {
+    const any = this.selectedRuleIds.length > 0 && !this.isBatchOperating;
+    return [
+      MultiSelectBarAction.of('enable', '启用', $r('sys.symbol.checkmark_circle'), any),
+      MultiSelectBarAction.of('disable', '禁用', $r('sys.symbol.minus_circle'), any),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), any, true),
+      MultiSelectBarAction.of('more', '更多', $r('sys.symbol.more'), !this.isBatchOperating)
+    ];
+  }
+
+  onRuleBatchAction(key: string): void {
+    if (this.isBatchOperating) return;
+    if (key === 'more') {
+      this.showRuleMoreDialog = true;
+      return;
+    }
+    if (this.selectedRuleIds.length === 0) return;
+    if (key === 'enable') {
+      this.batchSetRulesEnabled(true);
+    } else if (key === 'disable') {
+      this.batchSetRulesEnabled(false);
+    } else if (key === 'delete') {
+      this.batchDeleteRules();
+    }
   }
 
   @Builder
@@ -1735,6 +1721,8 @@ struct ReaderReplaceRulesPage {
   // 列表底部避让：右下角悬浮新增按钮（52 高，底边距 navBarHeight+22）必须完整让出，
   // 否则最后一条卡片被按钮盖住，左滑露出的删除键无法点按。
   ruleListBottomInset(): number {
+    // 多选时底栏在列表下方，不用再避让小白条和右下角加号。
+    if (this.selectionMode) return AppSpacing.XL;
     return Math.max(20, this.navBarHeight + 88);
   }
 

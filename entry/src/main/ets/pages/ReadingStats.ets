@@ -1,5 +1,6 @@
 import { promptAction, SymbolGlyphModifier } from '@kit.ArkUI';
 import preferences from '@ohos.data.preferences';
+import { MultiSelectActionBar, MultiSelectBarAction } from '../components/common/MultiSelectActionBar';
 import deviceInfo from '@ohos.deviceInfo';
 import { HdsListItem, HdsSwipeActionOptions } from '../platform/Hds';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
@@ -21,7 +22,6 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { CollapsingHeader } from '../utils/CollapsingHeader';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
-import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
 import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
@@ -31,10 +31,8 @@ import { ThemedDialog } from '../utils/ThemedDialog';
 
 const STATS_MODES: string[] = ['day', 'week', 'month', 'year', 'all'];
 const STATS_MODE_LABELS: string[] = ['日', '周', '月', '年', '全部'];
-/** 多选底部胶囊：宽、高，以及列表末尾为它多留的高度（胶囊 + 上方范围说明 + 间距）。 */
-const SELECTION_DOCK_WIDTH: number = 252;
-const SELECTION_DOCK_HEIGHT: number = 54;
-const SELECTION_DOCK_SPACE: number = 104;
+/** 多选时列表末尾为底栏多留的高度（底栏 + 上方范围说明 + 间距）。 */
+const SELECTION_DOCK_SPACE: number = 96;
 
 interface ReadingStatsMetricDisplay {
   label: string;
@@ -1204,8 +1202,8 @@ struct ReadingStatsPage {
     return `删除范围：${this.periodTitle()} · ${this.deviceTitle()}`;
   }
   /**
-   * 多选底部：一颗沉浸光感胶囊放“合并”“删除 N 条”，上方常驻删除范围。合并要两条以上。
-   * 外层铺满整页、不拦触摸，只有胶囊本身接收点按。
+   * 多选底部：共用的多选底栏放“合并”“删除”，上方常驻删除范围。合并要两条以上。
+   * 外层铺满整页、不拦触摸，只有说明和底栏接收点按。
    */
   @Builder
   selectionDock() {
@@ -1214,45 +1212,22 @@ struct ReadingStatsPage {
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).constraintSize({ maxWidth: '90%' })
         .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: 3, bottom: 3 })
         .backgroundColor(this.cardColor()).borderRadius(12)
-      ImmersiveMaterialSurface({
-        surfaceWidth: SELECTION_DOCK_WIDTH,
-        surfaceHeight: SELECTION_DOCK_HEIGHT,
-        darkMode: this.appDarkMode,
-        fallbackColor: this.cardColor(),
-        glowColor: `#40${this.accentColor().substring(1)}`
-      }) {
-        Row({ space: AppSpacing.XS }) {
-          this.dockButton(false)
-          this.dockButton(true)
-        }.width('100%').height('100%').padding(5)
-      }
+      MultiSelectActionBar({
+        actions: this.selectionBarActions(),
+        bottomInset: this.navBarHeight,
+        onAction: (key: string) => {
+          if (key === 'delete') this.confirmDeleteSelected(); else if (key === 'merge') this.openMergeSelectionSheet();
+        }
+      })
     }.width('100%').height('100%').justifyContent(FlexAlign.End).alignItems(HorizontalAlign.Center)
-      .padding({ bottom: this.navBarHeight + AppSpacing.XL })
       .hitTestBehavior(HitTestMode.Transparent)
   }
-  /** 已选条数在这里读，不靠传值：按值传入的 @Builder 不刷新。 */
-  @Builder
-  dockButton(remove: boolean) {
-    Row({ space: 6 }) {
-      SymbolGlyph(remove ? $r('sys.symbol.trash') : $r('sys.symbol.rectangle_on_rectangle')).fontSize(18)
-        .fontColor([remove ? ThemeRuntime.dangerColor(this.appDarkMode) : this.primaryTextColor()])
-      Text(this.dockButtonLabel(remove)).fontSize(AppFontSize.BODY).fontWeight(FontWeight.Medium).maxLines(1)
-        .fontColor(remove ? ThemeRuntime.dangerColor(this.appDarkMode) : this.primaryTextColor())
-    }.layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
-      .borderRadius((SELECTION_DOCK_HEIGHT - 10) / 2)
-      .backgroundColor(remove ? `#1F${ThemeRuntime.dangerColor(this.appDarkMode).substring(1)}` : Color.Transparent)
-      .opacity(this.dockButtonEnabled(remove) ? 1 : 0.38).enabled(this.dockButtonEnabled(remove))
-      .accessibilityGroup(true).accessibilityText(this.dockButtonLabel(remove))
-      .onClick((): void => {
-        if (remove) this.confirmDeleteSelected(); else this.openMergeSelectionSheet();
-      })
-  }
-  private dockButtonLabel(remove: boolean): string {
-    if (!remove) return '合并';
-    return this.selectedKeys.length > 0 ? `删除 ${this.selectedKeys.length} 条` : '删除';
-  }
-  private dockButtonEnabled(remove: boolean): boolean {
-    return remove ? this.selectedKeys.length > 0 : this.selectedKeys.length >= 2;
+  private selectionBarActions(): MultiSelectBarAction[] {
+    const count = this.selectedKeys.length;
+    return [
+      MultiSelectBarAction.of('merge', '合并', $r('sys.symbol.rectangle_on_rectangle'), count >= 2),
+      MultiSelectBarAction.of('delete', '删除', $r('sys.symbol.trash'), count > 0, true)
+    ];
   }
   cardColor(): string { return ThemeRuntime.cardColor(this.appDarkMode); }
   softColor(): string { return ThemeRuntime.inputColor(this.appDarkMode); }
@@ -1288,7 +1263,7 @@ struct ReadingStatsPage {
         }
       }, (item: ReadStatsRank): string => item.bookKey ? `${item.bookKey}:${item.durationMs}:${item.percent}:${item.rank}:${item.name}:${item.onShelf}:${item.mergedWorks}:${this.shownSort()}:${this.selecting}` : `header:${this.selecting}`)
       ListItem() {
-        // 多选时底部浮着“合并 / 删除”胶囊，多留出它的高度，最后一行才能滚到胶囊上方。
+        // 多选时底部是“合并 / 删除”底栏，多留出它的高度，最后一行才能滚到胶囊上方。
         Row().width('100%').height(this.navBarHeight + AppSpacing.XXL + (this.selecting ? SELECTION_DOCK_SPACE : 0))
           .hitTestBehavior(HitTestMode.None)
       }
