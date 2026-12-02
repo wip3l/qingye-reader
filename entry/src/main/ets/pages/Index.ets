@@ -1063,6 +1063,7 @@ struct Index {
         }) {
           HomeTtsAccessory({
             accentColor: this.tabBarActiveColor(),
+            coverBackdropColor: ThemeRuntime.inputColor(this.appDarkMode),
             textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
             subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
             trackColor: ThemeRuntime.hairlineColor(this.appDarkMode),
