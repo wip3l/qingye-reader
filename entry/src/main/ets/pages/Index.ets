@@ -47,6 +47,7 @@ import { ThemedDialog } from '../utils/ThemedDialog';
 @Component
 struct Index {
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  @StorageProp('immersiveThemeTint') immersiveThemeTint: boolean = false;
   @StorageProp('smartGripEnabled') smartGripEnabled: boolean = true;
   /** 底栏样式：floating 悬浮（系统支持 HDS 页签时）/ flat 平铺。 */
   @StorageProp('homeTabBarStyle') @Watch('onHomeTabBarStyleChanged') homeTabBarStyle: string = 'floating';
@@ -1565,8 +1566,14 @@ struct Index {
       this.webParseEnabled ? this.tabHeaderCollapseProgress[1] : 0, 0, 0];
   }
 
+  /**
+   * 悬浮底栏的系统材质是中性灰白，HdsTabsFloatingStyle 没有底色参数；
+   * 叠一层与朗读伴生条（ReaderMaterialPanel）同公式的半透明卡片色，两条看起来同色。
+   */
   immersiveTabsBarBackgroundColor(): ResourceColor {
-    return this.useFloatingTabs() ? Color.Transparent :
+    return this.useFloatingTabs() ?
+      ImmersiveMaterialRuntime.surfaceColor(this.immersiveLightLevel, this.appDarkMode,
+        ThemeRuntime.cardColor(this.appDarkMode), false, this.immersiveThemeTint) :
       ThemeRuntime.glassPanelColor(this.appDarkMode, '', 'panel');
   }
 
