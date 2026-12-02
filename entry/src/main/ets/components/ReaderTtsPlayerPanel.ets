@@ -52,8 +52,13 @@ const SLEEP_TIMER_FINE_MINUTES: number = 60;
 const SLEEP_TIMER_SLIDER_MAX: number = SLEEP_TIMER_FINE_MINUTES * 2;
 const SLEEP_TIMER_TICKS: number[] = [0, 30, 60, 120, 180];
 const SLEEP_TIMER_TICK_WIDTH: number = 28;
-/** 刻度字两侧留白：步进按钮 30 + 间距 6 + 滑块半径约 10。 */
-const SLEEP_TIMER_TICK_INSET: number = 46;
+const SLEEP_TIMER_TICK_HEIGHT: number = 12;
+/** 定时面板 − / + 按钮的直径。 */
+const SLEEP_TIMER_STEP_SIZE: number = 30;
+/** 定时中间一行（滑条或逐章步进）的高度，两种一样高，切换时面板不跳。 */
+const SLEEP_TIMER_ROW_HEIGHT: number = 32;
+/** 滑条轨道两端比组件边缘缩进的距离（大约是滑块半径），刻度字按轨道起止对齐要扣掉它。 */
+const SLEEP_TIMER_TRACK_INSET: number = 10;
 
 /** 滑条位置 → 分钟：前半段 1 分一格，后半段按 5 分取整。 */
 function sleepTimerPositionToMinutes(position: number): number {
@@ -184,8 +189,6 @@ export struct ReaderTtsPlayerPanel {
   @State speedDraft: number = -1;
   /** 拖动定时滑条时将要设的分钟数，没在拖时为 -1。 */
   @State timerDraft: number = -1;
-  /** 定时面板选的是哪种：-1 跟着现状（开着按章定时就是按章节），0 按时间，1 按章节。 */
-  @State timerModeChoice: number = -1;
   @State audioVoiceMenuRevision: number = 0;
   // 听书封面区实际分到的高度和其中章节名、状态行的高度。定时/倍速/增益面板展开后封面区变矮，
   // 封面按这些量出来的值缩小；否则屏幕矮的机型上内容溢出，音色下拉会压到进度条上。
@@ -849,59 +852,44 @@ export struct ReaderTtsPlayerPanel {
   }
 
   /**
-   * 定时：和倍速同一套样式。标题行左边写几点停止、右边写剩余时间（拖动时是将要设的分钟数），
-   * 滑条 0–180 分（最左是关闭，前半段 1 分一格、后半段 5 分一格），拖动中只改显示、松手才开始计时；
-   * 开着定时时滑块跟着剩余时间走。两侧按钮在剩余时间上加减 5 分钟，下面是快捷档。
+   * 定时：标题行、中间一行、两行快捷档（上行时长、下行章节）。时长和章节只能开一种，开了一种另一种自动关掉。
+   * 中间一行跟着开着的那种变：按章定时时是“− N 章 +”逐章加减，否则是 0–180 分的滑条（最左是关闭，
+   * 前半段 1 分一格、后半段 5 分一格，拖动中只改显示、松手才开始计时，开着定时时滑块跟着剩余时间走）。
+   * 两种中间行高度相同，切换时面板不跳。没有章节概念的播放（视频听、远程音频）不出章节那一行。
    */
   @Builder
   timerOptions() {
     Column({ space: AppSpacing.SM }) {
+      if (this.chapterTimerActive()) {
+        this.chapterTimerHeader()
+        this.chapterTimerStepper()
+      } else {
+        this.minuteTimerHeader()
+        this.minuteTimerSlider()
+      }
+      Row({ space: AppSpacing.SM }) {
+        this.timerChip(0, '关闭')
+        this.timerChip(15, '15分')
+        this.timerChip(30, '30分')
+        this.timerChip(60, '60分')
+      }
+      .width('100%')
       if (this.globalTtsChapterTimerSupported) {
-        Row({ space: AppSpacing.XS }) {
-          this.timerModeButton(0, '按时间')
-          this.timerModeButton(1, '按章节')
+        Row({ space: AppSpacing.SM }) {
+          this.chapterTimerChip(1)
+          this.chapterTimerChip(2)
+          this.chapterTimerChip(3)
+          this.chapterTimerChip(5)
         }
         .width('100%')
-        .padding(3)
-        .borderRadius(ThemeRuntime.buttonRadius() + 3)
-        .backgroundColor(ThemeRuntime.softFillColor(this.darkMode))
-      }
-      if (this.timerChapterMode()) {
-        this.chapterTimerOptions()
-      } else {
-        this.minuteTimerOptions()
       }
     }
     .width('100%')
   }
 
-  /** 分段条的一格。 */
+  /** 按章节的标题行：读完第几章后暂停、右边是还剩几章。 */
   @Builder
-  timerModeButton(mode: number, label: string) {
-    Text(label)
-      .fontSize(AppFontSize.CAPTION)
-      .fontWeight(this.timerModeSelected(mode) ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(this.timerModeSelected(mode) ? this.primaryTextColor : this.subTextColor)
-      .textAlign(TextAlign.Center)
-      .layoutWeight(1)
-      .height(28)
-      .borderRadius(ThemeRuntime.buttonRadius())
-      .backgroundColor(this.timerModeSelected(mode) ? ThemeRuntime.cardColor(this.darkMode) : Color.Transparent)
-      .shadow(this.timerModeSelected(mode) ? { radius: 3, color: '#1F000000', offsetY: 1 } :
-        { radius: 0, color: Color.Transparent })
-      .accessibilityText(`定时${label}`)
-      .onClick(() => {
-        this.timerModeChoice = mode;
-        this.timerDraft = -1;
-      })
-  }
-
-  /**
-   * 按章节：标题行写读完第几章后停止、右边是章数；中间 − 章数 + 一次加减一章（减到 0 是关闭），下面是快捷档。
-   * 停的时候是暂停在下一章开头，点继续从那里读。
-   */
-  @Builder
-  chapterTimerOptions() {
+  chapterTimerHeader() {
     Row({ space: AppSpacing.SM }) {
       Text('定时')
         .fontSize(AppFontSize.CAPTION)
@@ -913,35 +901,41 @@ export struct ReaderTtsPlayerPanel {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .layoutWeight(1)
-      Text(this.chapterTimerActive() ? this.chapterCountLabel(this.globalTtsTimerChapters) : '关闭')
+      Text(this.secondaryLabel(SECONDARY_TIMER))
         .fontSize(AppFontSize.CAPTION)
-        .fontWeight(this.chapterTimerActive() ? FontWeight.Bold : FontWeight.Regular)
-        .fontColor(this.chapterTimerActive() ? this.accentColor : this.subTextColor)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.accentColor)
         .maxLines(1)
     }
     .width('100%')
+  }
 
-    Row({ space: AppSpacing.XL }) {
-      this.chapterTimerStepButton(-1)
-      Text(this.chapterTimerActive() ? this.chapterCountLabel(this.globalTtsTimerChapters) : '未开启')
-        .fontSize(this.chapterTimerActive() ? 22 : AppFontSize.BODY)
-        .fontWeight(this.chapterTimerActive() ? FontWeight.Bold : FontWeight.Regular)
-        .fontColor(this.chapterTimerActive() ? this.accentColor : this.subTextColor)
-        .fontFeature('"tnum" on')
+  /** 按章节的中间行：− 章数 + 一次加减一章，减到 0 关闭（中间行随即换回滑条）；下面一行小字说明停在哪。 */
+  @Builder
+  chapterTimerStepper() {
+    Column() {
+      Row({ space: AppSpacing.XL }) {
+        this.chapterTimerStepButton(-1)
+        Text(this.chapterCountLabel(this.globalTtsTimerChapters))
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.accentColor)
+          .fontFeature('"tnum" on')
+          .textAlign(TextAlign.Center)
+          .constraintSize({ minWidth: 88 })
+        this.chapterTimerStepButton(1)
+      }
+      .width('100%')
+      .height(SLEEP_TIMER_ROW_HEIGHT)
+      .justifyContent(FlexAlign.Center)
+
+      Text(`到时暂停在下一${this.chapterUnit()}开头，点继续接着听`)
+        .fontSize(9)
+        .fontColor(this.subTextColor)
         .textAlign(TextAlign.Center)
-        .constraintSize({ minWidth: 88 })
-      this.chapterTimerStepButton(1)
-    }
-    .width('100%')
-    .justifyContent(FlexAlign.Center)
-    .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
-
-    Row({ space: AppSpacing.SM }) {
-      this.chapterTimerChip(1)
-      this.chapterTimerChip(2)
-      this.chapterTimerChip(3)
-      this.chapterTimerChip(5)
-      this.chapterTimerChip(10)
+        .maxLines(1)
+        .width('100%')
+        .height(SLEEP_TIMER_TICK_HEIGHT)
     }
     .width('100%')
   }
@@ -953,9 +947,9 @@ export struct ReaderTtsPlayerPanel {
         .fontSize(16)
         .fontColor([this.chapterTimerStepEnabled(direction) ? this.primaryTextColor : this.subTextColor])
     }
-    .width(30)
-    .height(30)
-    .borderRadius(15)
+    .width(SLEEP_TIMER_STEP_SIZE)
+    .height(SLEEP_TIMER_STEP_SIZE)
+    .borderRadius(SLEEP_TIMER_STEP_SIZE / 2)
     .backgroundColor(ThemeRuntime.softFillColor(this.darkMode))
     .opacity(this.chapterTimerStepEnabled(direction) ? 1 : 0.5)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
@@ -983,29 +977,35 @@ export struct ReaderTtsPlayerPanel {
       .onClick(() => this.setChapterTimer(chapters))
   }
 
+  /** 按时长的标题行：左边几点停止，右边剩余时间（拖动时是将要设的分钟数）。 */
   @Builder
-  minuteTimerOptions() {
-      Row({ space: AppSpacing.SM }) {
-        Text('定时')
-          .fontSize(AppFontSize.CAPTION)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primaryTextColor)
-        Text(this.timerEndText())
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.subTextColor)
-          .fontFeature('"tnum" on')
-          .maxLines(1)
-          .layoutWeight(1)
-        Text(this.timerValueText())
-          .fontSize(AppFontSize.CAPTION)
-          .fontWeight(this.timerValueOff() ? FontWeight.Regular : FontWeight.Bold)
-          .fontColor(this.timerValueOff() ? this.subTextColor :
-            (this.timerDraft < 0 && this.timerWarning() ? this.timerColor() : this.accentColor))
-          .fontFeature('"tnum" on')
-          .maxLines(1)
-      }
-      .width('100%')
+  minuteTimerHeader() {
+    Row({ space: AppSpacing.SM }) {
+      Text('定时')
+        .fontSize(AppFontSize.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primaryTextColor)
+      Text(this.timerEndText())
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor)
+        .fontFeature('"tnum" on')
+        .maxLines(1)
+        .layoutWeight(1)
+      Text(this.timerValueText())
+        .fontSize(AppFontSize.CAPTION)
+        .fontWeight(this.timerValueOff() ? FontWeight.Regular : FontWeight.Bold)
+        .fontColor(this.timerValueOff() ? this.subTextColor :
+          (this.timerDraft < 0 && this.timerWarning() ? this.timerColor() : this.accentColor))
+        .fontFeature('"tnum" on')
+        .maxLines(1)
+    }
+    .width('100%')
+  }
 
+  /** 按时长的中间行：− 滑条 +，下面是刻度字。 */
+  @Builder
+  minuteTimerSlider() {
+    Column() {
       Row({ space: AppSpacing.SM }) {
         this.timerStepButton(-1)
         Slider({
@@ -1015,6 +1015,7 @@ export struct ReaderTtsPlayerPanel {
           step: 1
         })
           .layoutWeight(1)
+          .height(SLEEP_TIMER_ROW_HEIGHT)
           .selectedColor(this.accentColor)
           .trackColor(ThemeRuntime.inputColor(this.darkMode))
           .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
@@ -1031,31 +1032,33 @@ export struct ReaderTtsPlayerPanel {
         this.timerStepButton(1)
       }
       .width('100%')
+      .height(SLEEP_TIMER_ROW_HEIGHT)
 
-      // 刻度字：两侧让出步进按钮和滑块半径，和滑条轨道大致对齐。
-      Stack({ alignContent: Alignment.TopStart }) {
-        ForEach(SLEEP_TIMER_TICKS, (minutes: number) => {
-          Text(minutes > 0 ? `${minutes}` : '关')
-            .width(SLEEP_TIMER_TICK_WIDTH)
-            .fontSize(9)
-            .fontColor(this.subTextColor)
-            .fontFeature('"tnum" on')
-            .textAlign(TextAlign.Center)
-            .position({ x: `${sleepTimerMinutesToPosition(minutes) / SLEEP_TIMER_SLIDER_MAX * 100}%` })
-            .markAnchor({ x: SLEEP_TIMER_TICK_WIDTH / 2 })
-        }, (minutes: number) => `${minutes}`)
-      }
-      .height(12)
-      .margin({ left: SLEEP_TIMER_TICK_INSET, right: SLEEP_TIMER_TICK_INSET, top: -AppSpacing.SM })
-      .accessibilityLevel('no')
-
+      // 刻度字：和上面一行同结构，两侧让出步进按钮加滑条轨道的内缩，中间这一格正好是轨道的起止，
+      // 字按百分比放在里面。这一格的宽度由 layoutWeight 定下来，百分比才是相对轨道算的。
       Row({ space: AppSpacing.SM }) {
-        this.timerChip(0, '关闭')
-        this.timerChip(15, '15分')
-        this.timerChip(30, '30分')
-        this.timerChip(60, '60分')
+        Column().width(SLEEP_TIMER_STEP_SIZE + SLEEP_TIMER_TRACK_INSET).height(SLEEP_TIMER_TICK_HEIGHT)
+        Stack({ alignContent: Alignment.TopStart }) {
+          ForEach(SLEEP_TIMER_TICKS, (minutes: number) => {
+            Text(minutes > 0 ? `${minutes}` : '关')
+              .width(SLEEP_TIMER_TICK_WIDTH)
+              .fontSize(9)
+              .fontColor(this.subTextColor)
+              .fontFeature('"tnum" on')
+              .textAlign(TextAlign.Center)
+              .position({ x: `${sleepTimerMinutesToPosition(minutes) / SLEEP_TIMER_SLIDER_MAX * 100}%` })
+              .markAnchor({ x: SLEEP_TIMER_TICK_WIDTH / 2 })
+          }, (minutes: number) => `${minutes}`)
+        }
+        .layoutWeight(1)
+        .height(SLEEP_TIMER_TICK_HEIGHT)
+        Column().width(SLEEP_TIMER_STEP_SIZE + SLEEP_TIMER_TRACK_INSET).height(SLEEP_TIMER_TICK_HEIGHT)
       }
       .width('100%')
+      .height(SLEEP_TIMER_TICK_HEIGHT)
+      .accessibilityLevel('no')
+    }
+    .width('100%')
   }
 
   /** direction：-1 少 5 分钟（不够扣就关掉），1 多 5 分钟（没开定时就开 5 分钟）。 */
@@ -1376,7 +1379,15 @@ export struct ReaderTtsPlayerPanel {
       .backgroundColor(this.timerChipSelected(minutes) ? this.accentColor :
         (ThemeRuntime.softFillColor(this.darkMode)))
       .accessibilityText(minutes > 0 ? `定时 ${minutes} 分钟` : '关闭定时')
-      .onClick(() => ReaderTtsFloatingSession.setTimer(minutes))
+      .onClick(() => {
+        this.timerDraft = -1;
+        // 按章定时开着时“关闭”关的是章数；setTimer(>0) 自己会清掉章数。
+        if (minutes <= 0 && this.chapterTimerActive()) {
+          this.setChapterTimer(0);
+        } else {
+          ReaderTtsFloatingSession.setTimer(minutes);
+        }
+      })
   }
 
   @Builder
@@ -1804,16 +1815,6 @@ export struct ReaderTtsPlayerPanel {
     return this.globalTtsChapterTimerSupported && this.globalTtsTimerChapters > 0;
   }
 
-  /** 面板里显示哪一种：用户点过分段就按点的，否则开着按章定时就显示按章节。 */
-  timerChapterMode(): boolean {
-    if (!this.globalTtsChapterTimerSupported) return false;
-    return this.timerModeChoice >= 0 ? this.timerModeChoice === 1 : this.chapterTimerActive();
-  }
-
-  timerModeSelected(mode: number): boolean {
-    return (mode === 1) === this.timerChapterMode();
-  }
-
   /** 有声书按“集”数，朗读按“章”数。 */
   chapterUnit(): string {
     return this.isAudio() ? '集' : '章';
@@ -1840,7 +1841,7 @@ export struct ReaderTtsPlayerPanel {
 
   setChapterTimer(chapters: number): void {
     const next = Math.max(0, Math.min(ReaderTtsFloatingSession.CHAPTER_TIMER_MAX, chapters));
-    this.timerModeChoice = 1;
+    this.timerDraft = -1;
     ReaderTtsFloatingSession.setChapterTimer(next);
     HdsFeedback.showToast(next <= 0 ? '已关闭定时' : (next === 1 ? `读完本${this.chapterUnit()}后暂停` :
       `读完 ${next} ${this.chapterUnit()}后暂停`));
@@ -1885,7 +1886,7 @@ export struct ReaderTtsPlayerPanel {
   }
 
   timerChipSelected(minutes: number): boolean {
-    return minutes === 0 && !this.minuteTimerActive() && this.timerDraft < 0;
+    return minutes === 0 && !this.minuteTimerActive() && !this.chapterTimerActive() && this.timerDraft < 0;
   }
 
   /** 滑块所在的分钟数：拖动中是草稿，开着定时是剩余分钟（向上取整），否则 0。 */
@@ -1953,7 +1954,6 @@ export struct ReaderTtsPlayerPanel {
   onSecondaryTap(kind: string): void {
     if (kind === SECONDARY_TIMER) {
       this.timerDraft = -1;
-      this.timerModeChoice = -1;
       this.optionsPanel = this.optionsPanel === 1 ? 0 : 1;
     } else if (kind === SECONDARY_SPEED) {
       this.speedDraft = -1;
