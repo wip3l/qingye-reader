@@ -82,6 +82,10 @@ struct Index {
   static readonly ACCESSORY_MAX_WIDTH: number = 480;
   /** 换手或开始朗读后等系统底栏挪完再量位置。 */
   static readonly TTS_BAR_PROBE_DELAY: number = 600;
+  /** 悬浮底栏开始收起后，伴生条再等这么久才落到底栏那一行（系统收起动画约 300ms，录屏估得）。 */
+  static readonly TTS_MERGE_AFTER_HIDE_DELAY: number = 160;
+  /** 伴生条开始升回上方后，再等这么久放出悬浮底栏。 */
+  static readonly TTS_SHOW_AFTER_UNMERGE_DELAY: number = 140;
   static readonly TTS_BAR_PROBE_TOLERANCE: number = 8;
   static readonly TTS_BAR_SEARCH_MAX_DEPTH: number = 10;
   static readonly TTS_BAR_SEARCH_MAX_NODES: number = 300;
@@ -184,6 +188,7 @@ struct Index {
   @State globalTtsHandSide: number = 0;
   private homeHoldingHandSubscribed: boolean = false;
   private globalTtsBarProbeTimer: number = -1;
+  private globalTtsBarStaggerTimer: number = -1;
   private globalTtsBarProbeMissLogged: boolean = false;
   /** 上次找到的系统底栏节点 uniqueId；底栏重建后按 uniqueId 取不到，再重新找。 */
   private globalTtsBarNodeId: number = -1;
@@ -312,6 +317,7 @@ struct Index {
     this.shortcutRoutingActive = false;
     this.syncHomeHoldingHandTracking();
     this.cancelGlobalTtsBarProbe();
+    this.cancelGlobalTtsBarStagger();
     this.stageRuntimeDisappearing = true;
     if (this.stageRuntimeAttachRetryId >= 0) clearTimeout(this.stageRuntimeAttachRetryId);
     this.stageRuntimeAttachRetryId = -1;
@@ -478,15 +484,7 @@ struct Index {
       const hidden = this.bottomBarCollapseProgress >= threshold;
       if (!resetImmersiveState && hidden === this.immersiveTabBarHidden) return;
       this.immersiveTabBarHidden = hidden;
-      // 有伴生条时底栏照样藏起，伴生条落到底栏那一行，旁边留一个当前页签的圆钮。
-      this.setGlobalTtsBarMerged(hidden && this.globalTtsActive);
-      if (hidden) {
-        this.immersiveTabsController.applyHideAnimation(HdsAnimationMode.SCROLL_ANIMATION);
-      } else {
-        this.immersiveTabsController.applyShowAnimation(HdsAnimationMode.SCROLL_ANIMATION);
-        // 藏起期间系统可能已按握持手换了边，放出来后量一次。
-        if (this.globalTtsActive) this.scheduleGlobalTtsBarProbe();
-      }
+      this.applyFloatingBarHidden(hidden, !resetImmersiveState);
     } else if (this.flatTabBarAutoHides()) {
       // 和悬浮底栏同一套阈值：收起、展开分开，停在临界位置时不来回抖。
       const threshold = !resetImmersiveState && this.flatTabBarHidden ? 0.25 : 0.5;
@@ -1371,9 +1369,51 @@ struct Index {
   /** 点并成一行时的页签圆钮：放出底栏、伴生条回到上方，下次滚过阈值再收。 */
   expandHomeTabBarFromMerged(): void {
     this.immersiveTabBarHidden = false;
-    this.immersiveTabsController.applyShowAnimation(HdsAnimationMode.SCROLL_ANIMATION);
+    this.applyFloatingBarHidden(false, true);
+  }
+
+  /**
+   * 悬浮底栏收起/放出。有伴生条时底栏照样藏起，伴生条落到底栏那一行，旁边留一个当前页签的圆钮。
+   * 系统底栏的收放动画比伴生条慢、也没有结束回调，两段同时开始会叠在一起：伴生条先落到位，
+   * 还没收完的底栏从它四周露出残边和第二个页签图标。所以错开：收起时先藏底栏、稍后伴生条再落下；
+   * 放出时先让伴生条升回上方、圆钮消失，再放出底栏。stagger 为 false（底栏重建后补状态）时同时生效。
+   */
+  private applyFloatingBarHidden(hidden: boolean, stagger: boolean): void {
+    this.cancelGlobalTtsBarStagger();
+    const staggered = stagger && this.globalTtsActive;
+    if (hidden) {
+      this.immersiveTabsController.applyHideAnimation(HdsAnimationMode.SCROLL_ANIMATION);
+      if (!staggered) {
+        this.setGlobalTtsBarMerged(this.globalTtsActive);
+        return;
+      }
+      this.globalTtsBarStaggerTimer = setTimeout((): void => {
+        this.globalTtsBarStaggerTimer = -1;
+        if (this.immersiveTabBarHidden && this.globalTtsActive) this.setGlobalTtsBarMerged(true);
+      }, Index.TTS_MERGE_AFTER_HIDE_DELAY);
+      return;
+    }
+    const wasMerged = this.globalTtsBarMerged;
     this.setGlobalTtsBarMerged(false);
-    this.scheduleGlobalTtsBarProbe();
+    if (!staggered || !wasMerged) {
+      this.showFloatingTabBar();
+      return;
+    }
+    this.globalTtsBarStaggerTimer = setTimeout((): void => {
+      this.globalTtsBarStaggerTimer = -1;
+      if (!this.immersiveTabBarHidden) this.showFloatingTabBar();
+    }, Index.TTS_SHOW_AFTER_UNMERGE_DELAY);
+  }
+
+  private showFloatingTabBar(): void {
+    this.immersiveTabsController.applyShowAnimation(HdsAnimationMode.SCROLL_ANIMATION);
+    // 藏起期间系统可能已按握持手换了边，放出来后量一次。
+    if (this.globalTtsActive) this.scheduleGlobalTtsBarProbe();
+  }
+
+  private cancelGlobalTtsBarStagger(): void {
+    if (this.globalTtsBarStaggerTimer >= 0) clearTimeout(this.globalTtsBarStaggerTimer);
+    this.globalTtsBarStaggerTimer = -1;
   }
 
   @Builder
@@ -1551,6 +1591,7 @@ struct Index {
   onHomeTabBarStyleChanged(): void {
     this.clearHomeTabSwitch();
     this.immersiveTabBarHidden = false;
+    this.cancelGlobalTtsBarStagger();
     this.globalTtsBarMerged = false;
     this.setFlatTabBarHidden(false, true, false);
     this.syncHomeHoldingHandTracking();
