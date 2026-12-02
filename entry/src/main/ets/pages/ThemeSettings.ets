@@ -2754,8 +2754,10 @@ struct ThemeSettingsPage {
       if (settings.themeBookCoverEnabled && !this.themeHasBookCover(theme)) {
         settings.themeBookCoverEnabled = false;
         await AppThemeSettingsStore.save(getContext(this), settings);
+        // 只有改了设置才重新应用：应用会让 themeRevision 加一，首页按它重建底栏和各页签，
+        // 打开主题页时转场背后的首页会回到顶部、收起的悬浮底栏也会被放出来。
+        AppThemeSettingsStore.applyToStorage(settings);
       }
-      AppThemeSettingsStore.applyToStorage(settings);
       this.appThemeId = settings.themeId;
       this.themeBookCoverEnabled = settings.themeBookCoverEnabled;
       this.themeBookFrameEnabled = settings.themeBookFrameEnabled;
