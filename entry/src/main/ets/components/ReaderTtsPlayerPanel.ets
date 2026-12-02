@@ -789,10 +789,29 @@ export struct ReaderTtsPlayerPanel {
   secondaryItem(kind: string) {
     Column({ space: AppSpacing.XS }) {
       if (kind === SECONDARY_SPEED) {
-        Image($r('app.media.ic_tts_sound_adjust'))
-          .width(22)
-          .height(22)
-          .fillColor(this.secondaryColor(kind, true))
+        // 开着音量增益时，增益值作为小角标挂在图标右上角，文字只写倍速，免得“1.3x·+9”一串符号挤在一起。
+        // 角标用 position 叠在 22vp 占位外，不改变这一格的高度。
+        Stack({ alignContent: Alignment.TopStart }) {
+          Image($r('app.media.ic_tts_sound_adjust'))
+            .width(22)
+            .height(22)
+            .fillColor(this.secondaryColor(kind, true))
+          if (this.gainActive()) {
+            Text(`+${this.gainStored()}`)
+              .fontSize(9)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(ThemeRuntime.onAccentColor())
+              .fontFeature('"tnum" on')
+              .height(13)
+              .padding({ left: 3.5, right: 3.5 })
+              .borderRadius(6.5)
+              .backgroundColor(this.accentColor)
+              .position({ x: 15, y: -7 })
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .width(22)
+        .height(22)
       } else {
         SymbolGlyph(this.secondaryIcon(kind))
           .fontSize(22)
@@ -808,7 +827,8 @@ export struct ReaderTtsPlayerPanel {
     .height(56)
     .justifyContent(FlexAlign.Center)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-    .accessibilityText(this.secondaryLabel(kind))
+    .accessibilityText(kind === SECONDARY_SPEED && this.gainActive() ?
+      `${this.secondaryLabel(kind)}，音量增益 ${this.gainStored()} 分贝` : this.secondaryLabel(kind))
     .onClick(() => this.onSecondaryTap(kind))
   }
 
@@ -1924,8 +1944,7 @@ export struct ReaderTtsPlayerPanel {
       return this.minuteTimerActive() ? formatTimerRemaining(this.globalTtsTimerRemainingSeconds) : '定时';
     }
     if (kind === SECONDARY_SPEED) {
-      const speed = `${PlaybackSpeed.label(this.globalTtsSpeed)}x`;
-      return this.gainActive() ? `${speed}·+${this.gainStored()}` : speed;
+      return `${PlaybackSpeed.label(this.globalTtsSpeed)}x`;
     }
     if (kind === SECONDARY_SKIP) {
       if (this.skipSeconds(true) > 0) return `片头${AudioSkipRange.label(this.skipSeconds(true))}`;
