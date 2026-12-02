@@ -104,6 +104,28 @@ class ReaderV2ParagraphJoin {
   sliceLeadPx: number = 0;
 }
 
+/**
+ * 切片末行补的字距。跨页段落的页尾那一截、首字旁那一截都是单独排版的，末行成了这个排版里的“最后一行”，
+ * 两端对齐不管它，本来靠拉开字距藏起来的空白（例如“题。”不能拆开、只能整团换行）就露在行尾。
+ * 给这一行 [start, end) 的每个字后面加 extraPx，让它和段内其他行一样顶满版心；end 是这一行最后一个字的
+ * 起点，最后一个字后面不加。start、end 是块内下标。
+ */
+class ReaderV2TailSpacing {
+  start: number;
+  end: number;
+  extraPx: number;
+
+  constructor(start: number, end: number, extraPx: number) {
+    this.start = start;
+    this.end = end;
+    this.extraPx = extraPx;
+  }
+
+  key(): string {
+    return `tail${this.start}_${this.end}_${Math.round(this.extraPx * 100)}`;
+  }
+}
+
 /** A page transaction suspends here until the system has laid out its next paragraph asynchronously. */
 class ReaderV2PendingLayout extends Error {
   key: string;
@@ -1248,11 +1270,12 @@ export class ReaderV2Paginator {
   private static buildParagraph(document: ReaderV2Document, block: ReaderV2Block,
     snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[], width: number,
     sliceStart: number, sliceEnd: number, outlineOnly: boolean = false,
-    paragraphCache: ReaderV2ParagraphCache | null = null, stretchPx: number = 0): graphicsText.Paragraph {
+    paragraphCache: ReaderV2ParagraphCache | null = null, stretchPx: number = 0,
+    tail: ReaderV2TailSpacing | null = null): graphicsText.Paragraph {
     // 页底对齐加在正文行间的份额；标题的行距不动。
     const stretch = block.title ? 0 : stretchPx;
     const cacheKey = `${snapshot.identity}_${block.id}_${sliceStart}_${sliceEnd}_${width}_${outlineOnly}` +
-      (stretch === 0 ? '' : `_${stretch}`);
+      (stretch === 0 ? '' : `_${stretch}`) + (tail ? `_${tail.key()}` : '');
     if (paragraphCache) {
       const ready = paragraphCache.ready.get(cacheKey);
       if (ready) return ready;
@@ -1278,14 +1301,15 @@ export class ReaderV2Paginator {
       graphicsText.FontCollection.getGlobalInstance());
     const safeStart = Math.max(0, Math.min(block.text.length, sliceStart));
     const safeEnd = Math.max(safeStart, Math.min(block.text.length, sliceEnd));
-    const boundaries = ReaderV2Paginator.styleBoundaries(document, block, regexStyles, safeStart, safeEnd,
-      !!snapshot.commentBubble.image);
+    const boundaries = ReaderV2Paginator.withTailBoundaries(ReaderV2Paginator.styleBoundaries(document, block,
+      regexStyles, safeStart, safeEnd, !!snapshot.commentBubble.image), tail);
     for (let index = 0; index < boundaries.length - 1; index++) {
       const start = boundaries[index];
       const end = boundaries[index + 1];
       if (end <= start) continue;
       const absoluteStart = block.displayStart + start;
       const style = ReaderV2Paginator.styleAt(document, block, absoluteStart, snapshot, regexStyles);
+      ReaderV2Paginator.applyTailSpacing(style, document, block, start, end, tail);
       builder.pushStyle(outlineOnly ? ReaderFontStroke.outlineStyle(style) : style);
       builder.addText(block.text.substring(start, end));
       builder.popStyle();
@@ -1399,10 +1423,41 @@ export class ReaderV2Paginator {
     if (narrowLines > plan.wrapLines) {
       const boundary = narrow.getLineMetrics(plan.wrapLines - 1);
       plan.splitAt = boundary ? Math.min(text.length, bodyStart + boundary.endIndex) : text.length;
+      if (plan.splitAt < text.length) {
+        plan.splitAt = ReaderV2Paginator.dropCapQuoteSplit(session, block, styles, bodyStart, plan.splitAt,
+          session.width - plan.reservePx, plan.wrapLines);
+      }
     } else {
       plan.splitAt = text.length;
     }
     return plan;
+  }
+
+  /** 开引号、开括号：中文排版里可以在它们前面换行（它们不能留在行尾）。 */
+  private static readonly OPENING_MARKS: string = '“‘「『（《〈【〔';
+  /** 引擎断点之后往后找开引号的范围（字数）。 */
+  private static readonly DROP_CAP_QUOTE_LOOKAHEAD: number = 8;
+
+  /**
+   * 首字旁那一截的分界是我们自己定的，可以比引擎多一个断点。引擎的断行规则把“道：“娘，”这样的一团连在一起，
+   * 放不下就整团换行，首字旁空出好几个字；这里往后找开引号，在它前面断开时整截仍排得进 wrapLines 行，
+   * 就在那里分界（越靠后越好），下一截从引号开始。
+   */
+  private static dropCapQuoteSplit(session: ReaderV2PaginationSession, block: ReaderV2Block,
+    styles: ReaderV2SpanStyleRange[], bodyStart: number, splitAt: number, width: number, wrapLines: number): number {
+    const text = block.text;
+    const marks = ReaderV2Paginator.OPENING_MARKS;
+    const limit = Math.min(text.length - 1, splitAt + ReaderV2Paginator.DROP_CAP_QUOTE_LOOKAHEAD);
+    let tried = 0;
+    for (let index = limit; index > splitAt && tried < 3; index--) {
+      const previous = text[index - 1];
+      if (marks.indexOf(text[index]) < 0 || marks.indexOf(previous) >= 0 || /\s/.test(previous)) continue;
+      tried++;
+      const slice = ReaderV2Paginator.buildParagraph(session.document, block, session.snapshot, styles, width,
+        bodyStart, index, false, session.paragraphCache);
+      if (slice.getLineCount() <= wrapLines) return index;
+    }
+    return splitAt;
   }
 
   /** 把首字画到绕排那一截第一行的左上角；片段位置已定（页底对齐之后）。 */
@@ -1802,6 +1857,70 @@ export class ReaderV2Paginator {
     return reservation;
   }
 
+  /** 切片排完后末行离版心右边还差多少，就把它平均加到这一行的字距上；不用补时 null。 */
+  private static tailSpacing(document: ReaderV2Document, block: ReaderV2Block, paragraph: graphicsText.Paragraph,
+    sliceStart: number, snapshot: ReaderV2LayoutSnapshot): ReaderV2TailSpacing | null {
+    const count = paragraph.getLineCount();
+    if (count === 0) return null;
+    const line = paragraph.getLineMetrics(count - 1);
+    if (!line) return null;
+    const text = block.text;
+    const lineStart = sliceStart + line.startIndex;
+    let lineEnd = Math.min(text.length, sliceStart + line.endIndex);
+    while (lineEnd > lineStart && /\s/.test(text[lineEnd - 1])) lineEnd--;
+    let lastStart = lineEnd - 1;
+    if (lastStart > lineStart && ReaderV2Paginator.isLowSurrogate(text.charCodeAt(lastStart))) lastStart--;
+    if (lastStart <= lineStart) return null;
+    let gaps = 0;
+    let index = lineStart;
+    while (index < lastStart) {
+      if (ReaderV2Paginator.takesTailSpacing(document, block.displayStart + index)) gaps++;
+      index += index + 1 < lastStart && ReaderV2Paginator.isLowSurrogate(text.charCodeAt(index + 1)) ? 2 : 1;
+    }
+    if (gaps === 0) return null;
+    // 留一个像素，免得浮点误差把最后一个字挤到下一行。
+    const deficit = paragraph.getMaxWidth() - line.width - 1;
+    if (deficit < 1) return null;
+    // 一行只剩寥寥几个字时不把字距拉得比一个字还宽。
+    return new ReaderV2TailSpacing(lineStart, lastStart, Math.min(deficit / gaps, snapshot.fontSizePx));
+  }
+
+  private static isLowSurrogate(code: number): boolean {
+    return code >= 0xDC00 && code <= 0xDFFF;
+  }
+
+  /** 段评气泡里的字自己定了字距（气泡的留白、计数标签），补字距不加在它们身上。 */
+  private static takesTailSpacing(document: ReaderV2Document, absoluteOffset: number): boolean {
+    const index = ReaderV2Paginator.firstActionWhoseEndExceeds(document.actions, absoluteOffset);
+    if (index >= document.actions.length) return true;
+    const action = document.actions[index];
+    return absoluteOffset < action.displayStart || action.note || action.link;
+  }
+
+  private static withTailBoundaries(boundaries: number[], tail: ReaderV2TailSpacing | null): number[] {
+    if (!tail || boundaries.length < 2) return boundaries;
+    const first = boundaries[0];
+    const last = boundaries[boundaries.length - 1];
+    const merged = boundaries.slice();
+    for (const value of [tail.start, tail.end]) {
+      if (value > first && value < last) merged.push(value);
+    }
+    merged.sort((left: number, right: number): number => left - right);
+    const unique: number[] = [];
+    for (const value of merged) {
+      if (unique.length === 0 || unique[unique.length - 1] !== value) unique.push(value);
+    }
+    return unique;
+  }
+
+  /** start、end 是块内下标；withTailBoundaries 已在补字距范围的两端切开，一段要么全补、要么全不补。 */
+  private static applyTailSpacing(style: graphicsText.TextStyle, document: ReaderV2Document, block: ReaderV2Block,
+    start: number, end: number, tail: ReaderV2TailSpacing | null): void {
+    if (!tail || start < tail.start || end > tail.end) return;
+    if (!ReaderV2Paginator.takesTailSpacing(document, block.displayStart + start)) return;
+    style.letterSpacing = Number(style.letterSpacing || 0) + tail.extraPx;
+  }
+
   private static createFragment(document: ReaderV2Document, current: ReaderV2MeasuredBlock,
     blockIndex: number, firstLine: number,
     lastLine: number, x: number, y: number, paragraphLineTop: number,
@@ -1827,11 +1946,26 @@ export class ReaderV2Paginator {
     const layoutWidth = current.widthPx > 0 ? current.widthPx : width;
     const wholeBlock = firstLine === 0 && lastLine === current.lineCount - 1 &&
       first.startIndex === 0 && sliceEnd === current.sliceEnd;
-    fragment.paragraph = wholeBlock ? current.paragraph :
+    const plain = wholeBlock ? current.paragraph :
       ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
         sliceStart, sliceEnd, false, paragraphCache, stretchPx);
+    // 这一截之后同一段还有字（页尾那一截、首字旁那一截）：末行补上两端对齐。
+    let tail: ReaderV2TailSpacing | null = null;
+    let paragraph = plain;
+    if (!current.block.title && ReaderV2Paginator.textAlign(snapshot.textAlign) === graphicsText.TextAlign.JUSTIFY &&
+      /\S/.test(current.block.text.substring(sliceEnd))) {
+      tail = ReaderV2Paginator.tailSpacing(document, current.block, plain, sliceStart, snapshot);
+      if (tail) {
+        const spaced = ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
+          sliceStart, sliceEnd, false, paragraphCache, stretchPx, tail);
+        // 补了字距还得是原来的断行；万一多折出一行就不补。
+        if (spaced.getLineCount() === plain.getLineCount()) paragraph = spaced;
+        else tail = null;
+      }
+    }
+    fragment.paragraph = paragraph;
     fragment.selectionRuns = ReaderV2Paginator.buildSelectionRuns(document, current.block, snapshot, regexStyles,
-      sliceStart, sliceEnd);
+      sliceStart, sliceEnd, tail);
     let runOffset = current.block.displayStart + sliceStart;
     const needsOutline = fragment.selectionRuns.some((run: ReaderV2SelectionRun): boolean => {
       const requested = ReaderV2Paginator.requestedWeightAt(document, current.block, runOffset, snapshot, regexStyles);
@@ -1840,7 +1974,7 @@ export class ReaderV2Paginator {
     });
     if (needsOutline) {
       const outline = ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
-        sliceStart, sliceEnd, true, paragraphCache, stretchPx);
+        sliceStart, sliceEnd, true, paragraphCache, stretchPx, tail);
       fragment.fontStrokes = ReaderFontStroke.build(outline, snapshot.fontWeight,
         (offset: number): graphicsText.TextStyle => ReaderV2Paginator.styleAt(document, current.block,
           current.block.displayStart + sliceStart + offset, snapshot, regexStyles),
@@ -2059,17 +2193,18 @@ export class ReaderV2Paginator {
 
   private static buildSelectionRuns(document: ReaderV2Document, block: ReaderV2Block,
     snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[], sliceStart: number,
-    sliceEnd: number): ReaderV2SelectionRun[] {
+    sliceEnd: number, tail: ReaderV2TailSpacing | null = null): ReaderV2SelectionRun[] {
     const result: ReaderV2SelectionRun[] = [];
     const safeStart = Math.max(0, Math.min(block.text.length, sliceStart));
     const safeEnd = Math.max(safeStart, Math.min(block.text.length, sliceEnd));
-    const boundaries = ReaderV2Paginator.styleBoundaries(document, block, regexStyles, safeStart, safeEnd,
-      !!snapshot.commentBubble.image);
+    const boundaries = ReaderV2Paginator.withTailBoundaries(ReaderV2Paginator.styleBoundaries(document, block,
+      regexStyles, safeStart, safeEnd, !!snapshot.commentBubble.image), tail);
     for (let index = 0; index < boundaries.length - 1; index++) {
       const start = boundaries[index];
       const end = boundaries[index + 1];
       if (end <= start) continue;
       const style = ReaderV2Paginator.styleAt(document, block, block.displayStart + start, snapshot, regexStyles);
+      ReaderV2Paginator.applyTailSpacing(style, document, block, start, end, tail);
       const families = style.fontFamilies;
       result.push(new ReaderV2SelectionRun(block.text.substring(start, end), Number(style.fontSize),
         families && families.length > 0 ? families[0] : '',
