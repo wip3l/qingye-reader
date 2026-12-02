@@ -50,6 +50,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfShowAllTypeTab') bookshelfShowAllTypeTab: boolean = true;
   @StorageLink('bookshelfCompanionStagger') bookshelfCompanionStagger: boolean = true;
   @StorageLink('bookshelfCompanionCoverShadow') bookshelfCompanionCoverShadow: boolean = true;
+  @StorageLink('bookshelfCompanionThemeFolderMode') bookshelfCompanionThemeFolderMode: string = 'hardcover';
   @StorageLink('bookshelfTileCoverFrame') bookshelfTileCoverFrame: boolean = true;
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
   @StorageLink('bookshelfGreetingMode') bookshelfGreetingMode: string = 'time';
@@ -198,6 +199,12 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
+      this.itemDivider()
+      this.selectItem('分组插画', '带分组插画的主题，分组在书架上的样子',
+        this.themeFolderModeOptions(), this.themeFolderModeSelectedIndex(), (index: number) => {
+          this.bookshelfCompanionThemeFolderMode = index === 1 ? 'stack' : (index === 2 ? 'image' : 'hardcover');
+          this.onDisplaySettingChanged();
+        })
       this.itemDivider()
       SettingSwitchRow({
         title: '阅读小记',
@@ -504,6 +511,7 @@ struct BookshelfSettingsPage {
       this.bookshelfShowAllTypeTab = settings.showAllTypeTab;
       this.bookshelfCompanionStagger = settings.companionStagger;
       this.bookshelfCompanionCoverShadow = settings.companionCoverShadow;
+      this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
       this.bookshelfGreetingMode = settings.greetingMode;
@@ -702,6 +710,7 @@ struct BookshelfSettingsPage {
     settings.showAllTypeTab = this.bookshelfShowAllTypeTab;
     settings.companionStagger = this.bookshelfCompanionStagger;
     settings.companionCoverShadow = this.bookshelfCompanionCoverShadow;
+    settings.companionThemeFolderMode = this.bookshelfCompanionThemeFolderMode;
     settings.companionReadingNote = this.bookshelfCompanionReadingNote;
     settings.tileCoverFrame = this.bookshelfTileCoverFrame;
     settings.greetingMode = this.bookshelfGreetingMode;
@@ -730,6 +739,15 @@ struct BookshelfSettingsPage {
 
   immersiveButtonsSelectedIndex(): number {
     return this.bookshelfImmersiveButtons === 'menu' ? 1 : 0;
+  }
+
+  themeFolderModeOptions(): SelectOption[] {
+    return [{ value: '精装书' }, { value: '叠书' }, { value: '仅插画' }];
+  }
+
+  themeFolderModeSelectedIndex(): number {
+    if (this.bookshelfCompanionThemeFolderMode === 'stack') return 1;
+    return this.bookshelfCompanionThemeFolderMode === 'image' ? 2 : 0;
   }
 
   greetingModeOptions(): SelectOption[] {
