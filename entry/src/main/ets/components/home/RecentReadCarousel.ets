@@ -18,6 +18,8 @@ export struct RecentReadCarousel {
    * 按主题圆角裁会切掉封面一角，所以传 0。
    */
   @Prop slotRadius: number = -1;
+  /** 主题卡片圆角是现查的；不读 themeRevision 的话应用主题后槽位还按旧圆角裁，卡片改小圆角也不生效。 */
+  @StorageProp('themeRevision') themeRevision: number = 0;
   @BuilderParam cardContent: (book: Book) => void;
   renderKey: (book: Book) => string = (book: Book): string => book.bookUrl;
   onOpen: (book: Book, event: GestureEvent) => void = (_book: Book, _event: GestureEvent): void => {};
@@ -56,6 +58,11 @@ export struct RecentReadCarousel {
   itemWidth(): number {
     return this.books.length <= 1 ? this.viewportWidth :
       Math.min(this.viewportWidth, Math.max(200, this.viewportWidth * this.itemWidthRatio));
+  }
+
+  slotClipRadius(): number {
+    if (this.slotRadius >= 0) return this.slotRadius;
+    return this.themeRevision >= 0 ? ThemeRuntime.cardRadius() : 0;
   }
 
   itemStride(): number {
@@ -122,7 +129,7 @@ export struct RecentReadCarousel {
         }
         .width(this.itemWidth())
         .height(this.cardHeight)
-        .borderRadius(this.slotRadius >= 0 ? this.slotRadius : ThemeRuntime.cardRadius())
+        .borderRadius(this.slotClipRadius())
         .clip(true)
         .translate({ x: this.itemTranslation(slot) })
         .hitTestBehavior(HitTestMode.None)

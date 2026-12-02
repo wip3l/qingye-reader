@@ -22,6 +22,11 @@ export struct ShelfReadingNoteCard {
   @Prop collapsed: boolean = false;
   @StorageProp('accountUserId') @Watch('onRefreshKeyChanged') accountUserId: string = '';
   @StorageProp('readStatsRecording') readStatsRecording: boolean = true;
+  /**
+   * 圆角、卡片色都从 ThemeRuntime 现查，不经过任何状态变量；不读 themeRevision 的话“应用主题”后
+   * 父组件传进来的 prop 都没变，这张卡不会重画，圆角和配色一直停在旧主题。
+   */
+  @StorageProp('themeRevision') themeRevision: number = 0;
   @State todayMs: number = 0;
   @State weekMs: number = 0;
   @State streakDays: number = 0;
@@ -100,12 +105,33 @@ export struct ShelfReadingNoteCard {
     return value <= 0 ? 4 : Math.max(6, Math.round(value / peak * NOTE_BAR_MAX_HEIGHT));
   }
 
+  /** 读一次 themeRevision，把下面的现查挂到主题重新发布上。 */
+  private themeLive(): boolean {
+    return this.themeRevision >= 0;
+  }
+
   accentColor(): string {
-    return ThemeRuntime.accentColor(this.appDarkMode);
+    return this.themeLive() ? ThemeRuntime.accentColor(this.appDarkMode) : '';
   }
 
   subTextColor(): string {
-    return ThemeRuntime.subTextColor(this.appDarkMode);
+    return this.themeLive() ? ThemeRuntime.subTextColor(this.appDarkMode) : '';
+  }
+
+  primaryTextColor(): string {
+    return this.themeLive() ? ThemeRuntime.primaryTextColor(this.appDarkMode) : '';
+  }
+
+  warningColor(): string {
+    return this.themeLive() ? ThemeRuntime.warningColor(this.appDarkMode) : '';
+  }
+
+  cardColor(): string {
+    return this.themeLive() ? ThemeRuntime.cardColor(this.appDarkMode) : '';
+  }
+
+  cardRadius(): number {
+    return this.themeLive() ? ThemeRuntime.cardRadius() : 0;
   }
 
   /** 底栏开了足迹页签就切过去；没开则打开独立足迹页。 */
@@ -140,7 +166,7 @@ export struct ShelfReadingNoteCard {
         Row({ space: AppSpacing.SM }) {
           Text(this.readStatsRecording ? '足迹' : '已暂停记录')
             .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.readStatsRecording ? this.subTextColor() : ThemeRuntime.warningColor(this.appDarkMode))
+            .fontColor(this.readStatsRecording ? this.subTextColor() : this.warningColor())
           SymbolGlyph($r('sys.symbol.chevron_right'))
             .fontSize(12)
             .fontColor([this.subTextColor()])
@@ -192,7 +218,7 @@ export struct ShelfReadingNoteCard {
           Text(this.summaryText())
             .width('100%')
             .fontSize(AppFontSize.CAPTION)
-            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .fontColor(this.primaryTextColor())
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
@@ -204,8 +230,8 @@ export struct ShelfReadingNoteCard {
     }
     .width('100%')
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
-    .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-    .borderRadius(ThemeRuntime.cardRadius())
+    .backgroundColor(this.cardColor())
+    .borderRadius(this.cardRadius())
     .visibility(this.collapsed ? Visibility.None : Visibility.Visible)
     .accessibilityGroup(true)
     .accessibilityText(`阅读小记，${this.readStatsRecording ? '' : '本机已暂停记录，'}今日阅读 ${this.todayMinutesText()} 分钟，${this.summaryText()}`)
