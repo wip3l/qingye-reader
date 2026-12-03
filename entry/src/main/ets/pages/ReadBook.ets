@@ -339,6 +339,8 @@ const TTS_LAST_SENTENCE_OFFSET = -2;
 const TTS_SENTENCE_NAV_HOLD_MS = 2000;
 const READER_ADJACENT_PAGINATION_PREVIEW_PAGE_COUNT = 2;
 const READER_PAGINATION_BATCH_DELAY_MS = 64;
+// 小窗/分屏拖动改大小时，尺寸停下这么久才按新视口重排。
+const READER_VIEWPORT_RESIZE_SETTLE_MS = 220;
 const READER_INTERACTIVE_PAGINATION_BATCH_DELAY_MS = 56;
 const READER_PAGINATION_BUSY_RETRY_DELAY_MS = 48;
 // 画面静止时后台排版每批最多占主线程这么久（一页 2–7ms），批与批之间歇一帧让渲染和触摸先走。
@@ -870,6 +872,15 @@ struct ReadBookPage {
   private readerComicProgressSaveTimerId: number = -1;
   private readerPagedProgressSaveTimerId: number = -1;
   private readerSafeAreaRepaginateTimerId: number = -1;
+  // 视口变化（小窗、分屏、转屏、拖动改大小）重排时沿用的字符锚点。每次重排若都改用"当前页页首"，
+  // 新页首只会早于旧页首，连续变几次尺寸进度就一路往前退；当前页仍包含这个锚点（用户没翻走）时一直用它。
+  private readerViewportReflowAnchorChapter: number = -1;
+  private readerViewportReflowAnchorOffset: number = -1;
+  // 小窗/分屏拖动改大小时系统连续报中间尺寸：尺寸停下来再整章重排，期间先显示旧分页。
+  private readerViewportResizeTimerId: number = -1;
+  private readerViewportResizePendingNavReserve: boolean = false;
+  private readerViewportResizePendingWidth: number = 0;
+  private readerViewportResizePendingHeight: number = 0;
   // 待执行的安全区重排里有没有必须整章重排的（状态栏高度变了）；只有底部避让区变化时先核对缓存键。
   private readerSafeAreaRepaginateForced: boolean = false;
   /** 热评表情图接连取好时合并成一次重画。 */
@@ -1999,6 +2010,7 @@ struct ReadBookPage {
       clearTimeout(this.readerSafeAreaRepaginateTimerId);
       this.readerSafeAreaRepaginateTimerId = -1;
     }
+    this.cancelReaderViewportResizeTimer();
     this.dropShelfOpeningPageSnapshot();
     this.readerThemeRevealSerial++;
     const themeRevealSnapshot = this.readerThemeRevealSnapshot;
@@ -2361,7 +2373,8 @@ struct ReadBookPage {
           (this.readerProgressAnchorChapterIndex === this.currentChapterIndex &&
             this.readerProgressAnchorOffset >= 0));
       const shouldRestoreSavedPage = this.pendingRestorePageIndex >= 0 || preservingStoredOffset;
-      const readingOffset = this.getReaderStableReflowOffset();
+      // 进出小窗、分屏时安全区和视口尺寸一起变，与 updatePagedReaderArea 共用同一个锚点。
+      const readingOffset = this.getReaderViewportReflowOffset();
       if (!shouldRestoreSavedPage && this.readerInitialPageReady && this.contentPages.length > 0) {
         this.readerTypographyRestoreOffset = readingOffset;
       }
@@ -10846,16 +10859,91 @@ struct ReadBookPage {
     const globalY: Length = area.globalPosition?.y ?? 0;
     this.readerCommentPageAreaTop = this.parseAreaDimension(globalY);
     this.readerCommentPageAreaHeight = height;
+    const navigationReflow = navigationReserveChanged && !this.readerFooterEnabled;
     if (Math.abs(this.pageViewWidth - width) < 0.5 && Math.abs(this.pageViewHeight - height) < 0.5 &&
-      !(navigationReserveChanged && !this.readerFooterEnabled)) {
+      !navigationReflow) {
+      // 拖动中尺寸又回到当前分页的尺寸：还在等的那次重排作废。
+      if (!this.readerViewportResizePendingNavReserve) this.cancelReaderViewportResizeTimer();
       return;
     }
+    if (this.shouldDeferReaderViewportResize()) {
+      this.readerViewportResizePendingWidth = width;
+      this.readerViewportResizePendingHeight = height;
+      this.readerViewportResizePendingNavReserve = this.readerViewportResizePendingNavReserve || navigationReflow;
+      if (this.readerViewportResizeTimerId >= 0) clearTimeout(this.readerViewportResizeTimerId);
+      this.readerViewportResizeTimerId = setTimeout(() => {
+        this.readerViewportResizeTimerId = -1;
+        const pendingNavReserve = this.readerViewportResizePendingNavReserve;
+        this.readerViewportResizePendingNavReserve = false;
+        if (!this.readerEntryAlive || this.readerExiting) return;
+        const pendingWidth = this.readerViewportResizePendingWidth;
+        const pendingHeight = this.readerViewportResizePendingHeight;
+        if (Math.abs(this.pageViewWidth - pendingWidth) < 0.5 && Math.abs(this.pageViewHeight - pendingHeight) < 0.5 &&
+          !pendingNavReserve) {
+          return;
+        }
+        this.applyPagedReaderViewport(pendingWidth, pendingHeight);
+      }, READER_VIEWPORT_RESIZE_SETTLE_MS);
+      return;
+    }
+    this.cancelReaderViewportResizeTimer();
+    this.applyPagedReaderViewport(width, height);
+  }
+
+  cancelReaderViewportResizeTimer(): void {
+    if (this.readerViewportResizeTimerId >= 0) {
+      clearTimeout(this.readerViewportResizeTimerId);
+      this.readerViewportResizeTimerId = -1;
+    }
+    this.readerViewportResizePendingNavReserve = false;
+  }
+
+  /**
+   * 小窗、分屏下拖动改大小会连续报出一串中间尺寸，每个尺寸都整章重排既白费主线程，又会让定位反复落地。
+   * 只在已有可见分页时推迟：开书时的第一次测量、全屏转屏仍立即排。
+   */
+  shouldDeferReaderViewportResize(): boolean {
+    if (!this.readerInitialPageReady || this.contentPages.length === 0 || !this.hasPagedReaderArea()) return false;
+    try {
+      const context = getContext(this) as common.UIAbilityContext;
+      const status = context.windowStage.getMainWindowSync().getWindowStatus();
+      return status === window.WindowStatusType.FLOATING || status === window.WindowStatusType.SPLIT_SCREEN;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /**
+   * 视口重排的阅读位置。普通情况下取 getReaderStableReflowOffset（当前页页首），并记成锚点；
+   * 之后只要当前页仍包含这个锚点（用户没有翻走），后续的视口重排都继续用它，不再改取新分页的页首，
+   * 否则每变一次尺寸都会退到更早的页首。朗读焦点、未确认的存档位置、连续滚动各有自己的权威位置，原样使用。
+   */
+  getReaderViewportReflowOffset(): number {
+    const stableOffset = this.getReaderStableReflowOffset();
+    if (!this.readerProgressRestoreConfirmed || this.usesReaderContinuousV2() ||
+      (this.shouldRenderTtsFocus() && this.readerV2TtsSourceStart >= 0) ||
+      this.readerPagedBoundaryPlaceholder || this.contentPageStarts.length === 0) {
+      this.readerViewportReflowAnchorChapter = -1;
+      this.readerViewportReflowAnchorOffset = -1;
+      return stableOffset;
+    }
+    const anchor = this.readerViewportReflowAnchorOffset;
+    if (this.readerViewportReflowAnchorChapter === this.currentChapterIndex && anchor >= 0 &&
+      this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(anchor)) === this.currentPageIndex) {
+      return anchor;
+    }
+    this.readerViewportReflowAnchorChapter = this.currentChapterIndex;
+    this.readerViewportReflowAnchorOffset = stableOffset;
+    return stableOffset;
+  }
+
+  applyPagedReaderViewport(width: number, height: number): void {
     const preservingStoredOffset = !this.readerProgressRestoreConfirmed &&
       (this.readerTypographyRestoreOffset >= 0 ||
         (this.readerProgressAnchorChapterIndex === this.currentChapterIndex &&
           this.readerProgressAnchorOffset >= 0));
     const shouldRestoreSavedPage = this.pendingRestorePageIndex >= 0 || preservingStoredOffset;
-    const readingOffset = this.getReaderStableReflowOffset();
+    const readingOffset = this.getReaderViewportReflowOffset();
     if (!shouldRestoreSavedPage && this.readerInitialPageReady && this.contentPages.length > 0) {
       // Window foreground/rotation can briefly report several sizes. Keep the completed visible snapshot and
       // remap this source offset only when the replacement pagination session is complete.
