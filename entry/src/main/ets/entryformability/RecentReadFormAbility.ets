@@ -10,6 +10,8 @@ import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
 import { RecentReadFormStore } from '../utils/RecentReadFormStore';
 import { ShelfCoverSlots } from '../utils/ShelfCoverSlots';
 import { ThemePackStore } from '../utils/ThemePackStore';
+import { WebParseSettingsStore } from '../utils/WebParseSettingsStore';
+import preferences from '@ohos.data.preferences';
 
 export default class RecentReadFormAbility extends FormExtensionAbility {
   private formDimensions: Map<string, number> = new Map();
@@ -119,6 +121,15 @@ export default class RecentReadFormAbility extends FormExtensionAbility {
       console.warn('卡片加载主题包失败:', e);
     }
     await ShelfCoverSlots.reload(this.context);
+    // 书单按“网页解析”开关过滤（关着只留本地书），开关值在 AppStorage 里，卡片进程没人写就当成关，
+    // 网络书全被滤掉、卡片显示“暂无最近阅读”。卡片进程可能活过一次主应用里的开关切换，先丢掉本进程的
+    // 首选项缓存再读。
+    try {
+      await preferences.removePreferencesFromCache(this.context, WebParseSettingsStore.STORE_NAME);
+      await WebParseSettingsStore.load(this.context);
+    } catch (e) {
+      console.warn('卡片加载网页解析开关失败:', e);
+    }
     return RecentReadCardDataProvider.load(this.context, dimension, this.isDarkMode());
   }
 
