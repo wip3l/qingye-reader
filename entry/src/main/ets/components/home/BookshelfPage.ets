@@ -374,6 +374,9 @@ export struct BookshelfPage {
   static readonly MENU_RADIUS: number = ImmersiveMaterialRuntime.POPUP_MENU_RADIUS;
   static readonly MENU_PADDING: number = ImmersiveMaterialRuntime.POPUP_MENU_PADDING;
   static readonly MENU_ITEM_HEIGHT: number = 44;
+  /** 书柜书脊上竖排书名每格的高度，以及书脊上留给书名之外的高度（小牌上沿 10、内边距 12、底部小标 16）。 */
+  static readonly SHELF_CASE_TITLE_STEP: number = 11.5;
+  static readonly SHELF_CASE_TITLE_RESERVE: number = 38;
   // 加密的书源封面解密完成后递增，读取它的封面会重新取到本地文件地址。
   @StorageProp('sourceCoverRevision') sourceCoverRevision: number = 0;
   /** 动图开关切换或第一帧静图生成后递增，封面地址重新经过 AnimatedImagePolicy。 */
@@ -6864,10 +6867,25 @@ export struct BookshelfPage {
     return $r('app.media.shelf_deco_bookend');
   }
 
-  /** 竖排书名：放不下的最后一格换成竖省略号。 */
+  /**
+   * 书脊上的书名：去掉括号里的版本说明（（精校版）、【完结】等）、空白与标点，书脊上一格都不浪费；
+   * 全去光了就用原名。
+   */
+  shelfCaseSpineTitle(book: Book): string {
+    const name = this.shelfTileBookDisplayName(book) || '书';
+    const trimmed = name.replace(/[（(【\[〔《<][^）)】\]〕》>]*[）)】\]〕》>]/g, '')
+      .replace(/[\s\p{P}\p{S}]/gu, '');
+    return trimmed || name;
+  }
+
+  /**
+   * 竖排书名：从小牌上沿排到书脊底部的小标上方（字号 10、每格 11.5vp），放不下的最后一格换成竖省略号。
+   * 书脊高 107–131vp 时一列 6–8 格。
+   */
   shelfCaseVerticalTitle(book: Book, height: number): string {
-    const chars = Array.from(this.shelfTileBookDisplayName(book) || '书');
-    const count = Math.max(2, Math.floor((height * 0.58 - 12) / 12.5));
+    const chars = Array.from(this.shelfCaseSpineTitle(book));
+    const count = Math.max(2, Math.floor((height - BookshelfPage.SHELF_CASE_TITLE_RESERVE) /
+      BookshelfPage.SHELF_CASE_TITLE_STEP));
     const shown = chars.length <= count ? chars : [...chars.slice(0, Math.max(1, count - 1)), '⋮'];
     return shown.join('\n');
   }
@@ -6908,50 +6926,61 @@ export struct BookshelfPage {
         .hitTestBehavior(HitTestMode.None)
       if (lying) {
         Row() {
-          Text(this.shelfTileBookDisplayName(book))
+          Text(this.shelfCaseSpineTitle(book))
             .fontSize(10)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FBF6EA')
+            .textShadow({ radius: 2, color: '#99000000', offsetY: 0.5 })
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .height(height - 8)
-        .constraintSize({ maxWidth: width * 0.5 })
+        .constraintSize({ maxWidth: width - 28 })
         .padding({ left: 6, right: 6 })
         .position({ x: 8, y: 4 })
         .borderRadius(3)
-        .backgroundColor('#750C0E16')
-        .border({ width: 0.5, color: '#66FFFFFF' })
+        .backgroundColor('#590C0E16')
+        .border({ width: 0.5, color: '#4DFFFFFF' })
         .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width(3)
-          .height(9)
-          .borderRadius(2)
-          .backgroundColor('#B3FFF4E0')
-          .position({ x: width - 11, y: (height - 9) / 2 })
+        if (CloudAutoSync.isPlaceholder(book)) {
+          this.shelfCaseCloudMark(book, width - 16, (height - 12) / 2)
+        } else {
+          Row()
+            .width(3)
+            .height(9)
+            .borderRadius(2)
+            .backgroundColor('#B3FFF4E0')
+            .position({ x: width - 11, y: (height - 9) / 2 })
+        }
       } else {
         Column() {
           Text(this.shelfCaseVerticalTitle(book, height))
-            .fontSize(10.5)
-            .lineHeight(12.5)
+            .fontSize(10)
+            .lineHeight(BookshelfPage.SHELF_CASE_TITLE_STEP)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FBF6EA')
+            .textShadow({ radius: 2, color: '#99000000', offsetY: 0.5 })
             .textAlign(TextAlign.Center)
         }
         .width(width - 8)
         .padding({ top: 6, bottom: 6 })
         .position({ x: 4, y: 10 })
         .borderRadius(3)
-        .backgroundColor('#750C0E16')
-        .border({ width: 0.5, color: '#66FFFFFF' })
+        // 书名排得长，小牌盖住书脊大半截，底色调淡一些让封面透出来。
+        .backgroundColor('#590C0E16')
+        .border({ width: 0.5, color: '#4DFFFFFF' })
         .alignItems(HorizontalAlign.Center)
         .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width(9)
-          .height(3)
-          .borderRadius(2)
-          .backgroundColor('#B3FFF4E0')
-          .position({ x: (width - 9) / 2, y: height - 11 })
+        if (CloudAutoSync.isPlaceholder(book)) {
+          this.shelfCaseCloudMark(book, (width - 12) / 2, height - 15)
+        } else {
+          Row()
+            .width(9)
+            .height(3)
+            .borderRadius(2)
+            .backgroundColor('#B3FFF4E0')
+            .position({ x: (width - 9) / 2, y: height - 11 })
+        }
         if (this.hasShelfBookUpdate(book)) {
           Text(book.totalChapterNum > 0 && book.getUnreadChapterNum() > 0 ? `${Math.min(99, book.getUnreadChapterNum())}` : '')
             .constraintSize({ minWidth: 15 })
@@ -6993,6 +7022,28 @@ export struct BookshelfPage {
       ),
       GestureMask.IgnoreInternal
     )
+  }
+
+  /** 还在云端的书：书脊底部一个小云标（排队或下载中换成转圈），点书照常下载。 */
+  @Builder
+  shelfCaseCloudMark(book: Book, x: number, y: number) {
+    Stack() {
+      if (CloudDownloadQueue.position(this.cloudDownloadQueueRaw, `book:${book.bookUrl}`) >= 0) {
+        LoadingProgress()
+          .width(12)
+          .height(12)
+          .color('#FFFFFF')
+      } else {
+        SymbolGlyph($r('sys.symbol.cloud_and_arrow_down'))
+          .fontSize(11)
+          .fontColor(['#E6FFFFFF'])
+      }
+    }
+    .width(12)
+    .height(12)
+    .position({ x: x, y: y })
+    .hitTestBehavior(HitTestMode.None)
+    .accessibilityText(`${book.name}在云端，${this.cloudBookStatus(book)}`)
   }
 
   @Builder
@@ -9606,8 +9657,8 @@ export struct BookshelfPage {
           .objectFit(ImageFit.Fill)
           .hitTestBehavior(HitTestMode.None)
       }
-      if (CloudAutoSync.isPlaceholder(book)) {
-        // 云端占位书显示当前进度或排队位置，其他书仍可继续点选下载。
+      if (CloudAutoSync.isPlaceholder(book) && badges) {
+        // 云端占位书显示当前进度或排队位置，其他书仍可继续点选下载。书柜的书脊改在底部画小云标。
         Stack({ alignContent: Alignment.Center }) {
           if (CloudDownloadQueue.position(this.cloudDownloadQueueRaw, `book:${book.bookUrl}`) >= 0) {
             Text(this.cloudBookStatus(book))
