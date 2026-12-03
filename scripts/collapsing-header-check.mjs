@@ -123,58 +123,81 @@ assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 136, 'no message l
 searchGeometryPage.searchHeaderCollapseValue = () => 136;
 assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 40, 'fully collapsed search retains only the status-bar base');
 
-// Run the actual Index callbacks: native animations must not restart on every layout frame.
-const indexSource = read('pages/Index');
+// Run the actual Index callbacks: the self-drawn floating bar must not restart its animation on every layout frame.
+const indexSource = read('pages/Index').replace(/\r\n/g, '\n');
 const indexMethods = indexSource.slice(indexSource.indexOf('  onCurrentIndexChanged(): void {'),
   indexSource.indexOf('  onBookSourceExploreRefreshRequested(): void {'));
-const HomeBar = vm.runInNewContext(compile(`class HomeBar { ${indexMethods} }; HomeBar`), {
-  HdsAnimationMode: { SCROLL_ANIMATION: 'scroll' }
+const applyStart = indexSource.indexOf('  private applyFloatingBarHidden(');
+const applyMethod = indexSource.slice(applyStart, indexSource.indexOf('\n  }\n', applyStart) + 4);
+const HomeBar = vm.runInNewContext(compile(`class HomeBar { ${indexMethods}\n${applyMethod} }; HomeBar`), {
+  Index: { FLOATING_TAB_BAR_MOTION_DURATION: 320 },
+  Curve: { Friction: 'friction' }
 });
 const bar = new HomeBar();
 const animations = [];
 Object.assign(bar, {
   currentIndex: 0,
   tabHeaderCollapseProgress: [0, 0, 0, 0],
+  searchHeaderCollapseProgress: 0,
+  homeSearchActive: false,
+  mineSearchActive: false,
+  shelfEnterTick: 0,
   immersiveTabBarHidden: false,
+  globalTtsBarMerged: false,
+  globalTtsActive: false,
   supportsImmersiveTabs: () => true,
-  immersiveTabsController: {
-    applyHideAnimation: mode => animations.push(`hide:${mode}`),
-    applyShowAnimation: mode => animations.push(`show:${mode}`),
-    setTabBarTranslate: () => assert.fail('native animation owns translation')
+  useFloatingTabs: () => bar.supportsImmersiveTabs(),
+  flatTabBarAutoHides: () => false,
+  exploreTabIndex: () => 1,
+  mineTabIndex: () => 3,
+  getUIContext: () => ({
+    animateTo: (_options, change) => {
+      change();
+      animations.push(`${bar.immersiveTabBarHidden ? 'hide' : 'show'}${bar.globalTtsBarMerged ? ':merged' : ''}`);
+    }
+  }),
+  compatTabsController: {
+    setTabBarTranslate: () => assert.fail('the floating bar never drives the flat tab bar')
   }
 });
 for (const progress of [0, 0.1, 0.3, 0.5, 0.7, 1, 0.9, 0.5, 0.49, 0.3]) {
   bar.onTabHeaderCollapseChange(0, progress);
 }
-assert.deepEqual(animations, ['hide:scroll'], 'one hide across continuous scroll and threshold jitter');
+assert.deepEqual(animations, ['hide'], 'one hide across continuous scroll and threshold jitter');
 bar.onTabHeaderCollapseChange(0, 0.2);
 bar.onTabHeaderCollapseChange(0, 0);
-assert.deepEqual(animations, ['hide:scroll', 'show:scroll'], 'reverse scroll restores the bar once');
+assert.deepEqual(animations, ['hide', 'show'], 'reverse scroll restores the bar once');
 bar.onTabHeaderCollapseChange(1, 1);
 bar.onTabHeaderCollapseChange(0, NaN);
 assert.equal(animations.length, 2, 'inactive tabs and invalid measurements cannot animate the active bar');
 bar.currentIndex = 1;
 bar.onCurrentIndexChanged();
-assert.equal(animations.at(-1), 'hide:scroll', 'switching to a collapsed retained tab restores its state');
+assert.equal(animations.at(-1), 'hide', 'switching to a collapsed retained tab restores its state');
 const beforeRemount = animations.length;
 bar.syncBottomBarCollapse(true);
-assert.equal(animations.length, beforeRemount + 1, 'a recreated HdsTabs receives its hidden state again');
-assert.equal(animations.at(-1), 'hide:scroll');
+assert.equal(animations.length, beforeRemount, 'a recreated HdsTabs keeps the self-drawn bar state without animating');
+bar.globalTtsActive = true;
+bar.syncBottomBarCollapse(true);
+assert.equal(animations.at(-1), 'hide:merged', 'starting playback while collapsed shrinks the bar into the tab button');
 bar.currentIndex = 0;
 bar.onCurrentIndexChanged();
-assert.equal(animations.at(-1), 'show:scroll', 'a recreated shelf restores the visible bar');
+assert.equal(animations.at(-1), 'show', 'a recreated shelf restores the visible bar and lifts the accessory');
+bar.globalTtsActive = false;
 
 let compatY, compatOpacity;
 bar.supportsImmersiveTabs = () => false;
-bar.compatTabSafeHeight = () => 24;
+bar.flatTabBarHidden = false;
+bar.flatTabBarShift = 0;
+bar.flatTabBarAnimator = null;
+bar.compatTabBarHeight = () => 74;
 bar.compatTabsController = {
   setTabBarTranslate: value => { compatY = value.y; },
   setTabBarOpacity: value => { compatOpacity = value; }
 };
 const beforeCompat = animations.length;
-bar.onTabHeaderCollapseChange(0, 0.5);
-assert.equal(compatY, 40, 'older systems keep the continuous slide');
-assert.equal(compatOpacity, 0.5, 'older systems keep the continuous fade');
-assert.equal(animations.length, beforeCompat, 'older systems never call HDS animations');
+bar.onTabHeaderCollapseChange(0, 0.8);
+assert.equal(compatY, 0, 'the flat tab bar stays in place unless its auto-hide is on');
+assert.equal(compatOpacity, 1, 'the flat tab bar stays opaque unless its auto-hide is on');
+assert.equal(animations.length, beforeCompat, 'the flat tab bar never runs the floating bar animation');
 
-console.log(`Collapsing header checks passed for ${pages.length} List/Scroll integrations and native home bar animations.`);
+console.log(`Collapsing header checks passed for ${pages.length} List/Scroll integrations and the self-drawn floating home bar.`);

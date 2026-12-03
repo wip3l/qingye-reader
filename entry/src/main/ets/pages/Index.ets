@@ -5,8 +5,8 @@ import { WebRuntimeAvailability } from '../utils/WebRuntimeAvailability';
 // HdsTabs 带专属属性，编译器要求它直接从组件库引入；其余 HDS 符号走 platform/Hds。安卓构建会改写这一行。
 // 延迟加载：安卓上没有这个系统包，静态引用会在启动时终止进程；HdsTabs 只在 supportsHdsTabs() 为真时用到。
 import lazy { HdsTabs } from '@kit.UIDesignKit';
-import type { HdsBarWidthRangeOptions as KitBarWidthOptions, HdsTabsController as KitTabsController } from '@kit.UIDesignKit';
-import { HdsAnimationMode, HdsBarWidthRangeOptions, HdsTabsController } from '../platform/Hds';
+import type { HdsTabsController as KitTabsController } from '@kit.UIDesignKit';
+import { HdsTabsController } from '../platform/Hds';
 import lazy { motion } from '@kit.MultimodalAwarenessKit';
 import { Book, BookChapter, BookSourceStageWebRuntime } from '@legado/sourceengine';
 import { AppDatabase } from '../model/data/AppDatabase';
@@ -71,8 +71,15 @@ struct Index {
   static readonly TAB_SWITCH_DURATION: number = 320;
   static readonly COMPAT_ACCESSORY_HEIGHT: number = 56;
   static readonly COMPAT_ACCESSORY_MARGIN: number = 12;
-  /** 悬浮底栏（barHeight）高度；并成一行时伴生条和页签圆钮都用这个高度。 */
+  /** 悬浮底栏高度；并成一行时伴生条和页签圆钮都用这个高度。 */
   static readonly FLOATING_TAB_BAR_HEIGHT: number = 56;
+  /** 悬浮底栏“自适应宽度”下每个页签占的宽度，两侧再各留一点内边距。 */
+  static readonly FLOATING_TAB_ITEM_WIDTH: number = 72;
+  static readonly FLOATING_TAB_BAR_PADDING: number = 8;
+  /** 底栏收起、放出与缩成圆钮的时长；伴生条在同一段动画里落下或升回。 */
+  static readonly FLOATING_TAB_BAR_MOTION_DURATION: number = 320;
+  /** 缩成圆钮时，其余页签图标向当前图标收拢的间距。 */
+  static readonly FLOATING_TAB_GATHER_STEP: number = 18;
   /** 平铺底栏图标加文字那一行的高度，下面再接导航条留白。 */
   static readonly FLAT_TAB_BAR_HEIGHT: number = 50;
   static readonly FLAT_TAB_BAR_SLIDE_DURATION: number = 260;
@@ -80,23 +87,6 @@ struct Index {
   static readonly ACCESSORY_GAP: number = 8;
   static readonly ACCESSORY_SIDE_MARGIN: number = 16;
   static readonly ACCESSORY_MAX_WIDTH: number = 480;
-  /** 换手或开始朗读后等系统底栏挪完再量位置。 */
-  static readonly TTS_BAR_PROBE_DELAY: number = 600;
-  /** 悬浮底栏开始收起后，伴生条再等这么久才落到底栏那一行（系统收起动画约 300ms，录屏估得）。 */
-  static readonly TTS_MERGE_AFTER_HIDE_DELAY: number = 160;
-  /** 伴生条开始升回上方后，再等这么久放出悬浮底栏。 */
-  static readonly TTS_SHOW_AFTER_UNMERGE_DELAY: number = 140;
-  static readonly TTS_BAR_PROBE_TOLERANCE: number = 8;
-  static readonly TTS_BAR_SEARCH_MAX_DEPTH: number = 10;
-  static readonly TTS_BAR_SEARCH_MAX_NODES: number = 300;
-  static readonly TTS_BAR_PROBE_RETRY_DELAY: number = 250;
-  /** 抬手后量底栏：系统按操作手换边多在触摸之后。 */
-  static readonly TTS_BAR_PROBE_TOUCH_DELAY: number = 300;
-  /** 开始朗读后第一次量：等伴生条那一帧排好，直接落到底栏那一侧。 */
-  static readonly TTS_BAR_PROBE_FIRST_DELAY: number = 32;
-  static readonly TTS_BAR_PROBE_SKIPPED: number = 0;
-  static readonly TTS_BAR_PROBE_MOVING: number = 1;
-  static readonly TTS_BAR_PROBE_SETTLED: number = 2;
   static readonly TTS_SHARED_MOTION_ID: string = 'home_tts_player';
   static readonly SEARCH_LAYER_FADE_DURATION: number = 200;
   private stageRuntimeController: webview.WebviewController = new webview.WebviewController();
@@ -132,7 +122,8 @@ struct Index {
   @State bookshelfActiveGroupId: number = 0;
   private immersiveTabsController: HdsTabsController = new HdsTabsController();
   private compatTabsController: TabsController = new TabsController();
-  private immersiveTabBarHidden: boolean = false;
+  /** 悬浮底栏已收起（列表下滑过阈值）：有伴生条时缩成圆钮，没有时整条滑出屏幕。 */
+  @State immersiveTabBarHidden: boolean = false;
   /** 平铺底栏是否已滑走；伴生条据此落到底部。位移和透明度由 flatTabBarShift 逐帧写给页签控制器。 */
   @State flatTabBarHidden: boolean = false;
   private flatTabBarShift: number = 0;
@@ -182,16 +173,11 @@ struct Index {
   /** 列表下滑后底栏藏起，伴生条落到底栏那一行、旁边留当前页签的圆钮；回到上方再分成两行。 */
   @State globalTtsBarMerged: boolean = false;
   /**
-   * 握持手：-1 左手，1 右手，0 未知。宽屏上系统把悬浮底栏推到握持手一侧，伴生条那一行跟着同一侧；
-   * 未知时按居中算（并成一行时页签圆钮按左手放），等量到底栏实际位置再纠正。
+   * 握持手：-1 左手，1 右手，0 未知。打开智感握姿时，宽屏上悬浮底栏和伴生条那一行贴到握持手一侧；
+   * 未知时居中（并成一行时页签圆钮按左手放）。
    */
   @State globalTtsHandSide: number = 0;
   private homeHoldingHandSubscribed: boolean = false;
-  private globalTtsBarProbeTimer: number = -1;
-  private globalTtsBarStaggerTimer: number = -1;
-  private globalTtsBarProbeMissLogged: boolean = false;
-  /** 上次找到的系统底栏节点 uniqueId；底栏重建后按 uniqueId 取不到，再重新找。 */
-  private globalTtsBarNodeId: number = -1;
   private homeHoldingHandCallback: (status: motion.HoldingHandStatus) => void =
     (status: motion.HoldingHandStatus): void => this.onHomeHoldingHandChanged(status);
   private globalTtsCatalogScroller: ListScroller = new ListScroller();
@@ -229,8 +215,6 @@ struct Index {
     this.promptWebParseNotice();
     this.promptCrashReport();
     this.syncHomeHoldingHandTracking();
-    // 在别的页面时没订阅握姿，回来后底栏可能已换边。
-    if (this.globalTtsActive) this.scheduleGlobalTtsBarProbe();
     // ReadBook is pushed over the retained Index route. Its final progress notification can arrive while the
     // bookshelf component is covered, so the storage watcher may already have been consumed before the route is
     // visible again. Publish a strictly monotonic refresh revision on page-show to force the retained shelf to
@@ -316,8 +300,6 @@ struct Index {
     this.flatTabBarAnimator = null;
     this.shortcutRoutingActive = false;
     this.syncHomeHoldingHandTracking();
-    this.cancelGlobalTtsBarProbe();
-    this.cancelGlobalTtsBarStagger();
     this.stageRuntimeDisappearing = true;
     if (this.stageRuntimeAttachRetryId >= 0) clearTimeout(this.stageRuntimeAttachRetryId);
     this.stageRuntimeAttachRetryId = -1;
@@ -478,13 +460,11 @@ struct Index {
     this.bottomBarCollapseProgress = this.currentIndex === this.exploreTabIndex() && this.homeSearchActive ?
       this.searchHeaderCollapseProgress : (this.tabHeaderCollapseProgress[this.currentIndex] || 0);
     if (this.useFloatingTabs()) {
-      // 原生滚动动效统一控制位移、透明度和材质，不能再叠加逐帧下移/淡出。
-      // 收起、展开使用不同阈值，避免在临界位置反复启动系统动画。
+      // 收起、展开使用不同阈值，避免在临界位置来回收放。
       const threshold = !resetImmersiveState && this.immersiveTabBarHidden ? 0.25 : 0.5;
       const hidden = this.bottomBarCollapseProgress >= threshold;
       if (!resetImmersiveState && hidden === this.immersiveTabBarHidden) return;
-      this.immersiveTabBarHidden = hidden;
-      this.applyFloatingBarHidden(hidden, !resetImmersiveState);
+      this.applyFloatingBarHidden(hidden);
     } else if (this.flatTabBarAutoHides()) {
       // 和悬浮底栏同一套阈值：收起、展开分开，停在临界位置时不来回抖。
       const threshold = !resetImmersiveState && this.flatTabBarHidden ? 0.25 : 0.5;
@@ -588,21 +568,16 @@ struct Index {
     // 伴生条出现或消失时重新套用底栏宽度和收起状态。
     this.syncBottomBarCollapse(true);
     this.syncHomeHoldingHandTracking();
-    if (this.globalTtsActive) {
-      // 底栏可能早就按握持手停在一侧了，开始朗读时还没收到握姿事件：先量一次直接落位，
-      // 量不准（底栏还在按新宽度重排）就隔一会儿再量，那时再平移。
-      this.scheduleGlobalTtsBarProbe(Index.TTS_BAR_PROBE_FIRST_DELAY, false, 0);
-      setTimeout((): void => {
-        if (this.globalTtsActive && this.globalTtsBarProbeTimer < 0) this.scheduleGlobalTtsBarProbe(0);
-      }, Index.TTS_BAR_PROBE_DELAY);
-    } else {
-      this.cancelGlobalTtsBarProbe();
-    }
   }
 
+  /**
+   * 宽屏上底栏贴握持手一侧；朗读时并成一行的页签圆钮也跟握持手左右（手机上也是）。
+   * 手机上没在朗读时，底栏左、中、右三个位置重合，不用订阅。
+   */
   private syncHomeHoldingHandTracking(): void {
-    const wanted = this.smartGripEnabled && this.shortcutRoutingActive && this.globalTtsActive &&
-      this.useFloatingTabs() && canIUse('SystemCapability.MultimodalAwareness.Motion');
+    const wanted = this.smartGripEnabled && this.shortcutRoutingActive && this.useFloatingTabs() &&
+      (this.globalTtsActive || !this.homeBarSidesCoincide()) &&
+      canIUse('SystemCapability.MultimodalAwareness.Motion');
     if (wanted === this.homeHoldingHandSubscribed) return;
     try {
       if (wanted) {
@@ -625,8 +600,6 @@ struct Index {
     if (status !== motion.HoldingHandStatus.LEFT_HAND_HELD &&
       status !== motion.HoldingHandStatus.RIGHT_HAND_HELD) return;
     const side = status === motion.HoldingHandStatus.LEFT_HAND_HELD ? -1 : 1;
-    // 系统同时在挪底栏，挪完再量一次，以实际位置为准。
-    this.scheduleGlobalTtsBarProbe();
     if (side === this.globalTtsHandSide) return;
     this.getUIContext().animateTo({ duration: 280, curve: Curve.Friction }, (): void => {
       this.globalTtsHandSide = side;
@@ -951,9 +924,17 @@ struct Index {
       } else {
         this.compatTabs()
       }
+      if (this.useFloatingTabs() && !this.homeTabBarHidden()) {
+        // 底色、图标都从 ThemeRuntime 现取，换主题、切深浅色时跟页签容器一样换分支整个重建。
+        if (this.hdsMaterialRenderBranch) {
+          this.floatingTabBar()
+        } else {
+          this.floatingTabBar()
+        }
+      }
       if (this.globalTtsActive && !this.homeTabBarHidden()) {
         if (this.useFloatingTabs()) {
-          this.globalTtsFloatingAccessory()
+          this.globalTtsAccessory()
         } else {
           this.globalTtsCompatAccessory()
         }
@@ -1029,20 +1010,84 @@ struct Index {
     .height('100%')
     .onTouch((event: TouchEvent): void => {
       if (event.type === TouchType.Down && this.shelfReturnBackdropShown) this.dropShelfReturnBackdropNow();
-      if ((event.type === TouchType.Up || event.type === TouchType.Cancel) && this.globalTtsActive) {
-        this.scheduleGlobalTtsBarProbe(Index.TTS_BAR_PROBE_TOUCH_DELAY);
-      }
     })
     .onAreaChange((_oldValue: Area, newValue: Area) => {
       const width = typeof newValue.width === 'number' ? newValue.width : Number.parseFloat(`${newValue.width}`);
       const height = typeof newValue.height === 'number' ? newValue.height : Number.parseFloat(`${newValue.height}`);
       if (Number.isFinite(width) && width > 0 && Math.abs(width - this.globalTtsViewportWidth) > 0.5) {
         this.globalTtsViewportWidth = width;
-        // 旋转、折叠屏开合后系统重新摆底栏。
-        if (this.globalTtsActive) this.scheduleGlobalTtsBarProbe();
+        // 旋转、折叠屏开合后宽窄屏可能变了，是否需要跟握持手也跟着变。
+        this.syncHomeHoldingHandTracking();
       }
       if (Number.isFinite(height) && height > 0) this.globalTtsViewportHeight = height;
     })
+  }
+
+  /**
+   * 自绘悬浮底栏，和朗读伴生条同一个材质组件（ReaderMaterialPanel），两条底色出自同一个公式。
+   * 收起：有伴生条时收窄成当前页签的圆钮，伴生条同时落到旁边；没有时整条滑出屏幕底部。
+   * 位置和宽高直接读状态：@Builder 按值传入的数字在状态变化后不会刷新。
+   */
+  @Builder
+  floatingTabBar() {
+    Column() {
+      ReaderMaterialPanel({
+        panelWidth: this.floatingTabBarWidth(),
+        panelHeight: Index.FLOATING_TAB_BAR_HEIGHT,
+        cornerRadius: Index.FLOATING_TAB_BAR_HEIGHT / 2,
+        darkMode: this.appDarkMode,
+        fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
+      }) {
+        // 点击要挂在材质里面：材质底板是一个单页签 Tabs，挂在外层会被它的页签栏接走。
+        Stack() {
+          ForEach(this.homeTabIds(), (tabId: string, index: number) => {
+            this.floatingTabItem(tabId, index)
+          }, (tabId: string) => tabId)
+        }
+        .width('100%')
+        .height('100%')
+      }
+    }
+    .width(this.floatingTabBarWidth())
+    .height(Index.FLOATING_TAB_BAR_HEIGHT)
+    .position({ x: this.floatingTabBarLeft(), y: this.globalTtsTabBarTop() })
+    .translate({
+      y: this.floatingTabBarSlidAway() ? Index.FLOATING_TAB_BAR_HEIGHT + this.floatingBarBottomMargin() : 0
+    })
+    .opacity(this.floatingTabBarSlidAway() ? 0 : 1)
+    .hitTestBehavior(this.floatingTabBarSlidAway() ? HitTestMode.None : HitTestMode.Default)
+  }
+
+  /** 缩成圆钮时文字收起高度，图标随之落到圆心。SVG 图标按选中态染色，位图保持原色。 */
+  @Builder
+  floatingTabItem(tabId: string, index: number) {
+    Column({ space: this.navigationHidesLabels() || this.globalTtsBarMerged ? 0 : AppSpacing.XXS }) {
+      Image(this.navigationIcon(tabId, index))
+        .width(this.navigationHidesLabels() ? 30 : 24)
+        .height(this.navigationHidesLabels() ? 30 : 24)
+        .fillColor(this.homeTabIsActive(index) ? this.tabBarActiveColor() : this.tabBarTextColor())
+        .draggable(false)
+      if (!this.navigationHidesLabels()) {
+        Text(this.homeTabTitle(tabId))
+          .fontSize(11)
+          .lineHeight(14)
+          .height(this.globalTtsBarMerged ? 0 : 14)
+          .opacity(this.globalTtsBarMerged ? 0 : 1)
+          .maxLines(1)
+          .fontColor(this.homeTabIsActive(index) ? this.tabBarActiveColor() : this.tabBarTextColor())
+      }
+    }
+    .width(this.floatingTabItemWidth())
+    .height(Index.FLOATING_TAB_BAR_HEIGHT)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .position({ x: this.floatingTabItemLeft(index), y: 0 })
+    .opacity(this.floatingTabItemShown(index) ? 1 : 0)
+    .scale(this.floatingTabItemShown(index) ? { x: 1, y: 1 } : { x: 0.6, y: 0.6 })
+    .hitTestBehavior(this.floatingTabItemShown(index) ? HitTestMode.Default : HitTestMode.None)
+    .accessibilityText(this.globalTtsBarMerged ? '展开底栏' : this.homeTabTitle(tabId))
+    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
+    .onClick(() => this.onFloatingTabClick(index))
   }
 
   /**
@@ -1079,42 +1124,6 @@ struct Index {
     }
   }
 
-  /** 悬浮底栏：平时贴在底栏正上方、与底栏同宽；并成一行时落到底栏那一行，旁边是当前页签圆钮。 */
-  @Builder
-  globalTtsFloatingAccessory() {
-    if (this.globalTtsBarMerged) {
-      Column() {
-        ReaderMaterialPanel({
-          panelWidth: Index.FLOATING_TAB_BAR_HEIGHT,
-          panelHeight: Index.FLOATING_TAB_BAR_HEIGHT,
-          cornerRadius: Index.FLOATING_TAB_BAR_HEIGHT / 2,
-          darkMode: this.appDarkMode,
-          fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
-        }) {
-          Stack({ alignContent: Alignment.Center }) {
-            Image(this.navigationIcon(this.currentHomeTabId(), this.currentIndex))
-              .width(this.navigationHidesLabels() ? 30 : 26)
-              .height(this.navigationHidesLabels() ? 30 : 26)
-              .fillColor(this.tabBarActiveColor())
-              .draggable(false)
-          }
-          .width(Index.FLOATING_TAB_BAR_HEIGHT)
-          .height(Index.FLOATING_TAB_BAR_HEIGHT)
-          // 点击要挂在材质里面：材质底板是一个单页签 Tabs，挂在外层会被它的页签栏接走。
-          .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-          .accessibilityText('展开底栏')
-          .onClick(() => this.expandHomeTabBarFromMerged())
-        }
-      }
-      .width(Index.FLOATING_TAB_BAR_HEIGHT)
-      .height(Index.FLOATING_TAB_BAR_HEIGHT)
-      .borderRadius(Index.FLOATING_TAB_BAR_HEIGHT / 2)
-      .position({ x: this.globalTtsTabButtonLeft(), y: this.globalTtsTabBarTop() })
-      .transition(TransitionEffect.scale({ x: 0.6, y: 0.6 }).combine(TransitionEffect.opacity(0)))
-    }
-    this.globalTtsAccessory()
-  }
-
   /** 平铺底栏：贴在底栏正上方、左右与底栏对齐；底栏滑动收起时伴生条落到导航条上方。 */
   @Builder
   globalTtsCompatAccessory() {
@@ -1148,175 +1157,88 @@ struct Index {
   }
 
   /**
-   * 底栏这一行的左边。打开智感握姿时，宽屏上系统按握持手把悬浮底栏推到一侧，边距就是 barSideMargin，
-   * 所以这里用同一个边距、同一个握姿算出底栏位置，伴生条和并成一行的那一行都贴着它。
-   * 手机上底栏本来就是屏宽减两侧边距，三种结果相同。
+   * 底栏这一行的左边。打开智感握姿时，宽屏上悬浮底栏和伴生条那一行贴到握持手一侧，边距 16；
+   * 手机上这一行本来就是屏宽减两侧边距，三种结果相同。
    */
   globalTtsRowLeft(): number {
-    return this.globalTtsRowLeftFor(this.globalTtsHandSide);
+    return this.homeBarLeftFor(this.globalTtsHandSide, this.globalTtsRowWidth());
   }
 
-  globalTtsRowLeftFor(side: number): number {
-    const free = Math.max(0, this.globalTtsViewportWidth - this.globalTtsRowWidth());
-    if (!this.globalTtsFollowsHand() || side === 0) return free / 2;
+  /** 宽为 width 的底栏贴在 side 一侧（-1 左、1 右、0 居中）时的左边；窄屏或没开智感握姿时一律居中。 */
+  homeBarLeftFor(side: number, width: number): number {
+    const free = Math.max(0, this.globalTtsViewportWidth - width);
+    if (!this.globalTtsFollowsHand() || side === 0 || this.homeBarSidesCoincide()) return free / 2;
     return side < 0 ? Math.min(Index.ACCESSORY_SIDE_MARGIN, free / 2) :
       Math.max(free / 2, free - Index.ACCESSORY_SIDE_MARGIN);
   }
 
-  /** 系统悬浮底栏会不会跟手（平铺底栏不跟）。 */
+  /** 悬浮底栏会不会跟手（平铺底栏不跟）。 */
   globalTtsFollowsHand(): boolean {
     return this.smartGripEnabled && this.useFloatingTabs();
   }
 
-  /** 底栏宽度由我们定的时候（朗读中或关了自适应宽度）把侧边距也定下来，伴生条才能算准底栏贴边后的位置。 */
-  globalTtsTabBarSideMargin(): number | undefined {
-    return this.globalTtsTabBarWidth() === undefined ? undefined : Index.ACCESSORY_SIDE_MARGIN;
+  /** 屏宽只容得下一条伴生条时（手机）不跟手：自适应宽度下底栏虽然窄，也不左右挪。 */
+  homeBarSidesCoincide(): boolean {
+    return this.globalTtsViewportWidth - this.globalTtsRowWidth() <= Index.ACCESSORY_SIDE_MARGIN * 2 + 1;
   }
 
   immersiveTabsKey(): string {
     return `home_immersive_tabs_${this.themeRevision}_${this.appDarkMode ? 'dark' : 'light'}_${this.extraTabId()}_${this.webParseEnabled ? 'web' : 'local'}`;
   }
 
-  /**
-   * @param animate 换边时伴生条是否平移过去；刚出现时直接落位，不从正中滑过去。
-   * @param retries 量到底栏正在挪（不在三个标准位置附近）时再量几次。
-   */
-  scheduleGlobalTtsBarProbe(delay: number = Index.TTS_BAR_PROBE_DELAY, animate: boolean = true,
-    retries: number = 2): void {
-    if (this.globalTtsBarProbeTimer >= 0) clearTimeout(this.globalTtsBarProbeTimer);
-    this.globalTtsBarProbeTimer = setTimeout((): void => {
-      this.globalTtsBarProbeTimer = -1;
-      if (this.probeGlobalTtsBarSide(animate) === Index.TTS_BAR_PROBE_MOVING && retries > 0) {
-        this.scheduleGlobalTtsBarProbe(Index.TTS_BAR_PROBE_RETRY_DELAY, animate, retries - 1);
-      }
-    }, delay);
-  }
-
-  cancelGlobalTtsBarProbe(): void {
-    if (this.globalTtsBarProbeTimer >= 0) clearTimeout(this.globalTtsBarProbeTimer);
-    this.globalTtsBarProbeTimer = -1;
-  }
-
-  /**
-   * 兜底：量系统底栏的实际位置，推断它停在哪一侧。系统换边的规则没公开（比如刚开始朗读时还没收到握姿事件，
-   * 底栏可能早已停在一侧），握姿事件和系统的判断也可能不同步，以量到的为准。
-   * 只认三个标准位置（左、中、右）附近的结果，量不到或对不上时只记日志、不改位置。
-   * 系统换边不一定伴随握姿事件（实测底栏收起时换手，握姿回调没来、系统却已把藏起的底栏挪到另一侧），
-   * 所以量位置是主依据：藏起时照样量（收起只往下移、横向位置不变），每次抬手后也量一次。
-   */
-  probeGlobalTtsBarSide(animate: boolean = true): number {
-    if (!this.globalTtsActive || !this.globalTtsFollowsHand() || !this.shortcutRoutingActive) {
-      return Index.TTS_BAR_PROBE_SKIPPED;
-    }
-    // 三个位置重合（手机等窄屏）时量了也推不出握持手，直接不找底栏节点，免得查找逻辑出问题时拖累主线程。
-    if (this.globalTtsSidesCoincide()) return Index.TTS_BAR_PROBE_SETTLED;
-    try {
-      const uiContext = this.getUIContext();
-      const rootNode = uiContext.getFrameNodeById('home_root');
-      let barNode: FrameNode | null = this.globalTtsBarNodeId >= 0 ?
-        uiContext.getFrameNodeByUniqueId(this.globalTtsBarNodeId) : null;
-      if (barNode && barNode.getNodeType() !== 'TabBar') barNode = null;
-      let tabsNode: FrameNode | null = null;
-      if (!barNode) {
-        tabsNode = uiContext.getFrameNodeById(this.immersiveTabsKey());
-        barNode = tabsNode ? Index.findTabBarNode(tabsNode) : null;
-        this.globalTtsBarNodeId = barNode ? barNode.getUniqueId() : -1;
-      }
-      if (!barNode || !rootNode) {
-        if (!this.globalTtsBarProbeMissLogged) {
-          this.globalTtsBarProbeMissLogged = true;
-          hilog.warn(0x0000, 'HomeTtsGrip', 'probe: tab bar node not found (tabs=%{public}s)', tabsNode ? 'y' : 'n');
-        }
-        return Index.TTS_BAR_PROBE_SKIPPED;
-      }
-      const barX = barNode.getPositionToWindowWithTransform().x - rootNode.getPositionToWindowWithTransform().x;
-      const barWidth = uiContext.px2vp(barNode.getMeasuredSize().width);
-      const rowWidth = this.globalTtsRowWidth();
-      // 页签项左右对称排布，用中心推左边，不受系统内边距影响。
-      const barLeft = barX + barWidth / 2 - rowWidth / 2;
-      let bestSide = 0;
-      let bestDistance = Number.MAX_VALUE;
-      const sides: number[] = [-1, 0, 1];
-      for (const side of sides) {
-        const distance = Math.abs(barLeft - this.globalTtsRowLeftFor(side));
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          bestSide = side;
-        }
-      }
-      hilog.info(0x0000, 'HomeTtsGrip',
-        'probe: barX=%{public}d barW=%{public}d rowW=%{public}d viewW=%{public}d side=%{public}d -> %{public}d (off %{public}d)',
-        Math.round(barX), Math.round(barWidth), Math.round(rowWidth), Math.round(this.globalTtsViewportWidth),
-        this.globalTtsHandSide, bestSide, Math.round(bestDistance));
-      // 宽度对不上多半是底栏还在按新宽度重排，位置对不上是正在换边，过一会儿再量。
-      if (Math.abs(barWidth - rowWidth) > Index.TTS_BAR_PROBE_TOLERANCE ||
-        bestDistance > Index.TTS_BAR_PROBE_TOLERANCE) {
-        return Index.TTS_BAR_PROBE_MOVING;
-      }
-      if (bestSide === this.globalTtsHandSide) return Index.TTS_BAR_PROBE_SETTLED;
-      if (animate) {
-        uiContext.animateTo({ duration: 280, curve: Curve.Friction }, (): void => {
-          this.globalTtsHandSide = bestSide;
-        });
-      } else {
-        this.globalTtsHandSide = bestSide;
-      }
-      return Index.TTS_BAR_PROBE_SETTLED;
-    } catch (error) {
-      hilog.warn(0x0000, 'HomeTtsGrip', 'probe failed: %{public}s', `${error}`);
-      return Index.TTS_BAR_PROBE_SKIPPED;
-    }
-  }
-
-  /** 伴生条贴左、居中、贴右三个位置是否重合（屏宽只容得下一条时），重合时握持手无从推断。 */
-  globalTtsSidesCoincide(): boolean {
-    return Math.abs(this.globalTtsRowLeftFor(-1) - this.globalTtsRowLeftFor(1)) <= Index.TTS_BAR_PROBE_TOLERANCE;
-  }
-
-  /**
-   * 在页签容器里找系统底栏。按层广度优先，不进 Swiper/TabContent：那下面是各页签的整页内容
-   * （书架、发现结果），底栏排在它后面，深度优先会先把整页内容走一遍，书多时主线程卡死数秒。
-   * 另设节点数上限兜底。
-   */
-  static findTabBarNode(tabsNode: FrameNode): FrameNode | null {
-    let level: FrameNode[] = [tabsNode];
-    let visited = 0;
-    for (let depth = 0; depth <= Index.TTS_BAR_SEARCH_MAX_DEPTH && level.length > 0; depth++) {
-      const next: FrameNode[] = [];
-      for (const node of level) {
-        const type = node.getNodeType();
-        if (type === 'TabBar') return node;
-        if (++visited > Index.TTS_BAR_SEARCH_MAX_NODES) return null;
-        if (type === 'Swiper' || type === 'TabContent') continue;
-        let child = node.getFirstChild();
-        while (child) {
-          next.push(child);
-          child = child.getNextSibling();
-        }
-      }
-      level = next;
-    }
-    return null;
-  }
-
-  /** 悬浮底栏宽度：朗读时或关了“自适应宽度”都和伴生条同宽；否则交给系统按页签数决定。 */
-  // HdsTabs 要的是系统包里的类型。platform/Hds 在鸿蒙上转出的就是它们，这两处转换不改变任何值；
+  // HdsTabs 要的是系统包里的类型。platform/Hds 在鸿蒙上转出的就是它，这处转换不改变任何值；
   // 安卓上 platform/Hds 是替身，类型对不上，但那里不会走到 HdsTabs 分支。
   kitTabsController(): KitTabsController {
     return this.immersiveTabsController as Object as KitTabsController;
   }
 
-  kitTabBarWidth(): KitBarWidthOptions | undefined {
-    const width = this.globalTtsTabBarWidth();
-    return width === undefined ? undefined : width as Object as KitBarWidthOptions;
+  /** 悬浮底栏展开时的宽度：朗读时或关了“自适应宽度”和伴生条同宽；否则按页签数定宽，不超过伴生条。 */
+  floatingTabBarExpandedWidth(): number {
+    const rowWidth = this.globalTtsRowWidth();
+    if (this.globalTtsActive || !this.homeTabBarFloatingAdaptive) return rowWidth;
+    return Math.min(rowWidth,
+      this.homeTabIds().length * Index.FLOATING_TAB_ITEM_WIDTH + Index.FLOATING_TAB_BAR_PADDING * 2);
   }
 
-  globalTtsTabBarWidth(): HdsBarWidthRangeOptions | undefined {
-    if (this.homeTabBarHidden()) return undefined;
-    if (!this.globalTtsActive && this.homeTabBarFloatingAdaptive) return undefined;
-    const width = this.globalTtsRowWidth();
-    const options: HdsBarWidthRangeOptions = { smallWidth: width, mediumWidth: width, largeWidth: width };
-    return options;
+  /** 缩成圆钮时就是圆钮大小。 */
+  floatingTabBarWidth(): number {
+    return this.globalTtsBarMerged ? Index.FLOATING_TAB_BAR_HEIGHT : this.floatingTabBarExpandedWidth();
+  }
+
+  floatingTabBarLeft(): number {
+    return this.globalTtsBarMerged ? this.globalTtsTabButtonLeft() :
+      this.homeBarLeftFor(this.globalTtsHandSide, this.floatingTabBarExpandedWidth());
+  }
+
+  /** 没有伴生条时，收起是整条滑出屏幕底部。 */
+  floatingTabBarSlidAway(): boolean {
+    return this.immersiveTabBarHidden && !this.globalTtsBarMerged;
+  }
+
+  floatingTabItemWidth(): number {
+    const count = Math.max(1, this.homeTabIds().length);
+    return Math.max(0, this.floatingTabBarExpandedWidth() - Index.FLOATING_TAB_BAR_PADDING * 2) / count;
+  }
+
+  /** 页签在底栏里的横向位置：展开时均分；缩成圆钮时当前页签落到圆心，其余向它收拢。 */
+  floatingTabItemLeft(index: number): number {
+    const itemWidth = this.floatingTabItemWidth();
+    if (!this.globalTtsBarMerged) return Index.FLOATING_TAB_BAR_PADDING + index * itemWidth;
+    return Index.FLOATING_TAB_BAR_HEIGHT / 2 - itemWidth / 2 +
+      (index - this.currentIndex) * Index.FLOATING_TAB_GATHER_STEP;
+  }
+
+  /** 缩成圆钮时只留当前页签。 */
+  floatingTabItemShown(index: number): boolean {
+    return !this.globalTtsBarMerged || index === this.currentIndex;
+  }
+
+  onFloatingTabClick(index: number): void {
+    if (this.globalTtsBarMerged) {
+      this.expandHomeTabBarFromMerged();
+      return;
+    }
+    this.selectHomeTab(index);
   }
 
   globalTtsTabBarTop(): number {
@@ -1359,61 +1281,23 @@ struct Index {
       this.globalTtsRowLeft() + this.globalTtsRowWidth() - Index.FLOATING_TAB_BAR_HEIGHT : this.globalTtsRowLeft();
   }
 
-  setGlobalTtsBarMerged(merged: boolean): void {
-    if (merged === this.globalTtsBarMerged) return;
-    this.getUIContext().animateTo({ duration: 320, curve: Curve.Friction }, (): void => {
-      this.globalTtsBarMerged = merged;
-    });
-  }
-
-  /** 点并成一行时的页签圆钮：放出底栏、伴生条回到上方，下次滚过阈值再收。 */
+  /** 点圆钮：放出底栏、伴生条回到上方，下次滚过阈值再收。 */
   expandHomeTabBarFromMerged(): void {
-    this.immersiveTabBarHidden = false;
-    this.applyFloatingBarHidden(false, true);
+    this.applyFloatingBarHidden(false);
   }
 
   /**
-   * 悬浮底栏收起/放出。有伴生条时底栏照样藏起，伴生条落到底栏那一行，旁边留一个当前页签的圆钮。
-   * 系统底栏的收放动画比伴生条慢、也没有结束回调，两段同时开始会叠在一起：伴生条先落到位，
-   * 还没收完的底栏从它四周露出残边和第二个页签图标。所以错开：收起时先藏底栏、稍后伴生条再落下；
-   * 放出时先让伴生条升回上方、圆钮消失，再放出底栏。stagger 为 false（底栏重建后补状态）时同时生效。
+   * 悬浮底栏收起/放出。底栏和伴生条都是自绘的，放进同一段动画：有伴生条时底栏收窄成当前页签的圆钮，
+   * 伴生条同时落到它旁边；没有伴生条时底栏整条滑出屏幕。
    */
-  private applyFloatingBarHidden(hidden: boolean, stagger: boolean): void {
-    this.cancelGlobalTtsBarStagger();
-    const staggered = stagger && this.globalTtsActive;
-    if (hidden) {
-      this.immersiveTabsController.applyHideAnimation(HdsAnimationMode.SCROLL_ANIMATION);
-      if (!staggered) {
-        this.setGlobalTtsBarMerged(this.globalTtsActive);
-        return;
-      }
-      this.globalTtsBarStaggerTimer = setTimeout((): void => {
-        this.globalTtsBarStaggerTimer = -1;
-        if (this.immersiveTabBarHidden && this.globalTtsActive) this.setGlobalTtsBarMerged(true);
-      }, Index.TTS_MERGE_AFTER_HIDE_DELAY);
-      return;
-    }
-    const wasMerged = this.globalTtsBarMerged;
-    this.setGlobalTtsBarMerged(false);
-    if (!staggered || !wasMerged) {
-      this.showFloatingTabBar();
-      return;
-    }
-    this.globalTtsBarStaggerTimer = setTimeout((): void => {
-      this.globalTtsBarStaggerTimer = -1;
-      if (!this.immersiveTabBarHidden) this.showFloatingTabBar();
-    }, Index.TTS_SHOW_AFTER_UNMERGE_DELAY);
-  }
-
-  private showFloatingTabBar(): void {
-    this.immersiveTabsController.applyShowAnimation(HdsAnimationMode.SCROLL_ANIMATION);
-    // 藏起期间系统可能已按握持手换了边，放出来后量一次。
-    if (this.globalTtsActive) this.scheduleGlobalTtsBarProbe();
-  }
-
-  private cancelGlobalTtsBarStagger(): void {
-    if (this.globalTtsBarStaggerTimer >= 0) clearTimeout(this.globalTtsBarStaggerTimer);
-    this.globalTtsBarStaggerTimer = -1;
+  private applyFloatingBarHidden(hidden: boolean): void {
+    const merged = hidden && this.globalTtsActive;
+    if (hidden === this.immersiveTabBarHidden && merged === this.globalTtsBarMerged) return;
+    this.getUIContext().animateTo({ duration: Index.FLOATING_TAB_BAR_MOTION_DURATION, curve: Curve.Friction },
+      (): void => {
+        this.immersiveTabBarHidden = hidden;
+        this.globalTtsBarMerged = merged;
+      });
   }
 
   @Builder
@@ -1591,7 +1475,6 @@ struct Index {
   onHomeTabBarStyleChanged(): void {
     this.clearHomeTabSwitch();
     this.immersiveTabBarHidden = false;
-    this.cancelGlobalTtsBarStagger();
     this.globalTtsBarMerged = false;
     this.setFlatTabBarHidden(false, true, false);
     this.syncHomeHoldingHandTracking();
@@ -1605,17 +1488,6 @@ struct Index {
     }
     this.tabHeaderCollapseProgress = [this.tabHeaderCollapseProgress[0],
       this.webParseEnabled ? this.tabHeaderCollapseProgress[1] : 0, 0, 0];
-  }
-
-  /**
-   * 悬浮底栏的系统材质是中性灰白，HdsTabsFloatingStyle 没有底色参数；
-   * 叠一层与朗读伴生条（ReaderMaterialPanel）同公式的半透明卡片色，两条看起来同色。
-   */
-  immersiveTabsBarBackgroundColor(): ResourceColor {
-    return this.useFloatingTabs() ?
-      ImmersiveMaterialRuntime.surfaceColor(this.immersiveLightLevel, this.appDarkMode,
-        ThemeRuntime.cardColor(this.appDarkMode), false, this.immersiveThemeTint) :
-      ThemeRuntime.glassPanelColor(this.appDarkMode, '', 'panel');
   }
 
   /** 发现页签：发现内容常驻，搜索层盖在上面，收起时只隐藏。 */
@@ -1740,28 +1612,12 @@ struct Index {
       }, (tabId: string) => tabId)
     }
     .key(this.immersiveTabsKey())
-    .barBackgroundColor(this.immersiveTabsBarBackgroundColor())
-    .barMode(BarMode.Fixed)
-    .barHeight(this.homeTabBarHidden() ? 0 : 56)
+    // 系统悬浮底栏的底色由系统材质决定，叠不上主题色，和自绘的朗读伴生条对不齐；
+    // HdsTabs 只用来切页签内容，底栏藏起不用，换成自绘的 floatingTabBar。
+    .barHeight(0)
     .barOverlap(true)
     // 不加圆角：屏幕/窗口的圆角由系统裁，内容再裁一层会在截图和圆角较小的屏上把顶部背景两角切掉。
     .clip(true)
-    .barFloatingStyle({
-      systemMaterialEffect: {
-        materialType: ImmersiveMaterialRuntime.materialType(),
-        materialLevel: ImmersiveMaterialRuntime.materialLevel(this.immersiveLightLevel)
-      },
-      barBottomMargin: this.floatingBarBottomMargin(),
-      gradientMask: {
-        maskColor: Color.Transparent,
-        maskHeight: 96
-      },
-      barWidth: this.kitTabBarWidth(),
-      barSideMargin: this.globalTtsTabBarSideMargin(),
-      adaptToHandedness: this.smartGripEnabled,
-      thermoCtrl: true,
-      barOpacity: this.homeTabBarHidden() ? 0 : 1
-    })
     .scrollable(false)
     // 主题/深浅色切换会重建 HdsTabs，新实例需要重新应用显隐状态。
     .onAppear(() => this.syncBottomBarCollapse(true))
