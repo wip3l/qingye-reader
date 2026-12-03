@@ -355,7 +355,7 @@ export struct FootprintTabPage {
           }
           .width('100%')
           .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
-          .borderRadius(ThemeRuntime.largeRadius())
+          .borderRadius(ThemeRuntime.cardRadius())
           .clip(true)
           .backgroundColor(this.cardColor())
         }
@@ -436,7 +436,7 @@ export struct FootprintTabPage {
               .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
               .width('100%')
               .padding(AppSpacing.LG)
-              .borderRadius(ThemeRuntime.largeRadius())
+              .borderRadius(ThemeRuntime.cardRadius())
               .backgroundColor(this.cardColor())
               .onClick(() => this.openTicketAlbum())
           }
@@ -482,7 +482,7 @@ export struct FootprintTabPage {
     }
     .width('100%')
     .padding({ top: 40, bottom: 40 })
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
   }
 
@@ -588,7 +588,7 @@ export struct FootprintTabPage {
     }
     .width('100%')
     .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .onClick(() => this.openStats())
   }
@@ -666,7 +666,7 @@ export struct FootprintTabPage {
     }
     .width('100%')
     .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .clip(true)
   }
@@ -787,7 +787,7 @@ export struct FootprintTabPage {
     .width(232)
     .height(FootprintTabPage.EXCERPT_CARD_HEIGHT)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.LG, bottom: AppSpacing.LG })
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .accessibilityGroup(true)
     .accessibilityText(`${excerpt.quote}，出自${excerpt.bookName}`)
@@ -855,7 +855,7 @@ export struct FootprintTabPage {
     .width(168)
     .height(FootprintTabPage.MARK_CARD_HEIGHT)
     .padding(AppSpacing.LG)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .accessibilityGroup(true)
     .accessibilityText(`${mark.bookName}，${mark.rating > 0 ?
@@ -889,7 +889,7 @@ export struct FootprintTabPage {
     }
     .width('100%')
     .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .onClick(() => this.openMarks())
   }
@@ -909,7 +909,7 @@ export struct FootprintTabPage {
     }
     .width('100%')
     .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .onClick(() => this.openExcerpts())
   }
@@ -1024,7 +1024,7 @@ export struct FootprintTabPage {
     .height(FootprintTabPage.BOOKMARK_CARD_HEIGHT)
     .alignItems(HorizontalAlign.Start)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.SM, bottom: AppSpacing.LG })
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .onClick(() => {
       if (bookmark.bookUrl) this.openBook(bookmark.bookUrl);

@@ -90,7 +90,7 @@ export struct SettingsPage {
             })
           }
           .width('100%')
-          .borderRadius(ThemeRuntime.largeRadius())
+          .borderRadius(ThemeRuntime.cardRadius())
           .clip(true)
           .backgroundColor(this.glassCardColor())
 
@@ -112,7 +112,7 @@ export struct SettingsPage {
             }
           }
           .width('100%')
-          .borderRadius(ThemeRuntime.largeRadius())
+          .borderRadius(ThemeRuntime.cardRadius())
           .clip(true)
           .backgroundColor(this.glassCardColor())
 
@@ -134,7 +134,7 @@ export struct SettingsPage {
             })
           }
           .width('100%')
-          .borderRadius(ThemeRuntime.largeRadius())
+          .borderRadius(ThemeRuntime.cardRadius())
           .clip(true)
           .backgroundColor(this.glassCardColor())
 
@@ -148,7 +148,7 @@ export struct SettingsPage {
             })
           }
           .width('100%')
-          .borderRadius(ThemeRuntime.largeRadius())
+          .borderRadius(ThemeRuntime.cardRadius())
           .clip(true)
           .backgroundColor(this.glassCardColor())
 
@@ -441,7 +441,7 @@ export struct SettingsPage {
     }
     .width('100%')
     .padding(AppSpacing.XL)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.glassCardColor())
     .onClick(() => {
       router.pushUrl({ url: 'pages/AccountCenter' });

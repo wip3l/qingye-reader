@@ -372,7 +372,7 @@ export struct ListenTabPage {
     .padding(AppSpacing.XL)
     // 底图挂在 background 上，跟着内容的大小走；直接叠在 Stack 里放进 Scroll 会量不出高度。
     .background(this.heroBackdrop())
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .clip(true)
     .onClick(() => this.onHeroTap())
   }
@@ -528,7 +528,7 @@ export struct ListenTabPage {
     }
     .width('100%')
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: 28, bottom: 28 })
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
   }
 
@@ -606,7 +606,7 @@ export struct ListenTabPage {
     .layoutWeight(1)
     .height(72)
     .justifyContent(FlexAlign.Center)
-    .borderRadius(ThemeRuntime.largeRadius())
+    .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.96 })
     .onClick(() => {

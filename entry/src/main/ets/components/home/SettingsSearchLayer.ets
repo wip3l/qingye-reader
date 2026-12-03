@@ -239,7 +239,7 @@ export struct SettingsSearchLayer {
                 }, (entry: SettingsSearchEntry) => `${entry.id}:${this.keyword}:${this.webParseEnabled}`)
               }
               .width('100%')
-              .borderRadius(ThemeRuntime.largeRadius())
+              .borderRadius(ThemeRuntime.cardRadius())
               .clip(true)
               .backgroundColor(this.cardColor())
             }
@@ -251,7 +251,7 @@ export struct SettingsSearchLayer {
                 }, (section: HelpSection) => `${section.id}:${this.keyword}`)
               }
               .width('100%')
-              .borderRadius(ThemeRuntime.largeRadius())
+              .borderRadius(ThemeRuntime.cardRadius())
               .clip(true)
               .backgroundColor(this.cardColor())
             }
