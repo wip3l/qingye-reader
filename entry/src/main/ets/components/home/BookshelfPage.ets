@@ -6680,9 +6680,10 @@ export struct BookshelfPage {
         }
         .width('100%')
         .height('100%')
-        .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
+        // 描边与投影跟“显示书籍边框”走，和下面格子里的书一致。
+        .border({ width: this.bookshelfTileCoverFrame ? ThemeRuntime.glassBorderWidth() : 0, color: this.glassBorderColor() })
         .borderRadius(7)
-        .shadow({ radius: ThemeRuntime.glassShadowRadius(), color: this.glassShadowColor(), offsetX: ThemeRuntime.glassShadowOffsetX(), offsetY: ThemeRuntime.glassShadowOffsetY() })
+        .shadow(this.shelfTileFrameShadow())
         .clip(true)
 
         if (this.isBookMultiSelect) {
@@ -6838,7 +6839,8 @@ export struct BookshelfPage {
     .padding(AppSpacing.XL)
     .backgroundColor(this.glassCardColor())
     .borderRadius(ThemeRuntime.cardRadius())
-    .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
+    // 卡片外侧描边也跟“显示书籍边框”走；卡片底色和投影保留，卡片仍是一块整体。
+    .border({ width: this.bookshelfTileCoverFrame ? ThemeRuntime.glassBorderWidth() : 0, color: this.glassBorderColor() })
     .shadow({ radius: ThemeRuntime.glassShadowRadius(), color: this.glassShadowColor(),
       offsetX: ThemeRuntime.glassShadowOffsetX(), offsetY: ThemeRuntime.glassShadowOffsetY() })
     .opacity(this.isShelfBookDissolving(book.bookUrl) ? 0 : 1)
