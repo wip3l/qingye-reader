@@ -41,6 +41,16 @@ class ReaderDataImageChapter {
 
 export class WebBookService {
   static readonly GENERIC_TOC_FALLBACK_KEY: string = '__genericTocFallback';
+  /**
+   * 书源正文替换规则（ruleContent.replaceRegex）里的正则改到后台线程执行，由应用启动时注入（.ts 里不能写 TaskPool
+   * 并发函数）。参数是已按 Java 方言转换好的正则源码、flags 和替换串；返回替换结果，null 表示超时或规则无效、保留原文。
+   * 一些书源的规则带 `.*(?:感谢|…).*?(?:月票|…).*` 这类不锚定的分支，两万字一章在主线程上要跑半秒多，
+   * 自动滚动跨章、缓存全文时整个界面跟着卡住。没注入（卡片进程等）时仍在当前线程同步执行。
+   */
+  static contentRegexReplacer: ((text: string, source: string, flags: string,
+    replacement: string) => Promise<string | null>) | null = null;
+  /** 正文短于这个长度时直接同步替换，省掉一次线程往返。 */
+  private static readonly CONTENT_REPLACE_OFFLOAD_MIN_LENGTH: number = 2000;
   private http: HttpClient;
   private activeRuleOwners: Set<string> = new Set();
 
@@ -857,7 +867,7 @@ export class WebBookService {
       this.seedSourceVariables(shortcutContext, source);
       this.seedChapterVariables(shortcutContext, chapter);
       return await this.normalizeReaderContent(source,
-        this.applyContentReplaceRule(interactiveContent, source.contentRule.replaceRegex, shortcutContext, chapter,
+        await this.applyContentReplaceRule(interactiveContent, source.contentRule.replaceRegex, shortcutContext, chapter,
           debugContext),
         chapter.url || book.bookUrl || source.bookSourceUrl, [], (): boolean => false, imageRequest);
     }
@@ -883,7 +893,7 @@ export class WebBookService {
         stageContent);
       if (this.contentRequestCanceled(shouldCancel)) return '';
       return await this.normalizeReaderContent(source,
-        this.applyContentReplaceRule(interactiveContent, source.contentRule.replaceRegex,
+        await this.applyContentReplaceRule(interactiveContent, source.contentRule.replaceRegex,
           new RuleContext(), chapter, debugContext), chapter.url, [], (): boolean => false, imageRequest);
     }
     if (this.stageRuleCode(source.contentRule.content || '')) {
@@ -1023,8 +1033,8 @@ export class WebBookService {
     // Preserve that value so the audio page can resolve relative, escaped and tagged URLs.
     if (isAudioContent) {
       if (!content) return data;
-      data.content = this.applyContentReplaceRule(content, contentRule.replaceRegex, ctx, chapter,
-        debugContext).trim();
+      data.content = (await this.applyContentReplaceRule(content, contentRule.replaceRegex, ctx, chapter,
+        debugContext)).trim();
       return data;
     }
     if (!content || this.isBadExtractedContent(content)) {
@@ -1032,7 +1042,7 @@ export class WebBookService {
       if (fallbackContent) content = fallbackContent;
     }
     if (!content && imageRuleValues.length === 0) return data;
-    content = this.applyContentReplaceRule(content, contentRule.replaceRegex, ctx, chapter, debugContext);
+    content = await this.applyContentReplaceRule(content, contentRule.replaceRegex, ctx, chapter, debugContext);
     if (this.contentRequestCanceled(shouldCancel)) return data;
     // 切走章节时图片下载随之停止，不再把整章图片下完。
     try {
@@ -2273,8 +2283,8 @@ export class WebBookService {
     return (value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  private applyContentReplaceRule(content: string, replaceRule: string, ctx: RuleContext,
-    chapter: BookChapter, debugContext: BookSourceDebugContext | null = null): string {
+  private async applyContentReplaceRule(content: string, replaceRule: string, ctx: RuleContext,
+    chapter: BookChapter, debugContext: BookSourceDebugContext | null = null): Promise<string> {
     if (!content) return content;
     let value = content
       .replace(/<\/p>\s*<p/gi, '</p>\n<p')
@@ -2304,11 +2314,25 @@ export class WebBookService {
       pattern = this.expandRuleTemplate(pattern.replace(/\\##/g, '##'), ctx);
       replacement = this.expandRuleTemplate(replacement.replace(/\\##/g, '##'), ctx);
       if (pattern) {
-        try {
-          // 书源的正文替换净化沿用 Android 的 Java 正则方言。
-          value = value.replace(JavaRegexCompat.compile(pattern, 'g'),
-            JavaRegexCompat.convertReplacement(replacement));
-        } catch (_) {
+        // 书源的正文替换净化沿用 Android 的 Java 正则方言。
+        const javaReplacement = JavaRegexCompat.convertReplacement(replacement);
+        let offloaded = false;
+        const replacer = WebBookService.contentRegexReplacer;
+        if (replacer && value.length >= WebBookService.CONTENT_REPLACE_OFFLOAD_MIN_LENGTH) {
+          try {
+            const conversion = JavaRegexCompat.convert(pattern, 'g');
+            const replaced = await replacer(value, conversion.source, conversion.flags, javaReplacement);
+            if (replaced !== null) value = replaced;
+            offloaded = true;
+          } catch (error) {
+            console.warn('[WS] 正文替换规则后台执行失败，改在当前线程执行:', error);
+          }
+        }
+        if (!offloaded) {
+          try {
+            value = value.replace(JavaRegexCompat.compile(pattern, 'g'), javaReplacement);
+          } catch (_) {
+          }
         }
       }
     }

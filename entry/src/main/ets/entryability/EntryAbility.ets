@@ -81,6 +81,8 @@ import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 import { syncDesktopTitleBar, releaseSystemBarListeners } from '../utils/SystemBars';
 import { installCookiePort } from '../platform/Cookies';
+import { ReaderContentPreprocessor } from '../core/concurrency/ReaderContentPreprocessor';
+import { WebBookService } from '../core/book/WebBookService';
 import { setSpeechCacheDir } from '../platform/SpeechKit';
 import { systemBarContentColor } from '../platform/SystemInsets';
 
@@ -109,6 +111,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('startupT0', Date.now());
     // 执行任何书源之前装好平台的 Cookie 端口（鸿蒙上不装，内核用 ArkWeb Cookie 库）。
     installCookiePort();
+    // 书源正文替换规则改在 TaskPool 里执行，长正则不再卡住界面。
+    WebBookService.contentRegexReplacer = ReaderContentPreprocessor.replaceSourceContent;
     setSpeechCacheDir(this.context.cacheDir);
     // 本次运行的状态（页面、内存采样）先开始记：上次运行的崩溃事件到达时要按进程号取它那次的记录。
     CrashContextTrail.start(this.context);

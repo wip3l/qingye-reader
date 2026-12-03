@@ -2,6 +2,27 @@ import taskpool from '@ohos.taskpool';
 import { Book, BudgetedRegexReplace, JavaRegexCompat } from '@legado/sourceengine';
 import { ReaderReplaceRule } from '../../utils/ReaderReplaceRuleStore';
 
+const SOURCE_CONTENT_REPLACE_BUDGET_MS = 3000;
+
+/**
+ * 书源正文替换规则的后台执行（应用启动时注入为 WebBookService.contentRegexReplacer）。与下面的阅读净化同理用
+ * BudgetedRegexReplace：每次原生调用都很短，共享堆 GC 不会因为等这个线程而拖住界面；超出预算返回 null，保留原文。
+ * 规则无效（编译失败）同样返回 null，与原来在主线程上 try/catch 后保留原文一致。
+ */
+@Concurrent
+function replaceSourceContentInTask(text: string, source: string, flags: string, replacement: string,
+  budgetMs: number): string | null {
+  const startedAt = Date.now();
+  try {
+    const matcher = new BudgetedRegexReplace(source, flags, (text || '').indexOf('\r') >= 0);
+    const value = matcher.replace(text, replacement, startedAt + budgetMs);
+    if (value === null) console.warn('[ReaderPreprocessor] source content rule timed out after ' + budgetMs + 'ms');
+    return value;
+  } catch (_) {
+    return null;
+  }
+}
+
 /**
  * Pure TaskPool entry. It deliberately owns no UI or database state. Running off the UI thread is
  * not enough on its own: a long regex call here blocks shared-heap GC and the UI thread with it,
@@ -175,6 +196,14 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
 }
 
 export class ReaderContentPreprocessor {
+  /** 在 TaskPool 里执行书源正文替换规则；超时或规则无效返回 null（保留原文），TaskPool 出错时抛出。 */
+  static async replaceSourceContent(text: string, source: string, flags: string,
+    replacement: string): Promise<string | null> {
+    const value = await taskpool.execute(replaceSourceContentInTask, text, source, flags, replacement,
+      SOURCE_CONTENT_REPLACE_BUDGET_MS);
+    return typeof value === 'string' ? value : null;
+  }
+
   static hasActiveContentRules(rules: ReaderReplaceRule[]): boolean {
     return rules.some((rule: ReaderReplaceRule): boolean =>
       rule.enabled !== false && rule.applyToContent !== false && !!rule.pattern);
