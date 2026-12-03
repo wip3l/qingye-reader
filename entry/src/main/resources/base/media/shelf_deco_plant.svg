@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="54" height="70" viewBox="0 0 54 70">
+  <defs>
+    <linearGradient id="pot" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#B7C0D2"/><stop offset="0.35" stop-color="#F4F6FA"/><stop offset="1" stop-color="#9AA4B8"/></linearGradient>
+    <linearGradient id="lf" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#B9DCAE"/><stop offset="1" stop-color="#4C8A64"/></linearGradient>
+    <linearGradient id="lf2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#A6CF9C"/><stop offset="1" stop-color="#3F7856"/></linearGradient>
+  </defs>
+  <g transform="translate(27 40)">
+    <ellipse rx="5" ry="17" transform="rotate(-38) translate(0 -12)" fill="url(#lf2)"/>
+    <ellipse rx="5" ry="17" transform="rotate(38) translate(0 -12)" fill="url(#lf2)"/>
+    <ellipse rx="5.5" ry="19" transform="rotate(-14) translate(0 -14)" fill="url(#lf)"/>
+    <ellipse rx="5.5" ry="19" transform="rotate(16) translate(0 -14)" fill="url(#lf)"/>
+    <ellipse rx="5" ry="15" transform="translate(0 -12)" fill="url(#lf)"/>
+    <ellipse rx="4.5" ry="12" transform="rotate(-62) translate(0 -9)" fill="url(#lf2)"/>
+    <ellipse rx="4.5" ry="12" transform="rotate(62) translate(0 -9)" fill="url(#lf2)"/>
+  </g>
+  <path d="M10 42 H44 L40 68 Q27 71 14 68 Z" fill="url(#pot)"/>
+  <ellipse cx="27" cy="42" rx="17" ry="3.2" fill="#E6E9F0"/>
+  <ellipse cx="27" cy="42.4" rx="14" ry="2.2" fill="#5B4636"/>
+  <path d="M12 50 Q27 53 42 50" stroke="#8B95AB" stroke-width="0.8" fill="none" opacity="0.6"/>
+</svg>

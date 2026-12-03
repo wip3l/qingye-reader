@@ -365,7 +365,7 @@ export class BookshelfDisplaySettingsStore {
   }
 
   private static normalizeLayoutMode(value: string): string {
-    if (value === 'loose' || value === 'compact' || value === 'companion') {
+    if (value === 'loose' || value === 'compact' || value === 'companion' || value === 'bookcase') {
       return value;
     }
     return 'tile';

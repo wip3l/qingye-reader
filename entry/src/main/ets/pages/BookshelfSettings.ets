@@ -128,9 +128,10 @@ struct BookshelfSettingsPage {
   pageContent() {
     this.sectionTitle('布局与分类')
     Column() {
-    this.selectItem('书架布局', '列表疏密、封面平铺，或带问候与阅读小记的陪伴首页',
+    this.selectItem('书架布局', '列表疏密、封面平铺、带问候与阅读小记的陪伴首页，或书脊立在柜格里的书柜',
       this.bookshelfLayoutOptions(), this.bookshelfLayoutSelectedIndex(), (index: number) => {
-        this.bookshelfLayoutMode = index === 3 ? 'companion' : (index === 2 ? 'tile' : (index === 1 ? 'loose' : 'compact'));
+        this.bookshelfLayoutMode = index === 4 ? 'bookcase' : (index === 3 ? 'companion' :
+          (index === 2 ? 'tile' : (index === 1 ? 'loose' : 'compact')));
         this.onDisplaySettingChanged();
       })
     this.itemDivider()
@@ -151,7 +152,7 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         })
     }
-    if (this.bookshelfLayoutMode !== 'companion') {
+    if (this.bookshelfLayoutMode !== 'companion' && this.bookshelfLayoutMode !== 'bookcase') {
       this.itemDivider()
       SettingSwitchRow({
         title: '显示书籍边框',
@@ -861,10 +862,11 @@ struct BookshelfSettingsPage {
   }
 
   bookshelfLayoutOptions(): SelectOption[] {
-    return [{ value: '紧凑' }, { value: '宽松' }, { value: '平铺' }, { value: '陪伴' }];
+    return [{ value: '紧凑' }, { value: '宽松' }, { value: '平铺' }, { value: '陪伴' }, { value: '书柜' }];
   }
 
   bookshelfLayoutSelectedIndex(): number {
+    if (this.bookshelfLayoutMode === 'bookcase') return 4;
     if (this.bookshelfLayoutMode === 'companion') return 3;
     return this.bookshelfLayoutMode === 'tile' ? 2 : (this.bookshelfLayoutMode === 'loose' ? 1 : 0);
   }

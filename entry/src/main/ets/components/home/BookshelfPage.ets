@@ -4,6 +4,7 @@ import { MultiSelectActionBar, MultiSelectBarAction } from '../common/MultiSelec
 import { SharedElementMotion } from '../../utils/SharedElementMotion';
 import { ShelfCoverLocator, ShelfCoverLook } from '../../utils/ShelfCoverLocator';
 import { ShelfBookPerspective, ShelfBookShape } from '../../utils/ShelfBookPerspective';
+import { ShelfBookcaseLayout, ShelfCaseItem, ShelfCaseRow, ShelfCaseRowDataSource } from '../../utils/ShelfBookcaseLayout';
 import { PdfPagePosition } from '../../core/book/pdf/PdfModels';
 import {
   SHELF_COVER_OPEN_DURATION, SHELF_COVER_OPEN_START_CAP, SHELF_BOOK_MOTION_UNTIL_KEY, SHELF_BOOK_MOTION_SETTLE,
@@ -395,6 +396,8 @@ export struct BookshelfPage {
   private cloudBookOpenRequest: number = 0;
   @State allBooks: Book[] = [];
   private latestReadTileCache: LatestReadTileCacheEntry[] = [];
+  /** 书柜布局每个分类页、分组页排好的一层层，跟着 shelfCategoryPage 的签名一起重排。 */
+  private shelfCaseSources: Map<ShelfCategoryPage, ShelfCaseRowDataSource> = new Map<ShelfCategoryPage, ShelfCaseRowDataSource>();
   private normalizedBookNames: Map<string, string> = new Map<string, string>();
   @State shelfCategoryRevision: number = 0;
   @State privateShelfRevealed: boolean = false;
@@ -1058,8 +1061,8 @@ export struct BookshelfPage {
   }
 
   onShelfTileViewportWidthChanged(): void {
-    // 只有陪伴布局的格子要按新宽度重建；普通平铺重排数据源、重建整架书要半秒多，转屏时旧列数会停在屏上。
-    if (this.isCompanionLayout()) this.reloadShelfDataSources(true);
+    // 只有陪伴布局的格子与书柜的分层要按新宽度重建；普通平铺重排数据源、重建整架书要半秒多，转屏时旧列数会停在屏上。
+    if (this.isCompanionLayout() || this.isBookcaseLayout()) this.reloadShelfDataSources(true);
   }
 
   /** 陪伴布局的渲染 key 带上书架宽度，宽度变了格子才会重建；其他布局不随宽度重建。 */
@@ -3095,7 +3098,9 @@ export struct BookshelfPage {
           .justifyContent(FlexAlign.Center)
         } else {
           Refresh({ refreshing: $$this.isShelfRefreshing, builder: this.shelfRefreshBuilder }) {
-            if (this.isTileLayout()) {
+            if (this.isBookcaseLayout()) {
+              this.shelfBookcaseList(pageKey)
+            } else if (this.isTileLayout()) {
               this.shelfTileGrid(pageKey)
             } else {
               List({ scroller: this.shelfListScrollerForPage(pageKey), space: AppSpacing.MD }) {
@@ -6186,7 +6191,15 @@ export struct BookshelfPage {
   }
 
   isTileLayout(): boolean {
-    return this.bookshelfLayoutMode === 'tile' || this.isCompanionLayout();
+    return this.bookshelfLayoutMode === 'tile' || this.isCompanionLayout() || this.isBookcaseLayout();
+  }
+
+  /**
+   * 书柜布局沿用平铺的数据源、分组文件夹与分组页，只是不用网格：按书脊宽度一层层装进柜格（见 ShelfBookcaseLayout），
+   * 分组画成书盒，有声书画成光盘。不显示继续阅读置顶。
+   */
+  isBookcaseLayout(): boolean {
+    return this.bookshelfLayoutMode === 'bookcase';
   }
 
   /** 陪伴布局沿用平铺的网格与分组文件夹，只在根视图顶部换成问候、继续阅读轮播与阅读小记。 */
@@ -6267,7 +6280,8 @@ export struct BookshelfPage {
   }
 
   shouldShowLatestExpandedTileBook(pageKey: string = ''): boolean {
-    return this.isTileLayout() && (this.isCompanionLayout() || this.bookshelfLastReadPinMode !== 'off') &&
+    return this.isTileLayout() && !this.isBookcaseLayout() &&
+      (this.isCompanionLayout() || this.bookshelfLastReadPinMode !== 'off') &&
       this.pageGroupId(pageKey) === 0 &&
       !this.isBookMultiSelect && !this.shelfAppliedSearchKeyword;
   }
@@ -6653,6 +6667,508 @@ export struct BookshelfPage {
       }
     })
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+  }
+
+  @Builder
+  shelfBookcaseList(pageKey: string) {
+    List({ scroller: this.shelfTileScrollerForPage(pageKey), space: ShelfBookcaseLayout.ROW_GAP }) {
+      ListItem() {
+        Row()
+          .height(Math.max(0, this.bookshelfTopOverlayHeight(pageKey) + 12 - ShelfBookcaseLayout.ROW_GAP))
+      }
+
+      LazyForEach(this.shelfCaseRowDataSource(pageKey), (row: ShelfCaseRow) => {
+        ListItem() {
+          if (row.header) {
+            this.multiSelectSectionHeader(row.header, pageKey)
+          } else {
+            this.shelfCaseRowView(row, pageKey)
+          }
+        }
+      }, (row: ShelfCaseRow) => row.key)
+
+      ListItem() {
+        Column()
+          .height(this.bookshelfListBottomInset())
+      }
+    }
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .width('100%')
+    .height('100%')
+    .padding({ left: ShelfBookcaseLayout.SIDE, right: ShelfBookcaseLayout.SIDE })
+    .backgroundColor(this.shelfSurfaceColor())
+    .scrollBar(BarState.Off)
+    .cachedCount(3)
+    .onAppear(() => this.restoreShelfPageScroll(pageKey, true))
+    .onDidScroll((delta: number) => {
+      this.shelfScrolledAt = Date.now();
+      if (!this.tileGroupAnimating && pageKey === this.shelfPageKey()) {
+        const page = this.shelfCategoryPage(pageKey);
+        page.tileOffset = page.tileScroller.currentOffset().yOffset;
+        if (this.isTileGroupPageKey(pageKey)) {
+          const reveal = CollapsingHeader.backdropReveal(page.tileOffset);
+          if (reveal !== this.tileGroupBackdropReveal) this.tileGroupBackdropReveal = reveal;
+          this.shelfLastInteractionAt = Date.now();
+          this.onTileGroupBarScroll(delta, page.tileOffset);
+        } else {
+          this.onShelfListScroll(delta, page.tileOffset);
+        }
+      }
+    })
+    .onScrollStop(() => {
+      this.shelfScrolledAt = 0;
+      if (!this.tileGroupAnimating && pageKey === this.shelfPageKey() && !this.isTileGroupPageKey(pageKey)) {
+        this.onShelfListScrollStop(this.shelfTileScrollerForPage(pageKey).currentOffset().yOffset);
+      } else if (!this.tileGroupAnimating && pageKey === this.shelfPageKey()) {
+        this.onTileGroupBarScrollStop();
+      }
+    })
+    .onSizeChange((_oldValue: SizeOptions, newValue: SizeOptions) => {
+      const width = this.areaDimension(newValue.width ?? 0);
+      if (width > 0 && Math.abs(width - this.shelfTileViewportWidth) >= 1) {
+        this.shelfTileViewportWidth = width;
+      }
+    })
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+  }
+
+  /** 一层柜格：外框、凹进去的背板（上沿与两侧压暗、底部落影），东西按 x 摆在背板上，书底落在底板上沿。 */
+  @Builder
+  shelfCaseRowView(row: ShelfCaseRow, pageKey: string) {
+    Column() {
+      Column() {
+        Stack({ alignContent: Alignment.TopStart }) {
+          Column()
+            .width('100%')
+            .height(20)
+            .linearGradient({ angle: 180, colors: [[this.appDarkMode ? '#8C000000' : '#470A0E1E', 0], ['#000A0E1E', 1]] })
+          Row()
+            .width(10)
+            .height('100%')
+            .linearGradient({ angle: 90, colors: [[this.appDarkMode ? '#66000000' : '#2E0A0E1E', 0], ['#000A0E1E', 1]] })
+          Row()
+            .width(10)
+            .height('100%')
+            .position({ x: '100%', y: 0 })
+            .translate({ x: -10 })
+            .linearGradient({ angle: 270, colors: [[this.appDarkMode ? '#66000000' : '#2E0A0E1E', 0], ['#000A0E1E', 1]] })
+          Column()
+            .width('100%')
+            .height(18)
+            .position({ x: 0, y: ShelfBookcaseLayout.WALL_HEIGHT - 18 })
+            .linearGradient({ angle: 0, colors: [[this.appDarkMode ? '#40000000' : '#1A0A0E1E', 0], ['#000A0E1E', 1]] })
+          ForEach(row.items, (item: ShelfCaseItem) => {
+            this.shelfCaseItemView(item, pageKey)
+          }, (item: ShelfCaseItem) => `${item.key}_${item.x}`)
+        }
+        .width('100%')
+        .height(ShelfBookcaseLayout.WALL_HEIGHT)
+        .borderRadius({ topLeft: 9, topRight: 9 })
+        .linearGradient({ angle: 180, colors: this.appDarkMode ?
+          [['#07080C', 0], ['#151820', 0.22], ['#1B1E27', 1]] :
+          [['#BFC5D5', 0], ['#DDE1EB', 0.22], ['#E6E9F1', 1]] })
+      }
+      // 背板在柜框里缩进一圈；直接给 100% 宽的背板加外边距会撑出柜框。
+      .width('100%')
+      .padding({ left: ShelfBookcaseLayout.FRAME, right: ShelfBookcaseLayout.FRAME, top: ShelfBookcaseLayout.FRAME })
+
+      Row()
+        .width('100%')
+        .height(ShelfBookcaseLayout.BOARD_HEIGHT)
+        .borderRadius({ topLeft: 3, topRight: 3, bottomLeft: 12, bottomRight: 12 })
+        .linearGradient({ angle: 180, colors: this.appDarkMode ?
+          [['#3A3F4C', 0], ['#3A3F4C', 0.16], ['#262A34', 0.22], ['#15171D', 1]] :
+          [['#F1F3F8', 0], ['#F1F3F8', 0.16], ['#C3C9D8', 0.22], ['#A9B0C2', 1]] })
+        .shadow({ radius: 14, color: this.appDarkMode ? '#99000000' : '#590F1428', offsetY: 8 })
+    }
+    .width('100%')
+    .borderRadius({ topLeft: 16, topRight: 16, bottomLeft: 12, bottomRight: 12 })
+    .linearGradient({ angle: 180, colors: this.appDarkMode ? [['#2A2E39', 0], ['#1C1F28', 1]] :
+      [['#E4E7EF', 0], ['#CFD4E1', 1]] })
+  }
+
+  shelfCaseCastColor(): string {
+    return this.appDarkMode ? '#8C000000' : '#4D1C2238';
+  }
+
+  /** 斜靠的书以书底右角为轴往右倒，书底右角落在 x + 书宽·cos 处。 */
+  shelfCaseLeanX(item: ShelfCaseItem): number {
+    if (!item.book || item.angle <= 0) return item.x;
+    const width = ShelfBookcaseLayout.spineWidth(item.book);
+    return item.x + width * Math.cos(item.angle * Math.PI / 180) - width;
+  }
+
+  /** 平放一摞里第 layer 本的上沿（背板坐标）。 */
+  shelfCaseLieTop(item: ShelfCaseItem, layer: number): number {
+    let bottom = 0;
+    for (let index = 0; index <= layer && index < item.thicks.length; index++) bottom += item.thicks[index];
+    return ShelfBookcaseLayout.WALL_HEIGHT - bottom;
+  }
+
+  @Builder
+  shelfCaseItemView(item: ShelfCaseItem, pageKey: string) {
+    if (item.kind === 'book' && item.book) {
+      Stack() {
+        this.shelfCaseSpine(item.book, pageKey, ShelfBookcaseLayout.spineWidth(item.book), item.height, false)
+      }
+      .width(ShelfBookcaseLayout.spineWidth(item.book))
+      .height(item.height)
+      .position({ x: ShelfBookcaseLayout.PAD + this.shelfCaseLeanX(item), y: ShelfBookcaseLayout.WALL_HEIGHT - item.height })
+      .rotate({ angle: item.angle, centerX: '100%', centerY: '100%' })
+    } else if (item.kind === 'lie') {
+      ForEach(item.books, (book: Book, layer: number) => {
+        Stack() {
+          this.shelfCaseSpine(book, pageKey, item.lengths[layer], item.thicks[layer], true)
+        }
+        .width(item.lengths[layer])
+        .height(item.thicks[layer])
+        .position({ x: ShelfBookcaseLayout.PAD + item.x + 2 + item.shifts[layer], y: this.shelfCaseLieTop(item, layer) })
+      }, (book: Book) => book.bookUrl)
+    } else if (item.kind === 'cd' && item.book) {
+      Row()
+        .width(56)
+        .height(10)
+        .borderRadius(28)
+        .radialGradient({ center: [28, 5], radius: 28, colors: [['#8CFFFFFF', 0], ['#1AFFFFFF', 0.7], ['#00FFFFFF', 1]] })
+        .position({ x: ShelfBookcaseLayout.PAD + item.x + 4 + (ShelfBookcaseLayout.CD_SIZE - 56) / 2,
+          y: ShelfBookcaseLayout.WALL_HEIGHT - 11 })
+      Stack() {
+        this.shelfCaseDisc(item.book, pageKey)
+      }
+      .width(ShelfBookcaseLayout.CD_SIZE)
+      .height(ShelfBookcaseLayout.CD_SIZE)
+      .position({ x: ShelfBookcaseLayout.PAD + item.x + 4, y: ShelfBookcaseLayout.WALL_HEIGHT - ShelfBookcaseLayout.CD_SIZE - 8 })
+    } else if (item.kind === 'box' && item.group) {
+      Stack() {
+        this.shelfCaseBox(item.group, pageKey)
+      }
+      .width(ShelfBookcaseLayout.BOX_WIDTH)
+      .height(ShelfBookcaseLayout.BOX_HEIGHT + 24)
+      .position({ x: ShelfBookcaseLayout.PAD + item.x,
+        y: ShelfBookcaseLayout.WALL_HEIGHT - ShelfBookcaseLayout.BOX_HEIGHT - 24 })
+    } else if (item.kind === 'deco') {
+      Image(this.shelfCaseDecoImage(item.deco))
+        .width(item.width)
+        .height(item.height)
+        .objectFit(ImageFit.Contain)
+        // 不用 brightness 调暗：它给透明底的节点垫出一整块黑底（真机深色模式实测）。
+        .opacity(this.appDarkMode ? 0.86 : 1)
+        .position({ x: ShelfBookcaseLayout.PAD + item.x, y: ShelfBookcaseLayout.WALL_HEIGHT - item.height })
+        .hitTestBehavior(HitTestMode.Transparent)
+    }
+  }
+
+  shelfCaseDecoImage(deco: string): Resource {
+    if (deco === 'plant') return $r('app.media.shelf_deco_plant');
+    if (deco === 'hourglass') return $r('app.media.shelf_deco_hourglass');
+    return $r('app.media.shelf_deco_bookend');
+  }
+
+  /** 竖排书名：放不下的最后一格换成竖省略号。 */
+  shelfCaseVerticalTitle(book: Book, height: number): string {
+    const chars = Array.from(this.shelfTileBookDisplayName(book) || '书');
+    const count = Math.max(2, Math.floor((height * 0.58 - 12) / 12.5));
+    const shown = chars.length <= count ? chars : [...chars.slice(0, Math.max(1, count - 1)), '⋮'];
+    return shown.join('\n');
+  }
+
+  shelfCaseTapBook(book: Book, event: GestureEvent): void {
+    if (this.consumeShelfSwipeClick()) return;
+    if (this.isBookMultiSelect) {
+      this.toggleSelectedBook(book.bookUrl);
+      return;
+    }
+    const finger = event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+    this.openShelfBook(book, finger ? finger.globalX : this.contextViewportWidth / 2,
+      finger ? finger.globalY : this.contextViewportHeight / 2);
+  }
+
+  /**
+   * 一本书的书脊：整条印上封面的一截（coverView 按 Cover 居中裁，开书、关书量的就是这块），圆脊明暗、顶边亮线，
+   * 书名放在半透明小牌上。平放时书名横排在左端。
+   */
+  @Builder
+  shelfCaseSpine(book: Book, pageKey: string, width: number, height: number, lying: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.coverView(book, width, height, ImageFit.Cover, false, true, this.shelfCoverScope(pageKey, false), 3, -1,
+        false, true, false)
+      Column()
+        .width(width)
+        .height(height)
+        .borderRadius(3)
+        .linearGradient({ angle: lying ? 180 : 90, colors: [['#6B000000', 0], ['#24FFFFFF', 0.2], ['#0DFFFFFF', 0.44],
+          ['#14000000', 0.68], ['#73000000', 1]] })
+        .hitTestBehavior(HitTestMode.None)
+      Column()
+        .width(lying ? 3 : width - 2)
+        .height(lying ? height - 2 : 3)
+        .position({ x: lying ? 0 : 1, y: lying ? 1 : 0 })
+        .borderRadius(2)
+        .linearGradient({ angle: lying ? 90 : 180, colors: [['#6BFFFFFF', 0], ['#14FFFFFF', 1]] })
+        .hitTestBehavior(HitTestMode.None)
+      if (lying) {
+        Row() {
+          Text(this.shelfTileBookDisplayName(book))
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FBF6EA')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .height(height - 8)
+        .constraintSize({ maxWidth: width * 0.5 })
+        .padding({ left: 6, right: 6 })
+        .position({ x: 8, y: 4 })
+        .borderRadius(3)
+        .backgroundColor('#750C0E16')
+        .border({ width: 0.5, color: '#66FFFFFF' })
+        .hitTestBehavior(HitTestMode.None)
+        Row()
+          .width(3)
+          .height(9)
+          .borderRadius(2)
+          .backgroundColor('#B3FFF4E0')
+          .position({ x: width - 11, y: (height - 9) / 2 })
+      } else {
+        Column() {
+          Text(this.shelfCaseVerticalTitle(book, height))
+            .fontSize(10.5)
+            .lineHeight(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FBF6EA')
+            .textAlign(TextAlign.Center)
+        }
+        .width(width - 8)
+        .padding({ top: 6, bottom: 6 })
+        .position({ x: 4, y: 10 })
+        .borderRadius(3)
+        .backgroundColor('#750C0E16')
+        .border({ width: 0.5, color: '#66FFFFFF' })
+        .alignItems(HorizontalAlign.Center)
+        .hitTestBehavior(HitTestMode.None)
+        Row()
+          .width(9)
+          .height(3)
+          .borderRadius(2)
+          .backgroundColor('#B3FFF4E0')
+          .position({ x: (width - 9) / 2, y: height - 11 })
+        if (this.hasShelfBookUpdate(book)) {
+          Text(book.totalChapterNum > 0 && book.getUnreadChapterNum() > 0 ? `${Math.min(99, book.getUnreadChapterNum())}` : '')
+            .constraintSize({ minWidth: 15 })
+            .height(15)
+            .padding({ left: 4, right: 4 })
+            .borderRadius(8)
+            .backgroundColor('#E2483F')
+            .fontColor('#FFFFFF')
+            .fontSize(9)
+            .fontWeight(FontWeight.Bold)
+            .textAlign(TextAlign.Center)
+            .position({ x: '50%', y: -7 })
+            .translate({ x: '-50%' })
+        }
+      }
+      if (this.isBookMultiSelect) {
+        this.shelfCaseSelectMark(this.isBookSelected(book.bookUrl), lying ? width - 24 : (width - 18) / 2,
+          lying ? (height - 18) / 2 : height - 26)
+      }
+    }
+    .width(width)
+    .height(height)
+    .borderRadius(3)
+    .border({ width: this.isBookSelected(book.bookUrl) ? 2 : 0, color: this.accentColor() })
+    .shadow({ radius: 6, color: this.shelfCaseCastColor(), offsetX: 3, offsetY: -1 })
+    .opacity(this.isShelfBookDissolving(book.bookUrl) ? 0 : 1)
+    .scale({ x: this.shelfDissolveScale(book.bookUrl), y: this.shelfDissolveScale(book.bookUrl) })
+    .blur(this.isShelfBookDissolving(book.bookUrl) ? 16 : 0)
+    .hitTestBehavior(this.isShelfBookDissolving(book.bookUrl) ? HitTestMode.None : HitTestMode.Default)
+    .accessibilityText(book.name)
+    .priorityGesture(
+      GestureGroup(GestureMode.Exclusive,
+        LongPressGesture({ repeat: false })
+          .onAction((event: GestureEvent) => {
+            if (!this.isBookMultiSelect) this.showBookActions(book, event);
+          }),
+        TapGesture()
+          .onAction((event: GestureEvent) => this.shelfCaseTapBook(book, event))
+      ),
+      GestureMask.IgnoreInternal
+    )
+  }
+
+  @Builder
+  shelfCaseSelectMark(selected: boolean, x: number, y: number) {
+    Stack({ alignContent: Alignment.Center }) {
+      if (selected) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(10)
+          .fontColor(['#FFFFFF'])
+      }
+    }
+    .width(18)
+    .height(18)
+    .borderRadius(9)
+    .backgroundColor(selected ? this.buttonColor() : ThemeRuntime.glassPanelColor(this.appDarkMode))
+    .border({ width: 1, color: selected ? this.buttonColor() : this.glassBorderColor() })
+    .position({ x: x, y: y })
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  /** 有声书立成一张光盘：彩虹反光的盘面，中间一圈是封面，再挖出中孔。 */
+  @Builder
+  shelfCaseDisc(book: Book, pageKey: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(ShelfBookcaseLayout.CD_SIZE)
+        .height(ShelfBookcaseLayout.CD_SIZE)
+        .borderRadius(ShelfBookcaseLayout.CD_SIZE / 2)
+        .sweepGradient({ center: [ShelfBookcaseLayout.CD_SIZE / 2, ShelfBookcaseLayout.CD_SIZE / 2], rotation: 20,
+          colors: this.appDarkMode ?
+            [['#9AA6C8', 0], ['#C08FB4', 0.14], ['#86B8B0', 0.28], ['#C9B07A', 0.43], ['#97A2CC', 0.57],
+              ['#B98AB0', 0.71], ['#8AB4C0', 0.86], ['#9AA6C8', 1]] :
+            [['#D2DCFF', 0], ['#F5BDE4', 0.14], ['#AFEBDF', 0.28], ['#FFE3A0', 0.43], ['#C4CEFF', 0.57],
+              ['#F0BADF', 0.71], ['#B3E6F0', 0.86], ['#D2DCFF', 1]] })
+        .border({ width: 1, color: '#B3FFFFFF' })
+        .shadow({ radius: 10, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 5 })
+      Column()
+        .width(ShelfBookcaseLayout.CD_SIZE)
+        .height(ShelfBookcaseLayout.CD_SIZE)
+        .borderRadius(ShelfBookcaseLayout.CD_SIZE / 2)
+        .linearGradient({ angle: 135, colors: [['#A6FFFFFF', 0], ['#00FFFFFF', 0.38], ['#00FFFFFF', 0.62],
+          ['#59FFFFFF', 1]] })
+      this.coverView(book, ShelfBookcaseLayout.CD_SIZE - 30, ShelfBookcaseLayout.CD_SIZE - 30, ImageFit.Cover, false,
+        true, this.shelfCoverScope(pageKey, false), (ShelfBookcaseLayout.CD_SIZE - 30) / 2, -1, false, true, false)
+      Column()
+        .width(18)
+        .height(18)
+        .borderRadius(9)
+        .backgroundColor(this.appDarkMode ? '#1B1E27' : '#E1E5EE')
+        .border({ width: 3, color: '#E6F4F6FA' })
+      Row({ space: 2 }) {
+        SymbolGlyph($r('sys.symbol.headphones'))
+          .fontSize(10)
+          .fontColor(['#FFFFFF'])
+        Text(this.shelfTileBookDisplayName(book))
+          .fontSize(9.5)
+          .fontColor('#FFFFFF')
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 52 })
+      }
+      .padding({ left: 5, right: 6, top: 2, bottom: 2 })
+      .borderRadius(8)
+      .backgroundColor('#B8141824')
+      .position({ x: ShelfBookcaseLayout.CD_SIZE - 70, y: ShelfBookcaseLayout.CD_SIZE - 18 })
+      if (this.isBookMultiSelect) {
+        this.shelfCaseSelectMark(this.isBookSelected(book.bookUrl), 4, 4)
+      }
+    }
+    .width(ShelfBookcaseLayout.CD_SIZE)
+    .height(ShelfBookcaseLayout.CD_SIZE)
+    .opacity(this.isShelfBookDissolving(book.bookUrl) ? 0 : 1)
+    .scale({ x: this.shelfDissolveScale(book.bookUrl), y: this.shelfDissolveScale(book.bookUrl) })
+    .blur(this.isShelfBookDissolving(book.bookUrl) ? 16 : 0)
+    .hitTestBehavior(this.isShelfBookDissolving(book.bookUrl) ? HitTestMode.None : HitTestMode.Default)
+    .accessibilityText(`${book.name}，有声书`)
+    .priorityGesture(
+      GestureGroup(GestureMode.Exclusive,
+        LongPressGesture({ repeat: false })
+          .onAction((event: GestureEvent) => {
+            if (!this.isBookMultiSelect) this.showBookActions(book, event);
+          }),
+        TapGesture()
+          .onAction((event: GestureEvent) => this.shelfCaseTapBook(book, event))
+      ),
+      GestureMask.IgnoreInternal
+    )
+  }
+
+  shelfCaseBoxColor(group: BookGroup): string {
+    const colors = ['#3C4B6E', '#6A4B34', '#3F5652', '#58486F', '#7A3026', '#56637A', '#5B6044'];
+    return colors[ShelfBookcaseLayout.hash(`${group.groupId}`) % colors.length];
+  }
+
+  /** 分组书盒：盒口露出组里前几本书的书顶，盒面贴一张写着组名与本数的纸签。 */
+  @Builder
+  shelfCaseBox(group: BookGroup, pageKey: string) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(this.getTileGroupPreviewBooks(group.groupId, this.shelfBooksForPage(pageKey)), (book: Book, index: number) => {
+        Column()
+          .width([15, 13, 16, 12][index])
+          .height(ShelfBookcaseLayout.BOX_HEIGHT + 6 + ShelfBookcaseLayout.hash(book.bookUrl) % 14)
+          .position({ x: 5 + [0, 16, 30, 47][index], y: ShelfBookcaseLayout.BOX_HEIGHT + 24 -
+            (ShelfBookcaseLayout.BOX_HEIGHT + 6 + ShelfBookcaseLayout.hash(book.bookUrl) % 14) })
+          .borderRadius({ topLeft: 3, topRight: 3 })
+          .backgroundColor(this.getBookColor(book.name))
+          .linearGradient({ angle: 90, colors: [['#4D000000', 0], ['#26FFFFFF', 0.3], ['#4D000000', 1]] })
+          .shadow({ radius: 3, color: '#40000000', offsetX: 2 })
+      }, (book: Book) => book.bookUrl)
+      Column() {
+        Column({ space: 2 }) {
+          if (group.pinned) {
+            SymbolGlyph($r('sys.symbol.pin'))
+              .fontSize(10)
+              .fontColor(['#8A6F45'])
+          }
+          Text(group.groupName)
+            .fontSize(13)
+            .fontWeight(FontWeight.Bold)
+            .fontColor('#2B2620')
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .textAlign(TextAlign.Center)
+          Text(this.shelfRefreshActiveInGroup(group.groupId, pageKey) > 0 ?
+            `${this.shelfRefreshActiveInGroup(group.groupId, pageKey)} 本检查中` :
+            `${this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length} 本`)
+            .fontSize(9.5)
+            .fontColor(this.shelfRefreshActiveInGroup(group.groupId, pageKey) > 0 ? this.accentColor() : '#6F6455')
+        }
+        .width(ShelfBookcaseLayout.BOX_WIDTH - 16)
+        .padding({ top: 9, bottom: 8, left: 4, right: 4 })
+        .borderRadius(4)
+        .linearGradient({ angle: 180, colors: [['#F6EFDE', 0], ['#E9DFC7', 1]] })
+        .border({ width: 1, color: '#73967846' })
+        .shadow({ radius: 4, color: '#4D000000', offsetY: 2 })
+        .alignItems(HorizontalAlign.Center)
+      }
+      .width(ShelfBookcaseLayout.BOX_WIDTH)
+      .height(ShelfBookcaseLayout.BOX_HEIGHT)
+      .position({ x: 0, y: 24 })
+      .justifyContent(FlexAlign.Center)
+      .borderRadius({ topLeft: 4, topRight: 4, bottomLeft: 3, bottomRight: 3 })
+      .backgroundColor(this.shelfCaseBoxColor(group))
+      .linearGradient({ angle: 90, colors: [['#4D000000', 0], ['#1AFFFFFF', 0.18], ['#05FFFFFF', 0.5], ['#47000000', 1]] })
+      .brightness(this.appDarkMode ? 0.88 : 1)
+      .shadow({ radius: 8, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: -1 })
+      .id(this.tileGroupElementId(group.groupId, pageKey))
+      Row()
+        .width(ShelfBookcaseLayout.BOX_WIDTH - 6)
+        .height(5)
+        .position({ x: 3, y: 25 })
+        .linearGradient({ angle: 180, colors: [['#73000000', 0], ['#00000000', 1]] })
+      if (this.isBookMultiSelect) {
+        Stack() {
+          this.shelfFolderSelectMark(group, pageKey)
+        }
+        .position({ x: 0, y: 24 })
+      }
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH)
+    .height(ShelfBookcaseLayout.BOX_HEIGHT + 24)
+    .opacity(this.isShelfGroupDissolving(group.groupId) ? 0 : 1)
+    .scale({ x: this.isShelfGroupDissolving(group.groupId) ? 0.9 : 1, y: this.isShelfGroupDissolving(group.groupId) ? 0.9 : 1 })
+    .blur(this.isShelfGroupDissolving(group.groupId) ? 16 : 0)
+    .hitTestBehavior(this.isShelfGroupDissolving(group.groupId) ? HitTestMode.None : HitTestMode.Default)
+    .accessibilityText(`${group.groupName}，共 ${this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length} 本`)
+    .gesture(
+      LongPressGesture({ repeat: false })
+        .onAction((event: GestureEvent) => {
+          if (this.isBookMultiSelect) return;
+          this.captureContextMenuAnchor(event);
+          this.pendingBookGroup = group;
+          this.showBookGroupActionMenu = true;
+        })
+    )
+    .onClick((event: ClickEvent) => this.openTileGroupPage(group.groupId, pageKey, event.windowX, event.windowY))
   }
 
   @Builder
@@ -8272,7 +8788,8 @@ export struct BookshelfPage {
       if (!picked) return;
       opening.cropImage = this.shelfCoverCropsImage(book, pageKey, pickedLatest);
       // 平铺、宽松、紧凑和“继续阅读”卡片的封面都跟“显示书籍边框”；陪伴布局的精装书不受影响。
-      opening.frameless = this.bookshelfLayoutMode !== 'companion' && !this.bookshelfTileCoverFrame;
+      opening.frameless = this.bookshelfLayoutMode !== 'companion' && !this.isBookcaseLayout() &&
+        !this.bookshelfTileCoverFrame;
       opening.boundsX = ui.px2vp(picked.windowOffset.x);
       opening.boundsY = ui.px2vp(picked.windowOffset.y);
       opening.boundsWidth = ui.px2vp(picked.size.width);
@@ -8953,7 +9470,7 @@ export struct BookshelfPage {
   @Builder
   coverView(book: Book, width: Length, height: Length, imageFit: ImageFit, animateCovers: boolean = true, measure: boolean = true,
     idScope: string = '', radius: number = 8, spineInset: number = -1, syncDecode: boolean = false,
-    backdrop: boolean = true) {
+    backdrop: boolean = true, badges: boolean = true) {
     Stack() {
       if (this.shouldUseThemeBookCoverFor(book)) {
         if ((this.activeThemeBookCovers(book).length === 1 || !animateCovers) &&
@@ -9117,14 +9634,17 @@ export struct BookshelfPage {
       } else if (measure && this.hasShelfRefreshError(book)) {
         this.shelfRefreshCoverError()
       }
-      BookshelfCoverBadges({
-        configuration: this.bookshelfCoverBadges,
-        typeLabel: this.bookTypeBadgeText(book), typeColor: this.bookTypeBadgeColor(book),
-        sourceText: LocalBookService.isLocalBook(book) ? '本地' : (book.originName || book.origin || '').trim(),
-        unreadCount: book.totalChapterNum > 0 ? book.getUnreadChapterNum() : 0,
-        updated: this.hasShelfBookUpdate(book), pinned: book.isPinned, offline: this.hasOfflineContent(book),
-        selecting: this.isBookMultiSelect, spineInset: spineInset
-      })
+      // 书柜的书脊、光盘太窄，四角标识放不下，更新数由书脊顶上的小红签显示。
+      if (badges) {
+        BookshelfCoverBadges({
+          configuration: this.bookshelfCoverBadges,
+          typeLabel: this.bookTypeBadgeText(book), typeColor: this.bookTypeBadgeColor(book),
+          sourceText: LocalBookService.isLocalBook(book) ? '本地' : (book.originName || book.origin || '').trim(),
+          unreadCount: book.totalChapterNum > 0 ? book.getUnreadChapterNum() : 0,
+          updated: this.hasShelfBookUpdate(book), pinned: book.isPinned, offline: this.hasOfflineContent(book),
+          selecting: this.isBookMultiSelect, spineInset: spineInset
+        })
+      }
     }
     .id(measure ? this.shelfCoverElementId(book, idScope) : '')
     .sharedTransition(measure && this.bookOpenAnimationEnabled() ? SharedElementMotion.coverId('shelf', book.origin, book.bookUrl) : '', {
@@ -9188,7 +9708,7 @@ export struct BookshelfPage {
 
   /** 书架封面图下面垫的底色：同 coverView 的 backdrop，平铺类布局关掉“显示书籍边框”时不垫。 */
   shelfCoverBackdropColor(): string {
-    return this.bookshelfLayoutMode !== 'companion' && !this.bookshelfTileCoverFrame ? '#00000000' :
+    return this.bookshelfLayoutMode !== 'companion' && !this.isBookcaseLayout() && !this.bookshelfTileCoverFrame ? '#00000000' :
       this.inputColor();
   }
 
@@ -10130,7 +10650,8 @@ export struct BookshelfPage {
     const signature = `${this.shelfCategoryRevision}:${groupId}:${this.sortMode}:` +
       `${this.bookshelfLayoutMode}:${this.bookshelfLastReadPinMode}:${this.bookshelfLastReadPinCount}:` +
       `${this.isBookMultiSelect}:${this.multiSelectExpandFolders}:${this.shelfFilterKeys}:` +
-      `${this.shelfAppliedSearchKeyword}:${privateAllowed}`;
+      `${this.shelfAppliedSearchKeyword}:${privateAllowed}` +
+      (this.isBookcaseLayout() ? `:${Math.round(this.shelfTileViewportWidth)}` : '');
     if (signature !== page.signature) {
       page.signature = signature;
       page.books = type === 'private' && !privateAllowed ? [] : this.sortBooks(this.allBooks.filter((book: Book): boolean =>
@@ -10138,6 +10659,7 @@ export struct BookshelfPage {
         (type === 'all' || type === 'private' || this.shelfBookType(book) === type) &&
         this.matchesShelfFilters(book) && this.matchesShelfSearch(book)));
       if (!this.isTileLayout()) page.listSource.replace(page.books, true);
+      else if (this.isBookcaseLayout()) this.shelfCaseSource(page).replace(this.packShelfCase(page.books, key));
       else if (this.shouldUseMultiSelectSections(key)) {
         page.entrySource.replace(this.getMultiSelectSectionEntries(page.books, key), true);
       } else if (this.shouldUseTileGroupFolders(key)) {
@@ -10153,6 +10675,39 @@ export struct BookshelfPage {
   }
 
   shelfBooksForPage(key: string): Book[] { return this.shelfCategoryPage(key).books; }
+
+  shelfCaseSource(page: ShelfCategoryPage): ShelfCaseRowDataSource {
+    let source = this.shelfCaseSources.get(page);
+    if (!source) {
+      source = new ShelfCaseRowDataSource();
+      this.shelfCaseSources.set(page, source);
+    }
+    return source;
+  }
+
+  shelfCaseRowDataSource(pageKey: string): ShelfCaseRowDataSource {
+    return this.shelfCaseSource(this.shelfCategoryPage(pageKey));
+  }
+
+  /** 书柜的一层层：和平铺取同样的条目（根视图有分组书盒，多选“展开文件夹”时分段），再按书脊宽度装层。 */
+  packShelfCase(books: Book[], key: string): ShelfCaseRow[] {
+    let entries: ShelfTileSortEntry[] = [];
+    if (this.shouldUseMultiSelectSections(key)) {
+      entries = this.getMultiSelectSectionEntries(books, key);
+    } else if (this.shouldUseTileGroupFolders(key)) {
+      entries = this.getSortedTileRootEntries(books, this.sortMode, key);
+    } else {
+      entries = this.getTileBooksWithoutLatest(books, [], key).map((book: Book): ShelfTileSortEntry => {
+        const entry = new ShelfTileSortEntry();
+        entry.kind = 'book';
+        entry.key = `book_${key}_${book.bookUrl}`;
+        entry.book = book;
+        return entry;
+      });
+    }
+    return ShelfBookcaseLayout.pack(entries, this.shelfTileViewportWidth, `case_${key}`,
+      (book: Book): string => this.shelfBookRenderKey(book, 'case'));
+  }
 
   shelfListScrollerForPage(key: string): ListScroller { return this.shelfCategoryPage(key).listScroller; }
 
@@ -13453,6 +14008,7 @@ export struct BookshelfPage {
   }
 
   shelfLayoutModeLabel(): string {
+    if (this.isBookcaseLayout()) return '书柜';
     return this.isCompanionLayout() ? '陪伴' : (this.bookshelfLayoutMode === 'tile' ? '平铺' :
       (this.bookshelfLayoutMode === 'loose' ? '宽松' : '紧凑'));
   }
@@ -13499,6 +14055,7 @@ export struct BookshelfPage {
         this.layoutDropdownItem('宽松', 'loose', $r('sys.symbol.bookshelf'))
         this.layoutDropdownItem('平铺', 'tile', $r('sys.symbol.square_grid_2x2'))
         this.layoutDropdownItem('陪伴', 'companion', $r('sys.symbol.book_pages'))
+        this.layoutDropdownItem('书柜', 'bookcase', $r('sys.symbol.books_vertical_fill'))
       } else if (this.shelfMoreMenuPage === 'sort') {
         this.sortDropdownItem('新阅读', 'recentRead')
         this.sortDropdownItem('新加入', 'recentAdd')
@@ -13574,7 +14131,7 @@ export struct BookshelfPage {
   }
 
   applyBookshelfLayoutMode(mode: string): void {
-    const next = mode === 'loose' || mode === 'tile' || mode === 'companion' ? mode : 'compact';
+    const next = mode === 'loose' || mode === 'tile' || mode === 'companion' || mode === 'bookcase' ? mode : 'compact';
     this.bookshelfLayoutMode = next;
     // The tile data source excludes the expanded recent-read book only in tile mode.
     // Rebuild it immediately when switching layouts so a compact-mode cache entry
