@@ -1,4 +1,6 @@
+import { image } from '@kit.ImageKit';
 import { TtsPanelThemeStyle, TtsPanelThemeStyles } from '../theme/TtsPanelThemeStyles';
+import { TtsPanelArtworkCache } from '../utils/TtsPanelArtworkCache';
 
 /**
  * Themed background of the TTS / audiobook player panel.
@@ -12,6 +14,9 @@ import { TtsPanelThemeStyle, TtsPanelThemeStyles } from '../theme/TtsPanelThemeS
 export struct TtsPanelThemeBackground {
   @Prop themeId: string = '';
   @Prop darkMode: boolean = false;
+  /** 朗读面板用预解码好的插画（见 TtsPanelArtworkCache）；主题预览按原地址加载。 */
+  @Prop useArtworkCache: boolean = false;
+  @StorageProp('ttsPanelArtworkRevision') artworkRevision: number = 0;
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
@@ -21,12 +26,20 @@ export struct TtsPanelThemeBackground {
         .backgroundColor(this.style().surfaceColor)
 
       Stack({ alignContent: Alignment.Bottom }) {
-        Image(this.style().artwork)
-          .width('100%')
-          .height('100%')
-          .objectFit(ImageFit.Fill)
-          .syncLoad(true)
-          .draggable(false)
+        if (this.cachedArtwork()) {
+          Image(this.cachedArtwork() as image.PixelMap)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Fill)
+            .draggable(false)
+        } else {
+          Image(this.style().artwork)
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Fill)
+            .syncLoad(true)
+            .draggable(false)
+        }
         Column()
           .width('100%')
           .height('50%')
@@ -61,6 +74,12 @@ export struct TtsPanelThemeBackground {
     .height('100%')
     .clip(true)
     .hitTestBehavior(HitTestMode.None)
+  }
+
+  cachedArtwork(): image.PixelMap | undefined {
+    // 读一下版本号：缓存换图后重新取。
+    if (!this.useArtworkCache || this.artworkRevision < 0) return undefined;
+    return TtsPanelArtworkCache.get(this.style().artwork) ?? undefined;
   }
 
   style(): TtsPanelThemeStyle {

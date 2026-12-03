@@ -4,7 +4,7 @@ import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import deviceInfo from '@ohos.deviceInfo';
-import { router } from '@kit.ArkUI';
+import { curves, router } from '@kit.ArkUI';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { TtsPanelThemeBackground } from './TtsPanelThemeBackground';
@@ -78,6 +78,21 @@ function sleepTimerMinutesToPosition(minutes: number): number {
     (SLEEP_TIMER_MAX_MINUTES - SLEEP_TIMER_FINE_MINUTES) * (SLEEP_TIMER_SLIDER_MAX - SLEEP_TIMER_FINE_MINUTES);
 }
 
+/**
+ * 书架上预先建好、隐藏着的面板和展开期间，正文只放当前句前后这么多字（够铺满朗读卡片），展开结束再换成完整的前后文：
+ * 完整的一段有上万字，隐藏时每换一句都要重排一次，展开那几帧也不该承担这次排版。
+ */
+const OPENING_TEXT_BEFORE_CHARS: number = 600;
+const OPENING_TEXT_AFTER_CHARS: number = 900;
+/** 换成完整正文后等不到尺寸回调时，最晚这么久再定位一次当前句。 */
+const SETTLE_SCROLL_FALLBACK_MS: number = 120;
+/** 展开时进度条、播放键、操作行三组弹入：起始缩放、下沉距离、组间错开与弹簧参数。 */
+const STEP_IN_SCALE: number = 0.96;
+const STEP_IN_OFFSET_Y: number = 32;
+const STEP_IN_GAP_MS: number = 40;
+const STEP_IN_STIFFNESS: number = 420;
+const STEP_IN_DAMPING: number = 36;
+
 /** 定时剩余时间：不足一小时 mm:ss，否则 h:mm:ss。 */
 function formatTimerRemaining(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -98,7 +113,17 @@ export struct ReaderTtsPlayerPanel {
   @StorageProp('mimoCurrentRole') mimoCurrentRole: string = '';
   @StorageProp('mimoReadingStatus') mimoReadingStatus: string = '';
   @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  /** 阅读页朗读胶囊与面板的一镜到底（geometryTransition）id；空表示不用。 */
   @Prop sharedMotionId: string = '';
+  /** 宿主自己负责面板的出现、裁切与形变（书架伴生条展开），面板不再带出场转场。 */
+  @Prop hostDrivenMotion: boolean = false;
+  /** 宿主展开到一半时置 true，进度条、播放键、操作行依次弹入；收起后置 false 复位。其他宿主保持默认。 */
+  @Prop @Watch('onStepInVisibleChanged') stepInVisible: boolean = true;
+  /** 封面正由宿主画的飞行封面代替时隐藏自己的封面（只改透明度，不动布局）。 */
+  @Prop heroCoverHidden: boolean = false;
+  /** 封面在面板里的位置、大小和圆角（面板坐标），宿主据此算飞行终点。 */
+  onHeroCoverMeasured: (x: number, y: number, width: number, height: number, radius: number) => void =
+    (): void => {};
   @StorageProp('themeRevision') themeRevision: number = 0;
   @Prop darkMode: boolean = false;
   @Prop accentColor: ResourceColor = '#5B8F86';
@@ -111,6 +136,8 @@ export struct ReaderTtsPlayerPanel {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop viewportHeight: number = 720;
+  /** 宿主的展开动画结束后置 true；之前（含隐藏着预先建好时）正文只放当前句附近一小段。其他宿主保持默认。 */
+  @Prop @Watch('onMotionSettledChanged') motionSettled: boolean = true;
   onClose: () => void = () => {};
   onOpenCatalog: () => void = () => {};
   // 书架上的面板脱离了阅读页，朗读模式下给一个回到正文的入口；阅读页自己的面板不显示。
@@ -200,6 +227,22 @@ export struct ReaderTtsPlayerPanel {
   private readingTextController: TextController = new TextController();
   private readingViewportHeight: number = 0;
   private textUpdateTimer: number = -1;
+  /** 展开动画期间已经把当前句定位过一次：之后的尺寸变化不再跟，动画结束换完整正文时再定位。 */
+  private openingTextPositioned: boolean = false;
+  /** 刚换成完整正文：下一次正文尺寸回调里立即定位，不再等定时器，少一帧停在旧位置。 */
+  private settleScrollPending: boolean = false;
+  private settleScrollTimer: number = -1;
+  /** 三组弹入的进度：0 在起点（透明、缩小、下沉），1 在原位。 */
+  @State stepInProgress: number = 1;
+  @State stepInMain: number = 1;
+  @State stepInActions: number = 1;
+  private rootGlobalX: number = 0;
+  private rootGlobalY: number = 0;
+  private heroGlobalX: number = 0;
+  private heroGlobalY: number = 0;
+  private heroWidth: number = 0;
+  private heroHeight: number = 0;
+  private heroRadius: number = 0;
   @State skipNoticeVisible: boolean = false;
   /** 听书封面下面显示字幕（true）还是简介。 */
   @State subtitleTab: boolean = false;
@@ -208,6 +251,37 @@ export struct ReaderTtsPlayerPanel {
   aboutToAppear(): void {
     this.onSubtitleBookChanged();
     this.scrollToCurrentSentence(false);
+    if (!this.stepInVisible) this.resetStepIn();
+  }
+
+  onStepInVisibleChanged(): void {
+    if (!this.stepInVisible) {
+      this.resetStepIn();
+      return;
+    }
+    const ui = this.getUIContext();
+    const spring = (delay: number): AnimateParam => ({
+      curve: curves.interpolatingSpring(0, 1, STEP_IN_STIFFNESS, STEP_IN_DAMPING),
+      delay: delay
+    });
+    ui.animateTo(spring(0), (): void => { this.stepInProgress = 1; });
+    ui.animateTo(spring(STEP_IN_GAP_MS), (): void => { this.stepInMain = 1; });
+    ui.animateTo(spring(STEP_IN_GAP_MS * 2), (): void => { this.stepInActions = 1; });
+  }
+
+  private resetStepIn(): void {
+    this.getUIContext().animateTo({ duration: 0 }, (): void => {
+      this.stepInProgress = 0;
+      this.stepInMain = 0;
+      this.stepInActions = 0;
+    });
+  }
+
+  /** 面板根节点或封面的位置变了：两者都按布局位置算，宿主的缩放、平移不影响差值。 */
+  private reportHeroCover(): void {
+    if (this.heroWidth <= 0 || this.heroHeight <= 0) return;
+    this.onHeroCoverMeasured(this.heroGlobalX - this.rootGlobalX, this.heroGlobalY - this.rootGlobalY,
+      this.heroWidth, this.heroHeight, this.heroRadius);
   }
 
   aboutToDisappear(): void {
@@ -215,6 +289,57 @@ export struct ReaderTtsPlayerPanel {
     this.textUpdateTimer = -1;
     if (this.skipNoticeTimer >= 0) clearTimeout(this.skipNoticeTimer);
     this.skipNoticeTimer = -1;
+    if (this.settleScrollTimer >= 0) clearTimeout(this.settleScrollTimer);
+    this.settleScrollTimer = -1;
+  }
+
+  onMotionSettledChanged(): void {
+    if (!this.motionSettled) {
+      this.openingTextPositioned = false;
+      return;
+    }
+    // 截短过才需要重新定位：正文变长后当前句在 Scroll 里的位置变了。
+    if (this.globalTtsTextBefore.length <= OPENING_TEXT_BEFORE_CHARS &&
+      this.globalTtsTextAfter.length <= OPENING_TEXT_AFTER_CHARS) return;
+    this.settleScrollPending = true;
+    if (this.settleScrollTimer >= 0) clearTimeout(this.settleScrollTimer);
+    this.settleScrollTimer = setTimeout(() => {
+      this.settleScrollTimer = -1;
+      if (!this.settleScrollPending) return;
+      this.settleScrollPending = false;
+      this.scrollToCurrentSentence(false);
+    }, SETTLE_SCROLL_FALLBACK_MS);
+  }
+
+  /** 朗读卡片正文或其视口尺寸变了。 */
+  onReadingAreaChanged(): void {
+    if (this.settleScrollPending) {
+      this.settleScrollPending = false;
+      this.positionCurrentSentence(false);
+      return;
+    }
+    if (!this.motionSettled && this.openingTextPositioned) return;
+    this.scrollToCurrentSentence(false);
+  }
+
+  /** 卡片里实际显示的前文：展开动画期间只取紧挨当前句的一段。 */
+  displayTextBefore(): string {
+    const text = this.globalTtsTextBefore;
+    if (this.motionSettled || text.length <= OPENING_TEXT_BEFORE_CHARS) return text;
+    let start = text.length - OPENING_TEXT_BEFORE_CHARS;
+    // 不从代理对中间切开。
+    if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start++;
+    return text.substring(start);
+  }
+
+  /** 卡片里实际显示的后文；前文、当前句都还没有时显示整段内容或占位字。 */
+  displayTextAfter(): string {
+    const text = this.globalTtsTextAfter || (!this.globalTtsTextBefore && !this.globalTtsCurrentText ?
+      (this.globalTtsContent || '正在准备当前朗读内容…') : '');
+    if (this.motionSettled || text.length <= OPENING_TEXT_AFTER_CHARS) return text;
+    let end = OPENING_TEXT_AFTER_CHARS;
+    if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+    return text.substring(0, end);
   }
 
   onSkipNoticeChanged(): void {
@@ -240,7 +365,7 @@ export struct ReaderTtsPlayerPanel {
 
       Stack({ alignContent: Alignment.TopStart }) {
         // 空 id 时解析为默认主题的面板插画，背景始终是清晰的插画而不是封面模糊。
-        TtsPanelThemeBackground({ themeId: this.backgroundThemeId, darkMode: this.darkMode })
+        TtsPanelThemeBackground({ themeId: this.backgroundThemeId, darkMode: this.darkMode, useArtworkCache: true })
 
         Column({ space: AppSpacing.LG }) {
           this.header()
@@ -256,16 +381,31 @@ export struct ReaderTtsPlayerPanel {
           }
 
           if (this.isAudio()) {
-            this.audioProgress()
+            Column() {
+              this.audioProgress()
+            }
+            .width('100%')
+            .opacity(this.stepInProgress)
+            .scale(this.stepInScale(this.stepInProgress))
+            .translate({ y: this.stepInOffset(this.stepInProgress) })
           } else if (this.globalTtsProgress > 0) {
             Progress({ value: this.globalTtsProgress, total: 100, type: ProgressType.Linear })
               .width('100%')
               .height(3)
               .color(this.accentColor)
               .backgroundColor(ThemeRuntime.hairlineColor(this.darkMode))
+              .opacity(this.stepInProgress)
+              .scale(this.stepInScale(this.stepInProgress))
+              .translate({ y: this.stepInOffset(this.stepInProgress) })
           }
 
-          this.mainControls()
+          Column() {
+            this.mainControls()
+          }
+          .width('100%')
+          .opacity(this.stepInMain)
+          .scale(this.stepInScale(this.stepInMain))
+          .translate({ y: this.stepInOffset(this.stepInMain) })
 
           if (this.optionsPanel === 1) {
             this.timerOptions()
@@ -275,7 +415,13 @@ export struct ReaderTtsPlayerPanel {
             this.skipOptions()
           }
 
-          this.secondaryActions()
+          Column() {
+            this.secondaryActions()
+          }
+          .width('100%')
+          .opacity(this.stepInActions)
+          .scale(this.stepInScale(this.stepInActions))
+          .translate({ y: this.stepInOffset(this.stepInActions) })
         }
         .width('100%')
         .height('100%')
@@ -283,9 +429,10 @@ export struct ReaderTtsPlayerPanel {
       }
       .width('100%')
       .height('100%')
-      .transition(this.sharedMotionId ? TransitionEffect.IDENTITY : TransitionEffect.translate({ y: 520 })
-        .combine(TransitionEffect.opacity(0))
-        .animation({ duration: 280, curve: Curve.Friction }))
+      .transition(this.hostDrivenMotion || this.sharedMotionId ? TransitionEffect.IDENTITY :
+        TransitionEffect.translate({ y: 520 })
+          .combine(TransitionEffect.opacity(0))
+          .animation({ duration: 280, curve: Curve.Friction }))
     }
     .width('100%')
     .height('100%')
@@ -293,6 +440,20 @@ export struct ReaderTtsPlayerPanel {
     .clip(!!this.sharedMotionId)
     .geometryTransition(this.sharedMotionId)
     .transition(this.sharedMotionId ? TransitionEffect.opacity(0.99) : TransitionEffect.IDENTITY)
+    .onAreaChange((_oldArea: Area, area: Area): void => {
+      this.rootGlobalX = Number(area.globalPosition.x ?? 0);
+      this.rootGlobalY = Number(area.globalPosition.y ?? 0);
+      this.reportHeroCover();
+    })
+  }
+
+  stepInScale(value: number): ScaleOptions {
+    const scale = STEP_IN_SCALE + (1 - STEP_IN_SCALE) * value;
+    return { x: scale, y: scale };
+  }
+
+  stepInOffset(value: number): number {
+    return STEP_IN_OFFSET_Y * (1 - value);
   }
 
   @Builder
@@ -505,14 +666,13 @@ export struct ReaderTtsPlayerPanel {
 
       Scroll(this.textScroller) {
         Text(undefined, { controller: this.readingTextController }) {
-          Span(this.globalTtsTextBefore)
+          Span(this.displayTextBefore())
             .fontColor(this.subTextColor)
           Span(this.globalTtsCurrentText)
             .fontColor(this.primaryTextColor)
             .fontWeight(FontWeight.Medium)
             .textBackgroundStyle({ color: ThemeRuntime.accentSurfaceColor(this.darkMode), radius: 4 })
-          Span(this.globalTtsTextAfter || (!this.globalTtsTextBefore && !this.globalTtsCurrentText ?
-            (this.globalTtsContent || '正在准备当前朗读内容…') : ''))
+          Span(this.displayTextAfter())
             .fontColor(this.subTextColor)
         }
         .fontSize(AppFontSize.BODY_LARGE)
@@ -524,7 +684,7 @@ export struct ReaderTtsPlayerPanel {
         .onClick((event: ClickEvent) => this.onReadingTextTap(event))
         .onAreaChange((oldArea: Area, area: Area): void => {
           if (oldArea.width !== area.width || oldArea.height !== area.height) {
-            this.scrollToCurrentSentence(false);
+            this.onReadingAreaChanged();
           }
         })
       }
@@ -536,8 +696,13 @@ export struct ReaderTtsPlayerPanel {
       .onAreaChange((_oldArea: Area, area: Area): void => {
         const height = Number(area.height);
         if (this.readingViewportHeight === height) return;
+        const firstMeasure = this.readingViewportHeight <= 0;
         this.readingViewportHeight = height;
-        this.scrollToCurrentSentence(false);
+        if (firstMeasure) {
+          this.scrollToCurrentSentence(false);
+        } else {
+          this.onReadingAreaChanged();
+        }
       })
 
       // MiMo sits in the same voice list as regular voices, so switching works both ways here.
@@ -616,6 +781,15 @@ export struct ReaderTtsPlayerPanel {
     .borderRadius(large ? 14 : 6)
     .clip(true)
     .backgroundColor(this.coverBackdropColor())
+    .opacity(this.heroCoverHidden ? 0 : 1)
+    .onAreaChange((_oldArea: Area, area: Area): void => {
+      this.heroGlobalX = Number(area.globalPosition.x ?? 0);
+      this.heroGlobalY = Number(area.globalPosition.y ?? 0);
+      this.heroWidth = Number(area.width);
+      this.heroHeight = Number(area.height);
+      this.heroRadius = large ? 14 : 6;
+      this.reportHeroCover();
+    })
   }
 
   /**
@@ -1741,7 +1915,10 @@ export struct ReaderTtsPlayerPanel {
       const ui = this.getUIContext();
       const position = this.readingTextController.getLayoutManager()
         .getGlyphPositionAtCoordinate(ui.vp2px(event.x), ui.vp2px(event.y));
-      ReaderTtsFloatingSession.jumpToPanelText(position.position, this.globalTtsTextBefore.length);
+      // 展开动画期间前文是截短的，换算回完整前文里的位置。
+      const fullBefore = this.globalTtsTextBefore.length;
+      const shownBefore = this.displayTextBefore().length;
+      ReaderTtsFloatingSession.jumpToPanelText(position.position + fullBefore - shownBefore, fullBefore);
     } catch (error) {
       console.warn('朗读面板点句跳读失败:', error);
     }
@@ -2024,25 +2201,38 @@ export struct ReaderTtsPlayerPanel {
     if (this.textUpdateTimer >= 0) clearTimeout(this.textUpdateTimer);
     this.textUpdateTimer = setTimeout(() => {
       this.textUpdateTimer = -1;
-      if (this.isAudio() || !this.globalTtsCurrentText || this.readingViewportHeight <= 0) return;
-      // Measure the spoken line inside the continuous paragraph, including very long paragraphs.
-      try {
-        const manager = this.readingTextController.getLayoutManager();
-        const firstSpokenCharacter = this.globalTtsCurrentText.search(/\S/);
-        const focusOffset = this.globalTtsTextBefore.length + Math.max(0, firstSpokenCharacter);
-        for (let index = 0; index < manager.getLineCount(); index++) {
-          const line = manager.getLineMetrics(index);
-          if (focusOffset < line.startIndex || focusOffset >= line.endIndex) continue;
+      this.positionCurrentSentence(smooth);
+    }, 0);
+  }
+
+  /** 把当前句所在行滚到卡片中间。各行起点递增，按二分查找定位那一行，长段落也只取十几行的度量。 */
+  positionCurrentSentence(smooth: boolean): void {
+    if (this.isAudio() || !this.globalTtsCurrentText || this.readingViewportHeight <= 0) return;
+    try {
+      const manager = this.readingTextController.getLayoutManager();
+      const firstSpokenCharacter = this.globalTtsCurrentText.search(/\S/);
+      const focusOffset = this.displayTextBefore().length + Math.max(0, firstSpokenCharacter);
+      let low = 0;
+      let high = manager.getLineCount() - 1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        const line = manager.getLineMetrics(middle);
+        if (focusOffset < line.startIndex) {
+          high = middle - 1;
+        } else if (focusOffset >= line.endIndex) {
+          low = middle + 1;
+        } else {
           const lineCenter = this.getUIContext().px2vp(line.baseline - line.ascent + line.height / 2);
           this.textScroller.scrollTo({
             xOffset: 0,
             yOffset: Math.max(0, lineCenter - this.readingViewportHeight / 2),
             animation: smooth ? { duration: 180, curve: Curve.EaseOut } : false
           });
-          break;
+          if (!this.motionSettled) this.openingTextPositioned = true;
+          return;
         }
-      } catch (_) {}
-    }, 0);
+      }
+    } catch (_) {}
   }
 
   formatAudioDuration(valueMs: number): string {

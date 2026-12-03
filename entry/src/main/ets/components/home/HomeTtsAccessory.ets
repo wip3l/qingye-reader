@@ -16,6 +16,8 @@ export struct HomeTtsAccessory {
   @Prop textColor: string = '#202124';
   @Prop subTextColor: string = '#8A8A8A';
   @Prop trackColor: string = '#1F000000';
+  /** 播放面板展开时封面由首页画的飞行封面接走，这里先藏起来（只改透明度，不动布局）。 */
+  @Prop coverHidden: boolean = false;
   onOpen: () => void = (): void => {
   };
 
@@ -151,6 +153,7 @@ export struct HomeTtsAccessory {
     .clip(true)
     .backgroundColor(this.bookUrl ? this.coverBackdropColor : this.accentColor)
     .rotate({ angle: this.coverAngle })
+    .opacity(this.coverHidden ? 0 : 1)
   }
 
   /**

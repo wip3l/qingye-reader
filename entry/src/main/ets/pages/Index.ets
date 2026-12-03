@@ -1,4 +1,4 @@
-import { AnimatorResult, FrameNode, router, window } from '@kit.ArkUI';
+import { AnimatorResult, FrameNode, curves, router, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { webview } from '@kit.ArkWeb';
 import { WebRuntimeAvailability } from '../utils/WebRuntimeAvailability';
@@ -25,6 +25,8 @@ import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
 import { AudioOfflineCatalogInfo, ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { ReaderTtsPlayerPanel } from '../components/ReaderTtsPlayerPanel';
 import { HomeTtsAccessory } from '../components/home/HomeTtsAccessory';
+import { BookCover } from '../components/book/BookCover';
+import { TtsPanelMotionController, TtsPanelMotionState } from '../components/tts/TtsPanelMotion';
 import { ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
 import { TtsCatalogSheet, CatalogTitleDataSource } from '../components/TtsCatalogSheet';
 import { BlankTabPage } from '../components/home/HomeTabShells';
@@ -42,6 +44,8 @@ import { AudioSheetTransition, AUDIO_SHEET_ENTER_DURATION, AUDIO_SHEET_EXIT_DURA
 import { BookMarkService } from '../core/mark/BookMarkService';
 import { systemBarContentColor } from '../platform/SystemInsets';
 import { ThemedDialog } from '../utils/ThemedDialog';
+import { TtsPanelArtworkCache } from '../utils/TtsPanelArtworkCache';
+import { TtsPanelThemeStyles } from '../theme/TtsPanelThemeStyles';
 
 @Entry
 @Component
@@ -87,7 +91,6 @@ struct Index {
   static readonly ACCESSORY_GAP: number = 8;
   static readonly ACCESSORY_SIDE_MARGIN: number = 16;
   static readonly ACCESSORY_MAX_WIDTH: number = 480;
-  static readonly TTS_SHARED_MOTION_ID: string = 'home_tts_player';
   static readonly SEARCH_LAYER_FADE_DURATION: number = 200;
   private stageRuntimeController: webview.WebviewController = new webview.WebviewController();
   @State stageRuntimeMounted: boolean = true;
@@ -164,7 +167,11 @@ struct Index {
   @StorageLink('globalTtsCatalogRevision') @Watch('onGlobalTtsCatalogRevisionChanged') globalTtsCatalogRevision: number = 0;
   @StorageLink('globalTtsChapterProgress') globalTtsChapterProgress: string = '';
   @StorageLink('globalTtsBusy') globalTtsBusy: boolean = false;
-  @State showGlobalTtsPanel: boolean = false;
+  /** 播放面板展开动效（见 TtsPanelMotion）：书架上面板预先建好隐藏着，展开只推进度。 */
+  @State globalTtsMotion: TtsPanelMotionState = new TtsPanelMotionState();
+  private globalTtsMotionCtl: TtsPanelMotionController = new TtsPanelMotionController(
+    (): TtsPanelMotionState => this.globalTtsMotion, (): UIContext => this.getUIContext(),
+    (): number => this.globalTtsAccessoryTop());
   @State showGlobalTtsCatalog: boolean = false;
   @StorageLink('globalTtsAudioCatalogReverseOrder') @Watch('onGlobalTtsCatalogOrderChanged')
   globalTtsCatalogReverseOrder: boolean = false;
@@ -277,6 +284,7 @@ struct Index {
     this.clearHomeTabSwitch();
     this.hdsMaterialRenderBranch = !this.hdsMaterialRenderBranch;
     this.syncHomeSystemBars();
+    this.preloadTtsPanelArtwork();
   }
 
   onLaunchShortcutChanged(): void {
@@ -546,6 +554,7 @@ struct Index {
     this.clearHomeTabSwitch();
     this.hdsMaterialRenderBranch = !this.hdsMaterialRenderBranch;
     this.syncHomeSystemBars();
+    this.preloadTtsPanelArtwork();
   }
 
   onCloudSyncDataChanged(): void {
@@ -563,7 +572,10 @@ struct Index {
 
   onGlobalTtsActiveChanged(): void {
     if (!this.globalTtsActive) {
-      this.showGlobalTtsPanel = false;
+      this.showGlobalTtsCatalog = false;
+      this.globalTtsMotionCtl.reset();
+    } else {
+      this.preloadTtsPanelArtwork();
     }
     // 伴生条出现或消失时重新套用底栏宽度和收起状态。
     this.syncBottomBarCollapse(true);
@@ -611,7 +623,7 @@ struct Index {
       this.closeGlobalTtsCatalog();
       return true;
     }
-    if (this.showGlobalTtsPanel) {
+    if (this.globalTtsMotion.open) {
       this.closeGlobalTtsPanel();
       return true;
     }
@@ -653,23 +665,49 @@ struct Index {
   }
 
   openGlobalTtsPanel(): void {
-    animateTo({ duration: 280, curve: Curve.Friction }, () => {
-      this.showGlobalTtsPanel = true;
-    });
+    if (!this.globalTtsActive) return;
+    this.preloadTtsPanelArtwork();
+    this.globalTtsMotionCtl.open();
+  }
+
+  /** 伴生条往上拖、面板往下拉：只在静止时接（收着或完全展开）。 */
+  ttsPanelDragGesture(): GestureType {
+    return PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+      .onActionStart((): void => {
+        if (this.showGlobalTtsCatalog || !this.globalTtsActive) return;
+        if (!this.globalTtsMotion.shown) this.preloadTtsPanelArtwork();
+        this.globalTtsMotionCtl.dragStart(true);
+      })
+      .onActionUpdate((event: GestureEvent): void => this.globalTtsMotionCtl.dragUpdate(event.offsetY))
+      .onActionEnd((event: GestureEvent): void => {
+        if (!this.globalTtsMotionCtl.dragEnd(event.velocityY)) this.showGlobalTtsCatalog = false;
+      })
+      .onActionCancel((): void => {
+        this.globalTtsMotionCtl.dragEnd(0);
+      });
+  }
+
+  /** 伴生条在时就把朗读面板插画按屏宽解码好，开面板那一帧不用再同步解码（见 TtsPanelArtworkCache）。 */
+  private preloadTtsPanelArtwork(): void {
+    if (!this.globalTtsActive) return;
+    try {
+      const style = TtsPanelThemeStyles.resolve(ThemeRuntime.ttsPanelThemeId(this.appDarkMode), this.appDarkMode);
+      TtsPanelArtworkCache.preload(style.artwork, this.getUIContext().vp2px(this.globalTtsViewportWidth));
+    } catch (error) {
+      console.warn('预加载朗读面板插画失败:', error);
+    }
   }
 
   /** 通知栏媒体控件点进来、首页在最上层时，直接打开这里的听书面板，不再另开一个听书页叠在上面。 */
   onGlobalTtsPanelRequest(): void {
     if (this.globalTtsPanelRequest <= 0 || !this.globalTtsActive) return;
     this.showGlobalTtsCatalog = false;
-    if (!this.showGlobalTtsPanel) this.openGlobalTtsPanel();
+    if (!this.globalTtsMotion.open) this.openGlobalTtsPanel();
   }
 
   closeGlobalTtsPanel(): void {
     this.showGlobalTtsCatalog = false;
-    animateTo({ duration: 190, curve: Curve.EaseIn }, () => {
-      this.showGlobalTtsPanel = false;
-    });
+    this.globalTtsMotionCtl.close();
   }
 
   /**
@@ -932,6 +970,9 @@ struct Index {
           this.floatingTabBar()
         }
       }
+      if (this.globalTtsActive) {
+        this.globalTtsPanelLayer()
+      }
       if (this.globalTtsActive && !this.homeTabBarHidden()) {
         if (this.useFloatingTabs()) {
           this.globalTtsAccessory()
@@ -939,28 +980,8 @@ struct Index {
           this.globalTtsCompatAccessory()
         }
       }
-      if (this.globalTtsActive && this.showGlobalTtsPanel) {
-        ReaderTtsPlayerPanel({
-          sharedMotionId: Index.TTS_SHARED_MOTION_ID,
-          darkMode: this.appDarkMode,
-          accentColor: this.tabBarActiveColor(),
-          playButtonColor: ThemeRuntime.buttonColor(this.appDarkMode),
-          primaryTextColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
-          subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
-          panelColor: ThemeRuntime.glassPanelColor(this.appDarkMode, '', 'panel'),
-          backgroundThemeId: ThemeRuntime.ttsPanelThemeId(this.appDarkMode),
-          topInset: this.statusBarHeight,
-          bottomInset: this.navBarHeight,
-          viewportHeight: this.globalTtsViewportHeight,
-          onClose: () => this.closeGlobalTtsPanel(),
-          onOpenCatalog: () => this.openGlobalTtsCatalog(),
-          hostDownloadAvailable: this.globalAudioOffline() !== null,
-          hostOnShelf: this.globalAudioOffline()?.onShelf ?? true,
-          onAddToShelf: () => this.globalAudioOffline()?.addToShelf(),
-          onOpenDownload: () => this.globalAudioOffline()?.openDownload(this.getUIContext()),
-          showOpenReader: this.globalTtsMode !== 'audio' && this.globalTtsMode !== 'video',
-          onOpenReader: () => this.openGlobalTtsReader()
-        })
+      if (this.globalTtsActive) {
+        this.globalTtsFlyingCover()
       }
       // 朗读目录：系统半模态，挂在 1×1 节点上。
       Column()
@@ -968,7 +989,7 @@ struct Index {
         .height(1)
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
-        .bindSheet(this.globalTtsActive && this.showGlobalTtsPanel && this.showGlobalTtsCatalog,
+        .bindSheet(this.globalTtsActive && this.globalTtsMotion.open && this.showGlobalTtsCatalog,
           this.globalTtsCatalogOverlay(), this.ttsCatalogSheetOptions())
       if (this.stageRuntimeMounted && WebRuntimeAvailability.isAvailable()) {
         Web({ src: 'about:blank', controller: this.stageRuntimeController })
@@ -1018,6 +1039,7 @@ struct Index {
         this.globalTtsViewportWidth = width;
         // 旋转、折叠屏开合后宽窄屏可能变了，是否需要跟握持手也跟着变。
         this.syncHomeHoldingHandTracking();
+        this.preloadTtsPanelArtwork();
       }
       if (Number.isFinite(height) && height > 0) this.globalTtsViewportHeight = height;
     })
@@ -1091,37 +1113,177 @@ struct Index {
   }
 
   /**
-   * 伴生条本体。面板打开时移除，和面板的 geometryTransition 成对完成一镜到底；悬浮底栏与旧底栏共用。
+   * 播放面板层：朗读开始就建好、隐藏着。外框从伴生条的位置长到全屏，面板内容始终按全屏排版，
+   * 只随外框宽度整体缩放、贴外框底边，展开时不重新排版。下面垫一层书架压暗。
+   */
+  @Builder
+  globalTtsPanelLayer() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Black)
+      .opacity(TtsPanelMotionController.DIM_MAX * this.globalTtsMotion.progress)
+      .visibility(this.globalTtsMotion.shown ? Visibility.Visible : Visibility.Hidden)
+      .hitTestBehavior(HitTestMode.None)
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack() {
+        ReaderTtsPlayerPanel({
+          hostDrivenMotion: true,
+          stepInVisible: this.globalTtsMotion.stepIn,
+          heroCoverHidden: !this.globalTtsMotion.resting,
+          onHeroCoverMeasured: (x: number, y: number, width: number, height: number, radius: number): void =>
+            this.globalTtsMotionCtl.onHeroMeasured(x, y, width, height, radius),
+          darkMode: this.appDarkMode,
+          accentColor: this.tabBarActiveColor(),
+          playButtonColor: ThemeRuntime.buttonColor(this.appDarkMode),
+          primaryTextColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
+          subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
+          panelColor: ThemeRuntime.glassPanelColor(this.appDarkMode, '', 'panel'),
+          backgroundThemeId: ThemeRuntime.ttsPanelThemeId(this.appDarkMode),
+          topInset: this.statusBarHeight,
+          bottomInset: this.navBarHeight,
+          viewportHeight: this.globalTtsViewportHeight,
+          motionSettled: this.globalTtsMotion.settled,
+          onClose: () => this.closeGlobalTtsPanel(),
+          onOpenCatalog: () => this.openGlobalTtsCatalog(),
+          hostDownloadAvailable: this.globalAudioOffline() !== null,
+          hostOnShelf: this.globalAudioOffline()?.onShelf ?? true,
+          onAddToShelf: () => this.globalAudioOffline()?.addToShelf(),
+          onOpenDownload: () => this.globalAudioOffline()?.openDownload(this.getUIContext()),
+          showOpenReader: this.globalTtsMode !== 'audio' && this.globalTtsMode !== 'video',
+          onOpenReader: () => this.openGlobalTtsReader()
+        })
+      }
+      .width(this.globalTtsViewportWidth)
+      .height(this.globalTtsViewportHeight)
+      .scale({
+        x: this.globalTtsPanelScale(),
+        y: this.globalTtsPanelScale(),
+        centerX: 0,
+        centerY: this.globalTtsViewportHeight
+      })
+      .translate({ y: this.globalTtsPanelBoxHeight() - this.globalTtsViewportHeight })
+    }
+    .width(this.globalTtsPanelBoxWidth())
+    .height(this.globalTtsPanelBoxHeight())
+    .position({ x: this.globalTtsPanelBoxLeft(), y: this.globalTtsPanelBoxTop() })
+    .borderRadius(this.globalTtsPanelBoxRadius())
+    .clip(true)
+    .visibility(this.globalTtsMotion.shown ? Visibility.Visible : Visibility.Hidden)
+    .gesture(this.ttsPanelDragGesture())
+  }
+
+  globalTtsPanelLerp(from: number, to: number): number {
+    return TtsPanelMotionController.lerp(from, to, this.globalTtsMotion.progress);
+  }
+
+  globalTtsPanelBoxLeft(): number {
+    return this.globalTtsPanelLerp(this.globalTtsAccessoryLeft(), 0);
+  }
+
+  globalTtsPanelBoxTop(): number {
+    return this.globalTtsPanelLerp(this.globalTtsAccessoryTop(), 0);
+  }
+
+  globalTtsPanelBoxWidth(): number {
+    return this.globalTtsPanelLerp(this.globalTtsAccessoryWidth(), this.globalTtsViewportWidth);
+  }
+
+  globalTtsPanelBoxHeight(): number {
+    return this.globalTtsPanelLerp(this.globalTtsAccessoryHeight(), this.globalTtsViewportHeight);
+  }
+
+  globalTtsPanelBoxRadius(): number {
+    return this.globalTtsPanelLerp(this.globalTtsAccessoryHeight() / 2, 0);
+  }
+
+  /** 内容按外框宽度缩放：和外框尺寸一样随进度线性变化，弹簧插值时不会和外框错开。 */
+  globalTtsPanelScale(): number {
+    return this.globalTtsViewportWidth > 0 ? this.globalTtsPanelBoxWidth() / this.globalTtsViewportWidth : 1;
+  }
+
+  /**
+   * 飞行封面：从伴生条的圆盘飞到面板里的封面。展开、收起、拖动期间显示，完全展开停住后交还面板自己的封面。
+   * 一直挂着只切显隐，封面图不用每次重新加载。
+   */
+  @Builder
+  globalTtsFlyingCover() {
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.globalTtsBookUrl) {
+        BookCover({
+          bookUrl: this.globalTtsBookUrl,
+          name: this.globalTtsBookName,
+          placeholderColor: this.tabBarActiveColor(),
+          cornerRadius: 0,
+          decodeWidth: 168,
+          decodeHeight: 224
+        })
+      } else {
+        Text((this.globalTtsBookName || '书').substring(0, 1))
+          .fontSize(16)
+          .fontColor(ThemeRuntime.onAccentColor())
+      }
+    }
+    .width(this.globalTtsPanelLerp(HomeTtsAccessory.DISC_SIZE, this.globalTtsMotion.heroWidth))
+    .height(this.globalTtsPanelLerp(HomeTtsAccessory.DISC_SIZE, this.globalTtsMotion.heroHeight))
+    .position({
+      x: this.globalTtsPanelLerp(this.globalTtsDiscLeft(), this.globalTtsMotion.heroX),
+      y: this.globalTtsPanelLerp(this.globalTtsDiscTop(), this.globalTtsMotion.heroY)
+    })
+    .borderRadius(this.globalTtsPanelLerp(HomeTtsAccessory.DISC_SIZE / 2, this.globalTtsMotion.heroRadius))
+    .clip(true)
+    .backgroundColor(this.globalTtsBookUrl ? ThemeRuntime.inputColor(this.appDarkMode) : this.tabBarActiveColor())
+    .visibility(this.globalTtsFlyingCoverShown() ? Visibility.Visible : Visibility.Hidden)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  globalTtsFlyingCoverShown(): boolean {
+    return this.globalTtsMotion.shown && !this.globalTtsMotion.resting && this.globalTtsMotion.heroWidth > 0;
+  }
+
+  /** 伴生条里圆盘的位置：左侧留 AppSpacing.SM，垂直居中。 */
+  globalTtsDiscLeft(): number {
+    return this.globalTtsAccessoryLeft() + AppSpacing.SM;
+  }
+
+  globalTtsDiscTop(): number {
+    return this.globalTtsAccessoryTop() + (this.globalTtsAccessoryHeight() - HomeTtsAccessory.DISC_SIZE) / 2;
+  }
+
+  /**
+   * 伴生条本体；悬浮底栏与旧底栏共用。展开播放面板时它浮在面板外框上面先淡出，封面交给飞行封面；
+   * 面板完全展开后藏起来，不占触摸。可以按住往上拖出面板。
    * 位置和宽高必须在这里直接读状态：@Builder 按值传入的数字在状态变化后不会刷新。
    */
   @Builder
   globalTtsAccessory() {
-    if (!this.showGlobalTtsPanel) {
-      Column() {
-        ReaderMaterialPanel({
-          panelWidth: this.globalTtsAccessoryWidth(),
-          panelHeight: this.globalTtsAccessoryHeight(),
-          cornerRadius: this.globalTtsAccessoryHeight() / 2,
-          darkMode: this.appDarkMode,
-          fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
-        }) {
-          HomeTtsAccessory({
-            accentColor: this.tabBarActiveColor(),
-            coverBackdropColor: ThemeRuntime.inputColor(this.appDarkMode),
-            textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
-            subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
-            trackColor: ThemeRuntime.hairlineColor(this.appDarkMode),
-            onOpen: (): void => this.openGlobalTtsPanel()
-          })
-        }
+    Column() {
+      ReaderMaterialPanel({
+        panelWidth: this.globalTtsAccessoryWidth(),
+        panelHeight: this.globalTtsAccessoryHeight(),
+        cornerRadius: this.globalTtsAccessoryHeight() / 2,
+        darkMode: this.appDarkMode,
+        fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
+      }) {
+        HomeTtsAccessory({
+          accentColor: this.tabBarActiveColor(),
+          coverBackdropColor: ThemeRuntime.inputColor(this.appDarkMode),
+          textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
+          subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
+          trackColor: ThemeRuntime.hairlineColor(this.appDarkMode),
+          coverHidden: this.globalTtsMotion.shown && this.globalTtsMotion.heroWidth > 0,
+          onOpen: (): void => this.openGlobalTtsPanel()
+        })
       }
-      .width(this.globalTtsAccessoryWidth())
-      .height(this.globalTtsAccessoryHeight())
-      .borderRadius(this.globalTtsAccessoryHeight() / 2)
-      .position({ x: this.globalTtsAccessoryLeft(), y: this.globalTtsAccessoryTop() })
-      .geometryTransition(Index.TTS_SHARED_MOTION_ID)
-      .transition(TransitionEffect.opacity(0.99))
     }
+    .width(this.globalTtsAccessoryWidth())
+    .height(this.globalTtsAccessoryHeight())
+    .borderRadius(this.globalTtsAccessoryHeight() / 2)
+    .position({ x: this.globalTtsAccessoryLeft(), y: this.globalTtsAccessoryTop() })
+    .opacity(this.globalTtsMotion.sourceFade)
+    .visibility(this.globalTtsMotion.resting ? Visibility.Hidden : Visibility.Visible)
+    .enabled(!this.globalTtsMotion.shown || this.globalTtsMotionCtl.isDragging())
+    .gesture(this.ttsPanelDragGesture())
   }
 
   /** 平铺底栏：贴在底栏正上方、左右与底栏对齐；底栏滑动收起时伴生条落到导航条上方。 */

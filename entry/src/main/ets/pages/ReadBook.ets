@@ -192,6 +192,7 @@ import { LocalTtsModel, LocalTtsModels } from '../utils/localtts/LocalTtsModels'
 import { LocalTtsSelection } from '../utils/localtts/LocalTtsSelection';
 import { ReaderCustomThemeEditor } from '../components/reader/ReaderCustomThemeEditor';
 import { ReaderTtsCapsule } from '../components/reader/ReaderTtsControls';
+import { TtsPanelMotionController, TtsPanelMotionState } from '../components/tts/TtsPanelMotion';
 import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule';
 import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
@@ -813,7 +814,30 @@ struct ReadBookPage {
 
   @State isTtsSpeaking: boolean = false;
   @State isTtsPaused: boolean = false;
-  @State ttsPanelSharedMotionId: string = '';
+  /** 朗读面板展开动效（见 TtsPanelMotion）：点开时现建面板，从胶囊或朗读按钮的位置弹簧展开到全屏。 */
+  @State ttsMotion: TtsPanelMotionState = new TtsPanelMotionState();
+  /** 面板属于本页朗读（true）还是后台朗读会话。 */
+  @State ttsMotionLocalOwner: boolean = true;
+  /** 外框起点：点开那一刻胶囊或朗读按钮的位置。 */
+  @State ttsMotionSourceX: number = 0;
+  @State ttsMotionSourceY: number = 0;
+  @State ttsMotionSourceWidth: number = 0;
+  @State ttsMotionSourceHeight: number = 0;
+  @State ttsMotionSourceRadius: number = 0;
+  /** 朗读面板所在层（阅读页根层）的实际尺寸；正文视口 pageViewHeight 不含状态栏，比它矮。 */
+  /**
+   * 菜单开着、胶囊在的时候预先把朗读面板建好藏着：点胶囊时只启动动画，不再同步现建面板（约 15ms）。
+   * 菜单出场动画结束后才建，菜单收起后拆掉，平时阅读不多一个每句都要更新的隐藏面板。
+   */
+  @State ttsPanelPrebuilt: boolean = false;
+  private ttsPanelPrebuildTimer: number = -1;
+  static readonly TTS_PANEL_PREBUILD_DELAY_MS: number = 360;
+  static readonly TTS_PANEL_PREBUILD_RELEASE_MS: number = 80;
+  @State ttsLayerWidth: number = 0;
+  @State ttsLayerHeight: number = 0;
+  private ttsMotionCtl: TtsPanelMotionController = new TtsPanelMotionController(
+    (): TtsPanelMotionState => this.ttsMotion, (): UIContext => this.getUIContext(),
+    (): number => this.ttsMotionSourceY);
   @State showTtsQuickPlayer: boolean = false;
   @StorageLink('globalTtsCapsulePositionX') ttsMiniPlayerPositionX: number = 16;
   @StorageLink('globalTtsCapsulePositionY') ttsMiniPlayerPositionY: number = -1;
@@ -1851,6 +1875,7 @@ struct ReadBookPage {
   onGlobalTtsActiveChanged(): void {
     if (!this.globalTtsActive) {
       this.showGlobalTtsQuickPlayer = false;
+      if (!this.ttsMotionLocalOwner) this.resetTtsPanelMotion();
       this.clearMirroredTtsFocus();
     }
   }
@@ -1999,6 +2024,8 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    this.ttsMotionCtl.dispose();
+    this.clearTtsPanelPrebuildTimer();
     KnockShare.detach(this.ttsFloatingSessionOwnerId);
     ReaderEmojiImages.bind('', null);
     if (this.readerEmojiRepaintTimerId >= 0) {
@@ -5154,12 +5181,21 @@ struct ReadBookPage {
         .bindSheet($$this.showReaderAutoScrollSpeed, this.readerAutoScrollSpeedPanel(),
           this.readerAutoScrollSheetOptions())
 
-      if (this.showTtsQuickPlayer) {
-        this.sharedTtsPlayerPanel(true)
-      }
-
-      if (this.globalTtsActive && this.showGlobalTtsQuickPlayer) {
-        this.sharedTtsPlayerPanel(false)
+      // 量朗读面板所在层的尺寸：面板按整层排版再随外框缩放，用正文视口高度会让面板底部够不着屏幕底边。
+      Column()
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+        .onAreaChange((_oldValue: Area, newValue: Area): void => {
+          const width = Number(newValue.width);
+          const height = Number(newValue.height);
+          if (Number.isFinite(width) && width > 0 && Math.abs(width - this.ttsLayerWidth) > 0.5) this.ttsLayerWidth = width;
+          if (Number.isFinite(height) && height > 0 && Math.abs(height - this.ttsLayerHeight) > 0.5) {
+            this.ttsLayerHeight = height;
+          }
+        })
+      if ((this.ttsMotion.shown || this.ttsPanelPrebuilt) && (this.ttsMotionLocalOwner || this.globalTtsActive)) {
+        this.readerTtsPanelLayer()
       }
 
       // The catalog overlay serves both panel owners: the reader's own quick player
@@ -7543,6 +7579,7 @@ struct ReadBookPage {
       this.showToc = false;
       this.showTtsQuickPlayer = false;
       this.showGlobalTtsQuickPlayer = false;
+      this.resetTtsPanelMotion();
       this.showReaderAutoScrollSpeed = false;
       this.readerAutoScrollActive = true;
       this.readerAutoScrollPaused = false;
@@ -8212,7 +8249,8 @@ struct ReadBookPage {
 
   async openTtsQuickPlayer(): Promise<void> {
     if (this.isReaderComicModeActive()) return;
-    this.ttsPanelSharedMotionId = this.shouldShowTtsMiniPlayer() ? 'reader_tts_player' : '';
+    // 菜单收起前取起点：胶囊和朗读按钮都只在菜单开着时显示。
+    this.captureTtsMotionSource(this.shouldShowTtsMiniPlayer());
     // The quick-action tap is above the page-turn layer. Consume its trailing click and discard
     // page turns queued while the menu was animating, otherwise they can execute many seconds
     // later between TTS focus turns and move the reader to an older chapter.
@@ -8221,9 +8259,9 @@ struct ReadBookPage {
     this.showMenu = false;
     this.showToc = false;
     this.showSettings = false;
-    animateTo({ duration: 280, curve: Curve.Friction }, () => {
-      this.showTtsQuickPlayer = true;
-    });
+    this.showTtsQuickPlayer = true;
+    this.ttsMotionLocalOwner = true;
+    this.ttsMotionCtl.open();
     this.loadTtsSettingsAndVoices();
     if (!this.isTtsSpeaking && !this.ttsReader?.isSpeaking()) {
       await this.startTtsReadingFromCurrentPosition(true);
@@ -8241,25 +8279,221 @@ struct ReadBookPage {
       !this.isReaderComicModeActive() && !this.shouldBlockReaderInteraction();
   }
 
+  /**
+   * 收起本页朗读面板。“面板开着”的标记等面板滑出屏幕后再清：清标记会让阅读页整页重绘、重新建出胶囊，
+   * 放在收起动画第一帧里同步做要三十多毫秒，动画开头会掉帧。
+   */
   closeTtsQuickPlayer(): void {
     this.showGlobalTtsCatalog = false;
-    animateTo({ duration: 190, curve: Curve.EaseIn }, () => {
+    if (!this.ttsMotionLocalOwner || !this.ttsMotion.shown) {
       this.showTtsQuickPlayer = false;
+      return;
+    }
+    if (!this.ttsMotion.open) return;
+    this.useTtsSlideDownSource();
+    this.ttsMotionCtl.close(0, (): void => {
+      this.showTtsQuickPlayer = false;
+      this.onTtsPanelClosed();
     });
   }
 
   openGlobalTtsQuickPlayer(): void {
-    this.ttsPanelSharedMotionId = 'reader_tts_player';
-    animateTo({ duration: 280, curve: Curve.Friction }, () => {
-      this.showGlobalTtsQuickPlayer = true;
+    this.captureTtsMotionSource(this.shouldShowGlobalTtsMiniPlayer());
+    this.showGlobalTtsQuickPlayer = true;
+    this.ttsMotionLocalOwner = false;
+    this.ttsMotionCtl.open();
+  }
+
+  /** 收起后台朗读的面板；标记同样等滑出后再清（见 closeTtsQuickPlayer）。 */
+  closeGlobalTtsQuickPlayer(): void {
+    this.showGlobalTtsCatalog = false;
+    if (this.ttsMotionLocalOwner || !this.ttsMotion.shown) {
+      this.showGlobalTtsQuickPlayer = false;
+      return;
+    }
+    if (!this.ttsMotion.open) return;
+    this.useTtsSlideDownSource();
+    this.ttsMotionCtl.close(0, (): void => {
+      this.showGlobalTtsQuickPlayer = false;
+      this.onTtsPanelClosed();
     });
   }
 
-  closeGlobalTtsQuickPlayer(): void {
-    this.showGlobalTtsCatalog = false;
-    animateTo({ duration: 190, curve: Curve.EaseIn }, () => {
+  /** 面板被下拉收起、已滑出屏幕：和点收起一样清掉开着的标记。 */
+  onTtsPanelDraggedClosed(): void {
+    if (this.ttsMotionLocalOwner) {
+      this.showTtsQuickPlayer = false;
+    } else {
       this.showGlobalTtsQuickPlayer = false;
-    });
+    }
+    this.onTtsPanelClosed();
+  }
+
+  /** 面板直接收回、不播动画（开始自动滚动、后台朗读结束时）。 */
+  resetTtsPanelMotion(): void {
+    this.ttsMotionCtl.reset();
+    this.releaseTtsPanelPrebuild();
+  }
+
+  scheduleTtsPanelPrebuild(): void {
+    this.clearTtsPanelPrebuildTimer();
+    if (this.ttsPanelPrebuilt || this.ttsMotion.shown) return;
+    this.ttsPanelPrebuildTimer = setTimeout((): void => {
+      this.ttsPanelPrebuildTimer = -1;
+      if (!this.showMenu || this.ttsMotion.shown || this.ttsPanelPrebuilt) return;
+      const local = this.readerUseTtsQuickAction && this.shouldShowTtsMiniPlayer();
+      const global = !local && this.readerUseTtsQuickAction && this.shouldShowGlobalTtsMiniPlayer();
+      if (!local && !global) return;
+      this.ttsMotionLocalOwner = local;
+      this.captureTtsMotionSource(true);
+      this.ttsPanelPrebuilt = true;
+    }, ReadBookPage.TTS_PANEL_PREBUILD_DELAY_MS);
+  }
+
+  /** 菜单收起或面板收完后拆掉预建的面板；打开面板时菜单也会收起，所以稍等一下再看面板是否在用。 */
+  releaseTtsPanelPrebuild(): void {
+    this.clearTtsPanelPrebuildTimer();
+    if (!this.ttsPanelPrebuilt) return;
+    this.ttsPanelPrebuildTimer = setTimeout((): void => {
+      this.ttsPanelPrebuildTimer = -1;
+      if (!this.showMenu && !this.ttsMotion.shown) this.ttsPanelPrebuilt = false;
+    }, ReadBookPage.TTS_PANEL_PREBUILD_RELEASE_MS);
+  }
+
+  clearTtsPanelPrebuildTimer(): void {
+    if (this.ttsPanelPrebuildTimer >= 0) clearTimeout(this.ttsPanelPrebuildTimer);
+    this.ttsPanelPrebuildTimer = -1;
+  }
+
+  /** 面板收完：菜单开着就留着预建的面板给下次用，否则拆掉。 */
+  onTtsPanelClosed(): void {
+    if (this.showMenu) {
+      this.scheduleTtsPanelPrebuild();
+    } else {
+      this.releaseTtsPanelPrebuild();
+    }
+  }
+
+  /**
+   * 外框起点：从胶囊点开就是胶囊；菜单里的朗读按钮点开就是那颗圆钮；都不在时（快捷键、其他入口）
+   * 用屏幕底部居中的一条，看起来从底部长出来。
+   */
+  captureTtsMotionSource(fromCapsule: boolean): void {
+    const width = this.ttsPanelViewportWidth();
+    const height = this.ttsPanelViewportHeight();
+    if (fromCapsule) {
+      this.ttsMotionSourceX = this.ttsMiniPlayerLeft();
+      this.ttsMotionSourceY = this.ttsMiniPlayerTop();
+      this.ttsMotionSourceWidth = ReaderTtsCapsule.WIDTH;
+      this.ttsMotionSourceHeight = ReaderTtsCapsule.HEIGHT;
+      this.ttsMotionSourceRadius = ReaderTtsCapsule.HEIGHT / 2;
+      return;
+    }
+    if (this.showMenu && this.readerUseTtsQuickAction) {
+      const size = 48;
+      this.ttsMotionSourceX = this.readerTtsQuickActionLeft();
+      this.ttsMotionSourceY = height - this.readerBottomMenuOverlayHeight() - 62;
+      this.ttsMotionSourceWidth = size;
+      this.ttsMotionSourceHeight = size;
+      this.ttsMotionSourceRadius = size / 2;
+      return;
+    }
+    const barWidth = Math.min(Math.max(0, width - 32), 320);
+    const barHeight = 56;
+    this.ttsMotionSourceX = (width - barWidth) / 2;
+    this.ttsMotionSourceY = height - this.navBarHeight - barHeight - 16;
+    this.ttsMotionSourceWidth = barWidth;
+    this.ttsMotionSourceHeight = barHeight;
+    this.ttsMotionSourceRadius = barHeight / 2;
+  }
+
+  ttsPanelViewportWidth(): number {
+    if (this.ttsLayerWidth > 0) return this.ttsLayerWidth;
+    return this.pageViewWidth > 0 ? this.pageViewWidth : 360;
+  }
+
+  ttsPanelViewportHeight(): number {
+    if (this.ttsLayerHeight > 0) return this.ttsLayerHeight;
+    return this.pageViewHeight > 0 ? this.pageViewHeight + this.statusBarSafeHeight : 720;
+  }
+
+  /**
+   * 收起时面板整块往下滑出屏幕：菜单收起后胶囊已不在原处，缩回那个空位置会停在菜单上再突然消失。
+   * 起点换成屏幕下方同尺寸的一块，进度 1→0 就是从全屏平移到屏幕外；只在完全展开停住时换，动画中换会跳。
+   */
+  useTtsSlideDownSource(): void {
+    if (!this.ttsMotion.resting) return;
+    this.ttsMotionSourceX = 0;
+    this.ttsMotionSourceY = this.ttsPanelViewportHeight();
+    this.ttsMotionSourceWidth = this.ttsPanelViewportWidth();
+    this.ttsMotionSourceHeight = this.ttsPanelViewportHeight();
+    this.ttsMotionSourceRadius = 0;
+  }
+
+  ttsPanelLerp(from: number, to: number): number {
+    return TtsPanelMotionController.lerp(from, to, this.ttsMotion.progress);
+  }
+
+  ttsPanelBoxWidth(): number {
+    return this.ttsPanelLerp(this.ttsMotionSourceWidth, this.ttsPanelViewportWidth());
+  }
+
+  ttsPanelBoxHeight(): number {
+    return this.ttsPanelLerp(this.ttsMotionSourceHeight, this.ttsPanelViewportHeight());
+  }
+
+  /** 内容按外框宽度缩放：和外框尺寸一样随进度线性变化，弹簧插值时不会和外框错开。 */
+  ttsPanelScale(): number {
+    return this.ttsPanelBoxWidth() / this.ttsPanelViewportWidth();
+  }
+
+  /**
+   * 朗读面板层：外框从起点长到全屏，面板内容始终按全屏排版，只随外框宽度整体缩放、贴外框底边；
+   * 下面垫一层压暗。完全展开后可以往下拉收起。
+   */
+  @Builder
+  readerTtsPanelLayer() {
+    Column()
+      .width('100%')
+      .height('100%')
+      .backgroundColor(Color.Black)
+      .opacity(TtsPanelMotionController.DIM_MAX * this.ttsMotion.progress)
+      .visibility(this.ttsMotion.shown ? Visibility.Visible : Visibility.Hidden)
+      .hitTestBehavior(HitTestMode.None)
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack() {
+        this.sharedTtsPlayerPanel()
+      }
+      .width(this.ttsPanelViewportWidth())
+      .height(this.ttsPanelViewportHeight())
+      .scale({ x: this.ttsPanelScale(), y: this.ttsPanelScale(), centerX: 0, centerY: this.ttsPanelViewportHeight() })
+      .translate({ y: this.ttsPanelBoxHeight() - this.ttsPanelViewportHeight() })
+    }
+    .width(this.ttsPanelBoxWidth())
+    .height(this.ttsPanelBoxHeight())
+    .position({ x: this.ttsPanelLerp(this.ttsMotionSourceX, 0), y: this.ttsPanelLerp(this.ttsMotionSourceY, 0) })
+    .borderRadius(this.ttsPanelLerp(this.ttsMotionSourceRadius, 0))
+    .clip(true)
+    .visibility(this.ttsMotion.shown ? Visibility.Visible : Visibility.Hidden)
+    .gesture(
+      PanGesture({ direction: PanDirection.Vertical, distance: 8 })
+        .onActionStart((): void => {
+          if (!this.ttsMotionCtl.canDrag(false)) return;
+          this.useTtsSlideDownSource();
+          this.ttsMotionCtl.dragStart(false);
+        })
+        .onActionUpdate((event: GestureEvent): void => this.ttsMotionCtl.dragUpdate(event.offsetY))
+        .onActionEnd((event: GestureEvent): void => {
+          if (!this.ttsMotionCtl.dragEnd(event.velocityY, (): void => this.onTtsPanelDraggedClosed())) {
+            this.showGlobalTtsCatalog = false;
+          }
+        })
+        .onActionCancel((): void => {
+          if (!this.ttsMotionCtl.dragEnd(0, (): void => this.onTtsPanelDraggedClosed())) {
+            this.showGlobalTtsCatalog = false;
+          }
+        })
+    )
   }
 
   openGlobalTtsCatalog(): void {
@@ -8388,7 +8622,6 @@ struct ReadBookPage {
   @Builder
   ttsMiniPlayer() {
     ReaderTtsCapsule({
-      sharedMotionId: 'reader_tts_player',
       title: this.isTtsPaused ? '已暂停' : '朗读中',
       subtitle: `${this.currentChapterIndex + 1}/${Math.max(1, this.chapters.length)}章`,
       paused: this.isTtsPaused,
@@ -8423,7 +8656,6 @@ struct ReadBookPage {
   @Builder
   globalTtsMiniPlayer() {
     ReaderTtsCapsule({
-      sharedMotionId: 'reader_tts_player',
       title: this.globalTtsPaused ? '已暂停' : (this.globalTtsMode === 'audio' ? '听书中' :
         (this.globalTtsMode === 'video' ? '听视频中' : '朗读中')),
       subtitle: this.globalTtsChapterProgress || (this.globalTtsMode === 'audio' ? '后台听书' :
@@ -8475,9 +8707,11 @@ struct ReadBookPage {
   }
 
   @Builder
-  sharedTtsPlayerPanel(localOwner: boolean) {
+  sharedTtsPlayerPanel() {
     ReaderTtsPlayerPanel({
-      sharedMotionId: this.ttsPanelSharedMotionId,
+      hostDrivenMotion: true,
+      stepInVisible: this.ttsMotion.stepIn,
+      motionSettled: this.ttsMotion.settled,
       darkMode: this.isReaderThemeDark(),
       accentColor: this.accentColor(),
       playButtonColor: this.buttonColor(),
@@ -8488,7 +8722,7 @@ struct ReadBookPage {
       topInset: this.statusBarSafeHeight,
       bottomInset: this.navBarHeight,
       viewportHeight: this.pageViewHeight > 0 ? this.pageViewHeight : 720,
-      onClose: () => localOwner ? this.closeTtsQuickPlayer() : this.closeGlobalTtsQuickPlayer(),
+      onClose: () => this.ttsMotionLocalOwner ? this.closeTtsQuickPlayer() : this.closeGlobalTtsQuickPlayer(),
       onOpenCatalog: () => this.openGlobalTtsCatalog()
     })
   }
@@ -13384,6 +13618,11 @@ struct ReadBookPage {
       this.cancelTtsDetachCountdown();
     } else if (this.ttsViewDetached) {
       this.restartTtsDetachCountdown();
+    }
+    if (this.showMenu) {
+      this.scheduleTtsPanelPrebuild();
+    } else {
+      this.releaseTtsPanelPrebuild();
     }
     this.applyReaderNavIndicator();
     this.restoreReaderKeyboardFocus();
