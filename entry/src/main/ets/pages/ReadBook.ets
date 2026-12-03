@@ -824,6 +824,8 @@ struct ReadBookPage {
   @State ttsMotionSourceWidth: number = 0;
   @State ttsMotionSourceHeight: number = 0;
   @State ttsMotionSourceRadius: number = 0;
+  /** 面板是从菜单里的胶囊或朗读按钮点开的：菜单不收，收起时回到它们所在的位置。 */
+  @State ttsMotionFromMenu: boolean = false;
   /** 朗读面板所在层（阅读页根层）的实际尺寸；正文视口 pageViewHeight 不含状态栏，比它矮。 */
   /**
    * 菜单开着、胶囊在的时候预先把朗读面板建好藏着：点胶囊时只启动动画，不再同步现建面板（约 15ms）。
@@ -833,11 +835,16 @@ struct ReadBookPage {
   private ttsPanelPrebuildTimer: number = -1;
   static readonly TTS_PANEL_PREBUILD_DELAY_MS: number = 360;
   static readonly TTS_PANEL_PREBUILD_RELEASE_MS: number = 80;
+  /**
+   * 收起后多久把外框里的胶囊交给菜单里的真胶囊：弹簧 420ms 时离终点不到 0.5%（约 1vp），交接看不出位移。
+   * 菜单一直开着、胶囊不重建，晚一点收尾不再有整页重绘挤进动画。
+   */
+  static readonly TTS_PANEL_CLOSE_DONE_MS: number = 420;
   @State ttsLayerWidth: number = 0;
   @State ttsLayerHeight: number = 0;
   private ttsMotionCtl: TtsPanelMotionController = new TtsPanelMotionController(
     (): TtsPanelMotionState => this.ttsMotion, (): UIContext => this.getUIContext(),
-    (): number => this.ttsMotionSourceY);
+    (): number => this.ttsMotionSourceY, ReadBookPage.TTS_PANEL_CLOSE_DONE_MS);
   @State showTtsQuickPlayer: boolean = false;
   @StorageLink('globalTtsCapsulePositionX') ttsMiniPlayerPositionX: number = 16;
   @StorageLink('globalTtsCapsulePositionY') ttsMiniPlayerPositionY: number = -1;
@@ -8249,14 +8256,15 @@ struct ReadBookPage {
 
   async openTtsQuickPlayer(): Promise<void> {
     if (this.isReaderComicModeActive()) return;
-    // 菜单收起前取起点：胶囊和朗读按钮都只在菜单开着时显示。
+    // 胶囊和朗读按钮都在菜单里：从它们点开时菜单不收，胶囊留在原处淡出、藏在面板下面，
+    // 收起时面板缩回胶囊、胶囊原地淡回，落地时不用重新打开菜单、重建胶囊。
     this.captureTtsMotionSource(this.shouldShowTtsMiniPlayer());
     // The quick-action tap is above the page-turn layer. Consume its trailing click and discard
     // page turns queued while the menu was animating, otherwise they can execute many seconds
     // later between TTS focus turns and move the reader to an older chapter.
     this.suppressReaderTapClick = true;
     this.clearQueuedReaderPageTurns();
-    this.showMenu = false;
+    if (!this.ttsMotionFromMenu) this.showMenu = false;
     this.showToc = false;
     this.showSettings = false;
     this.showTtsQuickPlayer = true;
@@ -8269,12 +8277,12 @@ struct ReadBookPage {
   }
 
   shouldShowTtsMiniPlayer(): boolean {
-    return !this.readerAutoScrollActive && this.showMenu && !this.showTtsQuickPlayer && !this.isReaderComicModeActive() &&
+    return !this.readerAutoScrollActive && this.showMenu && !this.isReaderComicModeActive() &&
       (this.isTtsSpeaking || this.ttsReader?.isSpeaking() === true) && !this.shouldBlockReaderInteraction();
   }
 
   shouldShowGlobalTtsMiniPlayer(): boolean {
-    return !this.readerAutoScrollActive && this.showMenu && this.globalTtsActive && !this.showGlobalTtsQuickPlayer &&
+    return !this.readerAutoScrollActive && this.showMenu && this.globalTtsActive &&
       !ReaderTtsFloatingSession.isOwner(this.ttsFloatingSessionOwnerId) &&
       !this.isReaderComicModeActive() && !this.shouldBlockReaderInteraction();
   }
@@ -8290,7 +8298,7 @@ struct ReadBookPage {
       return;
     }
     if (!this.ttsMotion.open) return;
-    this.useTtsSlideDownSource();
+    this.useTtsReturnTarget();
     this.ttsMotionCtl.close(0, (): void => {
       this.showTtsQuickPlayer = false;
       this.onTtsPanelClosed();
@@ -8312,7 +8320,7 @@ struct ReadBookPage {
       return;
     }
     if (!this.ttsMotion.open) return;
-    this.useTtsSlideDownSource();
+    this.useTtsReturnTarget();
     this.ttsMotionCtl.close(0, (): void => {
       this.showGlobalTtsQuickPlayer = false;
       this.onTtsPanelClosed();
@@ -8378,9 +8386,10 @@ struct ReadBookPage {
    * 外框起点：从胶囊点开就是胶囊；菜单里的朗读按钮点开就是那颗圆钮；都不在时（快捷键、其他入口）
    * 用屏幕底部居中的一条，看起来从底部长出来。
    */
-  captureTtsMotionSource(fromCapsule: boolean): void {
+  captureTtsMotionSource(fromCapsule: boolean, toQuickButton: boolean = false): void {
     const width = this.ttsPanelViewportWidth();
     const height = this.ttsPanelViewportHeight();
+    this.ttsMotionFromMenu = fromCapsule || toQuickButton || (this.showMenu && this.readerUseTtsQuickAction);
     if (fromCapsule) {
       this.ttsMotionSourceX = this.ttsMiniPlayerLeft();
       this.ttsMotionSourceY = this.ttsMiniPlayerTop();
@@ -8389,7 +8398,7 @@ struct ReadBookPage {
       this.ttsMotionSourceRadius = ReaderTtsCapsule.HEIGHT / 2;
       return;
     }
-    if (this.showMenu && this.readerUseTtsQuickAction) {
+    if (toQuickButton || (this.showMenu && this.readerUseTtsQuickAction)) {
       const size = 48;
       this.ttsMotionSourceX = this.readerTtsQuickActionLeft();
       this.ttsMotionSourceY = height - this.readerBottomMenuOverlayHeight() - 62;
@@ -8418,16 +8427,36 @@ struct ReadBookPage {
   }
 
   /**
-   * 收起时面板整块往下滑出屏幕：菜单收起后胶囊已不在原处，缩回那个空位置会停在菜单上再突然消失。
-   * 起点换成屏幕下方同尺寸的一块，进度 1→0 就是从全屏平移到屏幕外；只在完全展开停住时换，动画中换会跳。
+   * 收起的终点：从哪来回哪去。从菜单点开的（菜单一直开着），收回到菜单里胶囊（正在朗读）或朗读按钮所在的位置——
+   * 点开时是朗读按钮、读起来后菜单里换成了胶囊，就回胶囊。其他入口回到点开时的底部那条。
+   * 只在完全展开停住时改：动画中改终点，外框会跳。
    */
-  useTtsSlideDownSource(): void {
-    if (!this.ttsMotion.resting) return;
-    this.ttsMotionSourceX = 0;
-    this.ttsMotionSourceY = this.ttsPanelViewportHeight();
-    this.ttsMotionSourceWidth = this.ttsPanelViewportWidth();
-    this.ttsMotionSourceHeight = this.ttsPanelViewportHeight();
-    this.ttsMotionSourceRadius = 0;
+  useTtsReturnTarget(): void {
+    if (!this.ttsMotion.resting || !this.ttsMotionFromMenu) return;
+    const capsule = this.ttsReturnsToCapsule();
+    this.captureTtsMotionSource(capsule, !capsule);
+  }
+
+  /** 菜单恢复后显示的是胶囊（而不是朗读按钮）。 */
+  ttsReturnsToCapsule(): boolean {
+    if (!this.readerUseTtsQuickAction) return false;
+    return this.ttsMotionLocalOwner ? (this.isTtsSpeaking || this.ttsReader?.isSpeaking() === true) :
+      this.globalTtsActive;
+  }
+
+  /**
+   * 外框起点或终点就是菜单里的胶囊：胶囊画在外框里、贴外框左下角跟着一起缩放，和面板内容在框里交叉淡化，
+   * 看起来是同一块东西变形；落地时与菜单里的真胶囊完全重合再交接。
+   */
+  ttsCapsuleMorphActive(): boolean {
+    return this.ttsMotionFromMenu && this.ttsMotionSourceWidth === ReaderTtsCapsule.WIDTH &&
+      this.ttsMotionSourceHeight === ReaderTtsCapsule.HEIGHT;
+  }
+
+  /** 菜单里的真胶囊：面板在时由外框里的胶囊代替；终点不是胶囊时随外框原地淡出淡回。 */
+  ttsCapsuleOpacity(): number {
+    if (!this.ttsMotion.shown) return 1;
+    return this.ttsCapsuleMorphActive() ? 0 : this.ttsMotion.sourceFade;
   }
 
   ttsPanelLerp(from: number, to: number): number {
@@ -8468,6 +8497,11 @@ struct ReadBookPage {
       .height(this.ttsPanelViewportHeight())
       .scale({ x: this.ttsPanelScale(), y: this.ttsPanelScale(), centerX: 0, centerY: this.ttsPanelViewportHeight() })
       .translate({ y: this.ttsPanelBoxHeight() - this.ttsPanelViewportHeight() })
+      // 起点控件淡出、淡回的同时面板内容淡入、淡出。
+      .opacity(1 - this.ttsMotion.sourceFade)
+      if (this.ttsCapsuleMorphActive()) {
+        this.ttsCapsuleInBox()
+      }
     }
     .width(this.ttsPanelBoxWidth())
     .height(this.ttsPanelBoxHeight())
@@ -8479,7 +8513,7 @@ struct ReadBookPage {
       PanGesture({ direction: PanDirection.Vertical, distance: 8 })
         .onActionStart((): void => {
           if (!this.ttsMotionCtl.canDrag(false)) return;
-          this.useTtsSlideDownSource();
+          this.useTtsReturnTarget();
           this.ttsMotionCtl.dragStart(false);
         })
         .onActionUpdate((event: GestureEvent): void => this.ttsMotionCtl.dragUpdate(event.offsetY))
@@ -8619,6 +8653,31 @@ struct ReadBookPage {
     return TransitionEffect.asymmetric(appear, disappear);
   }
 
+  /** 外框里的胶囊：只看不点，外观与菜单里那颗一致，贴外框左下角，外框缩回终点时与它重合。 */
+  @Builder
+  ttsCapsuleInBox() {
+    ReaderTtsCapsule({
+      title: this.ttsMotionLocalOwner ? (this.isTtsPaused ? '已暂停' : '朗读中') :
+        (this.globalTtsPaused ? '已暂停' : (this.globalTtsMode === 'audio' ? '听书中' :
+          (this.globalTtsMode === 'video' ? '听视频中' : '朗读中'))),
+      subtitle: this.ttsMotionLocalOwner ? `${this.currentChapterIndex + 1}/${Math.max(1, this.chapters.length)}章` :
+        (this.globalTtsChapterProgress || (this.globalTtsMode === 'audio' ? '后台听书' :
+          (this.globalTtsMode === 'video' ? '后台听视频' : '后台朗读'))),
+      paused: this.ttsMotionLocalOwner ? this.isTtsPaused : this.globalTtsPaused,
+      playbackKey: 'tts_capsule_in_box',
+      panelColor: this.readerPanelColor(),
+      panelBorderColor: this.readerPanelBorderColor(),
+      panelShadowColor: this.readerPanelShadowColor(),
+      dark: this.isReaderThemeDark(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      accentColor: this.accentColor()
+    })
+      .position({ x: 0, y: this.ttsPanelBoxHeight() - ReaderTtsCapsule.HEIGHT })
+      .opacity(this.ttsMotion.sourceFade)
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   ttsMiniPlayer() {
     ReaderTtsCapsule({
@@ -8650,6 +8709,7 @@ struct ReadBookPage {
         x: this.ttsMiniPlayerLeft(),
         y: this.ttsMiniPlayerTop()
       })
+      .opacity(this.ttsCapsuleOpacity())
 
   }
 
@@ -8685,6 +8745,7 @@ struct ReadBookPage {
         x: this.ttsMiniPlayerLeft(),
         y: this.ttsMiniPlayerTop()
       })
+      .opacity(this.ttsCapsuleOpacity())
 
   }
 

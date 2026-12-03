@@ -79,6 +79,8 @@ export class TtsPanelMotionController {
   private getUi: () => UIContext;
   /** 拖满一次（进度 0↔1）手指要走的距离。 */
   private getTravel: () => number;
+  /** 收起后多久收尾（隐藏面板、调 onClosed）；默认 CLOSE_DONE_MS。 */
+  private closeDoneMs: number;
   private serial: number = 0;
   private animating: boolean = false;
   private dragging: boolean = false;
@@ -89,10 +91,12 @@ export class TtsPanelMotionController {
   /** 面板随时回报封面位置，只在静止时（展开、收起、拖动开始那一刻）取用。 */
   private heroMeasured: number[] = [];
 
-  constructor(getState: () => TtsPanelMotionState, getUi: () => UIContext, getTravel: () => number) {
+  constructor(getState: () => TtsPanelMotionState, getUi: () => UIContext, getTravel: () => number,
+    closeDoneMs: number = TtsPanelMotionController.CLOSE_DONE_MS) {
     this.getState = getState;
     this.getUi = getUi;
     this.getTravel = getTravel;
+    this.closeDoneMs = closeDoneMs;
   }
 
   static lerp(from: number, to: number, progress: number): number {
@@ -171,7 +175,7 @@ export class TtsPanelMotionController {
       if (onClosed) onClosed();
     };
     this.clearCloseTimer();
-    this.closeTimer = setTimeout(finish, TtsPanelMotionController.CLOSE_DONE_MS);
+    this.closeTimer = setTimeout(finish, this.closeDoneMs);
     ui.animateTo({
       curve: curves.interpolatingSpring(this.normalizedVelocity(velocity, from, 0), 1,
         TtsPanelMotionController.CLOSE_STIFFNESS, TtsPanelMotionController.CLOSE_DAMPING),
