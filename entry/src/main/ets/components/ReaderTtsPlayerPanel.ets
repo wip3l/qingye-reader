@@ -807,17 +807,27 @@ export struct ReaderTtsPlayerPanel {
             .height(22)
             .fillColor(this.secondaryColor(kind, true))
           if (this.gainActive()) {
-            Text(`+${this.gainStored()}`)
-              .fontSize(9)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(ThemeRuntime.onAccentColor())
-              .fontFeature('"tnum" on')
-              .height(13)
-              .padding({ left: 3.5, right: 3.5 })
-              .borderRadius(6.5)
-              .backgroundColor(this.accentColor)
-              .position({ x: 15, y: -7 })
-              .hitTestBehavior(HitTestMode.None)
+            // 定位子组件的可用宽度仍受 22vp 的 Stack 限制，两位数“+12”会被挤成两行；
+            // 外面套一层定宽 Row 给出足够宽度，角标单行、靠左贴着图标。
+            Row() {
+              Text(`+${this.gainStored()}`)
+                .fontSize(9)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(ThemeRuntime.onAccentColor())
+                .fontFeature('"tnum" on')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.None })
+                .height(13)
+                .constraintSize({ minWidth: 13 })
+                .textAlign(TextAlign.Center)
+                .padding({ left: 3.5, right: 3.5 })
+                .borderRadius(6.5)
+                .backgroundColor(this.accentColor)
+            }
+            .width(32)
+            .justifyContent(FlexAlign.Start)
+            .position({ x: 15, y: -7 })
+            .hitTestBehavior(HitTestMode.None)
           }
         }
         .width(22)
