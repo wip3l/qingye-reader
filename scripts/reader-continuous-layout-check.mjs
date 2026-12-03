@@ -34,7 +34,7 @@ sandbox.ReaderV2Paginator.layoutContinuousAsync = (document, snapshot, styles, v
 };
 const names = ['readerContinuousV2Request', 'readerContinuousV2State', 'readerContinuousV2Layout',
   'queueReaderContinuousLayout', 'scheduleReaderContinuousLayout', 'runReaderContinuousLayout',
-  'pruneReaderContinuousLayouts', 'warmReaderContinuousLayouts', 'cancelReaderContinuousLayouts', 'updatePagedReaderArea',
+  'pruneReaderContinuousLayouts', 'warmReaderContinuousLayouts', 'cancelReaderContinuousLayouts', 'updatePagedReaderArea', 'applyPagedReaderViewport',
   'readerAnnotationStamp', 'decorateReaderV2Page'];
 vm.runInContext(stripTypeScriptTypes(requestSource.replace(/^import .*;\r?\n/gm, '')
   .replace(/^@Observed\r?\n/gm, '').replace(/^export /gm, '') +
@@ -159,6 +159,9 @@ Object.assign(resized, { pageViewWidth: 80, pageViewHeight: 800, readerFooterEna
   buildReaderV2Snapshot() { return { identity: `width-${this.pageViewWidth}` }; },
   // 漫画横竖屏分开设置：这里没开，生效方式不随宽度变。
   readerComicEffectiveMode: () => 'webtoon', isReaderComicModeActive: () => false, scheduleReaderComicScrollRestore() {},
+  // 小窗、分屏拖动改尺寸时才延后重排；这里是普通视口变化，立即排。
+  shouldDeferReaderViewportResize: () => false, cancelReaderViewportResizeTimer() {},
+  getReaderViewportReflowOffset: () => 380,
 });
 let reloads = 0;
 resized.readerComicPageDataSource.reset = () => { reloads++; };

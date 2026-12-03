@@ -346,7 +346,8 @@ Object.assign(safeArea, {
   // 重排按阅读位置的字符偏移落回新分页（转屏不跳回章首）；这里只数重排次数。
   readerProgressRestoreConfirmed: true, pendingRestorePageIndex: -1, readerInitialPageReady: false,
   contentPages: [], adjacentPaginationPreloadSerial: 0, previousPaginationPreloadSerial: 0,
-  getReaderStableReflowOffset: () => 0, findPageIndexByOffset: () => 0, normalizeReaderSpreadPageIndex: n => n,
+  getReaderStableReflowOffset: () => 0, getReaderViewportReflowOffset: () => 0,
+  findPageIndexByOffset: () => 0, normalizeReaderSpreadPageIndex: n => n,
   syncCurrentPageText() {}, preloadNextChapterPaginationLater() {}, preloadPreviousChapterPaginationLater() {}
 });
 safeArea.applyReaderStatusBarSafeHeight(36);
