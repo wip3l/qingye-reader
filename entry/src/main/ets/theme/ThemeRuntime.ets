@@ -561,45 +561,31 @@ export class ThemeRuntime {
     }
   }
 
+  /*
+   * 圆角统一读 applyPack 发布的值。自定义方案发布的是合成后的主题（圆角来源主题 + 方案逐项覆盖），
+   * 换深浅色时 reapplyCustomForMode 会重新发布；直接查来源主题会漏掉方案里单独改过的圆角。
+   */
   static smallRadius(): number {
-    if (ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM) {
-      return ThemeRuntime.customSourceTheme('radius').radius.small;
-    }
     return ThemeRuntime.radiusFromStorage(ThemeRuntime.KEY_RADIUS_SMALL, ThemeRuntime.currentPack().radius.small);
   }
 
   static mediumRadius(): number {
-    if (ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM) {
-      return ThemeRuntime.customSourceTheme('radius').radius.medium;
-    }
     return ThemeRuntime.radiusFromStorage(ThemeRuntime.KEY_RADIUS_MEDIUM, ThemeRuntime.currentPack().radius.medium);
   }
 
   static largeRadius(): number {
-    if (ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM) {
-      return ThemeRuntime.customSourceTheme('radius').radius.large;
-    }
     return ThemeRuntime.radiusFromStorage(ThemeRuntime.KEY_RADIUS_LARGE, ThemeRuntime.currentPack().radius.large);
   }
 
   static cardRadius(): number {
-    if (ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM) {
-      return ThemeRuntime.customSourceTheme('radius').radius.card;
-    }
     return ThemeRuntime.radiusFromStorage(ThemeRuntime.KEY_RADIUS_CARD, ThemeRuntime.currentPack().radius.card);
   }
 
   static buttonRadius(): number {
-    if (ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM) {
-      return ThemeRuntime.customSourceTheme('radius').radius.button;
-    }
     return ThemeRuntime.radiusFromStorage(ThemeRuntime.KEY_RADIUS_BUTTON, ThemeRuntime.currentPack().radius.button);
   }
 
   static bubbleRadius(): number {
-    if (ThemeRuntime.currentThemeId() === ThemeIds.CUSTOM) {
-      return ThemeRuntime.customSourceTheme('radius').radius.bubble;
-    }
     return ThemeRuntime.radiusFromStorage(ThemeRuntime.KEY_RADIUS_BUBBLE, ThemeRuntime.currentPack().radius.bubble);
   }
 
