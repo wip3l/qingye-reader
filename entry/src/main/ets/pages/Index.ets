@@ -80,10 +80,18 @@ struct Index {
   /** 悬浮底栏“自适应宽度”下每个页签占的宽度，两侧再各留一点内边距。 */
   static readonly FLOATING_TAB_ITEM_WIDTH: number = 72;
   static readonly FLOATING_TAB_BAR_PADDING: number = 8;
-  /** 底栏收起、放出与缩成圆钮的时长；伴生条在同一段动画里落下或升回。 */
-  static readonly FLOATING_TAB_BAR_MOTION_DURATION: number = 320;
   /** 缩成圆钮时，其余页签图标向当前图标收拢的间距。 */
   static readonly FLOATING_TAB_GATHER_STEP: number = 18;
+  /**
+   * 悬浮底栏“跳一下”，照原来系统悬浮底栏在真机上逐帧量出的动作：点页签松手后整条上跳约 15vp，
+   * 同时宽收到 0.95、高拉到 1.05，再落回并略压过头；收起先上跳约 12vp、宽收到 0.93，再缩到一半、
+   * 下沉并淡出；放出从一半大小淡入上升，冲过原位约 15vp 再落回。
+   */
+  static readonly FLOATING_TAB_BAR_HOP: number = 15;
+  static readonly FLOATING_TAB_BAR_HIDE_HOP: number = 12;
+  /** 整条收起后停在原位下方多远、缩到多大（透明度为 0）。 */
+  static readonly FLOATING_TAB_BAR_HIDDEN_DROP: number = 28;
+  static readonly FLOATING_TAB_BAR_HIDDEN_SCALE: number = 0.5;
   /** 平铺底栏图标加文字那一行的高度，下面再接导航条留白。 */
   static readonly FLAT_TAB_BAR_HEIGHT: number = 50;
   static readonly FLAT_TAB_BAR_SLIDE_DURATION: number = 260;
@@ -127,6 +135,10 @@ struct Index {
   private compatTabsController: TabsController = new TabsController();
   /** 悬浮底栏已收起（列表下滑过阈值）：有伴生条时缩成圆钮，没有时整条滑出屏幕。 */
   @State immersiveTabBarHidden: boolean = false;
+  /** 底栏“跳一下”叠加在收放状态上的上移量与横竖缩放。 */
+  @State floatingTabBarLift: number = 0;
+  @State floatingTabBarScaleX: number = 1;
+  @State floatingTabBarScaleY: number = 1;
   /** 平铺底栏是否已滑走；伴生条据此落到底部。位移和透明度由 flatTabBarShift 逐帧写给页签控制器。 */
   @State flatTabBarHidden: boolean = false;
   private flatTabBarShift: number = 0;
@@ -179,6 +191,16 @@ struct Index {
   @State globalTtsViewportHeight: number = 720;
   /** 列表下滑后底栏藏起，伴生条落到底栏那一行、旁边留当前页签的圆钮；回到上方再分成两行。 */
   @State globalTtsBarMerged: boolean = false;
+  /**
+   * 伴生条并进底栏那一行分两步，各是一段动画：先让出圆钮的位置、改成圆钮的高度（Docked，布局），
+   * 等底栏缩成圆钮让开后再落进那一行（Drop，0 在上方、1 在那一行，只是位移）。平时两者都跟 globalTtsBarMerged 一致。
+   */
+  @State globalTtsAccessoryDocked: boolean = false;
+  @State globalTtsAccessoryDrop: number = 0;
+  /** 伴生条跟着底栏“跳一下”的上移量与横竖缩放。 */
+  @State globalTtsAccessoryLift: number = 0;
+  @State globalTtsAccessoryScaleX: number = 1;
+  @State globalTtsAccessoryScaleY: number = 1;
   /**
    * 握持手：-1 左手，1 右手，0 未知。打开智感握姿时，宽屏上悬浮底栏和伴生条那一行贴到握持手一侧；
    * 未知时居中（并成一行时页签圆钮按左手放）。
@@ -1052,35 +1074,58 @@ struct Index {
    */
   @Builder
   floatingTabBar() {
+    // 三层各管一件事：外层定位定尺寸，中层管收起/放出，内层管“跳一下”。
+    // 动画进行中别的状态（切页签、宽度、握持手）让外层重新取值时，不会顺带把收放和上跳的动画打断。
     Column() {
-      ReaderMaterialPanel({
-        panelWidth: this.floatingTabBarWidth(),
-        panelHeight: Index.FLOATING_TAB_BAR_HEIGHT,
-        cornerRadius: Index.FLOATING_TAB_BAR_HEIGHT / 2,
-        darkMode: this.appDarkMode,
-        fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
-      }) {
-        // 点击要挂在材质里面：材质底板是一个单页签 Tabs，挂在外层会被它的页签栏接走。
+      Column() {
         Stack() {
-          ForEach(this.homeTabIds(), (tabId: string, index: number) => {
-            this.floatingTabItem(tabId, index)
-          }, (tabId: string) => tabId)
+          ReaderMaterialPanel({
+            panelWidth: this.floatingTabBarWidth(),
+            panelHeight: Index.FLOATING_TAB_BAR_HEIGHT,
+            cornerRadius: Index.FLOATING_TAB_BAR_HEIGHT / 2,
+            darkMode: this.appDarkMode,
+            fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
+          }) {
+            // 点击要挂在材质里面：材质底板是一个单页签 Tabs，挂在外层会被它的页签栏接走。
+            // 按下时材质自己的光效在手指下亮一团光，这就是原来系统底栏的按压效果。
+            Stack() {
+              ForEach(this.homeTabIds(), (tabId: string, index: number) => {
+                this.floatingTabHitArea(tabId, index)
+              }, (tabId: string) => tabId)
+            }
+            .width('100%')
+            .height('100%')
+          }
+          // 图标画在材质上面：放在材质里会被按压光一起提亮成一片白。
+          Stack() {
+            ForEach(this.homeTabIds(), (tabId: string, index: number) => {
+              this.floatingTabItem(tabId, index)
+            }, (tabId: string) => tabId)
+          }
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.Transparent)
+          .accessibilityLevel('no-hide-descendants')
         }
         .width('100%')
         .height('100%')
+        .translate({ y: this.floatingTabBarLift })
+        .scale({ x: this.floatingTabBarScaleX, y: this.floatingTabBarScaleY })
       }
+      .width('100%')
+      .height('100%')
+      .translate({ y: this.floatingTabBarSlidAway() ? Index.FLOATING_TAB_BAR_HIDDEN_DROP : 0 })
+      .scale(this.floatingTabBarSlidAway() ?
+        { x: Index.FLOATING_TAB_BAR_HIDDEN_SCALE, y: Index.FLOATING_TAB_BAR_HIDDEN_SCALE } : { x: 1, y: 1 })
+      .opacity(this.floatingTabBarSlidAway() ? 0 : 1)
     }
     .width(this.floatingTabBarWidth())
     .height(Index.FLOATING_TAB_BAR_HEIGHT)
     .position({ x: this.floatingTabBarLeft(), y: this.globalTtsTabBarTop() })
-    .translate({
-      y: this.floatingTabBarSlidAway() ? Index.FLOATING_TAB_BAR_HEIGHT + this.floatingBarBottomMargin() : 0
-    })
-    .opacity(this.floatingTabBarSlidAway() ? 0 : 1)
     .hitTestBehavior(this.floatingTabBarSlidAway() ? HitTestMode.None : HitTestMode.Default)
   }
 
-  /** 缩成圆钮时文字收起高度，图标随之落到圆心。SVG 图标按选中态染色，位图保持原色。 */
+  /** 缩成圆钮时文字收起高度，图标随之落到圆心。SVG 图标按选中态染色，位图保持原色。只画，不接触摸。 */
   @Builder
   floatingTabItem(tabId: string, index: number) {
     Column({ space: this.navigationHidesLabels() || this.globalTtsBarMerged ? 0 : AppSpacing.XXS }) {
@@ -1106,10 +1151,20 @@ struct Index {
     .position({ x: this.floatingTabItemLeft(index), y: 0 })
     .opacity(this.floatingTabItemShown(index) ? 1 : 0)
     .scale(this.floatingTabItemShown(index) ? { x: 1, y: 1 } : { x: 0.6, y: 0.6 })
-    .hitTestBehavior(this.floatingTabItemShown(index) ? HitTestMode.Default : HitTestMode.None)
-    .accessibilityText(this.globalTtsBarMerged ? '展开底栏' : this.homeTabTitle(tabId))
-    .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.9 })
-    .onClick(() => this.onFloatingTabClick(index))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  /** 页签的点按区域，和上面画的图标同位置同大小。 */
+  @Builder
+  floatingTabHitArea(tabId: string, index: number) {
+    Column()
+      .width(this.floatingTabItemWidth())
+      .height(Index.FLOATING_TAB_BAR_HEIGHT)
+      .position({ x: this.floatingTabItemLeft(index), y: 0 })
+      .hitTestBehavior(this.floatingTabItemShown(index) ? HitTestMode.Default : HitTestMode.None)
+      .accessibilityText(this.globalTtsBarMerged ? '展开底栏' : this.homeTabTitle(tabId))
+      .onTouch((event: TouchEvent) => this.onFloatingTabTouch(event))
+      .onClick(() => this.onFloatingTabClick(index))
   }
 
   /**
@@ -1254,36 +1309,50 @@ struct Index {
    * 伴生条本体；悬浮底栏与旧底栏共用。展开播放面板时它浮在面板外框上面先淡出，封面交给飞行封面；
    * 面板完全展开后藏起来，不占触摸。可以按住往上拖出面板。
    * 位置和宽高必须在这里直接读状态：@Builder 按值传入的数字在状态变化后不会刷新。
+   * 三层各管一段动画，互不打断：外层定横向位置和宽度，从上方的位置一直盖到底栏那一行（不接触摸）；
+   * 中层管高度和落进那一行的位移；内层管跟着底栏“跳一下”。
    */
   @Builder
   globalTtsAccessory() {
     Column() {
-      ReaderMaterialPanel({
-        panelWidth: this.globalTtsAccessoryWidth(),
-        panelHeight: this.globalTtsAccessoryHeight(),
-        cornerRadius: this.globalTtsAccessoryHeight() / 2,
-        darkMode: this.appDarkMode,
-        fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
-      }) {
-        HomeTtsAccessory({
-          accentColor: this.tabBarActiveColor(),
-          coverBackdropColor: ThemeRuntime.inputColor(this.appDarkMode),
-          textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
-          subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
-          trackColor: ThemeRuntime.hairlineColor(this.appDarkMode),
-          coverHidden: this.globalTtsMotion.shown && this.globalTtsMotion.heroWidth > 0,
-          onOpen: (): void => this.openGlobalTtsPanel()
-        })
+      Column() {
+        Column() {
+          ReaderMaterialPanel({
+            panelWidth: this.globalTtsAccessoryWidth(),
+            panelHeight: this.globalTtsAccessoryHeight(),
+            cornerRadius: this.globalTtsAccessoryHeight() / 2,
+            darkMode: this.appDarkMode,
+            fallbackColor: ThemeRuntime.cardColor(this.appDarkMode)
+          }) {
+            HomeTtsAccessory({
+              accentColor: this.tabBarActiveColor(),
+              coverBackdropColor: ThemeRuntime.inputColor(this.appDarkMode),
+              textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
+              subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
+              trackColor: ThemeRuntime.hairlineColor(this.appDarkMode),
+              coverHidden: this.globalTtsMotion.shown && this.globalTtsMotion.heroWidth > 0,
+              onOpen: (): void => this.openGlobalTtsPanel()
+            })
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .translate({ y: this.globalTtsAccessoryLift })
+        .scale({ x: this.globalTtsAccessoryScaleX, y: this.globalTtsAccessoryScaleY })
       }
+      .width('100%')
+      .height(this.globalTtsAccessoryHeight())
+      .borderRadius(this.globalTtsAccessoryHeight() / 2)
+      .translate({ y: this.globalTtsAccessoryDropOffset() })
+      .enabled(!this.globalTtsMotion.shown || this.globalTtsMotionCtl.isDragging())
+      .gesture(this.ttsPanelDragGesture())
     }
     .width(this.globalTtsAccessoryWidth())
-    .height(this.globalTtsAccessoryHeight())
-    .borderRadius(this.globalTtsAccessoryHeight() / 2)
-    .position({ x: this.globalTtsAccessoryLeft(), y: this.globalTtsAccessoryTop() })
+    .height(this.globalTtsAccessorySpanHeight())
+    .position({ x: this.globalTtsAccessoryLeft(), y: this.globalTtsAccessorySlotTop() })
+    .hitTestBehavior(HitTestMode.Transparent)
     .opacity(this.globalTtsMotion.sourceFade)
     .visibility(this.globalTtsMotion.resting ? Visibility.Hidden : Visibility.Visible)
-    .enabled(!this.globalTtsMotion.shown || this.globalTtsMotionCtl.isDragging())
-    .gesture(this.ttsPanelDragGesture())
   }
 
   /** 平铺底栏：贴在底栏正上方、左右与底栏对齐；底栏滑动收起时伴生条落到导航条上方。 */
@@ -1403,6 +1472,62 @@ struct Index {
     this.selectHomeTab(index);
   }
 
+  /** 松手就跳，不等点击判定，和原来系统底栏一样快。缩成圆钮时点开另有展开动画。 */
+  private onFloatingTabTouch(event: TouchEvent): void {
+    if (event.type === TouchType.Up && !this.globalTtsBarMerged) this.playFloatingTabBarHop();
+  }
+
+  /**
+   * 点页签松手后整条底栏上跳、略收窄拉高，再落回并略压过头。点当前页签也跳。
+   * 有伴生条时它晚 30ms 跟着跳 13vp，像叠在一起的一摞被颠了一下；跳得比底栏少，两条之间始终留着缝。
+   */
+  private playFloatingTabBarHop(): void {
+    if (this.globalTtsActive) {
+      this.getUIContext().keyframeAnimateTo({ iterations: 1, delay: 30 }, [
+        {
+          duration: 210, curve: Curve.Friction, event: (): void => {
+            this.globalTtsAccessoryLift = -13;
+            this.globalTtsAccessoryScaleX = 0.97;
+            this.globalTtsAccessoryScaleY = 1.03;
+          }
+        },
+        {
+          duration: 180, curve: Curve.EaseInOut, event: (): void => {
+            this.globalTtsAccessoryLift = 0.8;
+            this.globalTtsAccessoryScaleX = 1;
+            this.globalTtsAccessoryScaleY = 1;
+          }
+        },
+        {
+          duration: 100, curve: Curve.EaseOut, event: (): void => {
+            this.globalTtsAccessoryLift = 0;
+          }
+        }
+      ]);
+    }
+    this.getUIContext().keyframeAnimateTo({ iterations: 1 }, [
+      {
+        duration: 210, curve: Curve.Friction, event: (): void => {
+          this.floatingTabBarLift = -Index.FLOATING_TAB_BAR_HOP;
+          this.floatingTabBarScaleX = 0.95;
+          this.floatingTabBarScaleY = 1.05;
+        }
+      },
+      {
+        duration: 180, curve: Curve.EaseInOut, event: (): void => {
+          this.floatingTabBarLift = 0.8;
+          this.floatingTabBarScaleX = 1;
+          this.floatingTabBarScaleY = 1;
+        }
+      },
+      {
+        duration: 100, curve: Curve.EaseOut, event: (): void => {
+          this.floatingTabBarLift = 0;
+        }
+      }
+    ]);
+  }
+
   globalTtsTabBarTop(): number {
     return this.globalTtsViewportHeight - this.floatingBarBottomMargin() - Index.FLOATING_TAB_BAR_HEIGHT;
   }
@@ -1411,19 +1536,19 @@ struct Index {
     if (!this.useFloatingTabs()) {
       return Math.max(0, this.globalTtsViewportWidth - Index.COMPAT_ACCESSORY_MARGIN * 2);
     }
-    return this.globalTtsBarMerged ?
+    return this.globalTtsAccessoryDocked ?
       Math.max(0, this.globalTtsRowWidth() - Index.FLOATING_TAB_BAR_HEIGHT - Index.ACCESSORY_GAP) :
       this.globalTtsRowWidth();
   }
 
   globalTtsAccessoryHeight(): number {
     if (!this.useFloatingTabs()) return Index.COMPAT_ACCESSORY_HEIGHT;
-    return this.globalTtsBarMerged ? Index.FLOATING_TAB_BAR_HEIGHT : Index.ACCESSORY_HEIGHT;
+    return this.globalTtsAccessoryDocked ? Index.FLOATING_TAB_BAR_HEIGHT : Index.ACCESSORY_HEIGHT;
   }
 
   globalTtsAccessoryLeft(): number {
     if (!this.useFloatingTabs()) return Index.COMPAT_ACCESSORY_MARGIN;
-    if (this.globalTtsBarMerged && this.globalTtsHandSide <= 0) {
+    if (this.globalTtsAccessoryDocked && this.globalTtsHandSide <= 0) {
       return this.globalTtsRowLeft() + Index.FLOATING_TAB_BAR_HEIGHT + Index.ACCESSORY_GAP;
     }
     return this.globalTtsRowLeft();
@@ -1434,8 +1559,24 @@ struct Index {
       const barHeight = this.flatTabBarHidden ? this.compatTabSafeHeight() : this.compatTabBarHeight();
       return this.globalTtsViewportHeight - barHeight - Index.COMPAT_ACCESSORY_HEIGHT - Index.COMPAT_ACCESSORY_MARGIN;
     }
-    return this.globalTtsBarMerged ? this.globalTtsTabBarTop() :
-      this.globalTtsTabBarTop() - Index.ACCESSORY_GAP - Index.ACCESSORY_HEIGHT;
+    return this.globalTtsAccessorySlotTop() + this.globalTtsAccessoryDropOffset();
+  }
+
+  /** 伴生条在底栏上方时的顶边；外层容器从这里一直盖到底栏那一行。 */
+  globalTtsAccessorySlotTop(): number {
+    if (!this.useFloatingTabs()) return this.globalTtsAccessoryTop();
+    return this.globalTtsTabBarTop() - Index.ACCESSORY_GAP - Index.ACCESSORY_HEIGHT;
+  }
+
+  globalTtsAccessorySpanHeight(): number {
+    if (!this.useFloatingTabs()) return this.globalTtsAccessoryHeight();
+    return Index.ACCESSORY_HEIGHT + Index.ACCESSORY_GAP + Index.FLOATING_TAB_BAR_HEIGHT;
+  }
+
+  /** 落进底栏那一行的位移：上方位置到底栏顶边正好是间隙加伴生条高。 */
+  globalTtsAccessoryDropOffset(): number {
+    if (!this.useFloatingTabs()) return 0;
+    return this.globalTtsAccessoryDrop * (Index.ACCESSORY_GAP + Index.ACCESSORY_HEIGHT);
   }
 
   globalTtsTabButtonLeft(): number {
@@ -1449,17 +1590,150 @@ struct Index {
   }
 
   /**
-   * 悬浮底栏收起/放出。底栏和伴生条都是自绘的，放进同一段动画：有伴生条时底栏收窄成当前页签的圆钮，
-   * 伴生条同时落到它旁边；没有伴生条时底栏整条滑出屏幕。
+   * 悬浮底栏收起/放出。底栏和伴生条都是自绘的：有伴生条时底栏收窄成当前页签的圆钮，伴生条并进那一行；
+   * 没有伴生条时底栏缩小、下沉并淡出。收起前先上跳一下，放出时冲过原位再落回。
+   * 关键帧的状态在调用时就已写好（延时只推迟画面），动画途中再滚动也不会重复触发。
    */
   private applyFloatingBarHidden(hidden: boolean): void {
     const merged = hidden && this.globalTtsActive;
     if (hidden === this.immersiveTabBarHidden && merged === this.globalTtsBarMerged) return;
-    this.getUIContext().animateTo({ duration: Index.FLOATING_TAB_BAR_MOTION_DURATION, curve: Curve.Friction },
-      (): void => {
-        this.immersiveTabBarHidden = hidden;
-        this.globalTtsBarMerged = merged;
-      });
+    const ui = this.getUIContext();
+    if (hidden && !this.immersiveTabBarHidden) {
+      ui.keyframeAnimateTo({ iterations: 1 }, [
+        {
+          duration: 210, curve: Curve.FastOutSlowIn, event: (): void => {
+            this.floatingTabBarLift = -Index.FLOATING_TAB_BAR_HIDE_HOP;
+            this.floatingTabBarScaleX = 0.93;
+            this.floatingTabBarScaleY = 1;
+          }
+        },
+        {
+          // 缩成圆钮要收的宽度多，给长一点；整条收起是很快地缩小沉下去。
+          duration: merged ? 280 : 100, curve: merged ? Curve.Friction : Curve.EaseIn, event: (): void => {
+            this.floatingTabBarLift = 0;
+            this.floatingTabBarScaleX = 1;
+            this.floatingTabBarScaleY = 1;
+            this.immersiveTabBarHidden = true;
+            this.globalTtsBarMerged = merged;
+          }
+        }
+      ]);
+      if (merged) this.dockGlobalTtsAccessory();
+      return;
+    }
+    if (!hidden) {
+      // 从圆钮放出：伴生条先升起，底栏晚 150ms 再从圆钮里撑开，免得从伴生条底下穿过去。
+      const fromMerged = this.globalTtsBarMerged;
+      if (fromMerged) this.undockGlobalTtsAccessory();
+      ui.keyframeAnimateTo({ iterations: 1, delay: fromMerged ? 150 : 0 }, [
+        {
+          // 原来的放出是近乎匀速地长大上升，到位时正好冲到最高。
+          duration: fromMerged ? 240 : 220, curve: Curve.EaseOut, event: (): void => {
+            this.immersiveTabBarHidden = false;
+            this.globalTtsBarMerged = false;
+            this.floatingTabBarLift = fromMerged ? -13 : -Index.FLOATING_TAB_BAR_HOP;
+            this.floatingTabBarScaleX = 1;
+            this.floatingTabBarScaleY = 1.05;
+          }
+        },
+        {
+          duration: 190, curve: Curve.EaseInOut, event: (): void => {
+            this.floatingTabBarLift = 0;
+            this.floatingTabBarScaleY = 1;
+          }
+        }
+      ]);
+      return;
+    }
+    // 已收起时朗读开始或停止：圆钮与整条收起之间直接过渡。
+    ui.animateTo({ duration: 320, curve: Curve.Friction }, (): void => {
+      this.floatingTabBarLift = 0;
+      this.floatingTabBarScaleX = 1;
+      this.floatingTabBarScaleY = 1;
+      this.globalTtsBarMerged = merged;
+      this.globalTtsAccessoryDocked = merged;
+      this.globalTtsAccessoryDrop = merged ? 1 : 0;
+      this.globalTtsAccessoryLift = 0;
+      this.globalTtsAccessoryScaleX = 1;
+      this.globalTtsAccessoryScaleY = 1;
+    });
+  }
+
+  /**
+   * 收起时伴生条并进底栏那一行，时间都从收起开始算：晚 30ms 跟底栏一起往上跳，停在高处等底栏缩成圆钮；
+   * 230ms 起让出圆钮的位置、改成圆钮的高度，350ms 起加速落进那一行，落地压扁一点再弹回。
+   */
+  private dockGlobalTtsAccessory(): void {
+    const ui = this.getUIContext();
+    ui.keyframeAnimateTo({ iterations: 1, delay: 30 }, [
+      {
+        duration: 210, curve: Curve.FastOutSlowIn, event: (): void => {
+          this.globalTtsAccessoryLift = -10;
+          this.globalTtsAccessoryScaleX = 0.97;
+          this.globalTtsAccessoryScaleY = 1;
+        }
+      },
+      {
+        // 停在跳起的高度，等底栏让开。
+        duration: 110, curve: Curve.Linear, event: (): void => {
+          this.globalTtsAccessoryLift = -10;
+        }
+      },
+      {
+        duration: 220, curve: Curve.EaseIn, event: (): void => {
+          this.globalTtsAccessoryLift = 3;
+          this.globalTtsAccessoryScaleX = 1;
+        }
+      },
+      {
+        duration: 80, curve: Curve.EaseOut, event: (): void => {
+          this.globalTtsAccessoryLift = 1;
+          this.globalTtsAccessoryScaleY = 0.95;
+        }
+      },
+      {
+        duration: 160, curve: Curve.EaseInOut, event: (): void => {
+          this.globalTtsAccessoryLift = 0;
+          this.globalTtsAccessoryScaleY = 1;
+        }
+      }
+    ]);
+    ui.animateTo({ delay: 230, duration: 240, curve: Curve.Friction }, (): void => {
+      this.globalTtsAccessoryDocked = true;
+    });
+    ui.animateTo({ delay: 350, duration: 220, curve: Curve.EaseIn }, (): void => {
+      this.globalTtsAccessoryDrop = 1;
+    });
+  }
+
+  /** 从圆钮放出时伴生条先升回上方并略冲过头，升过底栏顶后再让回横向位置。 */
+  private undockGlobalTtsAccessory(): void {
+    const ui = this.getUIContext();
+    ui.animateTo({ duration: 240, curve: Curve.EaseOut }, (): void => {
+      this.globalTtsAccessoryDrop = 0;
+    });
+    ui.animateTo({ delay: 100, duration: 240, curve: Curve.FastOutSlowIn }, (): void => {
+      this.globalTtsAccessoryDocked = false;
+    });
+    ui.keyframeAnimateTo({ iterations: 1 }, [
+      {
+        duration: 240, curve: Curve.EaseOut, event: (): void => {
+          this.globalTtsAccessoryLift = -9;
+          this.globalTtsAccessoryScaleX = 1;
+          this.globalTtsAccessoryScaleY = 1;
+        }
+      },
+      {
+        duration: 120, curve: Curve.Linear, event: (): void => {
+          this.globalTtsAccessoryLift = -9;
+        }
+      },
+      {
+        duration: 200, curve: Curve.EaseInOut, event: (): void => {
+          this.globalTtsAccessoryLift = 0;
+        }
+      }
+    ]);
   }
 
   @Builder
@@ -1638,6 +1912,8 @@ struct Index {
     this.clearHomeTabSwitch();
     this.immersiveTabBarHidden = false;
     this.globalTtsBarMerged = false;
+    this.globalTtsAccessoryDocked = false;
+    this.globalTtsAccessoryDrop = 0;
     this.setFlatTabBarHidden(false, true, false);
     this.syncHomeHoldingHandTracking();
   }

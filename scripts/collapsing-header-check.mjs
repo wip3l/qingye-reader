@@ -130,13 +130,20 @@ const indexMethods = indexSource.slice(indexSource.indexOf('  onCurrentIndexChan
 const applyStart = indexSource.indexOf('  private applyFloatingBarHidden(');
 const applyMethod = indexSource.slice(applyStart, indexSource.indexOf('\n  }\n', applyStart) + 4);
 const HomeBar = vm.runInNewContext(compile(`class HomeBar { ${indexMethods}\n${applyMethod} }; HomeBar`), {
-  Index: { FLOATING_TAB_BAR_MOTION_DURATION: 320 },
-  Curve: { Friction: 'friction' }
+  Index: { FLOATING_TAB_BAR_HOP: 15, FLOATING_TAB_BAR_HIDE_HOP: 12 },
+  Curve: { FastOutSlowIn: 'fast-out-slow-in', EaseIn: 'ease-in', EaseOut: 'ease-out', EaseInOut: 'ease-in-out', Friction: 'friction' }
 });
 const bar = new HomeBar();
 const animations = [];
 Object.assign(bar, {
   currentIndex: 0,
+  floatingTabBarLift: 0,
+  globalTtsAccessoryDocked: false,
+  globalTtsAccessoryDrop: 0,
+  dockGlobalTtsAccessory: () => {},
+  undockGlobalTtsAccessory: () => {},
+  floatingTabBarScaleX: 1,
+  floatingTabBarScaleY: 1,
   tabHeaderCollapseProgress: [0, 0, 0, 0],
   searchHeaderCollapseProgress: 0,
   homeSearchActive: false,
@@ -153,6 +160,13 @@ Object.assign(bar, {
   getUIContext: () => ({
     animateTo: (_options, change) => {
       change();
+      animations.push(`${bar.immersiveTabBarHidden ? 'hide' : 'show'}${bar.globalTtsBarMerged ? ':merged' : ''}`);
+    },
+    // Keyframe events all run at call time, so the final state is in place before the first frame.
+    keyframeAnimateTo: (_options, frames) => {
+      frames.forEach((frame) => frame.event());
+      assert.deepEqual([bar.floatingTabBarLift, bar.floatingTabBarScaleX, bar.floatingTabBarScaleY], [0, 1, 1],
+        'the hop always ends back at rest');
       animations.push(`${bar.immersiveTabBarHidden ? 'hide' : 'show'}${bar.globalTtsBarMerged ? ':merged' : ''}`);
     }
   }),
