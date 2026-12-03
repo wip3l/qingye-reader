@@ -62,6 +62,7 @@ vm.runInContext(stripTypeScriptTypes(`class BookshelfPage {
   shelfImmersiveActive() { return false; }
   reportShelfBarCollapse() {}
   shouldUseMultiSelectSections() { return false; }
+  isBookcaseLayout() { return false; }
   ${methods}
 }
 globalThis.Shelf = BookshelfPage;`), context);
