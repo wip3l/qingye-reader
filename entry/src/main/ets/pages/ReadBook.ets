@@ -421,6 +421,9 @@ class ReaderFrontCoverFiles {
 }
 // 翻页动画进行中，后台分页的每次同步排版（2–7ms）只在帧内还剩这么多空闲时才开始；一直没有就最多等 32ms。
 const READER_PAGINATION_MOTION_IDLE_MS = 5;
+// 滚动阅读正在滚（自动滚动、拖动、惯性）时，排版每一步要等到某帧剩下这么多空闲才做：
+// 一步同步断行中位约 5ms、p90 约 9ms，60Hz 下每帧约有 13ms 空闲，留 8ms 大多能放进去不挤掉下一帧。
+const READER_SCROLL_PAGINATION_IDLE_MS = 8;
 // 连续快翻时卷页动画的时长比例，以及动画中途被下一次翻页催促时走完整页的时长。
 const READER_PAGE_CURL_RAPID_DURATION_RATIO = 0.6;
 const READER_PAGE_CURL_HURRY_DURATION = 150;
@@ -777,6 +780,11 @@ struct ReadBookPage {
   readerAutoScrollBackgroundRevision: number = 0;
   private readerAutoScrollClock: ReaderAutoScrollClock = new ReaderAutoScrollClock();
   private readerAutoScrollTimer: number = -1;
+  // 自动滚动的逐帧节拍：跟随屏幕刷新（并向系统要高刷），定时器只在帧同步不可用时兜底。
+  private readerAutoScrollSync: displaySync.DisplaySync | null = null;
+  private readerAutoScrollSyncStarted: boolean = false;
+  // 滚动列表的实测高度（vp），onSizeChange 更新；记阅读位置时换算可见区用。
+  private readerContinuousListHeightVp: number = 0;
   private readerAutoScrollSaveTimer: number = -1;
   private readerAutoScrollRequest: number = 0;
   private readerAutoScrollStarting: boolean = false;
@@ -2101,6 +2109,7 @@ struct ReadBookPage {
       console.warn('漫画点击翻屏帧同步释放失败:', error);
     }
     this.readerComicScreenScrollSync = null;
+    this.releaseReaderAutoScrollSync();
     if (this.readerExtendLayoutRefreshTimerId >= 0) {
       clearTimeout(this.readerExtendLayoutRefreshTimerId);
       this.readerExtendLayoutRefreshTimerId = -1;
@@ -3227,6 +3236,9 @@ struct ReadBookPage {
         }, (item: ReaderScrollItem) => `${item.key}_layout_${this.readerContinuousLayoutGeneration}`)
       }
       .id(READER_CONTINUOUS_LIST_ID)
+      .onSizeChange((_oldValue: SizeOptions, newValue: SizeOptions) => {
+        this.readerContinuousListHeightVp = Number(newValue.height) || 0;
+      })
       // 上一章装到列表前面、远处的章节从前面移除时，正在读的内容保持不动。
       .maintainVisibleContentPosition(true)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
@@ -7606,8 +7618,7 @@ struct ReadBookPage {
         this.scheduleReaderComicScrollRestore();
       }
       this.readerAutoScrollClock.reset();
-      if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
-      this.readerAutoScrollTimer = setInterval(() => this.advanceReaderAutoScroll(), 16);
+      this.startReaderAutoScrollTicker();
       this.applyReaderScreenTimeout();
     } catch (error) {
       this.pauseReaderAutoScroll('启动失败，已暂停');
@@ -7682,8 +7693,7 @@ struct ReadBookPage {
     this.clearReaderAutoScrollDragHold();
     this.endReaderBlindsDrag();
     this.readerAutoScrollRequest++;
-    if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
-    this.readerAutoScrollTimer = -1;
+    this.stopReaderAutoScrollTicker();
     this.readerAutoScrollClock.reset();
     if (!this.readerAutoScrollActive || this.readerAutoScrollPaused) return;
     this.readerAutoScrollPaused = true;
@@ -7944,13 +7954,13 @@ struct ReadBookPage {
     return true;
   }
 
-  advanceReaderBlinds(now: number, ready: boolean): void {
+  advanceReaderBlinds(now: number, ready: boolean, frameTime: number): void {
     // 手动翻页（滑动、点按、音量键）进行中画布让给普通正文；翻完回到新页顶部接着走，不暂停。
     const dragging = this.readerBlindsDragging;
     const manual = !this.readerBlindsCommitting && !dragging && (this.isPageTurning || this.readerPanActive ||
       this.pageSlideDirection !== 0 || this.pageTurnAnimating);
     // 拖动阅读线期间位置交给手指，时钟不走；松手后从拖到的位置接着走。
-    const delta = this.readerAutoScrollClock.advance(now, this.readerAutoScrollSpeed,
+    const delta = this.readerAutoScrollClock.advance(frameTime, this.readerAutoScrollSpeed,
       vp2px(this.getEffectiveReaderLineHeight()), ready && !manual && !this.readerBlindsCommitting && !dragging);
     if (manual || this.readerBlindsCommitting) return;
     if (!ready || !this.syncReaderBlindsPages(now)) {
@@ -8098,7 +8108,68 @@ struct ReadBookPage {
       this.showGlobalTtsCatalog;
   }
 
-  advanceReaderAutoScroll(): void {
+  /**
+   * 原来用 16ms 定时器推进：节拍与屏幕刷新（高刷 8.3ms）不同步，有的帧滚两步、有的帧不动，定时器回调还会被
+   * 主线程别的活往后推；也不向系统投高刷票，系统可能把刷新率降下来。改由 displaySync 每帧回调，按这一帧上屏
+   * 时刻算距离。
+   */
+  startReaderAutoScrollTicker(): void {
+    this.stopReaderAutoScrollTicker();
+    const sync = this.ensureReaderAutoScrollSync();
+    if (sync) {
+      try {
+        sync.start();
+        this.readerAutoScrollSyncStarted = true;
+        return;
+      } catch (error) {
+        console.warn('自动滚动帧同步启动失败，改用定时器:', error);
+      }
+    }
+    this.readerAutoScrollTimer = setInterval(() => this.advanceReaderAutoScroll(Date.now()), 16);
+  }
+
+  stopReaderAutoScrollTicker(): void {
+    if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
+    this.readerAutoScrollTimer = -1;
+    if (!this.readerAutoScrollSyncStarted) return;
+    this.readerAutoScrollSyncStarted = false;
+    try {
+      this.readerAutoScrollSync?.stop();
+    } catch (error) {
+      console.warn('自动滚动帧同步停止失败:', error);
+    }
+  }
+
+  ensureReaderAutoScrollSync(): displaySync.DisplaySync | null {
+    if (this.readerAutoScrollSync) return this.readerAutoScrollSync;
+    try {
+      const sync = displaySync.create();
+      sync.setExpectedFrameRateRange({ min: 60, max: 120, expected: 120 });
+      sync.on('frame', (info: displaySync.IntervalInfo): void => {
+        if (!this.readerAutoScrollSyncStarted) return;
+        // targetTimestamp 是这一帧上屏的时刻（纳秒）。
+        this.advanceReaderAutoScroll(info.targetTimestamp / 1000000);
+      });
+      this.readerAutoScrollSync = sync;
+    } catch (error) {
+      console.warn('自动滚动帧同步不可用:', error);
+      this.readerAutoScrollSync = null;
+    }
+    return this.readerAutoScrollSync;
+  }
+
+  releaseReaderAutoScrollSync(): void {
+    this.stopReaderAutoScrollTicker();
+    try {
+      this.readerAutoScrollSync?.off('frame');
+    } catch (error) {
+      console.warn('自动滚动帧同步释放失败:', error);
+    }
+    this.readerAutoScrollSync = null;
+  }
+
+  /** frameTime 只用来算这一帧滚多远（帧同步时是上屏时刻）；等待、拖动判定等仍按 Date.now()。 */
+  advanceReaderAutoScroll(frameTime: number): void {
     if (!this.readerAutoScrollActive || this.readerAutoScrollPaused) return;
     if (!this.readerPageVisible ||
       this.shouldPauseReaderAutoScrollForPanel() || this.hasReaderTextSelection() ||
@@ -8112,7 +8183,7 @@ struct ReadBookPage {
       this.readerContinuousCommitChapter < 0 && !this.readerComicChapterSwitching;
     if (this.readerAutoScrollBlindsSession && !this.isReaderComicModeActive()) {
       try {
-        this.advanceReaderBlinds(now, ready && !this.isPagedReaderAwaitingPagination());
+        this.advanceReaderBlinds(now, ready && !this.isPagedReaderAwaitingPagination(), frameTime);
       } catch (error) {
         this.pauseReaderAutoScroll('翻页异常，已暂停');
         console.warn('百叶窗自动翻页失败:', error);
@@ -8124,7 +8195,7 @@ struct ReadBookPage {
       this.readerAutoScrollWaitingSince = 0;
       return;
     }
-    const delta = this.readerAutoScrollClock.advance(now, this.readerAutoScrollSpeed,
+    const delta = this.readerAutoScrollClock.advance(frameTime, this.readerAutoScrollSpeed,
       this.isReaderComicModeActive() ? Math.max(1, this.pageViewHeight) / 20 /
         Math.max(1, this.readerComicZoomScale) : this.getEffectiveReaderLineHeight(), ready);
     try {
@@ -9714,6 +9785,16 @@ struct ReadBookPage {
     if (top && top.chapterIndex !== this.currentChapterIndex) return;
     this.readerComicPageDataSource.trim(this.currentChapterIndex - 1, this.currentChapterIndex + 1);
     this.ensureReaderContinuousNeighbors(this.readerContinuousLastListStart, this.readerContinuousLastListEnd, true);
+  }
+
+  /**
+   * 排版每一步（一次同步断行，几毫秒到十几毫秒）之前调用：滚动阅读正在滚时等到某帧有足够空闲再做，
+   * 静止时直接做。跨章时新章正文块、页码统计和前后章预排会同时跑，不让路的话自动滚动在换章那两秒会接连掉帧。
+   * waitIdle 最多等 32ms，排版不会被一直卡住。
+   */
+  waitReaderScrollIdleSlot(): Promise<void> {
+    return this.isReaderContinuousScrollMoving() ?
+      ReaderRenderFrame.waitIdle(this.getUIContext(), READER_SCROLL_PAGINATION_IDLE_MS) : Promise.resolve();
   }
 
   /** 滚动阅读正按着或还在滑（含惯性）。 */
@@ -22807,9 +22888,11 @@ ${leading}` : leading;
     // 这些批次不再在定时器到点时直接抢主线程，而是在动画帧的空闲段里做每次同步排版。
     // 跨章前翻落地后等末页时动画已经结束、画面静止：静止时不出帧，每次让出都要白等满 waitIdle 的超时，
     // 一页要让出十来次，整章二十多页就成了近十秒的空白页（碰一下屏幕出帧才突然变快）。
+    // 滚动阅读里前后章也照样预排（往回滚进上一章要等它排完），滚动中同样只在帧的空闲段里排。
     await ReaderV2Paginator.appendPageAsync(session, isCurrent, (): Promise<void> =>
       this.isReaderPageTurnMotionActive() && !this.readerChapterTailWaitActive ?
-        ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) : Promise.resolve(),
+        ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) :
+        this.waitReaderScrollIdleSlot(),
       syncLayout);
     if (!isCurrent()) return;
     const startedAt = Date.now();
@@ -25769,7 +25852,8 @@ ${leading}` : leading;
         document.chapterEnd = this.readerChapterEndSpecFor(request.chapter, this.readerContinuousSourceOf(request.chapter));
       }
       const layout = await ReaderV2Paginator.layoutContinuousAsync(document, request.snapshot,
-        this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid);
+        this.buildReaderV2RegexStyles(document, this.readerContinuousChunkRegexSlices(request, document)), valid,
+        (): Promise<void> => this.waitReaderScrollIdleSlot());
       if (!layout || !valid()) return;
       this.readerContinuousV2Layouts.set(request.key, layout);
       this.readerContinuousV2Documents.set(layout.identity, document);
@@ -26020,7 +26104,7 @@ ${leading}` : leading;
         session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
         this.readerContinuousMetricsSession = session;
       }
-      await ReaderV2Paginator.appendPageAsync(session, valid);
+      await ReaderV2Paginator.appendPageAsync(session, valid, (): Promise<void> => this.waitReaderScrollIdleSlot());
       if (!valid()) return;
       if (!session.pageSet.complete) {
         continueCounting = true;
@@ -26076,14 +26160,35 @@ ${leading}` : leading;
   readerContinuousV2ChapterEndVisible(): boolean {
     const last = this.contentPages.length - 1;
     if (last < 0 || this.readerContinuousVisibleEnd < last) return false;
-    const viewport = this.readerContinuousV2ViewportPx();
+    const viewport = this.readerContinuousListViewportPx();
     if (viewport.length < 2) return false;
+    const item = this.readerContinuousListItemPx(last);
+    if (item.length < 2) return false;
+    const bottom = item[0] + item[1];
+    return bottom >= viewport[0] && bottom <= viewport[1] + 1;
+  }
+
+  /**
+   * 列表自身坐标系里正文可见区的 [上沿, 下沿]（像素），与 Scroller.getItemRect 同一坐标系；列表还没量过时返回空。
+   * 列表的上下内边距就是页边距与页眉页脚占位，所以可见区直接由内边距和列表高度得出。
+   * 滚动中每 80ms 记一次阅读位置要用到它：getRectangleById 每次约 1.8ms（结果要组装整套窗口坐标与变换矩阵），
+   * 一次记位置要调四五次，曾让自动滚动时的帧一再被推迟。
+   */
+  readerContinuousListViewportPx(): number[] {
+    const height = vp2px(this.readerContinuousListHeightVp);
+    if (!(height > 0)) return [];
+    return [this.toMeasureNonNegativePx(this.getEffectiveReaderMarginTop()),
+      height - this.toMeasureNonNegativePx(this.getReaderContinuousScrollBottomPadding())];
+  }
+
+  /** 本章第 index 块在列表坐标系里的 [顶边, 高度]（像素）；不在已布局范围内时返回空。 */
+  readerContinuousListItemPx(index: number): number[] {
     try {
-      const rect = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(last));
-      const bottom = rect.windowOffset.y + rect.size.height;
-      return rect.size.height > 0 && bottom >= viewport[0] && bottom <= viewport[1] + 1;
+      const rect = this.readerComicScroller.getItemRect(this.readerContinuousListIndex(index));
+      if (!rect || !(rect.height > 0)) return [];
+      return [vp2px(rect.y), vp2px(rect.height)];
     } catch (_) {
-      return false;
+      return [];
     }
   }
 
@@ -26111,20 +26216,23 @@ ${leading}` : leading;
       !this.readerProgressRestoreConfirmed || this.readerComicScrollRestoring || this.readerContinuousRestoreAnchor ||
       this.pendingRestorePageIndex >= 0 || this.readerTypographyRestoreOffset >= 0 ||
       this.readerContinuousCommitChapter >= 0 || this.isLoading) return;
-    const viewport = this.readerContinuousV2ViewportPx();
+    const viewport = this.readerContinuousListViewportPx();
     if (viewport.length < 2) return;
     for (let index = Math.max(0, this.readerContinuousVisibleStart);
       index <= Math.min(this.contentPages.length - 1, this.readerContinuousVisibleEnd); index++) {
       try {
-        const rect = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(index));
-        if (rect.size.height <= 0 || rect.windowOffset.y + rect.size.height <= viewport[0] ||
-          rect.windowOffset.y >= viewport[1]) continue;
+        const item = this.readerContinuousListItemPx(index);
+        if (item.length < 2) continue;
+        const itemTop = item[0];
+        const itemHeight = item[1];
+        if (itemHeight <= 0 || itemTop + itemHeight <= viewport[0] ||
+          itemTop >= viewport[1]) continue;
         const layout = this.readerContinuousV2Layout(index, this.contentPages[index] || '');
         if (!layout) return;
         const document = this.readerContinuousV2Documents.get(layout.identity);
         const chunkStart = this.readerContinuousV2Sources.get(layout.identity);
         if (!document || chunkStart === undefined || chunkStart < 0) return;
-        const localTop = viewport[0] - rect.windowOffset.y;
+        const localTop = viewport[0] - itemTop;
         for (const fragment of layout.fragments) {
           let displayStart = -1;
           let topPx = 0;
@@ -26132,6 +26240,8 @@ ${leading}` : leading;
             displayStart = fragment.displayStart;
             topPx = fragment.imageRect.top;
           } else if (fragment.paragraph) {
+            // 裁剪框下沿不高于视口上沿时，这段每一行的底边都在上面，不用取原生行信息（与 readerContinuousV2FirstVisibleSourceOffset 同理）。
+            if (fragment.clipRect && fragment.clipRect.bottom <= localTop) continue;
             let low = 0;
             let high = fragment.paragraph.getLineCount();
             while (low < high) {
@@ -26148,14 +26258,14 @@ ${leading}` : leading;
               topPx = fragment.paragraphY + line.topHeight;
             }
           }
-          if (displayStart < 0 || rect.windowOffset.y + topPx >= viewport[1]) continue;
+          if (displayStart < 0 || itemTop + topPx >= viewport[1]) continue;
           const anchor = new ReaderScrollAnchor();
           anchor.chapterIndex = this.currentChapterIndex;
           anchor.chapterUrl = this.chapters[this.currentChapterIndex]?.url || '';
           anchor.pageIndex = index;
           anchor.offset = chunkStart + document.sourceOffsetForDisplay(displayStart);
           anchor.sourceIdentity = this.readerContinuousSourceIdentity();
-          anchor.viewportOffsetVp = px2vp(rect.windowOffset.y + topPx - viewport[0]);
+          anchor.viewportOffsetVp = px2vp(itemTop + topPx - viewport[0]);
           anchor.layoutIdentity = this.readerContinuousV2Request(index, this.contentPages[index] || '').snapshot.identity;
           this.readerContinuousAnchor = anchor;
           if (this.readerProgressAnchorChapterIndex !== anchor.chapterIndex ||
@@ -26214,25 +26324,31 @@ ${leading}` : leading;
 
   // Chapter source offset of the first line that is fully on screen, or -1 when it cannot be resolved.
   readerContinuousV2FirstVisibleSourceOffset(): number {
-    const viewport = this.readerContinuousV2ViewportPx();
+    const viewport = this.readerContinuousListViewportPx();
     if (viewport.length < 2 || this.contentPages.length === 0) return -1;
     const first = Math.max(0, this.readerContinuousVisibleStart);
     const last = Math.min(this.contentPages.length - 1, this.readerContinuousVisibleEnd);
     for (let index = first; index <= last; index++) {
       try {
-        const rect = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(index));
-        if (rect.size.height <= 0 || rect.windowOffset.y + rect.size.height <= viewport[0]) continue;
+        const item = this.readerContinuousListItemPx(index);
+        if (item.length < 2) continue;
+        const itemTop = item[0];
+        const itemHeight = item[1];
+        if (itemHeight <= 0 || itemTop + itemHeight <= viewport[0]) continue;
         const layout = this.readerContinuousV2Layout(index, this.contentPages[index] || '');
         if (!layout) continue;
         const document = this.readerContinuousV2Documents.get(layout.identity);
         const chunkStart = this.readerContinuousV2Sources.get(layout.identity);
         if (!document || chunkStart === undefined || chunkStart < 0) continue;
-        const localTop = viewport[0] - rect.windowOffset.y;
+        const localTop = viewport[0] - itemTop;
         for (const fragment of layout.fragments) {
           if (fragment.imageSource && fragment.imageRect.bottom > localTop) {
             return chunkStart + document.sourceOffsetForDisplay(fragment.displayStart);
           }
           if (!fragment.paragraph) continue;
+          // 整段都在视口上沿之上就跳过：片段的裁剪框下沿不低于它每一行的顶边，只用 JS 字段就能判断。
+          // 滚动中每 80ms 走一次这里，逐段取原生行信息是这里的主要开销。
+          if (fragment.clipRect && fragment.clipRect.bottom < localTop - 1) continue;
           // Progress updates run while scrolling. Native line metrics are fetched only for a binary search,
           // rather than converting every line of a long paragraph on each position tick.
           let low = 0;

@@ -28,11 +28,18 @@ const names = ['startReaderAutoScroll', 'toggleReaderAutoScroll', 'pauseReaderAu
   'readerAutoScrollCapsuleLeft', 'readerAutoScrollCapsuleTop',
   'clampTtsMiniPlayerPositionX', 'clampTtsMiniPlayerPositionY',
   'readerAutoScrollSessionOffset', 'setReaderAutoScrollMode', 'resetReaderBlinds', 'publishReaderBlindsColumn',
-  'handleReaderBlindsTap', 'runReaderTapLayerAction', 'commitReaderTapAction', 'advanceReaderBlinds'];
+  'handleReaderBlindsTap', 'runReaderTapLayerAction', 'commitReaderTapAction', 'advanceReaderBlinds',
+  'startReaderAutoScrollTicker', 'stopReaderAutoScrollTicker', 'ensureReaderAutoScrollSync'];
 let now = 1000;
 let id = 0;
 const timers = new Map();
 const persisted = [];
+// displaySync double: frames are delivered by calling vsync(targetMs) while started.
+let syncAvailable = true;
+const syncs = [];
+function vsync(targetMs) {
+  for (const sync of syncs) if (sync.running) sync.frame?.({ targetTimestamp: targetMs * 1000000 });
+}
 let storedSpeed = 20;
 let storedMode = 'scroll';
 const sandbox = vm.createContext({
@@ -41,6 +48,14 @@ const sandbox = vm.createContext({
   READER_CURRENT_PAGINATION_AHEAD_PAGE_COUNT: 4,
   ReaderPageRasterizer: { parseColor: () => ({ alpha: 255, red: 0, green: 0, blue: 0 }) },
   LengthMetrics: { vp: n => n }, ScrollAlign: { START: 0 },
+  displaySync: { create: () => {
+    if (!syncAvailable) throw new Error('no displaySync');
+    const sync = { running: false, range: null, setExpectedFrameRateRange(r) { this.range = r; },
+      on(_e, cb) { this.frame = cb; }, off() { this.frame = null; },
+      start() { this.running = true; }, stop() { this.running = false; } };
+    syncs.push(sync);
+    return sync;
+  } },
   setInterval: fn => { timers.set(++id, fn); return id; },
   clearInterval: value => timers.delete(value),
   setTimeout: fn => { timers.set(++id, fn); return id; },
@@ -95,6 +110,7 @@ function fixture() {
     readerAutoScrollStatus: '', readerAutoScrollRequest: 0, readerAutoScrollStarting: false,
     readerAutoScrollSettingsLoaded: true, readerAutoScrollAnchor: -1,
     readerAutoScrollWaitingSince: 0, readerAutoScrollTimer: -1, readerAutoScrollClock: new Clock(),
+    readerAutoScrollSync: null, readerAutoScrollSyncStarted: false,
     readerAutoScrollTapTimer: -1, readerAutoScrollTapAt: 0,
     readerAutoScrollDragHold: false, readerAutoScrollSettleSince: 0, readerAutoScrollSettleLastY: NaN,
     readerAutoScrollSettleStill: 0,
@@ -117,6 +133,7 @@ function fixture() {
     readerContinuousV2FirstVisibleSourceOffset: () => 960,
     reflowReaderAutoScrollMode: value => p.reflows.push(value),
     setReaderTextSelectionActive() {}, clearQueuedReaderPageTurns() {}, stopReaderComicScreenScroll() {},
+    resetTtsPanelMotion() {},
     cancelReaderComicPan() {}, hideReaderPanels() {}, cancelManualPageTurnTtsResume() {},
     applyReaderScreenTimeout() {}, scheduleReaderComicProgressSave() {}, flushReaderAutoScrollSpeed() {},
     readerTapTurn(direction) { return direction > 0 ? this.turnNext() : this.turnPrev(); },
@@ -137,7 +154,7 @@ function fixture() {
   });
   return p;
 }
-function frame(p, ms = 16) { now += ms; p.advanceReaderAutoScroll(); }
+function frame(p, ms = 16) { now += ms; p.advanceReaderAutoScroll(now); }
 
 let p = fixture();
 frame(p); frame(p);
@@ -189,9 +206,30 @@ assert.deepEqual(p.reflows, [480], 'start preserves current source offset');
 assert.equal(p.readerPageTurnMode, 1, 'temporary scroll mode never rewrites preference');
 assert.equal(p.readerEffectivePageTurnMode(), 3);
 assert.equal(p.isReaderNovelContinuousScrollModeActive(), true);
-assert.ok(timers.has(p.readerAutoScrollTimer));
+assert.equal(p.readerAutoScrollTimer, -1, 'frames follow display refresh, not a fixed timer');
+assert.equal(p.readerAutoScrollSync.running, true);
+assert.equal(p.readerAutoScrollSync.range.expected, 120, 'auto-scroll asks for high refresh rate');
+// Distance comes from the frame's present time, not from when the callback happened to run.
+const savedAnchor = p.readerAutoScrollAnchor;
+p.readerAutoScrollAnchor = -1;
+const before = p.distance;
+vsync(500000); vsync(500000 + 25); vsync(500000 + 50);
+assert.equal(Math.round((p.distance - before) * 1000) / 1000, 0.5, 'vsync time drives distance');
+p.distance = before;
+p.readerAutoScrollAnchor = savedAnchor;
 p.pauseReaderAutoScroll('已暂停');
+assert.equal(p.readerAutoScrollSync.running, false, 'pause stops frame sync');
 assert.equal(timers.size, 0, 'pause releases frame timer');
+{
+  // Without displaySync the old 16 ms timer remains as a fallback.
+  syncAvailable = false;
+  const q = fixture(); q.readerAutoScrollActive = false;
+  await q.startReaderAutoScroll();
+  assert.ok(timers.has(q.readerAutoScrollTimer), 'fallback timer when displaySync is unavailable');
+  q.pauseReaderAutoScroll('已暂停');
+  assert.equal(timers.has(q.readerAutoScrollTimer), false);
+  syncAvailable = true;
+}
 p.readerAutoScrollAnchor = -1;
 p.stopReaderAutoScroll();
 assert.deepEqual(p.reflows, [480, 960], 'exit restores original mode at newly reached position');

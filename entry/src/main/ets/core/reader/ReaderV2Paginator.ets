@@ -260,10 +260,11 @@ export class ReaderV2Paginator {
 
   static async layoutContinuousAsync(document: ReaderV2Document, snapshot: ReaderV2LayoutSnapshot,
     regexStyles: ReaderV2SpanStyleRange[] = [],
-    isCurrent: () => boolean = (): boolean => true): Promise<ReaderV2PageLayout | null> {
+    isCurrent: () => boolean = (): boolean => true,
+    beforeWork: (() => Promise<void>) | null = null): Promise<ReaderV2PageLayout | null> {
     const session = ReaderV2Paginator.start(document, snapshot, regexStyles);
     session.continuous = true;
-    await ReaderV2Paginator.appendPageAsync(session, isCurrent);
+    await ReaderV2Paginator.appendPageAsync(session, isCurrent, beforeWork);
     return isCurrent() && session.pageSet.pages.length > 0 ? session.pageSet.pages[0] : null;
   }
 

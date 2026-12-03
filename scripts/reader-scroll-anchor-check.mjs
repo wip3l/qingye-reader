@@ -67,6 +67,11 @@ function fixture() {
     usesReaderContinuousV2: () => true, isReaderComicPagedMode: () => false,
     isReaderContinuousScrollSurfaceActive: () => true,
     readerContinuousV2ViewportPx: () => [0, 600], readerContinuousV2ItemId: i => `row-${i}`,
+    readerContinuousListViewportPx() { return this.readerContinuousV2ViewportPx(); },
+    readerContinuousListItemPx(i) {
+      const r = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(i));
+      return r.size.height > 0 ? [r.windowOffset.y, r.size.height] : [];
+    },
     getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () =>
       ({ size: { height: 1800 }, windowOffset: { y: r.itemTop } }) }) }),
     readerContinuousV2Layout: () => r.layoutReady ? layout : null,

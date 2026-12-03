@@ -89,6 +89,11 @@ Object.assign(p, {
   readerContinuousV2FirstVisibleSourceOffset: () => 0,
   readerContinuousV2ViewportPx: () => [0, 600],
   readerContinuousV2ItemId: index => `chunk-${index}`,
+  readerContinuousListViewportPx() { return this.readerContinuousV2ViewportPx(); },
+  readerContinuousListItemPx(i) {
+    const r = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(i));
+    return r.size.height > 0 ? [r.windowOffset.y, r.size.height] : [];
+  },
   getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () =>
     ({ windowOffset: { y: -200 }, size: { height: 1600 } }) }) }),
 });
@@ -186,6 +191,11 @@ let viewportTop = -10;
 Object.assign(locator, {
   contentPages: ['text-and-image'], readerContinuousVisibleStart: 0, readerContinuousVisibleEnd: 0,
   readerContinuousV2ViewportPx: () => [viewportTop, 600], readerContinuousV2ItemId: () => 'item',
+  readerContinuousListViewportPx() { return this.readerContinuousV2ViewportPx(); },
+  readerContinuousListItemPx(i) {
+    const r = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(i));
+    return r.size.height > 0 ? [r.windowOffset.y, r.size.height] : [];
+  },
   getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: () =>
     ({ size: { height: 1000 }, windowOffset: { y: 0 } }) }) }),
   readerContinuousV2Layout: () => ({ identity: 'layout', fragments: [

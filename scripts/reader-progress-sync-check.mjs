@@ -71,6 +71,11 @@ function fixture(current = 0) {
     readingRulerScheduleMeasure() {},
     getPageStartOffset: i => i * 100, readerContinuousV2ViewportPx: () => [0, 100],
     readerContinuousV2ItemId(i) { return `${this.currentChapterIndex}:${i}`; },
+    readerContinuousListViewportPx() { return this.readerContinuousV2ViewportPx(); },
+    readerContinuousListItemPx(i) {
+      const r = this.getUIContext().getComponentUtils().getRectangleById(this.readerContinuousV2ItemId(i));
+      return r.size.height > 0 ? [r.windowOffset.y, r.size.height] : [];
+    },
     getUIContext: () => ({ getComponentUtils: () => ({ getRectangleById: id => {
       const [chapter, page] = id.split(':').map(Number);
       return { windowOffset: { y: (data.offsetOf(chapter) + page - r.viewportListTop) * 100 }, size: { height: 100 } };
