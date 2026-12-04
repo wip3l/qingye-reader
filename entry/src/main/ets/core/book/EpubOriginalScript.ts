@@ -79,6 +79,8 @@ export class EpubFixedScriptConfig {
 
 /** 自动模式在网页里逐张判断插图用的参数，与 ReaderNightImage.shouldInvert 相同。 */
 class EpubOriginalNightConfig {
+  /** 夜间且插图不随整页反色：给 SVG 插图外层和带背景图的元素打标记（见脚本 nightMedia）。 */
+  mark: boolean = false;
   auto: boolean = false;
   minLuma: number = ReaderNightImage.AUTO_MIN_LUMA;
   maxColorful: number = ReaderNightImage.AUTO_MAX_COLORFUL;
@@ -138,7 +140,9 @@ export class EpubOriginalScript {
     config.dark = options.forceDark;
     config.nativeTurn = options.paged && options.nativeTurn;
     config.fontBody = !!options.readerFont && options.readerFontBodyOnly;
-    config.night.auto = options.forceDark && ReaderNightImage.normalize(options.nightImage) === ReaderNightImage.AUTO;
+    const nightMode = ReaderNightImage.normalize(options.nightImage);
+    config.night.mark = options.forceDark && nightMode !== ReaderNightImage.INVERT;
+    config.night.auto = options.forceDark && nightMode === ReaderNightImage.AUTO;
     config.top = options.margins.top;
     config.bottom = options.margins.bottom;
     config.spreadQuery = options.paged && options.spread ? EpubOriginalScript.SPREAD_MEDIA : '';
@@ -302,18 +306,26 @@ export class EpubOriginalScript {
       // 自动 = 默认按调暗，脚本判断为白底少色的图（标记 data-legado-night="invert"）不加。
       css += 'html{background:#141414!important;}body{filter:invert(.92) hue-rotate(180deg)!important;}';
       // 不含 picture：它里面的 img 已经有滤镜，再给外层加一次会叠两遍。
-      const media = 'img,video,canvas,svg image,[style*="background-image"]';
+      // 网页组件不给 SVG 里的 <image> 套 CSS 滤镜函数（封面常见的 <svg><image/></svg> 写法），样式表里写的
+      // 背景图也认不出来：这两种由脚本给外层 <svg> 和带背景图的元素标 data-legado-media（见 nightMedia）。
+      // 滤镜已套在外层的，里面的插图不再叠一遍。<body> 自己的背景图（全面屏人物卡、卷首页常用）没法在 body 上反回来，
+      // 由脚本挪到 body 下面一层 .legado-body-bg（不在整页反色里），这一层直接按设置加滤镜。
+      const media = 'img,video,canvas,svg image,[style*="background-image"]:not(body),[data-legado-media]';
       const keep = 'invert(1) hue-rotate(180deg)';
       const dim = `brightness(${ReaderNightImage.DIM_BRIGHTNESS}) invert(1) hue-rotate(180deg)`;
       const mode = ReaderNightImage.normalize(options.nightImage);
+      const nested = `:is(${media}) :is(${media}){filter:none!important;}`;
+      const layerDim = `.legado-body-bg{filter:brightness(${ReaderNightImage.DIM_BRIGHTNESS})!important;}`;
       if (mode === ReaderNightImage.ORIGINAL) {
-        css += `${media}{filter:${keep}!important;}`;
+        css += `${media}{filter:${keep}!important;}${nested}`;
       } else if (mode === ReaderNightImage.DIM) {
-        css += `${media}{filter:${dim}!important;}`;
+        css += `${media}{filter:${dim}!important;}${nested}${layerDim}`;
       } else if (mode === ReaderNightImage.AUTO) {
         css += `${media}{filter:${dim}!important;}` +
-          '[data-legado-night="invert"]{filter:none!important;}';
+          '[data-legado-night="invert"]{filter:none!important;}' + nested + layerDim +
+          '.legado-body-bg[data-legado-night="invert"]{filter:invert(.92) hue-rotate(180deg)!important;}';
       }
+      css += '.legado-body-bg{position:absolute;left:0;top:0;z-index:-1;pointer-events:none;}';
     }
     return css;
   }
@@ -1083,6 +1095,64 @@ export class EpubOriginalScript {
     if (source.complete && source.naturalWidth) nightMark(target, source);
     else source.addEventListener('load', function () { nightMark(target, source); }, { once: true });
   }
+  function nightProbe(target, url) {
+    if (!url) return;
+    var probe = new Image();
+    try { probe.src = new URL(url, document.baseURI).href; } catch (e) { return; }
+    nightWhenLoaded(target, probe);
+  }
+  // 夜间插图滤镜够不着的两种写法：SVG 里的 <image>（滤镜要套在最外层 <svg> 上）和样式表里写的背景图。
+  // 背景图元素里的字也会跟着不反色，只认字少的（卷首页、人物卡），整章套在带纸纹背景的容器里的不算。
+  var nightLayer = null;
+  // <body> 的背景图：body 上套着整页反色，没法单给背景反回来。把背景（连底色）照抄到 <html> 下 body 之前的一层，
+  // 层叠顺序在 body 之下、不受整页反色影响，body 自己的背景清掉。字多的页面不挪：字还是反色的浅字，底图变回浅色就看不清了。
+  function nightBodyBackground() {
+    var body = document.body, cs = getComputedStyle(body);
+    if ((cs.backgroundImage || '').indexOf('url(') < 0) return;
+    // 注入的脚本也在 body 里，不能用 textContent 数字数。
+    if (compact().text.length > 400) return;
+    var props = ['background-color', 'background-image', 'background-size', 'background-position', 'background-repeat',
+      'background-attachment', 'background-origin', 'background-clip'];
+    var rules = '';
+    for (var i = 0; i < props.length; i++) rules += props[i] + ':' + cs.getPropertyValue(props[i]) + ';';
+    var sheet = document.createElement('style');
+    sheet.textContent = '.legado-body-bg{' + rules + '}body{background:transparent!important;}';
+    (document.head || document.documentElement).appendChild(sheet);
+    var layer = document.createElement('div');
+    layer.className = 'legado-body-bg';
+    layer.setAttribute('aria-hidden', 'true');
+    document.documentElement.insertBefore(layer, body);
+    var sync = function () {
+      var r = body.getBoundingClientRect();
+      layer.style.left = (r.left + window.scrollX) + 'px';
+      layer.style.top = (r.top + window.scrollY) + 'px';
+      layer.style.width = r.width + 'px';
+      layer.style.height = r.height + 'px';
+    };
+    sync();
+    if (window.ResizeObserver) new ResizeObserver(sync).observe(body);
+    nightLayer = layer;
+  }
+  function nightMedia() {
+    if (!cfg.night || !cfg.night.mark || !document.body) return;
+    try { nightBodyBackground(); } catch (e) {}
+    var svgs = document.body.querySelectorAll('svg');
+    for (var i = 0; i < svgs.length; i++) {
+      var svg = svgs[i];
+      if (svg.parentElement && svg.parentElement.closest('svg')) continue;
+      if (svg.querySelector('image')) svg.setAttribute('data-legado-media', '');
+    }
+    var all = document.body.getElementsByTagName('*');
+    for (var j = 0; j < all.length; j++) {
+      var el = all[j], tag = el.nodeName.toLowerCase();
+      if (tag === 'img' || tag === 'video' || tag === 'canvas' || tag === 'svg' || tag === 'script' ||
+        tag === 'style' || el.closest('svg')) continue;
+      var bg = getComputedStyle(el).backgroundImage || '';
+      if (bg.indexOf('url(') < 0) continue;
+      if ((el.textContent || '').replace(/\s+/g, '').length > 400) continue;
+      el.setAttribute('data-legado-media', '');
+    }
+  }
   function nightClassify() {
     if (!cfg.night || !cfg.night.auto) return;
     var images = document.images;
@@ -1092,10 +1162,19 @@ export class EpubOriginalScript {
       var node = svgImages[j];
       var href = node.getAttribute('href') || node.getAttribute('xlink:href') ||
         node.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-      if (!href) continue;
-      var probe = new Image();
-      probe.src = new URL(href, document.baseURI).href;
-      nightWhenLoaded(node, probe);
+      var outer = node.closest('svg[data-legado-media]');
+      if (outer) {
+        // 外层 <svg> 只按第一张图判断。
+        if (!outer.hasAttribute('data-legado-night')) nightProbe(outer, href);
+        continue;
+      }
+      nightProbe(node, href);
+    }
+    var marked = Array.prototype.slice.call(document.querySelectorAll('[data-legado-media]:not(svg)'));
+    if (nightLayer) marked.push(nightLayer);
+    for (var k = 0; k < marked.length; k++) {
+      var m = /url\(\s*(['"]?)(.*?)\1\s*\)/.exec(getComputedStyle(marked[k]).backgroundImage || '');
+      if (m) nightProbe(marked[k], m[2]);
     }
   }
   // 只换正文的字体：按字数找出正文的字体与字号，给正文元素标 data-legado-font（样式只认这个标记）。
@@ -1363,6 +1442,7 @@ export class EpubOriginalScript {
     setupMedia();
     setupGalleries();
     applyBleed();
+    try { nightMedia(); } catch (e) {}
     nightClassify();
     layout();
     var t = cfg.target || {};

@@ -594,6 +594,15 @@ try {
     check(autoInjection.style.includes('[data-legado-night="invert"]{filter:none') &&
       autoInjection.script.includes('"auto":true'), '夜间图片自动：默认调暗、标记为反色的不加滤镜，脚本开启判断');
     check(!nightStyle('bogus').style.includes('brightness('), '未知取值按保持原色处理');
+    check(nightStyle('original').style.includes('[data-legado-media]{filter:invert(1)') &&
+      nightStyle('original').style.includes(') :is(img,video,canvas') &&
+      nightStyle('original').script.includes('"mark":true') && !nightStyle('invert').script.includes('"mark":true'),
+    '夜间图片：SVG 插图外层与样式表背景图由脚本标记后套滤镜，外层套过的里面不再叠，反色模式不标记');
+    check(nightStyle('dim').style.includes('.legado-body-bg{filter:brightness(0.8)!important;}') &&
+      !nightStyle('original').style.includes('.legado-body-bg{filter') &&
+      nightStyle('auto').style.includes('.legado-body-bg[data-legado-night="invert"]{filter:invert(.92)') &&
+      nightStyle('original').style.includes('[style*="background-image"]:not(body)'),
+    '夜间图片：<body> 背景图挪到整页反色之外的一层，按设置直接加滤镜，body 本身不套插图滤镜');
     const lightOptions = new EpubOriginalLayoutOptions();
     lightOptions.nightImage = 'invert';
     check(!EpubOriginalScript.injection(lightOptions).style.includes('invert('), '浅色时不加任何反色样式');
