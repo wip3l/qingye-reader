@@ -26,6 +26,10 @@ export class EpubPlannedChapter {
   segments: EpubChapterSegment[] = [];
   headings: EpubHeading[] = [];
   content: string = '';
+  /** 正文长度（轻量扫描的片段按估计值计），合并无目录片段时据此判断是否超长。 */
+  contentLength: number = 0;
+  /** content 是不是完整正文；有片段只做了轻量扫描时为假、content 为空，正文到阅读或后台补齐时再转换。 */
+  contentExact: boolean = true;
   imageOnly: boolean = false;
   /** 未进入目录、因为过长而从上一章拆出的续篇序号（1 表示不是续篇）。 */
   part: number = 1;
@@ -41,7 +45,7 @@ export class EpubPlannedChapter {
 export class EpubChapterPlanner {
   /** 合并无目录条目的文件时，单章正文的长度上限；超过后另起续篇，避免目录残缺的书变成一个巨型章节。 */
   static readonly MAX_MERGED_CHAPTER_CHARS: number = 120000;
-  private static readonly VARIABLE_KEY: string = 'epubSegments';
+  static readonly VARIABLE_KEY: string = 'epubSegments';
   private static readonly HEADINGS_KEY: string = 'epubHeadings';
   private static readonly MAX_CHAPTER_HEADINGS: number = 64;
 
@@ -183,8 +187,9 @@ export class EpubChapterPlanner {
    */
   addPiece(path: string, startId: string, endId: string, title: string, converted: EpubConvertResult,
     fallbackTitle: string = ''): void {
-    const content = converted.content;
-    if (!content) return;
+    const content = converted.contentExact ? converted.content : '';
+    const length = EpubConvertResult.lengthOf(converted);
+    if (length <= 0) return;
     const imageOnly = !converted.hasText;
     this.fileHasContent = true;
     if (!imageOnly) this.fileImageOnly = false;
@@ -196,10 +201,10 @@ export class EpubChapterPlanner {
 
     const previous = this.chapters.length > 0 ? this.chapters[this.chapters.length - 1] : null;
     if (!title && this.hasToc && previous) {
-      if (previous.content.length + content.length <= EpubChapterPlanner.MAX_MERGED_CHAPTER_CHARS) {
+      if (previous.contentLength + length <= EpubChapterPlanner.MAX_MERGED_CHAPTER_CHARS) {
         previous.segments.push(segment);
         EpubChapterPlanner.appendHeadings(previous, converted.headings);
-        previous.content += `\n\n${content}`;
+        EpubChapterPlanner.appendContent(previous, content, length, converted.contentExact);
         previous.imageOnly = previous.imageOnly && imageOnly;
         return;
       }
@@ -209,7 +214,7 @@ export class EpubChapterPlanner {
       continued.title = `${continued.baseTitle}（${continued.part}）`;
       continued.segments.push(segment);
       EpubChapterPlanner.appendHeadings(continued, converted.headings);
-      continued.content = content;
+      EpubChapterPlanner.appendContent(continued, content, length, converted.contentExact);
       continued.imageOnly = imageOnly;
       this.chapters.push(continued);
       return;
@@ -224,9 +229,18 @@ export class EpubChapterPlanner {
     chapter.baseTitle = name;
     chapter.segments.push(segment);
     EpubChapterPlanner.appendHeadings(chapter, converted.headings);
-    chapter.content = content;
+    EpubChapterPlanner.appendContent(chapter, content, length, converted.contentExact);
     chapter.imageOnly = imageOnly;
     this.chapters.push(chapter);
+  }
+
+  /** 拼接方式与 LocalChapterContentLoader.load 一致；有一段不是完整正文，整章就只记长度。 */
+  private static appendContent(chapter: EpubPlannedChapter, content: string, length: number,
+    exact: boolean): void {
+    const first = chapter.contentLength <= 0;
+    chapter.contentLength += first ? length : length + 2;
+    chapter.contentExact = chapter.contentExact && exact;
+    chapter.content = !chapter.contentExact ? '' : first ? content : `${chapter.content}\n\n${content}`;
   }
 
   /** 少量封面/插图页不应把整本书识别为漫画：长篇要求 ≥3 个纯图文件且占比 ≥80%，两个文件的短篇必须全部为纯图。 */

@@ -1,6 +1,7 @@
 import { ReaderCacheCoordinator } from '../../core/book/ReaderCacheCoordinator';
 import { ReaderImageReferences } from '../../core/book/ReaderImageReferences';
 import { ChapterWordCounts } from '../../core/book/ChapterWordCounts';
+import { EpubChapterPlanner } from '../../core/book/EpubChapterPlanner';
 import { CachedChapterAssignment, CachedChapterRealign, CachedChapterRow, ChapterBookmarkSlot } from '../../core/book/CachedChapterRealign';
 import relationalStore from '@ohos.data.relationalStore';
 import fs from '@ohos.file.fs';
@@ -175,6 +176,8 @@ const NATIVE_SOURCE_RULE_MARKER: string = 'native';
 
 export class AppDatabase implements BookSourceRuntimePersistence {
   private static readonly BATCH_INSERT_CHUNK_SIZE: number = 400;
+  /** 本地 EPUB/MOBI 章节还没有正文行时记的缓存时间（见 markLocalEpubChaptersAvailable），只表示“可离线读”。 */
+  private static readonly LOCAL_CHAPTER_AVAILABLE_DATE: number = 1;
   private static instance: AppDatabase | null = null;
   /**
    * 删书前回调：书和它的划线还在库里。票夹借它把封面和票上那句留一份（见 TicketKeepsake），
@@ -2774,9 +2777,11 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     }
   }
 
-  async insertBookChaptersWithContents(bookUrl: string, chapters: BookChapter[], contents: string[]): Promise<void> {
+  /** chars 是已经数好的各章字数（后台线程切章时顺带数的），不给时这里现数。 */
+  async insertBookChaptersWithContents(bookUrl: string, chapters: BookChapter[], contents: string[],
+    chars: number[] = []): Promise<void> {
     if (!this.store || !bookUrl || chapters.length === 0 || chapters.length !== contents.length) return;
-    const buckets = this.chapterContentBuckets(bookUrl, chapters, contents);
+    const buckets = this.chapterContentBuckets(bookUrl, chapters, contents, false, chars);
     const transaction = await this.store.createTransaction();
     try {
       await this.batchInsertChapterBuckets(transaction, buckets);
@@ -2790,12 +2795,14 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   /**
    * 整本换掉章节与正文缓存：删旧和写新在同一个事务里，写入失败或进程中途被杀时旧目录原样保留，
    * 不会留下“书还在、目录是空的”状态。本地书重新解析时用。
+   * skipEmptyContents 为真时，正文为空串的章节只写目录、不写正文行（本地书导入时只分章，正文之后再补）。
    */
-  async replaceBookChaptersWithContents(bookUrl: string, chapters: BookChapter[], contents: string[]): Promise<void> {
+  async replaceBookChaptersWithContents(bookUrl: string, chapters: BookChapter[], contents: string[],
+    skipEmptyContents: boolean = false): Promise<void> {
     if (!this.store || !bookUrl || chapters.length === 0 || chapters.length !== contents.length) {
       throw new Error('章节数据不完整，未替换目录');
     }
-    const buckets = this.chapterContentBuckets(bookUrl, chapters, contents);
+    const buckets = this.chapterContentBuckets(bookUrl, chapters, contents, skipEmptyContents);
     await ReaderCacheCoordinator.run(async (): Promise<void> => {
       if (!this.store) throw new Error('数据库未就绪');
       const transaction = await this.store.createTransaction();
@@ -2817,12 +2824,82 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     for (let offset = 0; offset < buckets.chapters.length; offset += AppDatabase.BATCH_INSERT_CHUNK_SIZE) {
       await transaction.batchInsert('book_chapters',
         buckets.chapters.slice(offset, offset + AppDatabase.BATCH_INSERT_CHUNK_SIZE));
+    }
+    // 正文行可能比章节少（见 replaceBookChaptersWithContents 的 skipEmptyContents），单独分块。
+    for (let offset = 0; offset < buckets.contents.length; offset += AppDatabase.BATCH_INSERT_CHUNK_SIZE) {
       await transaction.batchInsert('book_contents',
         buckets.contents.slice(offset, offset + AppDatabase.BATCH_INSERT_CHUNK_SIZE));
     }
   }
 
-  private chapterContentBuckets(bookUrl: string, chapters: BookChapter[], contents: string[]): ChapterContentBuckets {
+  /** 已有正文行的章节序号。 */
+  async getStoredChapterIndexes(bookUrl: string): Promise<Set<number>> {
+    const indexes = new Set<number>();
+    if (!this.store || !bookUrl) return indexes;
+    const resultSet = await this.store.querySql('SELECT chapterIndex FROM book_contents WHERE bookUrl=?', [bookUrl]);
+    try {
+      while (resultSet.goToNextRow()) indexes.add(resultSet.getLong(0));
+    } finally {
+      resultSet.close();
+    }
+    return indexes;
+  }
+
+  /** 正文行数，用来判断本地书的正文是否已经补齐。 */
+  async countStoredChapterContents(bookUrl: string): Promise<number> {
+    if (!this.store || !bookUrl) return 0;
+    const resultSet = await this.store.querySql('SELECT COUNT(*) FROM book_contents WHERE bookUrl=?', [bookUrl]);
+    try {
+      return resultSet.goToFirstRow() ? resultSet.getLong(0) : 0;
+    } finally {
+      resultSet.close();
+    }
+  }
+
+  /**
+   * 后台补齐本地书正文（见 LocalBookContentFill）：一批章节一个事务。
+   * 只在目录里仍有这一章、且章节变量（来源片段）没变时写入：补的过程中书被删除或重新解析，旧结果不会写进新目录。
+   * 已有正文行的（阅读时已经转换写入）保持不动。字数由调用方在后台线程算好传入。
+   */
+  async fillLocalChapterContents(bookUrl: string, chapters: BookChapter[], contents: string[],
+    chars: number[]): Promise<void> {
+    if (!this.store || !bookUrl || chapters.length === 0 || chapters.length !== contents.length ||
+      chapters.length !== chars.length) {
+      return;
+    }
+    await ReaderCacheCoordinator.run(async (): Promise<void> => {
+      if (!this.store) return;
+      const transaction = await this.store.createTransaction();
+      try {
+        const now = Date.now();
+        for (let i = 0; i < chapters.length; i++) {
+          const chapter = chapters[i];
+          const content = contents[i];
+          if (!content) continue;
+          const exists = 'EXISTS (SELECT 1 FROM book_chapters WHERE bookUrl=? AND chapterIndex=? AND variable=?)';
+          await transaction.execute('INSERT OR IGNORE INTO book_contents ' +
+            '(bookUrl,chapterIndex,chapterUrl,chapterName,content,cacheDate,pinned,contentBytes,accessDate,cacheRevision,' +
+            'imagesIndexed,contentChars) SELECT ?,?,?,?,?,?,0,?,?,1,1,? WHERE ' + exists,
+            [bookUrl, chapter.index, chapter.url, chapter.title, content, now, AppDatabase.utf8ByteLength(content), now,
+              chars[i], bookUrl, chapter.index, chapter.variable]);
+          for (const path of ReaderImageReferences.paths(content)) {
+            await transaction.execute('INSERT OR IGNORE INTO reader_image_refs SELECT ?,?,? WHERE ' + exists,
+              [bookUrl, chapter.index, path, bookUrl, chapter.index, chapter.variable]);
+          }
+        }
+        await transaction.commit();
+      } catch (e) {
+        await transaction.rollback();
+        throw e as Error;
+      }
+    });
+    for (let i = 0; i < chapters.length; i++) {
+      if (contents[i]) ChapterWordCounts.remember(bookUrl, chapters[i].index, chars[i]);
+    }
+  }
+
+  private chapterContentBuckets(bookUrl: string, chapters: BookChapter[], contents: string[],
+    skipEmptyContents: boolean = false, chars: number[] = []): ChapterContentBuckets {
     const cacheDate = Date.now();
     const chapterBuckets: relationalStore.ValuesBucket[] = [];
     const contentBuckets: relationalStore.ValuesBucket[] = [];
@@ -2841,6 +2918,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
         endOffset: chapter.end,
         variable: chapter.variable
       });
+      if (skipEmptyContents && !contents[i]) continue;
       contentBuckets.push({
         bookUrl: bookUrl,
         chapterIndex: chapter.index,
@@ -2848,7 +2926,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
         chapterName: chapter.title,
         content: contents[i] || ' ',
         cacheDate: cacheDate,
-        contentChars: ChapterWordCounts.count(contents[i] || '')
+        contentChars: i < chars.length ? chars[i] : ChapterWordCounts.count(contents[i] || '')
       });
       chapter.cacheDate = cacheDate;
     }
@@ -3780,7 +3858,26 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       resultSet.close();
     }
     ChapterWordCounts.replaceBook(bookUrl, counts);
+    if (bookUrl.startsWith('local://')) await this.markLocalEpubChaptersAvailable(bookUrl, cacheDates);
     return cacheDates;
+  }
+
+  /**
+   * 本地 EPUB/MOBI 的章节随时能从解压目录转换出正文，没有正文行（导入只分章，正文还在后台补，
+   * 见 LocalBookContentFill）也算已缓存，目录的显示与正文补齐前后一致。
+   */
+  private async markLocalEpubChaptersAvailable(bookUrl: string, cacheDates: Map<number, number>): Promise<void> {
+    if (!this.store) return;
+    const resultSet = await this.store.querySql('SELECT chapterIndex FROM book_chapters WHERE bookUrl=? AND variable LIKE ?',
+      [bookUrl, `%"${EpubChapterPlanner.VARIABLE_KEY}"%`]);
+    try {
+      while (resultSet.goToNextRow()) {
+        const index = resultSet.getLong(0);
+        if (!cacheDates.has(index)) cacheDates.set(index, AppDatabase.LOCAL_CHAPTER_AVAILABLE_DATE);
+      }
+    } finally {
+      resultSet.close();
+    }
   }
 
   async getBookCachedChapterIndices(bookUrl: string): Promise<number[]> {

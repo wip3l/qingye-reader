@@ -134,5 +134,28 @@ const roundTrip = TxtTocRules.fromImport(exported);
 assert.equal(roundTrip.pattern, imported.pattern);
 assert.equal(roundTrip.maxTitleLength, imported.maxTitleLength);
 
+// 切章（导入在后台线程里跑的就是这一段）：BOM、零宽空行、章末分隔线、分隔线后的无格式标题、超长章拆续篇、
+// 没有换行的超长尾巴，分块边界落在一行中间也不影响结果。
+fs.writeFileSync(path.join(stageDir, 'TxtChapterScanner.ts'), readEtsModule('core/book/TxtChapterScanner.ets')
+  .replace("from './TxtTocRules';", "from './TxtTocRules.ts';"));
+const { TxtChapterScanner } = await import(pathToFileURL(path.join(stageDir, 'TxtChapterScanner.ts')).href);
+function scanText(text, id, chunk, words = 6000) {
+  const out = [];
+  const scanner = new TxtChapterScanner(matcherFor(id, words), (title, body) => out.push([title, body.length]));
+  for (let at = 0; at < text.length; at += chunk) scanner.feed(text.substring(at, at + chunk));
+  scanner.finish('');
+  return out;
+}
+const SAMPLE = '\uFEFF书名\r\n\u3000\u3000简介一段。\r\n第一章 开始\r\n\u3000\u3000正文' + 'x'.repeat(70000) + '\n' +
+  '────────────────\n\n九五四大罗真谛\n正文二\n\u200B\n第二章 空\n第三章 再来\n内容' + '长'.repeat(40000) + '没有换行的结尾';
+// 正文去掉首尾空白（全角缩进也算），章末分隔线不算正文，零宽字符的行当空行。
+const expected = [['正文', 10], ['第一章 开始', 32766], ['第一章 开始（2）', 32768], ['第一章 开始（3）', 4468],
+  ['九五四大罗真谛', 5], ['第二章 空', 0], ['第三章 再来', 32768], ['第三章 再来（2）', 7241]];
+for (const chunk of [7, 4096, 1 << 20]) {
+  assert.deepEqual(scanText(SAMPLE, 'auto', chunk), expected, `切章结果与分块大小无关（${chunk}）`);
+}
+assert.deepEqual(scanText(SAMPLE, 'words', 4096, 30000).map((item) => item[0].replace(/^(\d+)\. .*/, '$1')),
+  ['1', '2', '3', '4'], '按字数分章：标题带序号');
+
 fs.rmSync(stageDir, { recursive: true, force: true });
 console.log('txt-toc-rules-check: ok');

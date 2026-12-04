@@ -32,11 +32,21 @@ export class LocalChapterContentLoader {
   static async load(book: Book, chapter: BookChapter): Promise<string> {
     if (book.getVariable('localFormat') === 'pdf') return '';
     if (book.origin !== 'local' || book.type !== 2) return '';
-    const extractRoot = EpubHtmlConverter.normalizePath(book.getVariable('localExtractRoot'));
+    return await LocalChapterContentLoader.loadSegments(book.getVariable('localExtractRoot'), chapter.variable,
+      chapter.resourceUrl);
+  }
+
+  /**
+   * 按章节变量里记的来源片段转换出正文，不依赖书和章节对象，后台线程补齐正文时也用它。
+   * syncRead 为真时同步读文件：只能在后台线程里用，主线程上会卡住界面。
+   */
+  static async loadSegments(rawExtractRoot: string, variable: string, resourceUrl: string,
+    syncRead: boolean = false): Promise<string> {
+    const extractRoot = EpubHtmlConverter.normalizePath(rawExtractRoot);
     if (!extractRoot) return '';
-    let segments = EpubChapterPlanner.decodeSegments(chapter.variable);
+    let segments = EpubChapterPlanner.decodeSegments(variable);
     if (segments.length === 0) {
-      const path = EpubHtmlConverter.normalizePath(EpubHtmlConverter.withoutFragment((chapter.resourceUrl || '').trim()));
+      const path = EpubHtmlConverter.normalizePath(EpubHtmlConverter.withoutFragment((resourceUrl || '').trim()));
       if (!path) return '';
       if (path.startsWith(`${extractRoot}/`) && this.isDirectory(path)) return this.loadImageDirectory(path);
       const whole = new EpubChapterSegment();
@@ -55,7 +65,7 @@ export class LocalChapterContentLoader {
         piece = ReaderImageMarker.create(path);
       } else {
         if (cachedPath !== path) {
-          const html = await this.readHtmlFile(path);
+          const html = syncRead ? this.readHtmlFileSync(path) : await this.readHtmlFile(path);
           cachedBody = EpubHtmlConverter.bodyOf(html);
           cachedStyle = await this.pageStyle(html, path, extractRoot);
           cachedPath = path;
@@ -104,24 +114,41 @@ export class LocalChapterContentLoader {
     try {
       const buffer = new ArrayBuffer(stat.size);
       await fs.read(file.fd, buffer, { offset: 0, length: stat.size });
-      const bytes = new Uint8Array(buffer);
-      const declared = EpubHtmlConverter.sniffCharset(bytes);
-      let text = '';
-      try {
-        text = util.TextDecoder.create(declared || 'utf-8').decodeWithStream(bytes, { stream: false });
-      } catch (_) {
-        text = util.TextDecoder.create('utf-8').decodeWithStream(bytes, { stream: false });
-      }
-      if (!declared && text.indexOf('�') >= 0) {
-        try {
-          text = util.TextDecoder.create('gb18030').decodeWithStream(bytes, { stream: false });
-        } catch (_) {
-        }
-      }
-      return text;
+      return LocalChapterContentLoader.decodeHtml(new Uint8Array(buffer));
     } finally {
       await fs.close(file);
     }
+  }
+
+  /** 同步版的 readHtmlFile，只在后台线程里用。 */
+  static readHtmlFileSync(path: string): string {
+    const size = fs.statSync(path).size;
+    if (size <= 0) return '';
+    const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
+    try {
+      const buffer = new ArrayBuffer(size);
+      fs.readSync(file.fd, buffer, { offset: 0, length: size });
+      return LocalChapterContentLoader.decodeHtml(new Uint8Array(buffer));
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private static decodeHtml(bytes: Uint8Array): string {
+    const declared = EpubHtmlConverter.sniffCharset(bytes);
+    let text = '';
+    try {
+      text = util.TextDecoder.create(declared || 'utf-8').decodeWithStream(bytes, { stream: false });
+    } catch (_) {
+      text = util.TextDecoder.create('utf-8').decodeWithStream(bytes, { stream: false });
+    }
+    if (!declared && text.indexOf('�') >= 0) {
+      try {
+        text = util.TextDecoder.create('gb18030').decodeWithStream(bytes, { stream: false });
+      } catch (_) {
+      }
+    }
+    return text;
   }
 
   /**

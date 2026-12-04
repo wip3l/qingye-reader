@@ -19,10 +19,14 @@ const compile = (code, globals = {}) => vm.runInNewContext(stripTypeScriptTypes(
 const dbFile = 'model/data/AppDatabase.ts';
 const Db = compile(`class ChapterContentBuckets { chapters = []; contents = []; }
 class AppDatabase { static BATCH_INSERT_CHUNK_SIZE = 2;
-${['replaceBookChaptersWithContents', 'batchInsertChapterBuckets', 'chapterContentBuckets'].map(n => method(dbFile, n)).join('\n')}
+${['replaceBookChaptersWithContents', 'batchInsertChapterBuckets', 'chapterContentBuckets', 'fillLocalChapterContents']
+    .map(n => method(dbFile, n)).join('\n')}
+  static utf8ByteLength(text) { return Buffer.byteLength(text); }
 }; AppDatabase`, {
+  Buffer,
   ReaderCacheCoordinator: { run: task => task() },
-  ChapterWordCounts: { count: text => text.length },
+  ReaderImageReferences: { paths: text => [...text.matchAll(/IMG\(([^)]+)\)/g)].map(match => match[1]) },
+  ChapterWordCounts: { count: text => text.length, remember: () => {} },
 });
 
 function sqliteStore(failInsertAt = -1) {
@@ -84,6 +88,35 @@ const titlesOf = store => store.sql.prepare('SELECT title FROM book_chapters ORD
   assert.equal(store.sql.prepare('SELECT COUNT(*) AS n FROM book_contents').get().n, 3);
 }
 
+// ---- 导入只分章：没转换的章节不写正文行，后台补齐时核对章节变量 ----
+{
+  const store = sqliteStore();
+  store.sql.exec(`DROP TABLE book_contents; DROP TABLE reader_image_refs;
+    CREATE TABLE book_contents (bookUrl TEXT, chapterIndex INTEGER, chapterUrl TEXT, chapterName TEXT, content TEXT,
+    cacheDate INTEGER, pinned INTEGER, contentBytes INTEGER, accessDate INTEGER, cacheRevision INTEGER,
+    imagesIndexed INTEGER, contentChars INTEGER, PRIMARY KEY (bookUrl, chapterIndex));
+    CREATE TABLE reader_image_refs (bookUrl TEXT, chapterIndex INTEGER, path TEXT, PRIMARY KEY(bookUrl, chapterIndex, path));`);
+  const db = new Db();
+  db.store = store;
+  const rows = chapterRows('local://f', ['一', '二', '三', '四', '五']);
+  rows.forEach((row, index) => { row.variable = `seg${index}`; });
+  await db.replaceBookChaptersWithContents('local://f', rows, ['封面图', '', '', '', ''], true);
+  assert.deepEqual(titlesOf(store), ['一', '二', '三', '四', '五']);
+  assert.deepEqual(store.sql.prepare('SELECT chapterIndex FROM book_contents').all().map(row => row.chapterIndex), [0]);
+  // 阅读时已经转换写入的第 2 章保持不动；第 4 章的变量对不上（书被重新解析过），不写。
+  store.sql.prepare('INSERT INTO book_contents (bookUrl, chapterIndex, content) VALUES (?, ?, ?)').run('local://f', 2, '读时写入');
+  const stale = { ...rows[4], variable: 'old-seg' };
+  await db.fillLocalChapterContents('local://f', [rows[1], rows[2], rows[3], stale],
+    ['正文二 IMG(/a.jpg)', '补的三', '', '正文五'], [3, 3, 0, 3]);
+  const contents = Object.fromEntries(store.sql.prepare('SELECT chapterIndex, content FROM book_contents').all()
+    .map(row => [row.chapterIndex, row.content]));
+  assert.deepEqual(contents, { 0: '封面图', 1: '正文二 IMG(/a.jpg)', 2: '读时写入' });
+  assert.deepEqual(store.sql.prepare('SELECT chapterIndex, path FROM reader_image_refs').all()
+    .map(row => `${row.chapterIndex}:${row.path}`), ['1:/a.jpg']);
+  const filled = store.sql.prepare('SELECT pinned, imagesIndexed, contentChars FROM book_contents WHERE chapterIndex=1').get();
+  assert.deepEqual({ ...filled }, { pinned: 0, imagesIndexed: 1, contentChars: 3 });
+}
+
 // ---- LocalBookService：版本最后记、空目录自愈、同书去重 ----
 const serviceFile = 'core/book/LocalBookService.ets';
 const Service = compile(`class LocalChapterData { title = ''; content = ''; sourcePath = ''; variable = ''; }
@@ -96,10 +129,12 @@ ${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', '
   fileUri: { getUriFromPath: path => `file://${path}` },
   ReadBookEngine: { discardSession: () => {} },
   PdfBookService: {},
+  LocalBookContentFill: { schedule: (bookUrl, force = false) => { globalThis.__fills.push(`${bookUrl}:${force}`); } },
 });
 
 function makeEnv({ chapterCount = 3, replaceFails = false, parseDelay = 0 } = {}) {
   const log = [];
+  globalThis.__fills = [];
   const stored = { version: '', chapters: chapterCount };
   Object.assign(globalThis.__appDb, {
     initWithContext: async () => {},
@@ -153,6 +188,8 @@ function makeBook(version, totalChapterNum = 2) {
   assert.equal(await Service.ensureLocalParserCurrent({}, makeBook('13', 548)), true);
   assert.equal(stored.chapters, 2);
   assert.deepEqual(log, ['update:importing', 'parse', 'replace', 'update:13', 'delete:/old']);
+  // 重建只分章，正文交给后台补齐。
+  assert.deepEqual(globalThis.__fills, ['local://a:true']);
 }
 {
   // 写目录失败：库里版本停在 importing（下次打开重来），旧解压目录不删。

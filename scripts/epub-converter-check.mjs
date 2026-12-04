@@ -152,19 +152,23 @@ try {
     entry.title = title;
     return entry;
   };
-  const plan = (files, tocEntries) => {
+  // light 为真时与导入一致（EpubSpinePlanner）：有文字的片段只做轻量扫描，没文字的才完整转换。
+  const plan = (files, tocEntries, light = false) => {
     const grouped = EpubChapterPlanner.groupTocByPath(tocEntries);
     const planner = new EpubChapterPlanner(grouped.size > 0);
     for (const file of files) {
       planner.beginFile();
       for (const cut of EpubChapterPlanner.planFileCuts(file.body, grouped.get(file.path) || [])) {
-        planner.addPiece(file.path, cut.startId, cut.endId, cut.title,
-          EpubHtmlConverter.convertBody(file.body, resolve, cut.startId, cut.endId), file.title || '');
+        let piece = light ? EpubHtmlConverter.planBody(file.body, cut.startId, cut.endId) : null;
+        if (!piece || !piece.hasText) piece = EpubHtmlConverter.convertBody(file.body, resolve, cut.startId, cut.endId);
+        planner.addPiece(file.path, cut.startId, cut.endId, cut.title, piece, file.title || '');
       }
       planner.endFile();
     }
     return planner;
   };
+  const planShape = (planner) => JSON.stringify(planner.chapters.map((chapter) =>
+    [chapter.title, chapter.segments, chapter.headings, chapter.imageOnly])) + planner.isComicDominant();
 
   // 一个文件多章 + 被拆分工具切开的章节 + 未入目录的插图页
   const book = plan([
@@ -184,6 +188,26 @@ try {
     '片段记录锚点范围');
   check(!book.isComicDominant() && book.spineFileCount === 5 && book.imageOnlyFileCount === 2,
     '少量插图页不识别为漫画');
+  {
+    // 导入只做轻量扫描：分章结果（标题、片段、章内标题、纯图）与完整转换一致；有文字的章只记长度、不带正文。
+    const files = [
+      { path: '/l/cover.xhtml', body: '<img src="cover.jpg"/>' },
+      { path: '/l/v1.xhtml', body: '<div id="c1"><h1>第一章</h1><p>甲&amp;乙</p></div><div id="c2"><h2>第二章<rt>x</rt></h2><p>乙</p></div>' },
+      { path: '/l/v1_split_001.xhtml', body: '<p>乙的后半</p><!-- 注释 --><script>var a;</script>' },
+      { path: '/l/blank.xhtml', body: '<p>&nbsp;</p><div> </div>' },
+      { path: '/l/illus.xhtml', body: '<p><img src="cover.jpg"/></p>' },
+      { path: '/l/untitled.xhtml', title: '后记', body: '<p>无目录的后记</p>' },
+    ];
+    const entries = [toc('/l/v1.xhtml', 'c1', '第一章'), toc('/l/v1.xhtml', 'c2', '第二章')];
+    const full = plan(files, entries);
+    const light = plan(files, entries, true);
+    equal(planShape(light), planShape(full), '轻量扫描与完整转换分章一致（有目录）');
+    equal(planShape(plan(files, [], true)), planShape(plan(files, [])), '轻量扫描与完整转换分章一致（无目录）');
+    check(light.chapters[0].contentExact && light.chapters[0].content === marker('cover.jpg'),
+      '纯图章节照常带正文');
+    check(!light.chapters[2].contentExact && light.chapters[2].content === '' && light.chapters[2].contentLength > 0,
+      '有文字的章节只记长度，正文留到阅读或后台补齐');
+  }
   equal(EpubChapterPlanner.chapterIndexForPath(book.chapters, '/b/illus.xhtml'), 2, '按文件迁移阅读进度（并入的文件）');
   equal(EpubChapterPlanner.chapterIndexForPath(book.chapters, '/b/v1.xhtml#c2'), 1, '按文件迁移阅读进度（多章文件取第一章）');
   equal(EpubChapterPlanner.chapterIndexForPath(book.chapters, '/b/gone.xhtml'), -1, '找不到文件返回 -1');

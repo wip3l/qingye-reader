@@ -30,6 +30,14 @@ export class EpubConvertResult {
   backgroundPaths: string[] = [];
   /** 第一个标题元素（h1-h6）的文本，供没有目录条目的章节取名。 */
   headingText: string = '';
+  /** 正文长度；contentExact 为假（planBody 的结果）时是估计值，content 为空。 */
+  contentLength: number = -1;
+  contentExact: boolean = true;
+
+  /** 正文长度：转换结果按实际正文，轻量扫描按估计值。 */
+  static lengthOf(result: EpubConvertResult): number {
+    return result.contentExact || result.contentLength < 0 ? result.content.length : result.contentLength;
+  }
 }
 
 export type EpubImageResolver = (source: string) => EpubImageRef | null;
@@ -69,6 +77,8 @@ export class EpubHtmlConverter {
   private static readonly SOFT_BREAK: string = '\uE003';
   private static readonly MAX_HEADINGS: number = 64;
   private static readonly MAX_HEADING_LENGTH: number = 80;
+  /** 轻量扫描估算正文长度时，一张图片按多少字计（图片标记的大致长度）。 */
+  private static readonly PLANNED_IMAGE_CHARS: number = 64;
   private static readonly SUPERSCRIPT_DIGITS: string = '⁰¹²³⁴⁵⁶⁷⁸⁹';
   private static readonly SUBSCRIPT_DIGITS: string = '₀₁₂₃₄₅₆₇₈₉';
   private static readonly CJK: string = '\\u2E80-\\u9FFF\\uF900-\\uFAFF\\uFF00-\\uFFEF';
@@ -205,26 +215,37 @@ export class EpubHtmlConverter {
   }
 
   /**
-   * resolveLink 为空时链接按普通文字处理（注释弹窗里的注释正文就是这样转换的）；
-   * 给出时注释编号换成可点的动作标记，本文件里被这些编号引用的脚注块不再留在正文里；
-   * 指向书里其他位置的链接也换成动作标记，显示的仍是链接原来的文字。
-   * pageStyle 给出时，文字很少的片段里设了 CSS 背景图的元素把背景图当插图放在元素开头（见 EpubCssBackground）。
+   * 导入分章用的轻量扫描：只给出标题、有没有文字和正文长度的估计（contentLength），不生成正文（content 为空）。
+   * 分章只依赖这几项，正文留到阅读或后台补齐时再用 convertBody 转换。
+   * 没有文字的片段（插图页、背景图页）能否成章取决于图片能否解析，调用方要改用 convertBody 精确转换。
    */
-  static convertBody(body: string, resolveImage: EpubImageResolver, startId: string = '',
-    endId: string = '', resolveLink: EpubLinkResolver | null = null,
-    pageStyle: EpubPageStyle | null = null): EpubConvertResult {
+  static planBody(body: string, startId: string = '', endId: string = ''): EpubConvertResult {
     const result = new EpubConvertResult();
-    const images: EpubPendingImage[] = [];
-    let source = EpubHtmlConverter.sliceBody(body, startId, endId)
+    const source = EpubHtmlConverter.stripNonContent(EpubHtmlConverter.sliceBody(body, startId, endId));
+    EpubHtmlConverter.collectHeadings(source, result);
+    const text = source
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&(?:nbsp|#0*160|#x0*a0);/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    result.hasText = text.length > 0;
+    const images = source.match(/<(?:img|image|object|audio|video)\b/gi);
+    result.contentLength = text.length + (images ? images.length * EpubHtmlConverter.PLANNED_IMAGE_CHARS : 0);
+    result.contentExact = false;
+    return result;
+  }
+
+  /** 注释、脚本样式和注音读音都不属于正文。 */
+  private static stripNonContent(source: string): string {
+    return source
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, '')
       .replace(/<(script|style|template|head|title)\b[\s\S]*?<\/\1\s*>/gi, '')
       // 注音只保留被注的正文：<rt> 的读音与 <rp> 的括号都不属于正文。
       .replace(/<r[tp]\b[^>]*>[\s\S]*?<\/r[tp]\s*>/gi, '');
-    if (resolveLink) {
-      source = EpubHtmlConverter.removeReferencedNotes(source, EpubHtmlConverter.referencedNoteIds(body));
-    }
+  }
 
+  private static collectHeadings(source: string, result: EpubConvertResult): void {
     const headingPattern = /<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi;
     let headingMatch = headingPattern.exec(source);
     while (headingMatch && result.headings.length < EpubHtmlConverter.MAX_HEADINGS) {
@@ -238,6 +259,24 @@ export class EpubHtmlConverter {
       headingMatch = headingPattern.exec(source);
     }
     if (result.headings.length > 0) result.headingText = result.headings[0].text;
+  }
+
+  /**
+   * resolveLink 为空时链接按普通文字处理（注释弹窗里的注释正文就是这样转换的）；
+   * 给出时注释编号换成可点的动作标记，本文件里被这些编号引用的脚注块不再留在正文里；
+   * 指向书里其他位置的链接也换成动作标记，显示的仍是链接原来的文字。
+   * pageStyle 给出时，文字很少的片段里设了 CSS 背景图的元素把背景图当插图放在元素开头（见 EpubCssBackground）。
+   */
+  static convertBody(body: string, resolveImage: EpubImageResolver, startId: string = '',
+    endId: string = '', resolveLink: EpubLinkResolver | null = null,
+    pageStyle: EpubPageStyle | null = null): EpubConvertResult {
+    const result = new EpubConvertResult();
+    const images: EpubPendingImage[] = [];
+    let source = EpubHtmlConverter.stripNonContent(EpubHtmlConverter.sliceBody(body, startId, endId));
+    if (resolveLink) {
+      source = EpubHtmlConverter.removeReferencedNotes(source, EpubHtmlConverter.referencedNoteIds(body));
+    }
+    EpubHtmlConverter.collectHeadings(source, result);
 
     if (resolveLink) source = EpubHtmlConverter.replaceNoteLinks(source, body, resolveLink);
     source = EpubHtmlConverter.mapScriptDigits(source);

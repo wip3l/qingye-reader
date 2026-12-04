@@ -7,16 +7,22 @@ import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import zlib from '@ohos.zlib';
 import xml from '@ohos.xml';
 import { appDb } from '../../model/data/AppDatabase';
-import { Book, BookChapter, CooperativeScheduler } from '@legado/sourceengine';
+import { Book, BookChapter } from '@legado/sourceengine';
 import { ReaderImageMarker } from './ReaderImageMarker';
 import { LocalChapterContentLoader } from './LocalChapterContentLoader';
 import { EpubChapterPlanner, EpubPlannedChapter, EpubTocEntry } from './EpubChapterPlanner';
-import { EpubConvertResult, EpubHtmlConverter } from './EpubHtmlConverter';
+import { EpubHtmlConverter } from './EpubHtmlConverter';
+import { EpubSpineFile } from './EpubSpinePlanner';
+import { EpubSpinePlanTask } from '../concurrency/EpubSpinePlanTask';
+import { LocalBookContentFill } from './LocalBookContentFill';
 import { EpubTextOffsetMap } from './EpubTextOffsetMap';
 import { MobiImportTask } from '../concurrency/MobiImportTask';
 import { PdfBookService } from './pdf/PdfBookService';
 import { ComicArchiveChapter, ComicArchiveContent, LocalArchiveImport } from './LocalArchiveImport';
-import { TxtChapterMatcher, TxtTocResolvedRule, TxtTocRules } from './TxtTocRules';
+import { TxtTocResolvedRule, TxtTocRules } from './TxtTocRules';
+import { TxtChapterBatch } from './TxtFileScan';
+import { TxtScanTask } from '../concurrency/TxtScanTask';
+import { FileHashTask } from '../concurrency/FileHashTask';
 import { TxtTocRuleStore } from '../../utils/TxtTocRuleStore';
 import { ReadBookEngine } from './ReadBookEngine';
 import { copyFile, saveDocuments, selectDocuments } from '../../platform/Files';
@@ -54,7 +60,9 @@ class LocalImportOutcome {
 
 class LocalChapterData {
   title: string = '';
+  /** contentExact 为假时为空：导入只分章，正文到阅读时转换或由后台补齐（LocalBookContentFill）。 */
   content: string = '';
+  contentExact: boolean = true;
   sourcePath: string = '';
   variable: string = '';
   imageOnly: boolean = false;
@@ -84,11 +92,11 @@ class EpubPackageData {
   isComic: boolean = false;
 }
 
-class LocalSpineFile {
-  path: string = '';
-  isImage: boolean = false;
-  /** spine 里 linear="no" 的辅助内容。 */
-  nonLinear: boolean = false;
+class LocalDuplicateCheck {
+  /** 书架上内容相同的书；没有时为 null。 */
+  book: Book | null = null;
+  /** 算过的源文件指纹（有一样大的书才算），空串表示没算。 */
+  sourceHash: string = '';
 }
 
 class LocalBookMetadata {
@@ -142,10 +150,6 @@ export class LocalBookService {
   private static readonly MOBI_PARSER_VERSION: string = '3';
   private static readonly CBZ_PARSER_VERSION: string = '1';
   private static readonly FB2_PARSER_VERSION: string = '1';
-  /** 导入时同时预读的正文文件数。 */
-  private static readonly IMPORT_READ_AHEAD: number = 4;
-  /** 导入转换连续占用主线程的时长上限，超过后让出一次。 */
-  private static readonly IMPORT_SLICE_MS: number = 32;
 
   /**
    * 可导入的本地书格式。MOBI、AZW3（KF8）、FB2、CBZ 解析后与 EPUB 一样按解压目录阅读，书籍类型同为 TYPE_EPUB。
@@ -156,9 +160,6 @@ export class LocalBookService {
   static readonly UNSUPPORTED_FORMAT_MESSAGE: string = '仅支持 TXT、EPUB、MOBI、AZW3、FB2、PDF 和 CBZ 文件';
   /** 走 MOBI 解析流程（拆成 HTML 段再按 EPUB 分章）的格式。 */
   private static readonly MOBI_LIKE_FORMATS: string[] = ['mobi', 'azw3', 'azw', 'fb2', 'fbz'];
-  private static readonly TXT_READ_CHUNK_BYTES: number = 256 * 1024;
-  private static readonly TXT_MAX_CHAPTER_CHARS: number = 32 * 1024;
-  private static readonly TXT_DB_BATCH_SIZE: number = 16;
   private static readonly TXT_CHARSET_OVERRIDE_KEY: string = 'localCharsetOverride';
   private static readonly LOCAL_INTRO_TARGET_LENGTH: number = 96;
   /** 本书用的目录规则引用（见 TxtTocRules.ref），空串表示智能识别。 */
@@ -379,23 +380,18 @@ export class LocalBookService {
     }
     const charset = book.charset || LocalBookService.getTxtCharsetOverride(book) ||
       await LocalBookService.detectTextFileCharset(localPath);
-    const matcher = new TxtChapterMatcher(resolved);
+    const scanned = await TxtScanTask.preview(localPath, charset, resolved, sampleCount);
     const preview = new TxtTocPreview();
-    let matchedTitle = false;
-    await LocalBookService.scanTxtChapters(localPath, charset, matcher,
-      async (title: string, body: string): Promise<void> => {
-        preview.chapterCount++;
-        preview.totalChars += body.length;
-        if (body.length < TxtTocRules.SHORT_CHAPTER_CHARS) preview.shortCount++;
-        if (!matcher.isWordSplit() && title !== '正文' && !title.startsWith('正文（')) matchedTitle = true;
-        if (preview.items.length < sampleCount) {
-          const item = new TxtTocPreviewItem();
-          item.title = title;
-          item.length = body.length;
-          preview.items.push(item);
-        }
-      });
-    preview.noTitleMatched = !matcher.isWordSplit() && !matchedTitle;
+    preview.chapterCount = scanned.chapterCount;
+    preview.totalChars = scanned.totalChars;
+    preview.shortCount = scanned.shortCount;
+    preview.noTitleMatched = scanned.noTitleMatched;
+    for (let i = 0; i < scanned.titles.length; i++) {
+      const item = new TxtTocPreviewItem();
+      item.title = scanned.titles[i];
+      item.length = scanned.lengths[i] || 0;
+      preview.items.push(item);
+    }
     return preview;
   }
 
@@ -575,31 +571,65 @@ export class LocalBookService {
     if (!LocalBookService.isSupportedFormat(extension)) throw new Error(LocalBookService.UNSUPPORTED_FORMAT_MESSAGE);
     let contentHash = '';
     if (!await appDb.getBook(`local://${LocalBookService.hashText(identityUri || sourceUri)}`)) {
-      try {
-        contentHash = await LocalBookService.hashFile(sourceUri);
-      } catch (e) {
-        console.warn('[LocalBookService] Unable to fingerprint import source:', e);
-      }
-      const existing = await LocalBookService.findImportedBookByContentHash(contentHash);
-      if (existing) return new LocalImportOutcome(existing, true);
+      const duplicate = await LocalBookService.findImportedDuplicate(sourceUri);
+      if (duplicate.book) return new LocalImportOutcome(duplicate.book, true);
+      contentHash = duplicate.sourceHash;
     }
     const book = await LocalBookService.importBook(context, sourceUri, extension, sourceName,
       '', '', '', '', 0, 0, null, '', contentHash, identityUri);
     return new LocalImportOutcome(book, false);
   }
 
-  /** Only device-local imports count; WebDAV/OPDS copies are managed by their own libraries. */
-  private static async findImportedBookByContentHash(contentHash: string): Promise<Book | null> {
-    if (!contentHash) return null;
+  /**
+   * 书架上内容相同的本地书。先比文件大小：没有一样大的就不必读整个源文件算指纹（多数导入都是这样），
+   * 指纹改在复制进来之后和解析同时算（见 importBook）。有一样大的才算源文件指纹，候选书缺指纹的顺带补上。
+   * 只看设备上导入的书；WebDAV/OPDS 的副本由各自的书库管理。
+   */
+  private static async findImportedDuplicate(sourceUri: string): Promise<LocalDuplicateCheck> {
+    const result = new LocalDuplicateCheck();
+    let size = -1;
+    try {
+      size = (await fs.stat(sourceUri)).size;
+    } catch (e) {
+      console.warn('[LocalBookService] Unable to stat import source:', e);
+    }
     const books = await appDb.getAllBooks();
-    for (const book of books) {
-      if (LocalBookService.isLocalBook(book) && !book.getVariable('storageKind') &&
-        book.getVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY) === contentHash &&
-        LocalBookService.exists(book.getVariable('localFilePath'))) {
-        return book;
+    const candidates = books.filter((book: Book): boolean => {
+      if (!LocalBookService.isLocalBook(book) || book.getVariable('storageKind')) return false;
+      const localSize = LocalBookService.fileSize(book.getVariable('localFilePath'));
+      // 读不到源文件大小时退回原来的做法：和所有已有指纹的书比。
+      return size >= 0 ? localSize === size :
+        localSize >= 0 && !!book.getVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY);
+    });
+    if (candidates.length === 0) return result;
+    try {
+      result.sourceHash = await LocalBookService.hashFile(sourceUri);
+    } catch (e) {
+      console.warn('[LocalBookService] Unable to fingerprint import source:', e);
+      return result;
+    }
+    for (const book of candidates) {
+      let known = book.getVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY);
+      if (!known) {
+        known = await LocalBookService.ensureContentHash(book);
+        if (known) await appDb.updateBook(book, false, 'backfill_local_content_hash');
+      }
+      if (known === result.sourceHash) {
+        result.book = book;
+        return result;
       }
     }
-    return null;
+    return result;
+  }
+
+  /** 文件字节数；文件不存在或读不到时返回 -1。 */
+  private static fileSize(path: string): number {
+    if (!path) return -1;
+    try {
+      return fs.statSync(path).size;
+    } catch (_) {
+      return -1;
+    }
   }
 
   /**
@@ -822,17 +852,13 @@ export class LocalBookService {
     book.putVariable('localParserVersion', 'importing');
     book.putVariable('localSourceMtime', `${sourceStat.mtime}`);
     book.putVariable('localSourceSize', `${sourceStat.size}`);
-    let contentHash = knownContentHash;
-    try {
-      if (!contentHash) contentHash = await LocalBookService.hashFile(localPath);
-    } catch (e) {
-      // Fingerprinting is an enhancement for cross-device progress sync; a
-      // crypto capability issue must not make the local import fail.
-      console.warn('[LocalBookService] Unable to fingerprint local book:', e);
-    }
-    if (contentHash) {
-      book.putVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY, contentHash);
-    }
+    // 指纹用于去重和跨设备同步进度，在后台线程算，和下面的解析同时进行，解析完再记下。
+    // 算不出来不影响导入（加密能力出问题等）。
+    const contentHashTask: Promise<string> = knownContentHash ? Promise.resolve(knownContentHash) :
+      LocalBookService.hashFile(localPath).catch((e: Error): string => {
+        console.warn('[LocalBookService] Unable to fingerprint local book:', e);
+        return '';
+      });
     book.putVariable('bookAddTime', oldBook?.getVariable('bookAddTime') || `${Date.now()}`);
     if (webDavConnectionId) {
       book.originName = 'WebDAV';
@@ -873,6 +899,11 @@ export class LocalBookService {
         await appDb.insertBook(book);
       }
       await LocalBookService.rebuildTxtBook(context, book, localPath);
+      const txtHash = await contentHashTask;
+      if (txtHash) {
+        book.putVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY, txtHash);
+        await appDb.updateBook(book);
+      }
       return book;
     }
 
@@ -903,7 +934,7 @@ export class LocalBookService {
     book.latestChapterTime = Date.now();
     book.intro = '';
     book.putVariable('localContentIntroVersion', '6');
-    LocalBookService.migrateEpubProgress(book, oldChapterPath, oldChapterContent, epub);
+    await LocalBookService.migrateEpubProgress(book, oldChapterPath, oldChapterContent, epub);
 
     if (oldBook) {
       await appDb.updateBook(book);
@@ -912,10 +943,13 @@ export class LocalBookService {
     }
     await LocalBookService.persistEpubChapters(bookUrl, chapters);
     book.putVariable('localParserVersion', LocalBookService.parserVersionFor(extension));
+    const epubHash = await contentHashTask;
+    if (epubHash) book.putVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY, epubHash);
     await appDb.updateBook(book);
     if (oldExtractRoot && oldExtractRoot !== epub.extractRoot) {
       LocalBookService.deleteLocalPath(context, oldExtractRoot);
     }
+    LocalBookContentFill.schedule(bookUrl, true);
     return book;
   }
 
@@ -977,6 +1011,8 @@ export class LocalBookService {
     if (!localPath || !LocalBookService.exists(localPath)) return false;
     if (book.getVariable('localParserVersion') === LocalBookService.parserVersionFor(LocalBookService.formatOf(book)) &&
       !await LocalBookService.lostChapters(context, book)) {
+      // 导入时只分了章：上次后台补正文没做完（进程被杀等）的，打开时接着补。
+      LocalBookContentFill.schedule(book.bookUrl);
       return false;
     }
     await appDb.initWithContext(context);
@@ -1034,7 +1070,7 @@ export class LocalBookService {
     book.totalChapterNum = chapters.length;
     book.latestChapterTitle = chapters[chapters.length - 1].title;
     book.latestChapterTime = Date.now();
-    LocalBookService.migrateEpubProgress(book, oldChapterPath, oldChapterContent, epub);
+    await LocalBookService.migrateEpubProgress(book, oldChapterPath, oldChapterContent, epub);
     // 先换目录、后记解析版本：中途失败时库里仍是“importing”，下次打开会重来，不会停在空目录上。
     await LocalBookService.persistEpubChapters(book.bookUrl, chapters);
     book.putVariable('localParserVersion', LocalBookService.parserVersionFor(format));
@@ -1043,10 +1079,11 @@ export class LocalBookService {
     if (oldExtractRoot && oldExtractRoot !== epub.extractRoot) {
       LocalBookService.deleteLocalPath(context, oldExtractRoot);
     }
+    LocalBookContentFill.schedule(book.bookUrl, true);
   }
 
-  // 删旧章节和写新章节、正文在同一个事务里：导入时已经转换过的正文直接进缓存，打开章节时不必再转换一遍；
-  // 写入失败或进程中途被杀时旧目录原样保留。
+  // 删旧章节和写新章节在同一个事务里，写入失败或进程中途被杀时旧目录原样保留。
+  // 导入时只分章、没转换正文的章节不写正文行，阅读时按章转换，其余由 LocalBookContentFill 在后台补齐。
   private static async persistEpubChapters(bookUrl: string, chapters: LocalChapterData[]): Promise<void> {
     const dbChapters: BookChapter[] = [];
     const contents: string[] = [];
@@ -1060,9 +1097,9 @@ export class LocalBookService {
       chapter.resourceUrl = data.sourcePath;
       chapter.variable = data.variable;
       dbChapters.push(chapter);
-      contents.push(data.content || chapter.title);
+      contents.push(data.contentExact ? (data.content || chapter.title) : '');
     }
-    await appDb.replaceBookChaptersWithContents(bookUrl, dbChapters, contents);
+    await appDb.replaceBookChaptersWithContents(bookUrl, dbChapters, contents, true);
   }
 
   /** 重新解析前，当前阅读章节对应的 spine 文件路径。 */
@@ -1090,8 +1127,8 @@ export class LocalBookService {
   }
 
   // 章节划分方式变化后旧的章节序号不再对应原来的内容，按所在文件重新定位阅读进度。
-  private static migrateEpubProgress(book: Book, oldChapterPath: string, oldChapterContent: string,
-    epub: EpubPackageData): void {
+  private static async migrateEpubProgress(book: Book, oldChapterPath: string, oldChapterContent: string,
+    epub: EpubPackageData): Promise<void> {
     const count = epub.chapters.length;
     const index = !epub.isComic && oldChapterPath ?
       EpubChapterPlanner.chapterIndexForPath(epub.planned, oldChapterPath) : -1;
@@ -1106,8 +1143,11 @@ export class LocalBookService {
         // 正文里多了注释标记、少了脚注块，同一位置的偏移跟着变。
         const offset = Number(book.getVariable('readProgressCharOffsetV2'));
         if (Number.isFinite(offset) && offset > 0) {
+          const chapter = epub.chapters[index];
+          const content = chapter.contentExact ? chapter.content : await LocalChapterContentLoader.loadSegments(
+            epub.extractRoot, chapter.variable, chapter.sourcePath);
           book.putVariable('readProgressCharOffsetV2',
-            `${EpubTextOffsetMap.map(oldChapterContent, epub.chapters[index].content || '', offset)}`);
+            `${EpubTextOffsetMap.map(oldChapterContent, content || '', offset)}`);
         }
       }
       if (index !== book.durChapterIndex) {
@@ -1165,7 +1205,6 @@ export class LocalBookService {
     const charsetOverride = LocalBookService.getTxtCharsetOverride(book);
     book.charset = charsetOverride || await LocalBookService.detectTextFileCharset(localPath);
     const resolvedRule = await TxtTocRuleStore.resolve(context, LocalBookService.getTxtTocRuleRef(book));
-    const matcher = new TxtChapterMatcher(resolvedRule);
     book.putVariable(LocalBookService.TXT_TOC_RULE_SIGNATURE_KEY, TxtTocRules.signature(resolvedRule));
     const previousChapterCount = Math.max(book.totalChapterNum,
       await appDb.getBookChapterCount(book.bookUrl));
@@ -1174,7 +1213,7 @@ export class LocalBookService {
     await appDb.deleteBookChapters(book.bookUrl);
     await appDb.deleteBookCachedContent(book.bookUrl);
     const imported = await LocalBookService.importTxtChapters(
-      book.bookUrl, localPath, book.charset, book.name, book.author, matcher);
+      book.bookUrl, localPath, book.charset, book.name, book.author, resolvedRule);
     book.totalChapterNum = imported.chapterCount;
     book.latestChapterTitle = imported.latestTitle;
     book.latestChapterTime = Date.now();
@@ -1239,191 +1278,51 @@ export class LocalBookService {
     if (book.getVariable('readProgressChapterIndex')) book.putVariable('readProgressChapterIndex', `${index}`);
   }
 
+  /**
+   * 切章在 TaskPool 里做（见 TxtScanTask），切好的章节一批一批送回来，这里按批写库：
+   * 每批一个事务，字数在后台线程已经数好。
+   */
   private static async importTxtChapters(bookUrl: string, path: string, charset: string, bookName: string,
-    bookAuthor: string, matcher: TxtChapterMatcher): Promise<LocalTxtImportResult> {
+    bookAuthor: string, resolvedRule: TxtTocResolvedRule): Promise<LocalTxtImportResult> {
     const result = new LocalTxtImportResult();
-    let chapterBatch: BookChapter[] = [];
-    let contentBatch: string[] = [];
     let position = 0;
-
-    const flushBatch = async (): Promise<void> => {
-      if (chapterBatch.length === 0) return;
-      const pendingChapters = chapterBatch;
-      const pendingContents = contentBatch;
-      chapterBatch = [];
-      contentBatch = [];
-      await appDb.insertBookChaptersWithContents(bookUrl, pendingChapters, pendingContents);
+    const writeBatch = async (batch: TxtChapterBatch): Promise<void> => {
+      const chapters: BookChapter[] = [];
+      const contents: string[] = [];
+      for (let i = 0; i < batch.titles.length; i++) {
+        const title = batch.titles[i];
+        const body = batch.bodies[i] || '';
+        const content = body || title;
+        const dbChapter = new BookChapter();
+        dbChapter.bookUrl = bookUrl;
+        dbChapter.index = result.chapterCount;
+        dbChapter.title = title;
+        dbChapter.url = `${bookUrl}#chapter=${dbChapter.index}`;
+        dbChapter.resourceUrl = path;
+        chapters.push(dbChapter);
+        contents.push(content);
+        if (result.intro.length < LocalBookService.LOCAL_INTRO_TARGET_LENGTH) {
+          result.intro = LocalBookService.appendContentIntro(result.intro, content, title, bookName, bookAuthor);
+        }
+        result.chapterStarts.push(position);
+        result.chapterTitles.push(title);
+        position += content.length;
+        if (body.length < TxtTocRules.SHORT_CHAPTER_CHARS) result.shortCount++;
+        result.chapterCount++;
+        result.latestTitle = title;
+      }
+      await appDb.insertBookChaptersWithContents(bookUrl, chapters, contents, batch.chars);
     };
 
-    const sink = async (title: string, body: string): Promise<void> => {
-      const content = body || title;
-      const dbChapter = new BookChapter();
-      dbChapter.bookUrl = bookUrl;
-      dbChapter.index = result.chapterCount;
-      dbChapter.title = title;
-      dbChapter.url = `${bookUrl}#chapter=${dbChapter.index}`;
-      dbChapter.resourceUrl = path;
-      chapterBatch.push(dbChapter);
-      contentBatch.push(content);
-      if (result.intro.length < LocalBookService.LOCAL_INTRO_TARGET_LENGTH) {
-        result.intro = LocalBookService.appendContentIntro(result.intro, content, title, bookName, bookAuthor);
-      }
-      result.chapterStarts.push(position);
-      result.chapterTitles.push(title);
-      position += content.length;
-      if (body.length < TxtTocRules.SHORT_CHAPTER_CHARS) result.shortCount++;
-      result.chapterCount++;
-      result.latestTitle = title;
-      if (chapterBatch.length >= LocalBookService.TXT_DB_BATCH_SIZE) {
-        await flushBatch();
-      }
-    };
-
-    await LocalBookService.scanTxtChapters(path, charset, matcher, sink);
+    await TxtScanTask.scan(path, charset, resolvedRule, writeBatch);
     if (result.chapterCount === 0) {
-      await sink('正文', '暂无可阅读内容');
+      const empty = new TxtChapterBatch();
+      empty.titles = ['正文'];
+      empty.bodies = ['暂无可阅读内容'];
+      await writeBatch(empty);
       result.shortCount = 0;
     }
-    await flushBatch();
     return result;
-  }
-
-  /**
-   * 按规则逐行扫描 TXT，每分出一章调用一次 sink(标题, 正文)。正文已去掉首尾空白，可能为空串
-   * （标题后紧跟下一个标题）。导入和预览共用这一段，保证预览看到的就是应用后的结果。
-   */
-  private static async scanTxtChapters(path: string, charset: string, matcher: TxtChapterMatcher,
-    sink: (title: string, body: string) => Promise<void>): Promise<void> {
-    const wordSplit = matcher.isWordSplit();
-    let currentTitle = '';
-    let currentPart = 1;
-    let currentHasPersisted = false;
-    let emitted = 0;
-    let bodyParts: string[] = [];
-    let bodyLength = 0;
-
-    const persistCurrent = async (allowEmptyTitle: boolean): Promise<boolean> => {
-      let content = bodyParts.join('').trim();
-      if (allowEmptyTitle && !wordSplit) content = LocalBookService.dropTrailingSeparator(content);
-      bodyParts = [];
-      bodyLength = 0;
-      if (wordSplit) {
-        if (!content) return false;
-        emitted++;
-        await sink(`${emitted}. ${LocalBookService.txtLeadSentence(content)}`, content);
-        return true;
-      }
-      if (!content && (!allowEmptyTitle || !currentTitle || currentHasPersisted)) {
-        return false;
-      }
-      const baseTitle = currentTitle || '正文';
-      emitted++;
-      await sink(currentPart > 1 ? `${baseTitle}（${currentPart}）` : baseTitle, content);
-      currentHasPersisted = true;
-      return true;
-    };
-
-    const appendBodyText = async (text: string): Promise<void> => {
-      let remaining = text;
-      while (remaining.length > 0) {
-        const capacity = Math.max(1, LocalBookService.TXT_MAX_CHAPTER_CHARS - bodyLength);
-        const take = Math.min(capacity, remaining.length);
-        bodyParts.push(remaining.substring(0, take));
-        bodyLength += take;
-        remaining = remaining.substring(take);
-        if (bodyLength >= LocalBookService.TXT_MAX_CHAPTER_CHARS) {
-          const persisted = await persistCurrent(false);
-          if (persisted) currentPart++;
-        }
-      }
-    };
-
-    const consumeLine = async (rawLine: string, forceBody: boolean = false): Promise<void> => {
-      const line = rawLine.endsWith('\r') ? rawLine.substring(0, rawLine.length - 1) : rawLine;
-      if (wordSplit) {
-        await appendBodyText(`${line}\n`);
-        // 只在行尾切，不把一句话拦腰截断。
-        if (bodyLength >= matcher.wordsPerChapter) await persistCurrent(false);
-        return;
-      }
-      const candidate = LocalBookService.normalizeTxtChapterCandidate(line);
-      if (forceBody) matcher.noteBodyLine();
-      if (!forceBody && matcher.isTitle(line, candidate)) {
-        await persistCurrent(true);
-        currentTitle = candidate;
-        currentPart = 1;
-        currentHasPersisted = false;
-      } else {
-        await appendBodyText(`${line}\n`);
-      }
-    };
-
-    const file = await fs.open(path, fs.OpenMode.READ_ONLY);
-    const decoder = util.TextDecoder.create(charset || 'utf-8');
-    let carry = '';
-    let carryIsBody = false;
-    let isFirstChunk = true;
-    // 解码器自己留住流里不完整的尾字节，读缓冲区可以每块复用，不必每块新开。
-    const buffer = new ArrayBuffer(LocalBookService.TXT_READ_CHUNK_BYTES);
-    try {
-      while (true) {
-        const readSize = await fs.read(file.fd, buffer);
-        if (readSize <= 0) break;
-        const bytes = new Uint8Array(buffer, 0, readSize);
-        let decoded = decoder.decodeWithStream(bytes, { stream: true });
-        if (isFirstChunk) {
-          decoded = decoded.replace(/^\uFEFF/, '');
-          isFirstChunk = false;
-        }
-        const decodedText = carry + decoded;
-        let lineStart = 0;
-        let lineEnd = decodedText.indexOf('\n', lineStart);
-        while (lineEnd >= 0) {
-          const line = decodedText.substring(lineStart, lineEnd);
-          await consumeLine(line, carryIsBody && lineStart === 0);
-          carryIsBody = false;
-          lineStart = lineEnd + 1;
-          lineEnd = decodedText.indexOf('\n', lineStart);
-        }
-        carry = decodedText.substring(lineStart);
-        while (carry.length > LocalBookService.TXT_MAX_CHAPTER_CHARS) {
-          await appendBodyText(carry.substring(0, LocalBookService.TXT_MAX_CHAPTER_CHARS));
-          carry = carry.substring(LocalBookService.TXT_MAX_CHAPTER_CHARS);
-          carryIsBody = true;
-        }
-      }
-      const tail = decoder.decodeWithStream(new Uint8Array(0), { stream: false });
-      carry += tail;
-      if (carry || carryIsBody) {
-        await consumeLine(carry, carryIsBody);
-      }
-      await persistCurrent(true);
-    } finally {
-      await fs.close(file);
-    }
-  }
-
-  /** 章末那条把下一章隔开的长分隔线（──── 之类）不算正文。 */
-  private static dropTrailingSeparator(content: string): string {
-    const lastBreak = content.lastIndexOf('\n');
-    const lastLine = LocalBookService.normalizeTxtChapterCandidate(content.substring(lastBreak + 1));
-    if (!TxtChapterMatcher.isSeparatorLine(lastLine)) return content;
-    return lastBreak < 0 ? '' : content.substring(0, lastBreak).trim();
-  }
-
-  /** 按字数分章时的章节标题：取章首第一句，过长截断。 */
-  private static txtLeadSentence(content: string): string {
-    const text = content.replace(/^[\s\u3000]+/, '');
-    const end = text.search(/[。！？!?…\n]/);
-    let sentence = (end > 0 ? text.substring(0, end) : text).replace(/\s+/g, ' ').trim();
-    if (sentence.length > 18) sentence = `${sentence.substring(0, 18)}…`;
-    return sentence || '正文';
-  }
-
-  private static normalizeTxtChapterCandidate(value: string): string {
-    // trim() does not remove zero-width characters. Treat formatting-only lines as
-    // blank before applying the chapter-title grammar.
-    return (value || '').replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim();
   }
 
   private static appendContentIntro(currentIntro: string, content: string, chapterTitle: string = '',
@@ -1591,14 +1490,14 @@ export class LocalBookService {
       tocEntries = EpubChapterPlanner.parseNcxToc(ncxText, LocalBookService.parentPath(ncxPath), extractRoot);
     }
     const spineNodes = LocalBookService.findNodes(opf, 'itemref');
-    const files: LocalSpineFile[] = [];
+    const files: EpubSpineFile[] = [];
     for (const spine of spineNodes) {
       const idref = spine.attributes['idref'] || '';
       const item = manifest[idref];
       if (!item || !item.href) continue;
       const chapterPath = EpubHtmlConverter.resolvePath(opfDir, item.href, extractRoot);
       if (!chapterPath || !LocalBookService.exists(chapterPath)) continue;
-      const file = new LocalSpineFile();
+      const file = new EpubSpineFile();
       file.path = chapterPath;
       file.isImage = item.mediaType.toLowerCase().startsWith('image/');
       file.nonLinear = (spine.attributes['linear'] || '').toLowerCase() === 'no';
@@ -1622,9 +1521,9 @@ export class LocalBookService {
     result.title = mobi.title;
     result.author = mobi.author;
     result.coverPath = mobi.coverPath;
-    const files: LocalSpineFile[] = [];
+    const files: EpubSpineFile[] = [];
     for (const path of mobi.partPaths) {
-      const file = new LocalSpineFile();
+      const file = new EpubSpineFile();
       file.path = path;
       files.push(file);
     }
@@ -1663,89 +1562,29 @@ export class LocalBookService {
     }
   }
 
-  /**
-   * 按 spine 顺序转换并分章；EPUB 与 MOBI（拆成多个 HTML 文件后）共用。
-   * 读文件预读后面几个，与当前文件的转换并行；转换连续占用主线程超过一帧左右就让出一次，导入大书时界面不卡死。
-   */
-  private static async planSpineChapters(files: LocalSpineFile[], tocEntries: EpubTocEntry[],
+  /** 按 spine 顺序分章（见 EpubSpinePlanner）；EPUB 与 MOBI（拆成多个 HTML 文件后）共用，在 TaskPool 里做。 */
+  private static async planSpineChapters(files: EpubSpineFile[], tocEntries: EpubTocEntry[],
     extractRoot: string, result: EpubPackageData): Promise<void> {
-    const tocByPath = EpubChapterPlanner.groupTocByPath(tocEntries);
-    const planner = new EpubChapterPlanner(tocByPath.size > 0);
-    const included = (file: LocalSpineFile): boolean =>
-      // linear="no" 的辅助内容（弹注、答案页）不在正文阅读顺序里，除非目录明确列出。
-      !file.nonLinear || (tocByPath.get(file.path) || []).length > 0;
-    const reads = new Map<number, Promise<string>>();
-    const startRead = (index: number): void => {
-      if (index >= files.length || reads.has(index) || files[index].isImage || !included(files[index])) return;
-      const read = LocalChapterContentLoader.readHtmlFile(files[index].path);
-      // 预读失败在轮到这个文件时处理，这里先标记为已处理，避免未处理的拒绝。
-      read.catch((): void => {});
-      reads.set(index, read);
-    };
-    let sliceStart = Date.now();
-    const yieldIfBusy = async (): Promise<void> => {
-      if (Date.now() - sliceStart < LocalBookService.IMPORT_SLICE_MS) return;
-      // 不能用 0ms 定时器：预读好的文件不再经过原生回调，0ms 定时器在同一轮定时器处理里又到期，整本导入连成一个任务。
-      await CooperativeScheduler.yieldToEventLoop();
-      sliceStart = Date.now();
-    };
-    for (let index = 0; index < files.length; index++) {
-      const file = files[index];
-      const chapterPath = file.path;
-      const entries = tocByPath.get(chapterPath) || [];
-      if (!included(file)) continue;
-      planner.beginFile();
-      if (file.isImage) {
-        const imagePiece = new EpubConvertResult();
-        imagePiece.content = LocalBookService.createReaderImageMarker(chapterPath);
-        imagePiece.imagePaths = [chapterPath];
-        planner.addPiece(chapterPath, '', '', entries.length > 0 ? entries[0].title : '', imagePiece);
-      } else {
-        for (let ahead = index; ahead <= index + LocalBookService.IMPORT_READ_AHEAD; ahead++) startRead(ahead);
-        try {
-          const chapterHtml = await (reads.get(index) as Promise<string>);
-          const body = EpubHtmlConverter.bodyOf(chapterHtml);
-          const documentTitle = EpubHtmlConverter.titleOf(chapterHtml);
-          const fallbackTitle = documentTitle && documentTitle !== result.title ? documentTitle : '';
-          const pageStyle = await LocalChapterContentLoader.pageStyle(chapterHtml, chapterPath, extractRoot);
-          for (const cut of EpubChapterPlanner.planFileCuts(body, entries)) {
-            const converted = await LocalChapterContentLoader.convertBody(body, chapterPath, extractRoot,
-              cut.startId, cut.endId, pageStyle);
-            planner.addPiece(chapterPath, cut.startId, cut.endId, cut.title, converted, fallbackTitle);
-            await yieldIfBusy();
-          }
-        } catch (error) {
-          console.warn('预解析 EPUB spine 内容失败:', chapterPath, error);
-        } finally {
-          reads.delete(index);
-        }
-      }
-      planner.endFile();
-      await yieldIfBusy();
-    }
-    EpubHtmlConverter.clearAnchorIndex();
-
-    if (planner.isComicDominant()) {
+    const plan = await EpubSpinePlanTask.plan(files, tocEntries, extractRoot, result.title);
+    if (plan.isComic) {
       const waterfall = new LocalChapterData();
-      waterfall.title = result.title || (planner.chapters.length > 0 ? planner.chapters[0].title : '') || '漫画正文';
-      waterfall.content = planner.chapters
-        .map((chapter: EpubPlannedChapter): string => chapter.content)
-        .filter((content: string): boolean => !!content.trim())
-        .join('\n\n');
+      waterfall.title = result.title || (plan.chapters.length > 0 ? plan.chapters[0].title : '') || '漫画正文';
+      waterfall.content = plan.waterfall;
       waterfall.imageOnly = LocalBookService.hasEpubImageMarkers(waterfall.content);
       result.chapters.push(waterfall);
       result.isComic = true;
-    } else {
-      result.planned = planner.chapters;
-      for (const planned of planner.chapters) {
-        const chapter = new LocalChapterData();
-        chapter.title = planned.title;
-        chapter.content = planned.content;
-        chapter.sourcePath = planned.segments.length > 0 ? planned.segments[0].path : '';
-        chapter.variable = EpubChapterPlanner.encodeVariable(planned.segments, planned.headings);
-        chapter.imageOnly = planned.imageOnly;
-        result.chapters.push(chapter);
-      }
+      return;
+    }
+    result.planned = plan.chapters;
+    for (const planned of plan.chapters) {
+      const chapter = new LocalChapterData();
+      chapter.title = planned.title;
+      chapter.content = planned.contentExact ? planned.content : '';
+      chapter.contentExact = planned.contentExact;
+      chapter.sourcePath = planned.segments.length > 0 ? planned.segments[0].path : '';
+      chapter.variable = EpubChapterPlanner.encodeVariable(planned.segments, planned.headings);
+      chapter.imageOnly = planned.imageOnly;
+      result.chapters.push(chapter);
     }
   }
 
@@ -2161,7 +2000,17 @@ export class LocalBookService {
     return (hash >>> 0).toString(16);
   }
 
+  /** 文件的 SHA-256：在 TaskPool 里算，线程池出故障时退回主线程分块读。 */
   private static async hashFile(path: string): Promise<string> {
+    try {
+      return await FileHashTask.sha256(path);
+    } catch (e) {
+      console.warn('[LocalBookService] TaskPool hash failed, hash on the main thread:', e);
+    }
+    return await LocalBookService.hashFileOnMainThread(path);
+  }
+
+  private static async hashFileOnMainThread(path: string): Promise<string> {
     const file = await fs.open(path, fs.OpenMode.READ_ONLY);
     const digest = cryptoFramework.createMd('SHA256');
     const chunkSize = 256 * 1024;
