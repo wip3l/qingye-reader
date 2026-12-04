@@ -139,6 +139,8 @@ struct Index {
   @State floatingTabBarLift: number = 0;
   @State floatingTabBarScaleX: number = 1;
   @State floatingTabBarScaleY: number = 1;
+  /** 底栏收起/放出的关键帧播到什么时候（Date.now()）；这之前反向就从当前画面直接过渡。 */
+  private floatingBarMotionUntil: number = 0;
   /** 平铺底栏是否已滑走；伴生条据此落到底部。位移和透明度由 flatTabBarShift 逐帧写给页签控制器。 */
   @State flatTabBarHidden: boolean = false;
   private flatTabBarShift: number = 0;
@@ -1598,7 +1600,15 @@ struct Index {
     const merged = hidden && this.globalTtsActive;
     if (hidden === this.immersiveTabBarHidden && merged === this.globalTtsBarMerged) return;
     const ui = this.getUIContext();
+    const now = Date.now();
+    if (hidden !== this.immersiveTabBarHidden && now < this.floatingBarMotionUntil) {
+      // 上一段收放还没播完就要反过来（快速上下滑）：不再从头播上跳，从当前画面用弹簧直接回到目标。
+      this.floatingBarMotionUntil = 0;
+      this.settleFloatingBar(hidden, merged, curves.springMotion(0.36, 0.9));
+      return;
+    }
     if (hidden && !this.immersiveTabBarHidden) {
+      this.floatingBarMotionUntil = now + (merged ? 670 : 310);
       ui.keyframeAnimateTo({ iterations: 1 }, [
         {
           duration: 210, curve: Curve.FastOutSlowIn, event: (): void => {
@@ -1624,6 +1634,7 @@ struct Index {
     if (!hidden) {
       // 从圆钮放出：伴生条先升起，底栏晚 150ms 再从圆钮里撑开，免得从伴生条底下穿过去。
       const fromMerged = this.globalTtsBarMerged;
+      this.floatingBarMotionUntil = now + (fromMerged ? 580 : 410);
       if (fromMerged) this.undockGlobalTtsAccessory();
       ui.keyframeAnimateTo({ iterations: 1, delay: fromMerged ? 150 : 0 }, [
         {
@@ -1646,7 +1657,13 @@ struct Index {
       return;
     }
     // 已收起时朗读开始或停止：圆钮与整条收起之间直接过渡。
-    ui.animateTo({ duration: 320, curve: Curve.Friction }, (): void => {
+    this.settleFloatingBar(hidden, merged, Curve.Friction, 320);
+  }
+
+  /** 底栏和伴生条一段动画直接到收起/放出的最终状态，不带上跳。 */
+  private settleFloatingBar(hidden: boolean, merged: boolean, curve: Curve | ICurve, duration?: number): void {
+    this.getUIContext().animateTo({ duration: duration, curve: curve }, (): void => {
+      this.immersiveTabBarHidden = hidden;
       this.floatingTabBarLift = 0;
       this.floatingTabBarScaleX = 1;
       this.floatingTabBarScaleY = 1;

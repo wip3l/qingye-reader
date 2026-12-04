@@ -3446,7 +3446,8 @@ export struct BookshelfPage {
               if (pageKey === this.shelfPageKey()) {
                 const page = this.shelfCategoryPage(pageKey);
                 page.listOffset = page.listScroller.currentOffset().yOffset;
-                this.onShelfListScroll(delta, page.listOffset);
+                this.onShelfListScroll(delta, page.listOffset,
+                  BookshelfPage.pastScrollEnd(page.listScroller, page.listOffset));
               }
             })
             .onScrollStop(() => {
@@ -5979,15 +5980,25 @@ export struct BookshelfPage {
     return !this.isLoading && this.books.length > 0 && !this.isBookMultiSelect ? this.shelfHeaderCollapse : 0;
   }
 
-  onShelfListScroll(delta: number, offset: number): void {
+  /** 列表越过底部、正在回弹的那一段（内容不够一屏时往上推全在这一段里）。 */
+  static pastScrollEnd(scroller: Scroller, offset: number): boolean {
+    return offset > 0 && scroller.isAtEnd();
+  }
+
+  onShelfListScroll(delta: number, offset: number, pastEnd: boolean = false): void {
     this.shelfLastInteractionAt = Date.now();
     const reveal = CollapsingHeader.backdropReveal(offset);
     if (reveal !== this.shelfHeaderBackdropReveal) this.shelfHeaderBackdropReveal = reveal;
     if (this.shelfCategoryAnimating) return;
     if (this.shelfImmersiveActive()) {
+      // 底部回弹往回走不算往回滑：不然上推刚把底栏收起，回弹又把它放出来，底栏收到一半折回去。
+      if (pastEnd && delta < 0) return;
       this.onShelfImmersiveScroll(delta, offset);
       return;
     }
+    // 标题行（连带底栏）跟着实际滚动距离收放，越过底部的上推和回弹都不是滚动：
+    // 内容不够一屏时，上推会把底栏收起、松手回弹又放出来。
+    if (pastEnd) return;
     const next = CollapsingHeader.next(this.shelfHeaderCollapse, delta, offset);
     if (next !== this.shelfHeaderCollapse) {
       this.shelfHeaderCollapse = next;
@@ -6182,8 +6193,9 @@ export struct BookshelfPage {
   }
 
   /** 沉浸时分组页的滚动：标题栏不动，只收放底栏。 */
-  onTileGroupBarScroll(delta: number, offset: number): void {
+  onTileGroupBarScroll(delta: number, offset: number, pastEnd: boolean = false): void {
     if (!this.shelfImmersiveActive()) return;
+    if (pastEnd && delta < 0) return;
     const next = CollapsingHeader.next(this.tileGroupBarCollapse, delta, Math.max(offset, CollapsingHeader.DISTANCE));
     if (next === this.tileGroupBarCollapse) return;
     this.tileGroupBarCollapse = next;
@@ -6915,9 +6927,9 @@ export struct BookshelfPage {
           const reveal = CollapsingHeader.backdropReveal(page.tileOffset);
           if (reveal !== this.tileGroupBackdropReveal) this.tileGroupBackdropReveal = reveal;
           this.shelfLastInteractionAt = Date.now();
-          this.onTileGroupBarScroll(delta, page.tileOffset);
+          this.onTileGroupBarScroll(delta, page.tileOffset, BookshelfPage.pastScrollEnd(page.tileScroller, page.tileOffset));
         } else {
-          this.onShelfListScroll(delta, page.tileOffset);
+          this.onShelfListScroll(delta, page.tileOffset, BookshelfPage.pastScrollEnd(page.tileScroller, page.tileOffset));
         }
       }
     })
@@ -6985,9 +6997,9 @@ export struct BookshelfPage {
           const reveal = CollapsingHeader.backdropReveal(page.tileOffset);
           if (reveal !== this.tileGroupBackdropReveal) this.tileGroupBackdropReveal = reveal;
           this.shelfLastInteractionAt = Date.now();
-          this.onTileGroupBarScroll(delta, page.tileOffset);
+          this.onTileGroupBarScroll(delta, page.tileOffset, BookshelfPage.pastScrollEnd(page.tileScroller, page.tileOffset));
         } else {
-          this.onShelfListScroll(delta, page.tileOffset);
+          this.onShelfListScroll(delta, page.tileOffset, BookshelfPage.pastScrollEnd(page.tileScroller, page.tileOffset));
         }
       }
     })
