@@ -27,6 +27,8 @@ class MediaController {
 let resolveContent = async () => ({ url: 'https://cdn.example/v.mp4', pageUrl: 'https://site.example/watch/1', error: '', headers: {} });
 const context = vm.createContext({
   console: { warn() {}, info() {} },
+  // 与 VideoPlayer.ets 顶部的重连间隔一致。
+  ERROR_RETRY_DELAYS_MS: [1000, 2500, 5000],
   VideoController: MediaController, webview: { WebviewController: MediaController },
   Scroller: class {}, EpisodeDataSource: class { replace() {} }, SeekMode: { Accurate: 0, ClosestKeyframe: 3 },
   WebBookService: class {
@@ -322,14 +324,21 @@ page.onVideoPrepared(300);
 assert.ok(!page.controller.calls.includes('start'), 'background preparation must not start playback');
 page.stopPlayback();
 
+// 重来也没用的错误（如拒绝访问 5411005）：隔一会儿只重取一次地址。
 const retry = newPage();
 await retry.playEpisode(0, 85);
 const beforeRetry = requests.length;
-retry.onVideoError(5411002);
+retry.onVideoError(5411005);
+await flush();
+assert.equal(requests.length, beforeRetry, 'retry waits before reconnecting');
+const firstRetry = timers.get(retry.errorRetryTimerId);
+assert.equal(firstRetry.ms, 1000);
+timers.delete(retry.errorRetryTimerId); firstRetry.fn();
 await flush();
 assert.equal(requests.length, beforeRetry + 1);
-retry.onVideoError(5411002);
+retry.onVideoError(5411005);
 await flush();
+assert.equal(retry.errorRetryTimerId, -1, 'only one automatic URL refresh');
 assert.equal(requests.length, beforeRetry + 1, 'only one automatic URL refresh');
 assert.equal(retry.webMode, false, 'network failures require explicit web selection');
 assert.equal(retry.playbackFailed, true);
@@ -342,6 +351,10 @@ const expired = newPage();
 await expired.playEpisode(0, 85);
 resolveContent = async () => ({ url: '', pageUrl: '', error: '网络失败', headers: {} });
 expired.onVideoError(5411002);
+// 读流出错按网络波动处理：隔 1 秒重取地址，状态行先显示正在重连。
+assert.equal(expired.statusText, '播放中断，正在重新连接（1/3）…');
+const expiredRetry = timers.get(expired.errorRetryTimerId);
+timers.delete(expired.errorRetryTimerId); expiredRetry.fn();
 await flush();
 assert.equal(expired.videoPageUrl, 'https://site.example/watch/1', 'failed URL refresh keeps the known episode web page');
 assert.equal(expired.statusText, '网络失败');
@@ -452,7 +465,7 @@ assert.equal(requests.length, beforeRefresh + 1, 'long pause refreshes the playb
 await flush();
 assert.equal(longPause.book.durChapterPos, 70);
 assert.equal(longPause.resumeSec, 70);
-assert.equal(longPause.retried, false, 'refreshing keeps the automatic error retry');
+assert.equal(longPause.errorRetries, 0, 'refreshing keeps the automatic error retries');
 longPause.stopPlayback();
 
 // Expired addresses answer 403; that is retried once with a fresh address too.
@@ -460,6 +473,8 @@ const forbidden = newPage();
 await forbidden.playEpisode(0, 30);
 const beforeForbidden = requests.length;
 forbidden.onVideoError(5411005);
+const forbiddenRetry = timers.get(forbidden.errorRetryTimerId);
+timers.delete(forbidden.errorRetryTimerId); forbiddenRetry.fn();
 await flush();
 assert.equal(requests.length, beforeForbidden + 1);
 assert.equal(forbidden.resumeSec, 30);
@@ -507,16 +522,20 @@ stall.stopPlayback();
 const refill = newPage();
 await refill.playEpisode(0, 100);
 refill.onVideoError(5411002);
+const refillRetry = timers.get(refill.errorRetryTimerId);
+timers.delete(refill.errorRetryTimerId); refillRetry.fn();
 await flush();
-assert.equal(refill.retried, true);
+assert.equal(refill.errorRetries, 1);
 refill.onVideoPrepared(600);
 refill.onVideoUpdated(100);
 refill.onVideoUpdated(120);
-assert.equal(refill.retried, true, 'twenty seconds is not yet steady playback');
+assert.equal(refill.errorRetries, 1, 'twenty seconds is not yet steady playback');
 refill.onVideoUpdated(131);
-assert.equal(refill.retried, false, 'steady playback restores the automatic retry');
+assert.equal(refill.errorRetries, 0, 'steady playback restores the automatic retries');
 const beforeRefill = requests.length;
 refill.onVideoError(5411002);
+const refillAgain = timers.get(refill.errorRetryTimerId);
+timers.delete(refill.errorRetryTimerId); refillAgain.fn();
 await flush();
 assert.equal(requests.length, beforeRefill + 1);
 refill.handleNativeStart(refill.nativeAttempts[0]);
