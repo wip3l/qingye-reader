@@ -172,7 +172,8 @@ context.BookshelfSortHelper = { releaseReadTimes: () => { heldReleases++; } };
 context.BookshelfPage = { SHELF_RETURN_QUICK_REFRESH: 120 };
 Object.assign(shelf, { loadTimer: -1, shelfBookReturnRefreshTimer: -1,
   loadBooks: () => { refreshes++; return Promise.resolve(); },
-  playShelfReorder: () => { refreshes++; return Promise.resolve(); }, clearShelfReorderLayers() {} });
+  playShelfReorder: () => { refreshes++; return Promise.resolve(); }, clearShelfReorderLayers() {},
+  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() { this.shelfCaseReturnUrl = ''; } });
 storage.set('shelfBookMotionUntil', now + 500);
 shelf.scheduleLoadBooks();
 advance(80); assert.equal(refreshes, 0, 'saving progress cannot rebuild the shelf during opening');
@@ -199,6 +200,19 @@ await Promise.resolve(); await Promise.resolve();
 assert.equal(heldReleases > 0, true, 'the held reading time is released after the return refresh');
 assert.equal(storage.get('shelfReturnRefreshNonce') > 0, true, 'the return refresh is always reported');
 storage.delete('shelfReturnBackdrop');
+// Bookcase layout: the reader landed on the pulled-out 3D book turned to face the reader. The refresh (and any
+// move to a new place) waits until that book has turned back onto the shelf, however long the usual deadline is.
+let caseReturnDone = null;
+Object.assign(shelf, { shelfCaseReturnUrl: 'book', shelfCasePulledUrl: 'book',
+  playShelfCaseReturn: (_bookUrl, done) => { caseReturnDone = done; } });
+shelf.closeShelfBook('book');
+advance(1000); assert.equal(refreshes, 3, 'the shelf is not rebuilt while the 3D book is still turning back');
+caseReturnDone(); assert.equal(refreshes, 4, 'refresh once the book is back on the shelf');
+Object.assign(shelf, { shelfCaseReturnUrl: 'book', shelfCasePulledUrl: '' });
+shelf.closeShelfBook('book');
+assert.equal(shelf.shelfCaseReturnUrl, '', 'a hand-off that no longer holds is dropped');
+shelf.cancelShelfBookOpening(); advance(1000);
+await Promise.resolve(); await Promise.resolve();
 
 const reader = hostFor(read('pages/ReadBook.ets'),
   ['isReaderPaginationInteractionBusy', 'isReaderPageMotionActive']);

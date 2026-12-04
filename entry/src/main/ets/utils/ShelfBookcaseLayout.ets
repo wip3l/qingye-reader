@@ -3,7 +3,7 @@ import { ShelfTileSortEntry } from '../core/book/ShelfDataSources';
 
 /**
  * 书柜里一层上的一件东西，x 是它在这一层可摆放区域里的左边位置（vp）。
- * kind：book 立着的书（angle > 0 时以书底右角为轴往右斜靠）、lie 平放的一摞书、cd 有声书光盘、box 分组书盒、deco 摆件。
+ * kind：book 立着的书（angle > 0 时以书底右角为轴往右斜靠）、lie 平放的一摞书、rec 有声书唱片封套、box 分组书盒、deco 摆件。
  */
 export class ShelfCaseItem {
   kind: string = 'book';
@@ -63,26 +63,32 @@ class ShelfCaseUnit {
 }
 
 /**
- * 书柜布局：按每件东西的宽度一层层装，装不下就换下一层。书脊的宽窄、高矮、斜靠与平放都按书的地址哈希取，
- * 同一本书每次排出来都一样；层末空出来的位置够大时放一件摆件。
+ * 书柜布局：一条条搁板，按每件东西的宽度一层层装，装不下就换下一层。书脊的宽窄、高矮、斜靠与平放都按书的地址哈希取，
+ * 同一本书每次排出来都一样；摆件隔几本书穿插一件，层末空出来的位置够大时再放一件。
  */
 export class ShelfBookcaseLayout {
-  /** 柜子离屏幕两边、柜框、框内留白。 */
-  static readonly SIDE: number = 14;
-  static readonly FRAME: number = 8;
-  static readonly PAD: number = 8;
-  /** 一格的内高与书的最大高度。 */
-  static readonly WALL_HEIGHT: number = 150;
-  static readonly BOOK_MAX: number = 134;
-  static readonly BOARD_HEIGHT: number = 18;
-  static readonly ROW_GAP: number = 16;
+  /** 搁板离屏幕两边的距离、书离搁板两端的距离。 */
+  static readonly SIDE: number = 12;
+  static readonly PAD: number = 10;
+  /** 一层放书的高度与书的最大高度。 */
+  static readonly WALL_HEIGHT: number = 148;
+  static readonly BOOK_MAX: number = 138;
+  /** 搁板：上表面一条、前沿一条；书底压进上表面 LEDGE_OVERLAP。 */
+  static readonly LEDGE_TOP: number = 8;
+  static readonly LEDGE_FRONT: number = 9;
+  static readonly LEDGE_OVERLAP: number = 6;
+  static readonly ROW_GAP: number = 20;
   static readonly GAP: number = 2;
-  static readonly OBJECT_GAP: number = 6;
-  static readonly BOX_WIDTH: number = 74;
-  static readonly BOX_HEIGHT: number = 112;
-  static readonly CD_WIDTH: number = 98;
-  static readonly CD_SIZE: number = 88;
-  static readonly DECOS: string[] = ['bookend', 'plant', 'hourglass'];
+  static readonly OBJECT_GAP: number = 7;
+  static readonly BOX_WIDTH: number = 64;
+  static readonly BOX_HEIGHT: number = 128;
+  /** 有声书：封套 REC_SLEEVE 见方，右边露出半张 REC_DISC 直径的唱片。 */
+  static readonly REC_WIDTH: number = 112;
+  static readonly REC_SLEEVE: number = 84;
+  static readonly REC_DISC: number = 76;
+  static readonly DECOS: string[] = ['clock', 'vase', 'radio', 'candle', 'globe', 'frame'];
+  /** 每隔这么多本立着的书穿插一件摆件。 */
+  static readonly DECO_EVERY: number = 9;
 
   static hash(text: string): number {
     let value = 2166136261;
@@ -94,41 +100,47 @@ export class ShelfBookcaseLayout {
   }
 
   static contentWidth(viewportWidth: number): number {
-    const inset = (ShelfBookcaseLayout.SIDE + ShelfBookcaseLayout.FRAME + ShelfBookcaseLayout.PAD) * 2;
+    const inset = (ShelfBookcaseLayout.SIDE + ShelfBookcaseLayout.PAD) * 2;
     return Math.max(200, Math.floor(viewportWidth - inset));
   }
 
   static spineWidth(book: Book): number {
-    return 26 + ShelfBookcaseLayout.hash(book.bookUrl) % 11;
+    return 27 + ShelfBookcaseLayout.hash(book.bookUrl) % 12;
   }
 
   static spineHeight(book: Book): number {
-    const ratio = 0.8 + ((ShelfBookcaseLayout.hash(book.bookUrl) >>> 8) % 19) / 100;
+    const ratio = 0.78 + ((ShelfBookcaseLayout.hash(book.bookUrl) >>> 8) % 23) / 100;
     return Math.round(ShelfBookcaseLayout.BOOK_MAX * ratio);
   }
 
   static leanAngle(book: Book): number {
-    return 8 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 16) % 6;
+    return 8 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 16) % 7;
   }
 
   static lieLength(book: Book): number {
-    return 104 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 4) % 18;
+    return 106 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 4) % 18;
   }
 
   static lieThick(book: Book): number {
-    return 21 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 12) % 6;
+    return 23 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 12) % 6;
   }
 
   static decoWidth(deco: string): number {
-    if (deco === 'plant') return 54;
-    if (deco === 'hourglass') return 32;
-    return 22;
+    if (deco === 'clock') return 56;
+    if (deco === 'radio') return 68;
+    if (deco === 'vase') return 48;
+    if (deco === 'candle') return 28;
+    if (deco === 'globe') return 60;
+    return 68;
   }
 
   static decoHeight(deco: string): number {
-    if (deco === 'plant') return 70;
-    if (deco === 'hourglass') return 60;
-    return 92;
+    if (deco === 'clock') return 64;
+    if (deco === 'radio') return 56;
+    if (deco === 'vase') return 90;
+    if (deco === 'candle') return 82;
+    if (deco === 'globe') return 88;
+    return 60;
   }
 
   private static wantsLean(book: Book): boolean {
@@ -154,12 +166,24 @@ export class ShelfBookcaseLayout {
    * LazyForEach 才会重建这一层。
    */
   static pack(entries: ShelfTileSortEntry[], viewportWidth: number, prefix: string,
-    bookKey: (book: Book) => string): ShelfCaseRow[] {
+    bookKey: (book: Book) => string, decor: boolean): ShelfCaseRow[] {
     const width = ShelfBookcaseLayout.contentWidth(viewportWidth);
     const rows: ShelfCaseRow[] = [];
     let current: ShelfCaseItem[] = [];
     let cursor = 0;
     let decoTurn = 0;
+    let sinceDeco = 0;
+
+    const makeDeco = (): ShelfCaseItem => {
+      const deco = ShelfBookcaseLayout.DECOS[decoTurn % ShelfBookcaseLayout.DECOS.length];
+      const item = new ShelfCaseItem();
+      item.kind = 'deco';
+      item.deco = deco;
+      item.width = ShelfBookcaseLayout.decoWidth(deco);
+      item.height = ShelfBookcaseLayout.decoHeight(deco);
+      item.key = `deco_${deco}_${decoTurn}`;
+      return item;
+    };
 
     const close = (): void => {
       if (current.length === 0) return;
@@ -171,20 +195,15 @@ export class ShelfBookcaseLayout {
         cursor = last.x + last.width + ShelfBookcaseLayout.GAP;
       }
       const left = width - cursor;
-      for (let attempt = 0; attempt < ShelfBookcaseLayout.DECOS.length; attempt++) {
-        const deco = ShelfBookcaseLayout.DECOS[(decoTurn + attempt) % ShelfBookcaseLayout.DECOS.length];
-        const decoWidth = ShelfBookcaseLayout.decoWidth(deco);
-        if (decoWidth + 12 > left) continue;
-        const item = new ShelfCaseItem();
-        item.kind = 'deco';
-        item.deco = deco;
-        item.width = decoWidth;
-        item.height = ShelfBookcaseLayout.decoHeight(deco);
-        item.x = cursor + Math.max(6, Math.round((left - decoWidth) / 2));
-        item.key = `deco_${deco}`;
-        current.push(item);
-        decoTurn++;
-        break;
+      // 层末的空位够放下一件摆件、这一层又还没有摆件时放一件。
+      if (decor && !current.some((item: ShelfCaseItem): boolean => item.kind === 'deco')) {
+        const item = makeDeco();
+        if (item.width + 14 <= left) {
+          item.x = cursor + Math.max(8, Math.round((left - item.width) * 0.55));
+          current.push(item);
+          decoTurn++;
+          sinceDeco = 0;
+        }
       }
       const row = new ShelfCaseRow();
       row.items = current;
@@ -235,11 +254,11 @@ export class ShelfBookcaseLayout {
         continue;
       }
       if (BookTypeSupport.isAudio(book)) {
-        item.kind = 'cd';
+        item.kind = 'rec';
         item.book = book;
-        item.width = ShelfBookcaseLayout.CD_WIDTH;
-        item.height = ShelfBookcaseLayout.CD_SIZE;
-        item.key = `cd_${book.bookUrl}`;
+        item.width = ShelfBookcaseLayout.REC_WIDTH;
+        item.height = ShelfBookcaseLayout.REC_SLEEVE;
+        item.key = `rec_${book.bookUrl}`;
         unit.separate = true;
         place(unit);
         index++;
@@ -260,7 +279,7 @@ export class ShelfBookcaseLayout {
           length = Math.max(length, lieLength + shift);
           height += ShelfBookcaseLayout.lieThick(lying);
         });
-        item.width = length + 4;
+        item.width = length + 2;
         item.height = height;
         item.key = `lie_${book.bookUrl}`;
         unit.separate = true;
@@ -268,6 +287,18 @@ export class ShelfBookcaseLayout {
         index += 3;
         continue;
       }
+      // 隔几本书穿插一件摆件：放得下才放，不放在一层的开头。
+      if (decor && sinceDeco >= ShelfBookcaseLayout.DECO_EVERY && current.length > 0) {
+        const decoUnit = new ShelfCaseUnit();
+        decoUnit.item = makeDeco();
+        decoUnit.separate = true;
+        if (cursor + decoUnit.item.width + ShelfBookcaseLayout.OBJECT_GAP + ShelfBookcaseLayout.spineWidth(book) <= width) {
+          place(decoUnit);
+          decoTurn++;
+          sinceDeco = 0;
+        }
+      }
+      sinceDeco++;
       item.kind = 'book';
       item.book = book;
       item.height = ShelfBookcaseLayout.spineHeight(book);

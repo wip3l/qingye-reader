@@ -38,7 +38,9 @@ class ShelfCategoryPage {
     this.listSource = dataSource('list'); this.tileSource = dataSource('tile'); this.entrySource = dataSource('entry');
   }
 }
+let putBacks = 0;
 const context = vm.createContext({
+  get putBacks() { return putBacks; }, set putBacks(value) { putBacks = value; },
   SHELF_GROUP_ZOOM_IN_DURATION: 420, SHELF_GROUP_ZOOM_OUT_DURATION: 340, SHELF_GROUP_ZOOM_LARGE: 1.06,
   SHELF_GROUP_ZOOM_SMALL: 0.94, SHELF_GROUP_PAGE_PREPARE_OPACITY: 0.01, SHELF_GROUP_MOTION_WATCHDOG: 2400,
   SHELF_GROUP_COVER_WAIT: 150, SHELF_GROUP_FRAME_RATE: { min: 60, max: 120, expected: 120 },
@@ -63,6 +65,8 @@ vm.runInContext(stripTypeScriptTypes(`class BookshelfPage {
   reportShelfBarCollapse() {}
   shouldUseMultiSelectSections() { return false; }
   isBookcaseLayout() { return false; }
+  // 书柜布局里抽出来的书；这里只记次数。
+  putBackShelfCaseBook() { putBacks++; }
   ${methods}
 }
 globalThis.Shelf = BookshelfPage;`), context);
@@ -319,6 +323,16 @@ assert.equal(shelf.shelfCoverSyncLoad('https://cdn/cover.jpg', true), false);
 assert.doesNotMatch(source, /tileGroupBareBody|tileGroupMotionBackground|tileGroupBackgroundLayer/);
 assert.equal((source.match(/HomeThemeBackdrop\(/g) || []).length, 1, 'one shelf backdrop only');
 assert.doesNotMatch(source, /tileGroupCurtain|swapTileGroupPage|returnToTileGroupShelf|tileGroupRootPages|flyIntoTileGroup|TileGroupPreviewSource/);
+// 书柜布局：抽出来的 3D 书挂在书架页根部，不跟着某一层走。进出分组页、换分组时都要把它放回去，
+// 否则在分组页里抽出的书会留在书架那一层的位置上，把那里的书挡住。
+assert.equal(putBacks > 0, true, 'opening or leaving a group page puts a pulled-out bookcase book back');
+const motionStart = source.indexOf('  beginTileGroupMotion(');
+assert.match(source.slice(motionStart, source.indexOf('\n  }', motionStart)), /this\.putBackShelfCaseBook\(false\)/);
+const groupChanged = source.indexOf('  onActiveShelfGroupChanged(): void {');
+assert.match(source.slice(groupChanged, source.indexOf('\n  }', groupChanged)), /this\.putBackShelfCaseBook\(false\)/);
+assert.match(source, /@Watch\('onShelfCasePageChanged'\) shelfScope/);
+assert.match(source, /@Watch\('onShelfCasePageChanged'\) shelfTypeTab/);
+
 const index = fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
 assert.ok(index.includes("AppStorage.setOrCreate('bookshelfGroupBackRequest'"));
 console.log('PASS tile group motion: group page layered over a kept shelf, zoom around the folder, no shelf rebuild, covers ready first, back during opening, stale callbacks, resize, menu switching, restore, layout switch and watchdog');

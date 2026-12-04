@@ -60,7 +60,8 @@ Object.assign(host, {
   appDarkMode: false, themeRevision: 7,
   takeShelfOpeningBackdrop: () => { backdropTaken++; return Promise.resolve(backdropShot); },
   discardShelfOpeningBackdrop: () => { backdropDiscarded++; },
-  playShelfReorder: async () => { refreshes++; }, shelfBookReturnRefreshTimer: -1
+  playShelfReorder: async () => { refreshes++; }, shelfBookReturnRefreshTimer: -1,
+  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() {}
 });
 const book = { bookUrl: 'book:1', origin: 'source', name: 'book' };
 host.openShelfBook(book, 50, 100);

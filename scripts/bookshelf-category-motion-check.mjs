@@ -7,7 +7,7 @@ import { readEtsModule } from './lib/ets-module-staging.mjs';
 const source = readEtsModule('components/home/BookshelfPage.ets');
 const compile = code => stripTypeScriptTypes(code.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''));
 const names = ['setShelfPage', 'applyShelfScope', 'refreshShelfTypeTabs', 'booksForShelfScope', 'isInShelfView',
-  'matchesShelfGroup', 'shelfBookType', 'activeShelfTypeTab', 'shelfPageKey', 'shelfPageOrder', 'isTileLayout', 'isCompanionLayout',
+  'matchesShelfGroup', 'shelfBookType', 'activeShelfTypeTab', 'shelfPageKey', 'shelfPageOrder', 'isTileLayout', 'isCompanionLayout', 'isBookcaseLayout',
   'switchShelfScopeBySelection', 'canSelectShelfPage', 'shelfCategoryPage', 'markShelfScopePanGesture', 'clearShelfScopeTransition', 'shelfBookViewPrefix', 'shelfBookRenderKey',
   'shelfScopeTabIndex', 'shelfScopeTabHighlighted', 'onPrivateShelfEnabledChanged', 'showsShelfScopeTabs',
   'toggleShelfPrivateByHeaderDoubleTap', 'shelfBaseGroupId', 'isTileGroupPageKey', 'pageGroupId', 'pageTypeKey',
@@ -26,6 +26,8 @@ const context = vm.createContext({
 vm.runInContext(compile(readEtsModule('core/book/ShelfDataSources.ets')) + compile(`
 class BookshelfPage {
   static TYPE_TAB_IDS = ['all', 'text', 'image', 'audio', 'video'];
+  shouldUseMultiSelectSections() { return false; }
+  shelfTileWidthKey() { return ''; }
   ${methods}
 }
 globalThis.api = { BookshelfPage, ShelfBookDataSource, ShelfTileEntryDataSource };`), context);

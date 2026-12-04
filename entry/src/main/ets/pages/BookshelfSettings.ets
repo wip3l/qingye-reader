@@ -50,6 +50,8 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfShowAllTypeTab') bookshelfShowAllTypeTab: boolean = true;
   @StorageLink('bookshelfCompanionStagger') bookshelfCompanionStagger: boolean = true;
   @StorageLink('bookshelfCompanionCoverShadow') bookshelfCompanionCoverShadow: boolean = true;
+  @StorageLink('bookshelfBookcaseTitleSlip') bookshelfBookcaseTitleSlip: boolean = true;
+  @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
   @StorageLink('bookshelfCompanionThemeFolderMode') bookshelfCompanionThemeFolderMode: string = 'hardcover';
   @StorageLink('bookshelfTileCoverFrame') bookshelfTileCoverFrame: boolean = true;
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
@@ -176,6 +178,30 @@ struct BookshelfSettingsPage {
           this.bookshelfLastReadPinCount = index + 1;
           this.onDisplaySettingChanged();
         })
+    }
+    if (this.bookshelfLayoutMode === 'bookcase') {
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '书名签',
+        description: '书脊上贴一张写着书名的纸签；关闭后只看包在书脊上的封面',
+        isOn: this.bookshelfBookcaseTitleSlip,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseTitleSlip = value;
+          this.onDisplaySettingChanged();
+        }
+      })
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '摆件',
+        description: '书与书之间、每层末尾的空位放闹钟、干花等小摆件',
+        isOn: this.bookshelfBookcaseDecor,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseDecor = value;
+          this.onDisplaySettingChanged();
+        }
+      })
     }
     if (this.bookshelfLayoutMode === 'companion') {
       this.itemDivider()
@@ -512,6 +538,8 @@ struct BookshelfSettingsPage {
       this.bookshelfShowAllTypeTab = settings.showAllTypeTab;
       this.bookshelfCompanionStagger = settings.companionStagger;
       this.bookshelfCompanionCoverShadow = settings.companionCoverShadow;
+      this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
+      this.bookshelfBookcaseDecor = settings.bookcaseDecor;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
@@ -711,6 +739,8 @@ struct BookshelfSettingsPage {
     settings.showAllTypeTab = this.bookshelfShowAllTypeTab;
     settings.companionStagger = this.bookshelfCompanionStagger;
     settings.companionCoverShadow = this.bookshelfCompanionCoverShadow;
+    settings.bookcaseTitleSlip = this.bookshelfBookcaseTitleSlip;
+    settings.bookcaseDecor = this.bookshelfBookcaseDecor;
     settings.companionThemeFolderMode = this.bookshelfCompanionThemeFolderMode;
     settings.companionReadingNote = this.bookshelfCompanionReadingNote;
     settings.tileCoverFrame = this.bookshelfTileCoverFrame;

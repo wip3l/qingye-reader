@@ -25,6 +25,25 @@ export class ShelfBookShape {
   sideMatrix: matrix4.Matrix4Transit = matrix4.identity();
 }
 
+/** 书柜里抽出来的一本立着的书：书脊、封面、书顶三个面投影后的矩阵（坐标 px，各以自己那块的左上角为原点）。 */
+export class ShelfPulledShape {
+  spineMatrix: matrix4.Matrix4Transit = matrix4.identity();
+  coverMatrix: matrix4.Matrix4Transit = matrix4.identity();
+  topMatrix: matrix4.Matrix4Transit = matrix4.identity();
+  /** 封面转出来还不到一线宽时不画（四边形退化，矩阵求不出来）。 */
+  coverShown: boolean = false;
+  /** 视点升到书顶以上、书顶露出来够一线高时才画书顶。 */
+  topShown: boolean = false;
+  /** 投影后封面右边离书脊右棱多远（vp），调用方据此判断会不会伸出这一层的右端。 */
+  coverReach: number = 0;
+}
+
+/** 书柜里展开的一本平放的书：朝上的封面那个面的矩阵（坐标 px，以封面那块的左上角为原点）。 */
+export class ShelfPulledFlatShape {
+  coverMatrix: matrix4.Matrix4Transit = matrix4.identity();
+  shown: boolean = false;
+}
+
 /**
  * 陪伴书架的立体书：书绕竖轴侧转，右边（书口一侧）离眼睛近，封面近大远小，书口成一个往里收的面。
  * 这里只算几何：把封面和书口两个矩形各自映射到投影后的四边形，组件用 transform 套上矩阵即可。
@@ -81,6 +100,76 @@ export class ShelfBookPerspective {
 
     if (ShelfBookPerspective.cache.size > 512) ShelfBookPerspective.cache.clear();
     ShelfBookPerspective.cache.set(key, shape);
+    return shape;
+  }
+
+  /**
+   * 书柜里把一本立着的书抽出来：书绕书脊右棱转 turn 度，书脊往左后退成窄窄一条，封面从右棱后面转到正面来；
+   * 同时视点从书的半高升到书顶以上（progress 0→1），露出书顶的书页，这样看到的是一本有厚度的书，而不是对折的卡片。
+   * 书脊排在 [0, spineWidth]、封面排在 [spineWidth, spineWidth + coverWidth]、书顶那块排在 (0, 0) 起的
+   * coverWidth×spineWidth；右棱不缩放，其余都比它远。turn 逐帧变化，不进缓存。
+   */
+  static pulled(spineWidth: number, coverWidth: number, height: number, turn: number, progress: number,
+    density: number): ShelfPulledShape {
+    const radians = Math.max(0, turn) * Math.PI / 180;
+    const sin = Math.sin(radians);
+    const cos = Math.cos(radians);
+    const camera = coverWidth * 8;
+    // 视平线：还没抽出时在书的半高（上下对称收），抽出后升到书顶上方 0.9 个书高，书顶露出几 vp 的书页。
+    const horizon = height / 2 - height * 1.4 * Math.max(0, Math.min(1, progress));
+    const scaleAt = (depth: number): number => camera / (camera + depth);
+    const yAt = (y: number, scale: number): number => horizon + (y - horizon) * scale;
+    const spineScale = scaleAt(spineWidth * sin);
+    const coverScale = scaleAt(coverWidth * cos);
+    const backScale = scaleAt(spineWidth * sin + coverWidth * cos);
+    const spineX = spineWidth - spineWidth * cos * spineScale;
+    const coverX = coverWidth * sin * coverScale;
+    const backX = spineWidth + (coverWidth * sin - spineWidth * cos) * backScale;
+    const shape = new ShelfPulledShape();
+    // 书脊压成窄窄一条，透视项很大，系统按带透视的矩阵画出来右棱会比封面长出一截（真机实测）。
+    // 这一面只有几 vp 宽，改用不带透视的斜切：右棱两个角和左上角对准，左下角差的那一点看不出来。
+    shape.spineMatrix = ShelfBookPerspective.affine(spineWidth, height, [
+      spineX, yAt(0, spineScale), spineWidth, 0, spineWidth, height
+    ], density);
+    shape.coverReach = coverX;
+    shape.coverShown = coverX >= 2;
+    if (shape.coverShown) {
+      shape.coverMatrix = ShelfBookPerspective.poly(coverWidth, height, [
+        0, 0, coverX, yAt(0, coverScale), coverX, yAt(height, coverScale), 0, height
+      ], density);
+    }
+    shape.topShown = shape.coverShown && yAt(0, backScale) < -1;
+    if (shape.topShown) {
+      // 书顶：左上是书脊远端，右上是书的后角，右下是封面远端，左下是右棱。
+      shape.topMatrix = ShelfBookPerspective.poly(coverWidth, spineWidth, [
+        spineX, yAt(0, spineScale), backX, yAt(0, backScale), spineWidth + coverX, yAt(0, coverScale), spineWidth, 0
+      ], density);
+    }
+    return shape;
+  }
+
+  /** 平放的书展开到头时，朝上的封面在屏幕上往上露出多高（vp）：上面压着的书按它抬起。 */
+  static pulledFlatRise(coverWidth: number): number {
+    return coverWidth * 0.4;
+  }
+
+  /**
+   * 书柜里把一本平放的书展开：书脊仍朝外，朝上的封面从书脊上沿往后露出来，正对着看，远的那条边两头各收进一点，
+   * 所以封面不会比书脊长。封面那块按竖着的封面排版（coverWidth×length，左上角在 (coverX, coverY)），
+   * 矩阵把它放倒：书头在左，书脊一边在前。
+   */
+  static pulledFlat(length: number, coverWidth: number, coverX: number, coverY: number, progress: number,
+    density: number): ShelfPulledFlatShape {
+    const t = Math.max(0, Math.min(1, progress));
+    const shape = new ShelfPulledFlatShape();
+    const rise = ShelfBookPerspective.pulledFlatRise(coverWidth) * t;
+    shape.shown = rise >= 2;
+    if (!shape.shown) return shape;
+    const inset = length * 0.05 * t;
+    shape.coverMatrix = ShelfBookPerspective.poly(coverWidth, length, [
+      0 - coverX, 0 - coverY, inset - coverX, -rise - coverY, length - inset - coverX, -rise - coverY,
+      length - coverX, 0 - coverY
+    ], density);
     return shape;
   }
 
@@ -152,6 +241,43 @@ export class ShelfBookPerspective {
     const cos = Math.cos(radians);
     // 从左边中点沿书的竖直方向往上走半个高度，就是这块矩形转过之后的左上角。
     return [leftX + sin * height / 2, leftY - cos * height / 2, width, height];
+  }
+
+  /**
+   * 把 width×height 的矩形按仿射变换（没有透视）摆过去：dst 是左上、右上、右下三个角（共 6 个数，vp），
+   * 以矩形自己的左上角为原点，左下角由这三个角决定。
+   */
+  private static affine(width: number, height: number, dst: number[], density: number): matrix4.Matrix4Transit {
+    const src: matrix4.Point[] = [
+      { x: 0, y: 0 },
+      { x: width * density, y: 0 },
+      { x: width * density, y: height * density }
+    ];
+    const target: matrix4.Point[] = [
+      { x: dst[0] * density, y: dst[1] * density },
+      { x: dst[2] * density, y: dst[3] * density },
+      { x: dst[4] * density, y: dst[5] * density }
+    ];
+    return matrix4.identity().setPolyToPoly({ src: src, srcIndex: 0, dst: target, dstIndex: 0, pointCount: 3 });
+  }
+
+  /**
+   * 把 width×height 的矩形映射成任意四边形。dst 是四个角（左上起顺时针，共 8 个数，vp），以矩形自己的左上角为原点。
+   */
+  private static poly(width: number, height: number, dst: number[], density: number): matrix4.Matrix4Transit {
+    const src: matrix4.Point[] = [
+      { x: 0, y: 0 },
+      { x: width * density, y: 0 },
+      { x: width * density, y: height * density },
+      { x: 0, y: height * density }
+    ];
+    const target: matrix4.Point[] = [
+      { x: dst[0] * density, y: dst[1] * density },
+      { x: dst[2] * density, y: dst[3] * density },
+      { x: dst[4] * density, y: dst[5] * density },
+      { x: dst[6] * density, y: dst[7] * density }
+    ];
+    return matrix4.identity().setPolyToPoly({ src: src, srcIndex: 0, dst: target, dstIndex: 0, pointCount: 4 });
   }
 
   /**

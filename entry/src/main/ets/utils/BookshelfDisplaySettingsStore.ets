@@ -28,6 +28,9 @@ export class BookshelfDisplaySettings {
   companionStagger: boolean = true;
   // 陪伴布局书本的投影与封面斜向打光；关闭后书本不再投下阴影，书脊与压槽保留。
   companionCoverShadow: boolean = true;
+  // 书柜布局：书脊上贴不贴书名签；层间与层末空位放不放摆件。
+  bookcaseTitleSlip: boolean = true;
+  bookcaseDecor: boolean = true;
   // 陪伴布局里主题分组插画的摆法：hardcover 插画当封面做成一本精装书（默认）；stack 插画在前、后面叠上组里的书；
   // image 只显示插画，铺满一本书的位置。
   companionThemeFolderMode: string = 'hardcover';
@@ -76,6 +79,8 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_SHOW_ALL_TYPE_TAB: string = 'bookshelfShowAllTypeTab';
   private static readonly KEY_COMPANION_STAGGER: string = 'bookshelfCompanionStagger';
   private static readonly KEY_COMPANION_COVER_SHADOW: string = 'bookshelfCompanionCoverShadow';
+  private static readonly KEY_BOOKCASE_TITLE_SLIP: string = 'bookshelfBookcaseTitleSlip';
+  private static readonly KEY_BOOKCASE_DECOR: string = 'bookshelfBookcaseDecor';
   private static readonly KEY_COMPANION_THEME_FOLDER_MODE: string = 'bookshelfCompanionThemeFolderMode';
   private static readonly KEY_COMPANION_READING_NOTE: string = 'bookshelfCompanionReadingNote';
   private static readonly KEY_TILE_COVER_FRAME: string = 'bookshelfTileCoverFrame';
@@ -140,6 +145,10 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER, true);
     settings.companionCoverShadow = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW, true);
+    settings.bookcaseTitleSlip = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP, true);
+    settings.bookcaseDecor = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, true);
     settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
         'hardcover'));
@@ -204,6 +213,8 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_SHOW_ALL_TYPE_TAB, settings.showAllTypeTab !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER, settings.companionStagger !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW, settings.companionCoverShadow !== false);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP, settings.bookcaseTitleSlip !== false);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, settings.companionReadingNote !== false);
@@ -277,6 +288,8 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER, settings.companionStagger !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW,
       settings.companionCoverShadow !== false);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP, settings.bookcaseTitleSlip !== false);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE,
@@ -324,6 +337,10 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_STAGGER) ?? true;
     settings.companionCoverShadow =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW) ?? true;
+    settings.bookcaseTitleSlip =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP) ?? true;
+    settings.bookcaseDecor =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR) ?? true;
     settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE) ?? 'hardcover');
     settings.companionReadingNote =
@@ -422,6 +439,8 @@ export class BookshelfDisplaySettingsStore {
     settings.showAllTypeTab = source.showAllTypeTab !== false;
     settings.companionStagger = source.companionStagger !== false;
     settings.companionCoverShadow = source.companionCoverShadow !== false;
+    settings.bookcaseTitleSlip = source.bookcaseTitleSlip !== false;
+    settings.bookcaseDecor = source.bookcaseDecor !== false;
     settings.companionThemeFolderMode =
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(source.companionThemeFolderMode);
     settings.companionReadingNote = source.companionReadingNote !== false;
