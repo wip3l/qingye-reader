@@ -211,6 +211,12 @@ class TileGroupFlyer {
   book: Book | undefined = undefined;
   hardFrom: TileGroupBookPose | undefined = undefined;
   hardTo: TileGroupBookPose | undefined = undefined;
+  /**
+   * 书柜布局飞一条和架上一样的书脊（封面、明暗、书名签）：起点、终点是书脊在页面里的位置和大小。
+   * 两头一立一躺时同样按起点、终点的样子各画一条，交替淡入淡出。
+   */
+  spineFrom: SharedElementBounds | undefined = undefined;
+  spineTo: SharedElementBounds | undefined = undefined;
 }
 
 /** 书架上一本立体书的排版：舞台左上角（相对书架根节点，vp）、封面宽高、侧转角度与厚度、以书底中点为轴的斜靠角度。 */
@@ -3088,6 +3094,11 @@ export struct BookshelfPage {
           // 下面一本按起点的样子画，上面一本按终点的样子画，走同一条路径；上面那本先淡入盖住，下面那本再淡出。
           this.tileGroupHardcoverFlyer(flyer.book, flyer.hardFrom, flyer.hardTo, flyer.hardFrom, false)
           this.tileGroupHardcoverFlyer(flyer.book, flyer.hardFrom, flyer.hardTo, flyer.hardTo, true)
+        } else if (flyer.book && flyer.spineFrom && flyer.spineTo) {
+          if (this.shelfCaseSpineTurns(flyer.spineFrom, flyer.spineTo)) {
+            this.tileGroupSpineFlyer(flyer.book, flyer.spineFrom, flyer.spineTo, flyer.spineFrom, false)
+          }
+          this.tileGroupSpineFlyer(flyer.book, flyer.spineFrom, flyer.spineTo, flyer.spineTo, true)
         } else {
         Stack() {
           if (flyer.cover && flyer.fill && this.themeImageCrop(ThemeImageSlots.COVER, flyer.cover)) {
@@ -3142,6 +3153,34 @@ export struct BookshelfPage {
    * 按 pose 的排版画一本完整的立体书，从 from 的舞台飞到 to 的舞台：最里层按书底中点斜靠（与格子里一致），
    * 中间一层以左上角缩放到两头的封面大小，最外层平移。旋转、缩放、平移都由 tileGroupFlyProgress 插值。
    */
+  /** 起点和终点一条立着、一条躺着（或大小不一样）：要画两条交替。 */
+  shelfCaseSpineTurns(from: SharedElementBounds, to: SharedElementBounds): boolean {
+    return Math.abs(from.width - to.width) > 1 || Math.abs(from.height - to.height) > 1;
+  }
+
+  /**
+   * 书柜布局关书后挪位时飞的那条书脊：按 look 的大小画一条和架上一样的书脊，中心沿起点中心到终点中心走。
+   * 大小不变时只画终点那一条；一立一躺时起点那条在下、终点那条在上，上面的先淡入、下面的再淡出。
+   */
+  @Builder
+  tileGroupSpineFlyer(book: Book, from: SharedElementBounds, to: SharedElementBounds, look: SharedElementBounds,
+    front: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.shelfCaseSpineLook(book, '', look.width, look.height, look.width > look.height, false)
+    }
+    .width(look.width)
+    .height(look.height)
+    .borderRadius(2)
+    .shadow({ radius: 7, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
+    .position({ x: 0, y: 0 })
+    .translate({
+      x: this.tileGroupFlyValue(from.x + (from.width - look.width) / 2, to.x + (to.width - look.width) / 2),
+      y: this.tileGroupFlyValue(from.y + (from.height - look.height) / 2, to.y + (to.height - look.height) / 2)
+    })
+    .opacity(!this.shelfCaseSpineTurns(from, to) ? 1 : (front ? this.tileGroupFlyFront : this.tileGroupFlyBack))
+    .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   tileGroupHardcoverFlyer(book: Book, from: TileGroupBookPose, to: TileGroupBookPose, pose: TileGroupBookPose,
     front: boolean) {
@@ -7492,7 +7531,9 @@ export struct BookshelfPage {
       this.shelfCaseFaceUrl = '';
       this.animateShelfCaseStage(0, turnBack, 'cubic-bezier(0.4, 0, 0.2, 1)', (): void => {
         this.putBackShelfCaseBook(false);
-        finish();
+        // 等架上那条书脊重新画出来再刷新：挪位（playShelfReorder）先要量这本书现在在哪，刚放回去的这一帧量到的还是
+        // 抽出状态下那块量位置用的封面，会当成书挪了位置，再飞一次封面（真机实测：翻过页再关书，书回到架上后又飞一次）。
+        this.waitShelfFrames(2).then(finish);
       });
       setTimeout(finish, turnBack + 400);
     }, BookshelfPage.SHELF_CASE_RETURN_HOLD);
@@ -7796,6 +7837,57 @@ export struct BookshelfPage {
   }
 
   /**
+   * 书脊本身的样子（封面、明暗、压槽、书名签），单独一层：抽出来时把这一层截下来贴到 3D 书的书脊上，两边看到的内容
+   * 才一样。live 为 true 是架上那一条，带量位置和截图用的 id；为 false 是挪位时飞着的那一条，不带 id、封面同步解码。
+   */
+  @Builder
+  shelfCaseSpineLook(book: Book, pageKey: string, width: number, height: number, lying: boolean, live: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.coverView(book, width, height, ImageFit.Cover, false, live, live ? this.shelfCoverScope(pageKey, false) : '',
+          0, -1, !live, true, false)
+        Column()
+          .width(width)
+          .height(height)
+          .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
+            ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
+          .hitTestBehavior(HitTestMode.None)
+        Row()
+          .width(lying ? width : Math.max(0.6, width * 0.02))
+          .height(lying ? Math.max(0.6, height * 0.02) : height)
+          .position({ x: lying ? 0 : width * 0.12, y: lying ? height * 0.12 : 0 })
+          .backgroundColor('#29000000')
+          .hitTestBehavior(HitTestMode.None)
+        Row()
+          .width(lying ? width : Math.max(0.6, width * 0.02))
+          .height(lying ? Math.max(0.6, height * 0.02) : height)
+          .position({ x: lying ? 0 : width * 0.86, y: lying ? height * 0.86 : 0 })
+          .backgroundColor('#2E000000')
+          .hitTestBehavior(HitTestMode.None)
+        if (!lying) {
+          Column()
+            .width(width)
+            .height(height * 0.14)
+            .position({ x: 0, y: height * 0.86 })
+            .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#57000000', 1]] })
+            .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width(width)
+      .height(height)
+      .borderRadius(2)
+      .clip(true)
+
+      if (this.bookshelfBookcaseTitleSlip) {
+        this.shelfCaseTitleSlip(book, width, height, lying)
+      }
+    }
+    .width(width)
+    .height(height)
+    .id(live ? this.shelfCaseSpineSnapId(book) : '')
+  }
+
+  /**
    * 一本书的书脊：圆脊，封面整幅包上去（coverView 按 Cover 居中裁，开书、关书量的就是这块）。上面叠圆柱明暗、
    * 两道压槽和书脚暗角；书名写在题签式的纸签上（书架设置“书名签”可关）。书顶是平的，和抽出来的 3D 书一致。
    * 平放时书名横排。
@@ -7803,50 +7895,7 @@ export struct BookshelfPage {
   @Builder
   shelfCaseSpine(book: Book, pageKey: string, width: number, height: number, lying: boolean, itemX: number = 0) {
     Stack({ alignContent: Alignment.TopStart }) {
-      // 书脊本身（封面、明暗、书名签）单独包一层：抽出来时把这一层截下来贴到 3D 书的书脊上，两边看到的内容才一样。
-      Stack({ alignContent: Alignment.TopStart }) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          this.coverView(book, width, height, ImageFit.Cover, false, true, this.shelfCoverScope(pageKey, false), 0, -1,
-            false, true, false)
-          Column()
-            .width(width)
-            .height(height)
-            .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
-              ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
-            .hitTestBehavior(HitTestMode.None)
-          Row()
-            .width(lying ? width : Math.max(0.6, width * 0.02))
-            .height(lying ? Math.max(0.6, height * 0.02) : height)
-            .position({ x: lying ? 0 : width * 0.12, y: lying ? height * 0.12 : 0 })
-            .backgroundColor('#29000000')
-            .hitTestBehavior(HitTestMode.None)
-          Row()
-            .width(lying ? width : Math.max(0.6, width * 0.02))
-            .height(lying ? Math.max(0.6, height * 0.02) : height)
-            .position({ x: lying ? 0 : width * 0.86, y: lying ? height * 0.86 : 0 })
-            .backgroundColor('#2E000000')
-            .hitTestBehavior(HitTestMode.None)
-          if (!lying) {
-            Column()
-              .width(width)
-              .height(height * 0.14)
-              .position({ x: 0, y: height * 0.86 })
-              .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#57000000', 1]] })
-              .hitTestBehavior(HitTestMode.None)
-          }
-        }
-        .width(width)
-        .height(height)
-        .borderRadius(2)
-        .clip(true)
-
-        if (this.bookshelfBookcaseTitleSlip) {
-          this.shelfCaseTitleSlip(book, width, height, lying)
-        }
-      }
-      .width(width)
-      .height(height)
-      .id(this.shelfCaseSpineSnapId(book))
+      this.shelfCaseSpineLook(book, pageKey, width, height, lying, true)
 
       if (CloudAutoSync.isPlaceholder(book)) {
         this.shelfCaseCloudMark(book, lying ? width - 18 : (width - 12) / 2, lying ? (height - 12) / 2 : height - 16)
@@ -7876,7 +7925,9 @@ export struct BookshelfPage {
     .borderRadius(2)
     .border({ width: this.isBookSelected(book.bookUrl) ? 2 : 0, color: this.accentColor() })
     .shadow({ radius: 7, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
-    .opacity(this.isShelfBookDissolving(book.bookUrl) ? 0 : 1)
+    // 挪位时这本书的书脊正飞过来（tileGroupHiddenBooks）：整条先藏着，不然目的地先露出一条没有封面的空书脊。
+    .opacity(this.isShelfBookDissolving(book.bookUrl) ||
+      (this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl)) ? 0 : 1)
     .scale({ x: this.shelfDissolveScale(book.bookUrl), y: this.shelfDissolveScale(book.bookUrl) })
     .blur(this.isShelfBookDissolving(book.bookUrl) ? 16 : 0)
     .hitTestBehavior(this.isShelfBookDissolving(book.bookUrl) ? HitTestMode.None : HitTestMode.Default)
@@ -10114,6 +10165,16 @@ export struct BookshelfPage {
         flyer.book = current;
         flyer.hardFrom = fromPose;
         flyer.hardTo = hardTo;
+        hardcover = true;
+        this.tileGroupFlyFront = 0;
+        this.tileGroupFlyBack = 1;
+        this.tileGroupHiddenBooks = [bookUrl];
+      } else if (this.isBookcaseLayout()) {
+        // 书柜布局飞一条和架上一样的书脊，不飞平面封面：封面裁成一条、没有书名签，落地再变回书脊会跳一下。
+        // 两头一立一躺时和整本立体书一样，起点、终点的样子交替淡入淡出。
+        flyer.book = current;
+        flyer.spineFrom = from;
+        flyer.spineTo = to;
         hardcover = true;
         this.tileGroupFlyFront = 0;
         this.tileGroupFlyBack = 1;
