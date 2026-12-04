@@ -36,6 +36,7 @@
     "pages/CustomTtsVoiceManager",
     "pages/BookshelfSettings",
     "pages/ShelfBackdropSettings",
+    "pages/ShelfOrnamentSettings",
     "pages/BookshelfCoverBadgeSettings",
     "pages/CoverSettings",
     "pages/LocalBookSettings",

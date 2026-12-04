@@ -1,5 +1,6 @@
 import { audio } from '@kit.AudioKit';
 import deviceInfo from '@ohos.deviceInfo';
+import { AmbientSound } from './AmbientSound';
 
 /** 会话级焦点变化的监听者；朗读播放器据此和流级 audioInterrupt 一起判断暂停与恢复。 */
 export type TtsAudioSessionHintListener = (hint: audio.InterruptHint) => void;
@@ -39,6 +40,8 @@ export class TtsAudioSession {
   static async acquire(owner: string): Promise<void> {
     if (!owner) return;
     TtsAudioSession.owners.add(owner);
+    // 背景声在朗读、听书出声时调低或暂停。
+    AmbientSound.setNarrating(true);
     TtsAudioSession.cancelPendingDeactivate();
     await TtsAudioSession.ensureActivated();
   }
@@ -107,6 +110,7 @@ export class TtsAudioSession {
     if (!owner) return;
     TtsAudioSession.owners.delete(owner);
     if (TtsAudioSession.owners.size > 0) return;
+    AmbientSound.setNarrating(false);
     TtsAudioSession.cancelPendingDeactivate();
     TtsAudioSession.deactivateTimerId = setTimeout(() => {
       TtsAudioSession.deactivateTimerId = -1;

@@ -239,7 +239,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
-        description: '书与书之间、每层末尾的空位放闹钟、干花等小摆件',
+        description: '书架上摆闹钟、干花、收音机等小摆件，可以长按拖动摆放',
         isOn: this.bookshelfBookcaseDecor,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -247,6 +247,17 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
+      if (this.bookshelfBookcaseDecor) {
+        this.itemDivider()
+        SettingNavRow({
+          title: '书架摆件',
+          description: '摆哪几件、闹钟走时、点按动效、收音机背景声',
+          showDivider: false,
+          onTap: () => {
+            router.pushUrl({ url: 'pages/ShelfOrnamentSettings' });
+          }
+        })
+      }
     }
     if (this.bookshelfLayoutMode === 'companion') {
       this.itemDivider()

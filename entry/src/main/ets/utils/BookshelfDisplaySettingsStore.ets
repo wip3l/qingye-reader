@@ -2,6 +2,8 @@ import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
 import { BookshelfCoverBadgeSettings } from './BookshelfCoverBadgeSettings';
+import { ShelfOrnaments } from './ShelfOrnaments';
+import { AmbientSoundStyles } from './AmbientSoundStyles';
 
 export class BookshelfDisplaySettings {
   showTags: boolean = true;
@@ -31,6 +33,18 @@ export class BookshelfDisplaySettings {
   // 书柜布局：书脊上显不显示书名（键名沿用旧的“书名签”开关）；层间与层末空位放不放摆件。
   bookcaseTitleSlip: boolean = true;
   bookcaseDecor: boolean = true;
+  // 摆出哪几件摆件、各自摆在哪（格式见 ShelfOrnaments）；位置为空串时用默认摆放。
+  bookcaseDecorPieces: string = ShelfOrnaments.ALL;
+  bookcaseDecorPlaces: string = '';
+  // 摆件的互动：长按拖动摆放、闹钟指针跟系统时间走、点干花和烛台的动效、点收音机开关背景声。
+  bookcaseDecorDrag: boolean = true;
+  bookcaseDecorClockLive: boolean = true;
+  bookcaseDecorEffects: boolean = true;
+  bookcaseDecorSound: boolean = true;
+  // 背景声：哪一种自然声（见 AmbientSoundStyles）、相对音量 0–100、朗读和听书时调低（lower）还是暂停（pause）。
+  ambientSoundStyle: string = 'rain';
+  ambientSoundVolume: number = 60;
+  ambientSoundDuck: string = 'lower';
   // 书脊书名的样式：slip 题签（纸签上写书名）、print 素印（只有字）、gilt 烫金（金字加上下金线）、label 皮标（深色皮签压金字）。
   bookcaseTitleStyle: string = 'slip';
   // 羊皮纸书封：书柜里的书脊和封面换成纯色纸面，书名印在纸上。
@@ -88,6 +102,15 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_TITLE_SLIP: string = 'bookshelfBookcaseTitleSlip';
   private static readonly KEY_BOOKCASE_DECOR: string = 'bookshelfBookcaseDecor';
   private static readonly KEY_BOOKCASE_TITLE_STYLE: string = 'bookshelfBookcaseTitleStyle';
+  private static readonly KEY_BOOKCASE_DECOR_PIECES: string = 'bookshelfBookcaseDecorPieces';
+  private static readonly KEY_BOOKCASE_DECOR_PLACES: string = 'bookshelfBookcaseDecorPlaces';
+  private static readonly KEY_BOOKCASE_DECOR_DRAG: string = 'bookshelfBookcaseDecorDrag';
+  private static readonly KEY_BOOKCASE_DECOR_CLOCK_LIVE: string = 'bookshelfBookcaseDecorClockLive';
+  private static readonly KEY_BOOKCASE_DECOR_EFFECTS: string = 'bookshelfBookcaseDecorEffects';
+  private static readonly KEY_BOOKCASE_DECOR_SOUND: string = 'bookshelfBookcaseDecorSound';
+  private static readonly KEY_AMBIENT_SOUND_STYLE: string = 'ambientSoundStyle';
+  private static readonly KEY_AMBIENT_SOUND_VOLUME: string = 'ambientSoundVolume';
+  private static readonly KEY_AMBIENT_SOUND_DUCK: string = 'ambientSoundDuck';
   private static readonly KEY_BOOKCASE_PARCHMENT: string = 'bookshelfBookcaseParchment';
   private static readonly KEY_BOOKCASE_PARCHMENT_TONE: string = 'bookshelfBookcaseParchmentTone';
   private static readonly KEY_COMPANION_THEME_FOLDER_MODE: string = 'bookshelfCompanionThemeFolderMode';
@@ -160,6 +183,25 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, true);
     settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE, 'slip'));
+    settings.bookcaseDecorPieces = ShelfOrnaments.normalizePieces(await BookshelfDisplaySettingsStore.getString(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES, ShelfOrnaments.ALL));
+    settings.bookcaseDecorPlaces = ShelfOrnaments.normalizePlaces(await BookshelfDisplaySettingsStore.getString(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PLACES, ''));
+    settings.bookcaseDecorDrag = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_DRAG, true);
+    settings.bookcaseDecorClockLive = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_CLOCK_LIVE, true);
+    settings.bookcaseDecorEffects = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_EFFECTS, true);
+    settings.bookcaseDecorSound = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND, true);
+    settings.ambientSoundStyle = AmbientSoundStyles.normalize(await BookshelfDisplaySettingsStore.getString(
+      store, BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, 'rain'));
+    const ambientVolume = await store.get(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, 60);
+    settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(
+      typeof ambientVolume === 'number' ? ambientVolume : 60);
+    settings.ambientSoundDuck = BookshelfDisplaySettingsStore.normalizeAmbientDuck(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, 'lower'));
     settings.bookcaseParchment = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT, false);
     settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(
@@ -233,6 +275,15 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE,
       BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(settings.bookcaseTitleStyle));
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES, settings.bookcaseDecorPieces);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PLACES, settings.bookcaseDecorPlaces);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_DRAG, settings.bookcaseDecorDrag);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_CLOCK_LIVE, settings.bookcaseDecorClockLive);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_EFFECTS, settings.bookcaseDecorEffects);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND, settings.bookcaseDecorSound);
+    await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
+    await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
+    await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT, settings.bookcaseParchment === true);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE,
       BookshelfDisplaySettingsStore.normalizeParchmentTone(settings.bookcaseParchmentTone));
@@ -313,6 +364,15 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE,
       BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(settings.bookcaseTitleStyle));
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES, settings.bookcaseDecorPieces);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PLACES, settings.bookcaseDecorPlaces);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_DRAG, settings.bookcaseDecorDrag);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_CLOCK_LIVE, settings.bookcaseDecorClockLive);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_EFFECTS, settings.bookcaseDecorEffects);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND, settings.bookcaseDecorSound);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT, settings.bookcaseParchment === true);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE,
       BookshelfDisplaySettingsStore.normalizeParchmentTone(settings.bookcaseParchmentTone));
@@ -369,6 +429,24 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR) ?? true;
     settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE) ?? 'slip');
+    settings.bookcaseDecorPieces = ShelfOrnaments.normalizePieces(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES) ?? ShelfOrnaments.ALL);
+    settings.bookcaseDecorPlaces = ShelfOrnaments.normalizePlaces(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PLACES) ?? '');
+    settings.bookcaseDecorDrag =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_DRAG) ?? true;
+    settings.bookcaseDecorClockLive =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_CLOCK_LIVE) ?? true;
+    settings.bookcaseDecorEffects =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_EFFECTS) ?? true;
+    settings.bookcaseDecorSound =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND) ?? true;
+    settings.ambientSoundStyle = AmbientSoundStyles.normalize(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE) ?? 'rain');
+    settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(
+      AppStorage.get<number>(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME) ?? 60);
+    settings.ambientSoundDuck = BookshelfDisplaySettingsStore.normalizeAmbientDuck(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK) ?? 'lower');
     settings.bookcaseParchment =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT) ?? false;
     settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(
@@ -432,6 +510,14 @@ export class BookshelfDisplaySettingsStore {
     return value === 'print' || value === 'gilt' || value === 'label' ? value : 'slip';
   }
 
+  static normalizeAmbientVolume(value: number): number {
+    return value >= 0 && value <= 100 ? Math.round(value) : 60;
+  }
+
+  static normalizeAmbientDuck(value: string): string {
+    return value === 'pause' ? 'pause' : 'lower';
+  }
+
   static normalizeParchmentTone(value: string): string {
     return value === 'palette' ? 'palette' : 'cover';
   }
@@ -482,6 +568,15 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseTitleSlip = source.bookcaseTitleSlip !== false;
     settings.bookcaseDecor = source.bookcaseDecor !== false;
     settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(source.bookcaseTitleStyle);
+    settings.bookcaseDecorPieces = ShelfOrnaments.normalizePieces(source.bookcaseDecorPieces);
+    settings.bookcaseDecorPlaces = ShelfOrnaments.normalizePlaces(source.bookcaseDecorPlaces);
+    settings.bookcaseDecorDrag = source.bookcaseDecorDrag !== false;
+    settings.bookcaseDecorClockLive = source.bookcaseDecorClockLive !== false;
+    settings.bookcaseDecorEffects = source.bookcaseDecorEffects !== false;
+    settings.bookcaseDecorSound = source.bookcaseDecorSound !== false;
+    settings.ambientSoundStyle = AmbientSoundStyles.normalize(source.ambientSoundStyle);
+    settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(source.ambientSoundVolume);
+    settings.ambientSoundDuck = BookshelfDisplaySettingsStore.normalizeAmbientDuck(source.ambientSoundDuck);
     settings.bookcaseParchment = source.bookcaseParchment === true;
     settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(source.bookcaseParchmentTone);
     settings.companionThemeFolderMode =

@@ -1,5 +1,6 @@
 import { Book, BookGroup, BookTypeSupport } from '@legado/sourceengine';
 import { ShelfTileSortEntry } from '../core/book/ShelfDataSources';
+import { ShelfOrnamentPlace, ShelfOrnaments } from './ShelfOrnaments';
 
 /**
  * 书柜里一层上的一件东西，x 是它在这一层可摆放区域里的左边位置（vp）。
@@ -20,6 +21,8 @@ export class ShelfCaseItem {
   shifts: number[] = [];
   group: BookGroup | null = null;
   deco: string = '';
+  /** 在第几层搁板上（只数放书的层）。 */
+  row: number = 0;
 }
 
 /** 书柜的一层；header 不为空时是多选“展开文件夹”的分段标题行，没有柜格。 */
@@ -27,6 +30,8 @@ export class ShelfCaseRow {
   key: string = '';
   header: ShelfTileSortEntry | null = null;
   items: ShelfCaseItem[] = [];
+  /** 第几层搁板（只数放书的层）；标题行是 -1。 */
+  index: number = -1;
 }
 
 export class ShelfCaseRowDataSource implements IDataSource {
@@ -55,6 +60,33 @@ export class ShelfCaseRowDataSource implements IDataSource {
     this.rows = [...rows];
     for (const listener of this.listeners) listener.onDataReloaded();
   }
+
+  /** 放书的层数（不算标题行）。 */
+  shelfCount(): number {
+    let count = 0;
+    for (const row of this.rows) if (!row.header) count++;
+    return count;
+  }
+
+  /** 某件摆件现在排在哪；没摆出来返回 null。 */
+  findDeco(kind: string): ShelfCaseItem | null {
+    for (const row of this.rows) {
+      for (const item of row.items) if (item.kind === 'deco' && item.deco === kind) return item;
+    }
+    return null;
+  }
+
+  /** 第 row 层上除 except 之外的摆件一共占多宽（含间隔）。 */
+  decoWidthOnShelf(row: number, except: string): number {
+    let total = 0;
+    for (const item of this.rows) {
+      if (item.index !== row) continue;
+      for (const entry of item.items) {
+        if (entry.kind === 'deco' && entry.deco !== except) total += entry.width + ShelfOrnaments.ROW_GAP;
+      }
+    }
+    return total;
+  }
 }
 
 class ShelfCaseUnit {
@@ -64,7 +96,8 @@ class ShelfCaseUnit {
 
 /**
  * 书柜布局：一条条搁板，按每件东西的宽度一层层装，装不下就换下一层。书脊的宽窄、高矮、斜靠与平放都按书的地址哈希取，
- * 同一本书每次排出来都一样；摆件隔几本书穿插一件，层末空出来的位置够大时再放一件。
+ * 同一本书每次排出来都一样。摆件每种一件，各自记着“第几层、离左边多远”：排到那一层时书先让出位置，
+ * 摆件落在离它最近的两本书之间。
  */
 export class ShelfBookcaseLayout {
   /** 搁板离屏幕两边的距离、书离搁板两端的距离。 */
@@ -86,9 +119,9 @@ export class ShelfBookcaseLayout {
   static readonly REC_WIDTH: number = 112;
   static readonly REC_SLEEVE: number = 84;
   static readonly REC_DISC: number = 76;
-  static readonly DECOS: string[] = ['clock', 'vase', 'radio', 'candle', 'globe', 'frame'];
-  /** 每隔这么多本立着的书穿插一件摆件。 */
-  static readonly DECO_EVERY: number = 9;
+  /** 相邻两层搁板上沿之间的距离。 */
+  static readonly ROW_PITCH: number = ShelfBookcaseLayout.WALL_HEIGHT - ShelfBookcaseLayout.LEDGE_OVERLAP +
+    ShelfBookcaseLayout.LEDGE_TOP + ShelfBookcaseLayout.LEDGE_FRONT + ShelfBookcaseLayout.ROW_GAP;
 
   static hash(text: string): number {
     let value = 2166136261;
@@ -126,21 +159,11 @@ export class ShelfBookcaseLayout {
   }
 
   static decoWidth(deco: string): number {
-    if (deco === 'clock') return 56;
-    if (deco === 'radio') return 68;
-    if (deco === 'vase') return 48;
-    if (deco === 'candle') return 28;
-    if (deco === 'globe') return 60;
-    return 68;
+    return ShelfOrnaments.width(deco);
   }
 
   static decoHeight(deco: string): number {
-    if (deco === 'clock') return 64;
-    if (deco === 'radio') return 56;
-    if (deco === 'vase') return 90;
-    if (deco === 'candle') return 82;
-    if (deco === 'globe') return 88;
-    return 60;
+    return ShelfOrnaments.height(deco);
   }
 
   private static wantsLean(book: Book): boolean {
@@ -163,62 +186,120 @@ export class ShelfBookcaseLayout {
 
   /**
    * 把书、分组（和多选分段标题）排成一层层。bookKey 给出每本书的渲染 key，书的状态变了这一层的 key 跟着变，
-   * LazyForEach 才会重建这一层。
+   * LazyForEach 才会重建这一层。places 是摆出来的摆件和它们的位置，不摆传空数组；记的层数比实际层数多时落在最后一层。
    */
   static pack(entries: ShelfTileSortEntry[], viewportWidth: number, prefix: string,
-    bookKey: (book: Book) => string, decor: boolean): ShelfCaseRow[] {
+    bookKey: (book: Book) => string, places: ShelfOrnamentPlace[]): ShelfCaseRow[] {
+    if (places.length === 0) return ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, []);
+    let shelves = 0;
+    for (const row of ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, [])) {
+      if (!row.header) shelves++;
+    }
+    if (shelves === 0) return [];
+    const clamped = places.map((place: ShelfOrnamentPlace): ShelfOrnamentPlace => {
+      const item = new ShelfOrnamentPlace();
+      item.kind = place.kind;
+      item.row = Math.min(place.row, shelves - 1);
+      item.ratio = place.ratio;
+      return item;
+    });
+    return ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, clamped);
+  }
+
+  private static packRows(entries: ShelfTileSortEntry[], viewportWidth: number, prefix: string,
+    bookKey: (book: Book) => string, places: ShelfOrnamentPlace[]): ShelfCaseRow[] {
     const width = ShelfBookcaseLayout.contentWidth(viewportWidth);
     const rows: ShelfCaseRow[] = [];
     let current: ShelfCaseItem[] = [];
     let cursor = 0;
-    let decoTurn = 0;
-    let sinceDeco = 0;
+    let shelf = 0;
 
-    const makeDeco = (): ShelfCaseItem => {
-      const deco = ShelfBookcaseLayout.DECOS[decoTurn % ShelfBookcaseLayout.DECOS.length];
-      const item = new ShelfCaseItem();
-      item.kind = 'deco';
-      item.deco = deco;
-      item.width = ShelfBookcaseLayout.decoWidth(deco);
-      item.height = ShelfBookcaseLayout.decoHeight(deco);
-      item.key = `deco_${deco}_${decoTurn}`;
-      return item;
+    const wantX = (place: ShelfOrnamentPlace): number =>
+      Math.round(place.ratio * Math.max(0, width - ShelfBookcaseLayout.decoWidth(place.kind)));
+    // 这一层还没摆上去的摆件，按想要的位置从左到右。
+    const pendingFor = (row: number): ShelfOrnamentPlace[] =>
+      places.filter((place: ShelfOrnamentPlace): boolean => place.row === row)
+        .sort((a: ShelfOrnamentPlace, b: ShelfOrnamentPlace): number => wantX(a) - wantX(b));
+    let pending: ShelfOrnamentPlace[] = pendingFor(0);
+    const reserved = (): number => {
+      let total = 0;
+      for (const place of pending) total += ShelfBookcaseLayout.decoWidth(place.kind) + ShelfOrnaments.ROW_GAP;
+      return total;
     };
 
-    const close = (): void => {
+    // 这一层最后那本斜靠的书后面不再是立着的书（层末，或紧跟着一件摆件）时立正。
+    const straighten = (): void => {
       if (current.length === 0) return;
       const last = current[current.length - 1];
       if (last.kind === 'book' && last.angle > 0 && last.book) {
-        // 层末那本没有书可靠，立正。
         last.angle = 0;
         last.width = ShelfBookcaseLayout.spineWidth(last.book);
         cursor = last.x + last.width + ShelfBookcaseLayout.GAP;
       }
-      const left = width - cursor;
-      // 层末的空位够放下一件摆件、这一层又还没有摆件时放一件。
-      if (decor && !current.some((item: ShelfCaseItem): boolean => item.kind === 'deco')) {
-        const item = makeDeco();
-        if (item.width + 14 <= left) {
-          item.x = cursor + Math.max(8, Math.round((left - item.width) * 0.55));
-          current.push(item);
-          decoTurn++;
-          sinceDeco = 0;
+    };
+
+    // 接在这一层已有的东西后面还放不放得下。
+    const fits = (place: ShelfOrnamentPlace): boolean =>
+      (current.length > 0 ? cursor + 4 : 0) + ShelfBookcaseLayout.decoWidth(place.kind) <= width;
+
+    const putDeco = (place: ShelfOrnamentPlace, atLeast: number): void => {
+      straighten();
+      const item = new ShelfCaseItem();
+      item.kind = 'deco';
+      item.deco = place.kind;
+      item.width = ShelfBookcaseLayout.decoWidth(place.kind);
+      item.height = ShelfBookcaseLayout.decoHeight(place.kind);
+      item.key = `deco_${place.kind}`;
+      item.row = shelf;
+      item.x = Math.max(current.length > 0 ? cursor + 4 : 0, atLeast);
+      current.push(item);
+      cursor = item.x + item.width + ShelfBookcaseLayout.OBJECT_GAP;
+    };
+
+    const close = (): void => {
+      if (current.length === 0 && pending.length === 0) return;
+      straighten();
+      // 书排完还没轮到的摆件留在它想要的位置，后面还有摆件时给它们留出地方；这一层实在放不下的顺延到下一层
+      // （书少、层数不够时，摆件会排到书下面的空层上）。
+      const carried: ShelfOrnamentPlace[] = [];
+      while (pending.length > 0) {
+        const place = pending.shift() as ShelfOrnamentPlace;
+        if (!fits(place)) {
+          carried.push(place);
+          continue;
         }
+        putDeco(place, Math.max(0, Math.min(wantX(place),
+          width - ShelfBookcaseLayout.decoWidth(place.kind) - reserved())));
       }
       const row = new ShelfCaseRow();
       row.items = current;
+      row.index = shelf;
       const keys = current.map((item: ShelfCaseItem): string => ShelfBookcaseLayout.itemKey(item, bookKey));
       row.key = `${prefix}_case_${Math.round(width)}_${ShelfBookcaseLayout.hash(keys.join('|'))}_${current.length}`;
       rows.push(row);
       current = [];
       cursor = 0;
+      shelf++;
+      pending = carried.concat(pendingFor(shelf))
+        .sort((a: ShelfOrnamentPlace, b: ShelfOrnamentPlace): number => wantX(a) - wantX(b));
     };
 
     const place = (unit: ShelfCaseUnit): void => {
       const item = unit.item;
-      if (current.length > 0 && cursor + item.width > width) close();
+      for (let guard = 0; guard < 8; guard++) {
+        // 想摆在这件东西中线左边的摆件先摆，于是它落在离自己最近的空隙里。
+        while (pending.length > 0 && wantX(pending[0]) <= cursor + item.width / 2 && fits(pending[0])) {
+          putDeco(pending.shift() as ShelfOrnamentPlace, 0);
+        }
+        if (current.length > 0 && cursor + (unit.separate ? 4 : 0) + item.width + reserved() > width) {
+          close();
+          continue;
+        }
+        break;
+      }
       if (current.length > 0 && unit.separate) cursor += 4;
       item.x = cursor;
+      item.row = shelf;
       current.push(item);
       cursor += item.width + (unit.separate ? ShelfBookcaseLayout.OBJECT_GAP : ShelfBookcaseLayout.GAP);
     };
@@ -287,18 +368,6 @@ export class ShelfBookcaseLayout {
         index += 3;
         continue;
       }
-      // 隔几本书穿插一件摆件：放得下才放，不放在一层的开头。
-      if (decor && sinceDeco >= ShelfBookcaseLayout.DECO_EVERY && current.length > 0) {
-        const decoUnit = new ShelfCaseUnit();
-        decoUnit.item = makeDeco();
-        decoUnit.separate = true;
-        if (cursor + decoUnit.item.width + ShelfBookcaseLayout.OBJECT_GAP + ShelfBookcaseLayout.spineWidth(book) <= width) {
-          place(decoUnit);
-          decoTurn++;
-          sinceDeco = 0;
-        }
-      }
-      sinceDeco++;
       item.kind = 'book';
       item.book = book;
       item.height = ShelfBookcaseLayout.spineHeight(book);
@@ -316,6 +385,8 @@ export class ShelfBookcaseLayout {
       index++;
     }
     close();
+    // 顺延下来的摆件还没摆完就接着往下开空层。
+    for (let guard = 0; guard < 8 && pending.length > 0; guard++) close();
     return rows;
   }
 

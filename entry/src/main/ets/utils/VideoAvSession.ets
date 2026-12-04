@@ -1,4 +1,5 @@
 import { media } from '@kit.MediaKit';
+import { AmbientSound } from './AmbientSound';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { VideoPlaylistMode } from '../core/book/VideoPlaybackSupport';
@@ -128,12 +129,14 @@ export class VideoAvSession {
     const state = player.state;
     if (state !== 'prepared' && state !== 'paused' && state !== 'completed') return;
     player.play().catch((error: Error): void => console.warn('[VideoAvSession] play failed:', error.message));
+    AmbientSound.setVideoPlaying(true);
   }
 
   pause(): void {
     const player = this.player;
     if (!player || this.released || player.state !== 'playing') return;
     player.pause().catch((error: Error): void => console.warn('[VideoAvSession] pause failed:', error.message));
+    AmbientSound.setVideoPlaying(false);
   }
 
   /** accurate 为 false 时落在前一个关键帧，网络流上比逐帧精确定位快得多。 */
@@ -154,6 +157,7 @@ export class VideoAvSession {
   release(): void {
     if (this.released) return;
     this.released = true;
+    AmbientSound.setVideoPlaying(false);
     const player = this.player;
     this.player = null;
     // 唤醒还在等 Surface 的 open()，它看到已释放会自己退出，不会一直挂着。

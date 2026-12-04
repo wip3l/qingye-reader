@@ -45,6 +45,8 @@ const PDF: SettingsSearchPage = { key: 'PdfSettings', path: '阅读与收听 ›
 const AUDIO: SettingsSearchPage = { key: 'AudioBookSettings', path: '阅读与收听 › 有声书', url: 'pages/AudioBookSettings' };
 const TTS: SettingsSearchPage = { key: 'TtsSettings', path: '阅读与收听 › 朗读', url: 'pages/TtsSettings' };
 const SHELF: SettingsSearchPage = { key: 'BookshelfSettings', path: '书架设置', url: 'pages/BookshelfSettings' };
+const SHELF_ORNAMENTS: SettingsSearchPage = { key: 'ShelfOrnamentSettings', path: '书架设置 › 书架摆件',
+  url: 'pages/ShelfOrnamentSettings' };
 const COVER: SettingsSearchPage = { key: 'CoverSettings', path: '书架设置 › 封面设置', url: 'pages/CoverSettings' };
 const LOOK: SettingsSearchPage = { key: 'AppearanceSettings', path: '外观', url: 'pages/AppearanceSettings' };
 const LAB: SettingsSearchPage = { key: 'LabSettings', path: '实验室', url: 'pages/LabSettings' };
@@ -152,7 +154,15 @@ const ROWS: Row[] = [
   [SHELF, '布局与分类', '书脊显示书名', '书柜书脊上印出书名：题签、素印、烫金、皮标', '书名签 书脊 题签 素印 烫金 皮标 书柜'],
   [SHELF, '布局与分类', '羊皮纸书封', '书柜里的书脊和封面换成纯色纸面，书名印在纸上', '羊皮纸 纸面 纯色封面 书柜'],
   [SHELF, '布局与分类', '纸色', '羊皮纸跟随原封面主色，或用素雅色板', '羊皮纸 颜色 色板'],
-  [SHELF, '布局与分类', '摆件', '书柜里书与书之间、每层末尾放小摆件', '书柜 装饰 闹钟 干花'],
+  [SHELF, '布局与分类', '摆件', '书柜上摆闹钟、干花、收音机等小摆件', '书柜 装饰 闹钟 干花'],
+  [SHELF, '布局与分类', '书架摆件', '书柜摆哪几件、闹钟走时、点按动效、收音机背景声', '书柜 摆件 装饰 收音机 背景声'],
+  [SHELF_ORNAMENTS, '互动', '长按拖动摆放', '按住摆件拿起来，拖到任意一层放下', '书柜 摆件 拖动 位置'],
+  [SHELF_ORNAMENTS, '互动', '恢复默认摆放', '书柜上的摆件回到最初的位置', '书柜 摆件 重置 位置'],
+  [SHELF_ORNAMENTS, '互动', '闹钟显示当前时间', '书柜上的闹钟指针跟着系统时间走', '书柜 摆件 时钟 时间'],
+  [SHELF_ORNAMENTS, '互动', '点按动效', '点干花会摇、烛台火苗会晃、地球仪会转，点相框换封面', '书柜 摆件 花瓶 蜡烛 地球仪 相框 动画'],
+  [SHELF_ORNAMENTS, '收音机背景声', '点收音机播放背景声', '雨声、海浪、篝火等自然声，看书时也继续', '书柜 摆件 白噪音 环境音 雨声 海浪 篝火 助眠'],
+  [SHELF_ORNAMENTS, '收音机背景声', '正在播放', '开关背景声，选雨声、海浪、篝火、林风、溪流、夏夜', '白噪音 环境音 背景声 自然声 开关'],
+  [SHELF_ORNAMENTS, '收音机背景声', '朗读、听书时', '背景声调低音量继续，或暂停', '白噪音 环境音 背景声 朗读'],
   [SHELF, '布局与分类', '分组插画', '带分组插画的主题，分组在书架上的样子', '文件夹 叠书 精装书'],
   [SHELF, '布局与分类', '阅读小记', '在继续阅读下方显示今日时长、近 7 天和连续阅读天数', '时长 连续阅读'],
   [SHELF, '布局与分类', '书籍分类', '书架顶部按小说、漫画、有声书等类型分页', '分类 类型'],

@@ -3,7 +3,8 @@
   "buildOption": {
     "sourceOption": {
       "workers": ["./src/main/ets/workers/ComicColorWorker.ets", "./src/main/ets/workers/LocalTtsWorker.ets",
-        "./src/main/ets/workers/PcmOutputWorker.ets", "./src/main/ets/workers/AudioSubtitleWorker.ets"]
+        "./src/main/ets/workers/PcmOutputWorker.ets", "./src/main/ets/workers/AudioSubtitleWorker.ets",
+        "./src/main/ets/workers/AmbientSoundWorker.ets"]
     },
     "externalNativeOptions": {
       "path": "./src/main/cpp/CMakeLists.txt",
