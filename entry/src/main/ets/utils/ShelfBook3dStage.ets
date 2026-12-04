@@ -199,6 +199,18 @@ export class ShelfBook3dStage {
     this.spineMaterial.baseColor.factor = { x: eased, y: eased, z: eased, w: 1 };
   }
 
+  /**
+   * 用不用相机。场景只要有相机开着，画面组件每一帧都要重画一遍（真机测到每帧近 4ms），不管它是不是透明、
+   * 有没有挂在页面上；不用的时候把相机关掉。
+   */
+  setActive(active: boolean): void {
+    try {
+      if (this.camera && this.camera.enabled !== active) this.camera.enabled = active;
+    } catch (_) {
+      // 场景已经释放。
+    }
+  }
+
   destroy(): void {
     try {
       this.scene?.destroy();

@@ -5,7 +5,7 @@ import { SharedElementMotion } from '../../utils/SharedElementMotion';
 import { ShelfCoverLocator, ShelfCoverLook } from '../../utils/ShelfCoverLocator';
 import { ShelfBookPerspective, ShelfBookShape, ShelfPulledFlatShape, ShelfPulledShape } from '../../utils/ShelfBookPerspective';
 import { ShelfBookcaseLayout, ShelfCaseItem, ShelfCaseRow, ShelfCaseRowDataSource } from '../../utils/ShelfBookcaseLayout';
-import { ShelfOrnamentDrag, ShelfOrnaments } from '../../utils/ShelfOrnaments';
+import { ShelfHintBubble, ShelfOrnamentDrag, ShelfOrnaments } from '../../utils/ShelfOrnaments';
 import { ShelfOrnamentView } from './ShelfOrnamentView';
 import { AmbientSound } from '../../utils/AmbientSound';
 import { AmbientSoundStyles } from '../../utils/AmbientSoundStyles';
@@ -388,6 +388,9 @@ export struct BookshelfPage {
   static readonly MENU_RADIUS: number = ImmersiveMaterialRuntime.POPUP_MENU_RADIUS;
   static readonly MENU_PADDING: number = ImmersiveMaterialRuntime.POPUP_MENU_PADDING;
   static readonly MENU_ITEM_HEIGHT: number = 44;
+  /** 书脊缓存层比书脊多出的范围：上面给更新角标，右边给投影。 */
+  static readonly SHELF_CASE_CACHE_TOP: number = 12;
+  static readonly SHELF_CASE_CACHE_SIDE: number = 10;
   /** 书柜里抽出一本书时转到的角度，以及抽出时封面相对书脊高度的宽度。 */
   static readonly SHELF_CASE_PULL_TURN: number = 72;
   static readonly SHELF_CASE_PULL_COVER_RATIO: number = 0.69;
@@ -808,8 +811,14 @@ export struct BookshelfPage {
   @State shelfDecoMarkY: number = 0;
   /** 相框里现在摆的那张封面（图片地址）；空串是相框自带的风景。只在内存里，重开应用回到风景。 */
   @State shelfFrameCover: string = '';
-  /** 底栏上方那条摆件提示：drag 拖动中、sound 背景声开了、off 关了、disabled 设置里关着；空串不显示。 */
+  /** 收音机旁边的提示气泡：sound 背景声开了（点它换一种）、off 关了、disabled 设置里关着；空串不显示。 */
   @State shelfDecoHint: string = '';
+  @State shelfDecoBubble: ShelfHintBubble = new ShelfHintBubble();
+  /** 抽出的那本书旁边的“再点一下打开”气泡：给哪本书定的位置，和位置。 */
+  @State shelfBookBubbleUrl: string = '';
+  @State shelfBookBubble: ShelfHintBubble = new ShelfHintBubble();
+  /** 书架设置的“操作提示”：关掉后上面两个气泡都不出现。 */
+  @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
   private shelfDecoDrag: ShelfOrnamentDrag | null = null;
   private shelfDecoScrollTimer: number = -1;
   private shelfDecoHintTimer: number = -1;
@@ -851,12 +860,19 @@ export struct BookshelfPage {
    * 抽出来的那本用 3D 画（见 ShelfBook3dStage）：shelfCase3dUrl 是 3D 场景当前给哪本书用，为空时（封面贴不上、
    * 场景建不起来）抽出的书退回平面拼面的画法。shift、lift 是抽出到头时 3D 书往右、往上挪的距离（书高为 1）。
    */
-  @State shelfCase3dUrl: string = '';
+  @State @Watch('onShelfCase3dUrlChanged') shelfCase3dUrl: string = '';
   /**
    * 3D 画面常驻在书架页最上层（放进书架列表的某一层里画不出来，真机实测），场景建好后才挂上，不抽书时透明。
    * 位置按抽出那本书的书脊在页面里量到的位置定：以书脊中心为中心。
    */
   @State shelfCase3dReady: boolean = false;
+  /**
+   * 3D 场景的相机开没开。相机开着时画面组件每一帧都要重画（真机测到每帧占主线程近 4ms，滑书架因此掉帧），
+   * 透明、设成不可见、从页面上卸掉都不管用，所以只在要用的那一段开着：贴好封面准备显示、抽出着、开关书衔接；
+   * 书放回去一小会儿后关掉。
+   */
+  @State shelfCase3dLive: boolean = false;
+  private shelfCase3dIdleTimer: number = -1;
   @State shelfCase3dBoxX: number = 0;
   @State shelfCase3dBoxY: number = 0;
   @State shelfCase3dBoxW: number = 10;
@@ -1069,6 +1085,8 @@ export struct BookshelfPage {
     this.putBackShelfCaseBook(false);
     this.clearShelfCaseReturn();
     this.shelfCase3dBook = '';
+    if (this.shelfCase3dIdleTimer >= 0) clearTimeout(this.shelfCase3dIdleTimer);
+    this.shelfCase3dIdleTimer = -1;
     this.shelfCase3d.destroy();
     if (this.shelfCaseSpineFile) {
       fs.unlink(this.shelfCaseSpineFile).catch((): void => {});
@@ -1192,6 +1210,7 @@ export struct BookshelfPage {
       this.bookshelfBookcaseDecorClockLive = settings.bookcaseDecorClockLive;
       this.bookshelfBookcaseDecorEffects = settings.bookcaseDecorEffects;
       this.bookshelfBookcaseDecorSound = settings.bookcaseDecorSound;
+      this.bookshelfBookcaseHints = settings.bookcaseHints;
       // 背景声的设置由 AmbientSound 直接从 AppStorage 读。
       AppStorage.setOrCreate('ambientSoundStyle', settings.ambientSoundStyle);
       AppStorage.setOrCreate('ambientSoundVolume', settings.ambientSoundVolume);
@@ -2814,10 +2833,6 @@ export struct BookshelfPage {
       if (this.isBookMultiSelect) {
         this.bookMultiSelectBar()
       }
-      if (this.shelfCasePulledUrl && this.isBookcaseLayout() && !this.isBookMultiSelect && !this.shelfCaseHintHidden &&
-        this.shelfCasePulledPage === this.shelfPageKey()) {
-        this.shelfCasePullHint()
-      }
       if (this.shelfCaseFaceUrl && this.shelfCasePulledBook && this.isBookcaseLayout() &&
         this.shelfCasePulledPage === this.shelfPageKey()) {
         // 关书时垫在转正的 3D 书下面的平面封面，和阅读页缩回来的那张封面一样大、一样裁。
@@ -2853,8 +2868,13 @@ export struct BookshelfPage {
       if (this.shelfDecoDragKind && this.isBookcaseLayout() && this.shelfDecoDragPage === this.shelfPageKey()) {
         this.shelfDecoFlyer()
       }
+      if (this.bookshelfBookcaseHints && this.shelfCasePulledUrl && this.shelfBookBubbleUrl === this.shelfCasePulledUrl &&
+        this.isBookcaseLayout() && !this.isBookMultiSelect && !this.shelfCaseHintHidden &&
+        this.shelfCasePulledPage === this.shelfPageKey()) {
+        this.shelfHintBubble(false)
+      }
       if (this.shelfDecoHint && this.isBookcaseLayout() && !this.isBookMultiSelect) {
-        this.shelfDecoHintBar()
+        this.shelfHintBubble(true)
       }
       if (this.tileGroupAnimating) {
         // 拦住动画中重复点书或长按，系统返回仍由请求回调排队处理。
@@ -6989,7 +7009,11 @@ export struct BookshelfPage {
     .onClick(() => this.putBackShelfCaseBook())
     .onDidScroll((delta: number) => {
       this.shelfScrolledAt = Date.now();
-      if (Math.abs(delta) > 1) this.putBackShelfCaseBook();
+      if (Math.abs(delta) > 1) {
+        this.putBackShelfCaseBook();
+        // 收音机的气泡是按点的那一刻量的位置摆的，书架一滚就收起。
+        if (this.shelfDecoHint && !this.shelfDecoDrag) this.showShelfDecoHint('', 0);
+      }
       if (!this.tileGroupAnimating && pageKey === this.shelfPageKey()) {
         const page = this.shelfCategoryPage(pageKey);
         page.tileOffset = page.tileScroller.currentOffset().yOffset;
@@ -7090,13 +7114,22 @@ export struct BookshelfPage {
       .position({ x: ShelfBookcaseLayout.PAD + item.x, y: ShelfBookcaseLayout.WALL_HEIGHT - item.height })
       .zIndex(10)
     } else if (item.kind === 'book' && item.book) {
-      Stack() {
-        this.shelfCaseSpine(item.book, pageKey, ShelfBookcaseLayout.spineWidth(item.book), item.height, false, item.x)
+      // 一条书脊叠着封面、明暗、压槽、书名好几层：整条缓存成一张图，滑动时渲染服务只画这一张。缓存按节点的范围裁，
+      // 所以外面这层比书脊大一圈——上面留出更新角标、右边留出投影，书脊贴在左下角，位置和以前一样。
+      Stack({ alignContent: Alignment.BottomStart }) {
+        Stack() {
+          this.shelfCaseSpine(item.book, pageKey, ShelfBookcaseLayout.spineWidth(item.book), item.height, false, item.x)
+        }
+        .width(ShelfBookcaseLayout.spineWidth(item.book))
+        .height(item.height)
       }
-      .width(ShelfBookcaseLayout.spineWidth(item.book))
-      .height(item.height)
-      .position({ x: ShelfBookcaseLayout.PAD + this.shelfCaseLeanX(item), y: ShelfBookcaseLayout.WALL_HEIGHT - item.height })
-      .rotate({ angle: item.angle, centerX: '100%', centerY: '100%' })
+      .width(ShelfBookcaseLayout.spineWidth(item.book) + BookshelfPage.SHELF_CASE_CACHE_SIDE)
+      .height(item.height + BookshelfPage.SHELF_CASE_CACHE_TOP)
+      .position({ x: ShelfBookcaseLayout.PAD + this.shelfCaseLeanX(item),
+        y: ShelfBookcaseLayout.WALL_HEIGHT - item.height - BookshelfPage.SHELF_CASE_CACHE_TOP })
+      // 斜靠的轴还是书脊的右下角。
+      .rotate({ angle: item.angle, centerX: ShelfBookcaseLayout.spineWidth(item.book), centerY: '100%' })
+      .renderGroup(true)
     } else if (item.kind === 'lie') {
       ForEach(item.books, (book: Book, layer: number) => {
         if (this.shelfCasePulledUrl === book.bookUrl && !this.isBookMultiSelect) {
@@ -7223,11 +7256,11 @@ export struct BookshelfPage {
     if (kind !== 'radio') return;
     this.putBackShelfCaseBook();
     if (!this.bookshelfBookcaseDecorSound) {
-      this.showShelfDecoHint('disabled', 2400);
+      this.showShelfDecoHint('disabled', 2000);
       return;
     }
     const on = AmbientSound.toggle(getContext(this));
-    this.showShelfDecoHint(on ? 'sound' : 'off', on ? 4200 : 1800);
+    this.showShelfDecoHint(on ? 'sound' : 'off', on ? 3200 : 1300);
   }
 
   /** 提示条上的“换一种”：切到下一种自然声并存下。 */
@@ -7239,35 +7272,63 @@ export struct BookshelfPage {
       console.warn('保存背景声设置失败:', e);
     });
     AmbientSound.settingsChanged();
-    this.showShelfDecoHint('sound', 4200);
+    this.showShelfDecoHint('sound', 3200);
   }
 
-  /** ms 为 0 时一直显示，直到下一次调用。 */
+  /**
+   * 气泡该摆在哪：贴着物件上沿（top），上面挨着顶栏放不下时改到物件下沿（bottom）下面；
+   * 靠近屏幕两边时气泡往里收，尖角仍指着物件的中线。
+   */
+  shelfBubbleSpot(centerX: number, top: number, bottom: number, pageKey: string): ShelfHintBubble {
+    const spot = new ShelfHintBubble();
+    const half = 66;
+    spot.x = Math.max(half + 8, Math.min(Math.max(half + 8, this.contextViewportWidth - half - 8), centerX));
+    spot.arrow = Math.max(-half + 16, Math.min(half - 16, centerX - spot.x));
+    spot.below = top - 36 < this.bookshelfTopOverlayHeight(pageKey);
+    spot.y = spot.below ? bottom : top;
+    return spot;
+  }
+
+  /** 抽出一本书前调用（那时书脊还在架上，量得到）：定好“再点一下打开”气泡的位置。 */
+  placeShelfBookBubble(book: Book, lying: boolean): void {
+    this.shelfBookBubbleUrl = '';
+    if (!this.bookshelfBookcaseHints) return;
+    const pageKey = this.shelfPageKey();
+    const spot = this.measureTileGroupRect(this.shelfCoverElementId(book, this.shelfCoverScope(pageKey, false)));
+    if (!spot) return;
+    if (lying) {
+      // 平放的书：封面在这一条书脊上方斜着露出来。
+      this.shelfBookBubble = this.shelfBubbleSpot(spot.x + spot.width / 2,
+        spot.y - this.shelfCaseLieCoverRise(spot.width) - 14, spot.y + spot.height + 12, pageKey);
+    } else {
+      // 立着的书：封面往右转出来，气泡往封面那边偏一点；书被拉近后比原来的书顶高出一截。
+      this.shelfBookBubble = this.shelfBubbleSpot(spot.x + spot.width / 2 + spot.height * 0.22,
+        spot.y - spot.height * 0.09 - 12, spot.y + spot.height + 14, pageKey);
+    }
+    this.shelfBookBubbleUrl = book.bookUrl;
+  }
+
+  /** 收音机旁边的气泡；kind 为空串是收起。设置里关了操作提示、收音机量不到位置时不显示。 */
   showShelfDecoHint(kind: string, ms: number): void {
     if (this.shelfDecoHintTimer >= 0) clearTimeout(this.shelfDecoHintTimer);
     this.shelfDecoHintTimer = -1;
+    if (kind) {
+      const pageKey = this.shelfPageKey();
+      const spot = this.bookshelfBookcaseHints ?
+        this.measureTileGroupRect(this.shelfDecoElementId('radio', pageKey)) : undefined;
+      if (!spot) {
+        this.shelfDecoHint = '';
+        return;
+      }
+      this.shelfDecoBubble = this.shelfBubbleSpot(spot.x + spot.width / 2, spot.y - 14,
+        spot.y + spot.height + 12, pageKey);
+    }
     this.shelfDecoHint = kind;
     if (!kind || ms <= 0) return;
     this.shelfDecoHintTimer = setTimeout((): void => {
       this.shelfDecoHintTimer = -1;
       this.shelfDecoHint = '';
     }, ms);
-  }
-
-  shelfDecoHintTitle(): string {
-    if (this.shelfDecoHint === 'drag') return '拖到任意一层';
-    if (this.shelfDecoHint === 'sound') return `背景声 · ${AmbientSoundStyles.label(this.ambientSoundStyle)}`;
-    if (this.shelfDecoHint === 'off') return '背景声已关闭';
-    return '收音机背景声没有开启';
-  }
-
-  shelfDecoHintDetail(): string {
-    if (this.shelfDecoHint === 'drag') return '松手放下，书会让出位置';
-    if (this.shelfDecoHint === 'sound') {
-      return this.ambientSoundPreparing ? '第一次用这种声音，正在准备…' : '看书时也会继续，再点收音机关闭';
-    }
-    if (this.shelfDecoHint === 'off') return '点收音机再打开';
-    return '在 书架设置 › 书架摆件 里打开';
   }
 
   /** 长按摆件：拿起来。设置里关了拖动时，按长按书架空白处处理。 */
@@ -7303,7 +7364,7 @@ export struct BookshelfPage {
       this.shelfDecoLift = 1;
     });
     ReaderHaptics.uiTick();
-    this.showShelfDecoHint('drag', 0);
+    this.showShelfDecoHint('', 0);
     this.shelfDecoScrollTimer = setInterval((): void => this.autoScrollShelfDeco(), 16);
   }
 
@@ -7360,7 +7421,6 @@ export struct BookshelfPage {
     this.shelfDecoDrag = null;
     if (this.shelfDecoScrollTimer >= 0) clearInterval(this.shelfDecoScrollTimer);
     this.shelfDecoScrollTimer = -1;
-    if (this.shelfDecoHint === 'drag') this.showShelfDecoHint('', 0);
     if (!this.shelfComponentActive) {
       this.shelfDecoDragKind = '';
       this.shelfDecoDragPage = '';
@@ -7403,6 +7463,71 @@ export struct BookshelfPage {
     });
   }
 
+  shelfDecoBubbleText(): string {
+    if (this.shelfDecoHint === 'sound') {
+      return AmbientSoundStyles.label(this.ambientSoundStyle) + (this.ambientSoundPreparing ? ' · 准备中' : '');
+    }
+    return this.shelfDecoHint === 'off' ? '已关闭' : '背景声没有开启';
+  }
+
+  /**
+   * 贴着物件的提示气泡，尖角指着它。sound 为 false 是抽出的那本书旁边的“再点一下打开”（点它也能打开），
+   * 为 true 是收音机旁边的：背景声开着时写当前是哪一种，点它换下一种。
+   */
+  @Builder
+  shelfHintBubble(sound: boolean) {
+    Stack({ alignContent: (sound ? this.shelfDecoBubble.below : this.shelfBookBubble.below) ? Alignment.Top :
+      Alignment.Bottom }) {
+      Row()
+        .width(10)
+        .height(10)
+        .borderRadius(2)
+        .backgroundColor(this.cardColor())
+        .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
+        .rotate({ angle: 45 })
+        .translate({ x: sound ? this.shelfDecoBubble.arrow : this.shelfBookBubble.arrow,
+          y: (sound ? this.shelfDecoBubble.below : this.shelfBookBubble.below) ? -5 : 5 })
+      Row({ space: 6 }) {
+        if (sound && this.shelfDecoHint === 'sound') {
+          Text('♪')
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.buttonColor())
+        }
+        Text(sound ? this.shelfDecoBubbleText() : '再点一下打开')
+          .fontSize(AppFontSize.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primaryTextColor())
+          .maxLines(1)
+        if (sound && this.shelfDecoHint === 'sound') {
+          Text('换一种')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.buttonColor())
+            .padding({ left: 7 })
+            .border({ width: { left: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+        }
+      }
+      .padding({ left: 11, right: 11, top: 6, bottom: 6 })
+      .borderRadius(13)
+      .backgroundColor(this.cardColor())
+      .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
+      .shadow({ radius: 12, color: this.appDarkMode ? '#99000000' : '#40302418', offsetY: 5 })
+    }
+    .position({ x: sound ? this.shelfDecoBubble.x : this.shelfBookBubble.x,
+      y: sound ? this.shelfDecoBubble.y : this.shelfBookBubble.y })
+    .markAnchor({ x: '50%', y: (sound ? this.shelfDecoBubble.below : this.shelfBookBubble.below) ? '0%' : '100%' })
+    .opacity(sound ? 1 : this.shelfCasePullProgress())
+    .hitTestBehavior(sound && this.shelfDecoHint !== 'sound' ? HitTestMode.None : HitTestMode.Default)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 180 }))
+    .onClick((): void => {
+      if (sound) {
+        this.switchShelfAmbientStyle();
+      } else if (this.shelfCasePulledBook) {
+        this.openPulledShelfCaseBook(this.shelfCasePulledBook, -1, -1);
+      }
+    })
+  }
+
   /** 拖动时浮在最上层的那件摆件，和它会落下的那一层搁板上的一道亮痕（深色书架上影子看不见，用按钮色）。 */
   @Builder
   shelfDecoFlyer() {
@@ -7434,46 +7559,6 @@ export struct BookshelfPage {
     .scale({ x: 1 + 0.12 * this.shelfDecoLift, y: 1 + 0.12 * this.shelfDecoLift, centerX: '50%', centerY: '100%' })
     .rotate({ angle: -4 * this.shelfDecoLift, centerX: '50%', centerY: '100%' })
     .hitTestBehavior(HitTestMode.None)
-  }
-
-  /** 底栏上方的摆件提示：拖动时怎么放、背景声开了哪一种（可以直接换一种）。 */
-  @Builder
-  shelfDecoHintBar() {
-    Row({ space: 10 }) {
-      Column({ space: 2 }) {
-        Text(this.shelfDecoHintTitle())
-          .fontSize(AppFontSize.BODY)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primaryTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.shelfDecoHintDetail())
-          .fontSize(AppFontSize.MICRO)
-          .fontColor(this.subTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-      if (this.shelfDecoHint === 'sound') {
-        Text('换一种')
-          .fontSize(AppFontSize.MICRO)
-          .fontColor('#FFFFFF')
-          .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-          .borderRadius(999)
-          .backgroundColor(this.buttonColor())
-          .onClick((): void => this.switchShelfAmbientStyle())
-      }
-    }
-    .width(Math.max(120, this.contextViewportWidth - 44))
-    .padding({ left: 14, right: 12, top: 10, bottom: 10 })
-    .borderRadius(18)
-    .backgroundColor(this.cardColor())
-    .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
-    .shadow({ radius: 16, color: this.appDarkMode ? '#99000000' : '#4D302418', offsetY: 8 })
-    .position({ x: 22, y: Math.max(0, this.contextViewportHeight - this.bookshelfListBottomInset() - 44) })
-    .hitTestBehavior(this.shelfDecoHint === 'sound' ? HitTestMode.Default : HitTestMode.None)
-    .transition(TransitionEffect.OPACITY.animation({ duration: 200 }))
   }
 
   /**
@@ -7840,6 +7925,7 @@ export struct BookshelfPage {
     this.shelfCaseHintHidden = false;
     const start = (use3d: boolean): void => {
       if (serial !== this.shelfCasePullSerial) return;
+      this.placeShelfBookBubble(book, lying);
       // 换一本：原来那本直接回位，不等它慢慢转回去。
       this.shelfCasePulledBook = book;
       this.shelfCasePulledPage = this.shelfPageKey();
@@ -7896,13 +7982,39 @@ export struct BookshelfPage {
         this.shelfCase3dBoxX = spot.x + spot.width / 2 - boxWidth / 2;
         this.shelfCase3dBoxY = spot.y + spot.height / 2 - boxHeight / 2;
         this.shelfCase3dReady = true;
+        // 相机刚打开要多等一会儿才出第一帧。
+        const mounted = this.shelfCase3dLive;
+        this.wakeShelfCase3d();
         this.shelfCase3dBook = book.bookUrl;
         this.shelfCase3dLying = lying;
         this.shelfCase3dWidth = width;
         this.shelfCase3dHeight = height;
         // 等新封面、新位置画出一帧再显出来，不然会闪一下上一本书。
-        setTimeout((): void => start(true), 34);
+        setTimeout((): void => start(true), mounted ? 34 : 84);
       });
+  }
+
+  /** 打开 3D 场景的相机（马上要用它）。 */
+  wakeShelfCase3d(): void {
+    if (this.shelfCase3dIdleTimer >= 0) clearTimeout(this.shelfCase3dIdleTimer);
+    this.shelfCase3dIdleTimer = -1;
+    this.shelfCase3d.setActive(true);
+    if (!this.shelfCase3dLive) this.shelfCase3dLive = true;
+  }
+
+  /** 3D 书不再显示后过一会儿关掉相机；留一小段是因为开书、换一本书时马上又要用。 */
+  onShelfCase3dUrlChanged(): void {
+    if (this.shelfCase3dUrl) {
+      this.wakeShelfCase3d();
+      return;
+    }
+    if (this.shelfCase3dIdleTimer >= 0) clearTimeout(this.shelfCase3dIdleTimer);
+    this.shelfCase3dIdleTimer = setTimeout((): void => {
+      this.shelfCase3dIdleTimer = -1;
+      if (this.shelfCase3dUrl) return;
+      this.shelfCase3dLive = false;
+      this.shelfCase3d.setActive(false);
+    }, 1200);
   }
 
   /** 放回去：转回书脊朝外再换回普通书脊。animated 为 false 时直接换回（开书、切布局、离开页面）。 */
@@ -8060,6 +8172,7 @@ export struct BookshelfPage {
       this.shelfCaseStowTimer = -1;
     }
     this.shelfCasePullSerial++;
+    this.wakeShelfCase3d();
     this.shelfCasePulledBook = book;
     this.shelfCasePulledPage = this.shelfPageKey();
     this.shelfCase3dUrl = book.bookUrl;
@@ -8376,48 +8489,6 @@ export struct BookshelfPage {
       ),
       GestureMask.IgnoreInternal
     )
-  }
-
-  /** 抽出一本书时底栏上方的提示：书名、作者与进度，点它也能打开。 */
-  @Builder
-  shelfCasePullHint() {
-    Row({ space: 10 }) {
-      Column({ space: 2 }) {
-        Text(this.shelfCasePulledBook ? this.shelfTileBookDisplayName(this.shelfCasePulledBook) : '')
-          .fontSize(AppFontSize.BODY)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primaryTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.shelfCasePulledBook ? [this.shelfCasePulledBook.author,
-          this.getShelfProgressText(this.shelfCasePulledBook)].filter((part: string): boolean => !!part).join(' · ') : '')
-          .fontSize(AppFontSize.MICRO)
-          .fontColor(this.subTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
-      Text('再点一下打开')
-        .fontSize(AppFontSize.MICRO)
-        .fontColor('#FFFFFF')
-        .padding({ left: 10, right: 10, top: 5, bottom: 5 })
-        .borderRadius(999)
-        .backgroundColor(this.buttonColor())
-    }
-    .width(Math.max(120, this.contextViewportWidth - 44))
-    .padding({ left: 14, right: 12, top: 10, bottom: 10 })
-    .borderRadius(18)
-    .backgroundColor(this.cardColor())
-    .border({ width: ThemeRuntime.glassBorderWidth(), color: this.glassBorderColor() })
-    .shadow({ radius: 16, color: this.appDarkMode ? '#99000000' : '#4D302418', offsetY: 8 })
-    .position({ x: 22, y: Math.max(0, this.contextViewportHeight - this.bookshelfListBottomInset() - 44) })
-    .opacity(this.shelfCasePullProgress())
-    .onClick(() => {
-      if (this.shelfCasePulledBook) {
-        this.openPulledShelfCaseBook(this.shelfCasePulledBook, -1, -1);
-      }
-    })
   }
 
   /**
@@ -12378,7 +12449,9 @@ export struct BookshelfPage {
       `case_${key}_${this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle : 'n'}` +
         `${this.bookshelfBookcaseDecor ? 'd' : 'n'}${this.bookshelfBookcaseParchment ?
           `p${this.bookshelfBookcaseParchmentTone}` : ''}`,
-      (book: Book): string => this.shelfBookRenderKey(book, 'case'), this.bookshelfBookcaseDecor ?
+      // 摆件只摆在书架上；文件夹页通常只有一两层书，不摆。
+      (book: Book): string => this.shelfBookRenderKey(book, 'case'),
+      this.bookshelfBookcaseDecor && !this.isTileGroupPageKey(key) ?
         ShelfOrnaments.places(this.bookshelfBookcaseDecorPieces, this.bookshelfBookcaseDecorPlaces) : []);
   }
 

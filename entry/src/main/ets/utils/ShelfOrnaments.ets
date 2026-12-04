@@ -21,6 +21,14 @@ export class ShelfOrnamentDrag {
   x: number = 0;
 }
 
+/** 书柜里贴着物件的提示气泡：x 是气泡中线、y 是贴着物件那一边的位置（书架页根节点里的 vp），below 时气泡在物件下面，arrow 是尖角相对中线的偏移。 */
+export class ShelfHintBubble {
+  x: number = 0;
+  y: number = 0;
+  below: boolean = false;
+  arrow: number = 0;
+}
+
 /**
  * 书柜摆件：闹钟、干花、烛台、收音机、地球仪、相框，每种一件。
  * 摆出哪几件存成逗号分隔的一串（一件不摆是 none），位置存成 `kind:层:比例;…`；位置按比例记，换了屏幕宽度也落在相近的地方。

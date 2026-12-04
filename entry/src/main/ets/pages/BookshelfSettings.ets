@@ -69,6 +69,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfCompanionCoverShadow') bookshelfCompanionCoverShadow: boolean = true;
   @StorageLink('bookshelfBookcaseTitleSlip') bookshelfBookcaseTitleSlip: boolean = true;
   @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
+  @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
   @StorageLink('bookshelfBookcaseTitleStyle') bookshelfBookcaseTitleStyle: string = 'slip';
   @StorageLink('bookshelfBookcaseParchment') bookshelfBookcaseParchment: boolean = false;
   @StorageLink('bookshelfBookcaseParchmentTone') bookshelfBookcaseParchmentTone: string = 'cover';
@@ -239,7 +240,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
-        description: '书架上摆闹钟、干花、收音机等小摆件，可以长按拖动摆放',
+        description: '书架上摆闹钟、干花、收音机等小摆件，可以长按拖动摆放；文件夹里不摆',
         isOn: this.bookshelfBookcaseDecor,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -258,6 +259,17 @@ struct BookshelfSettingsPage {
           }
         })
       }
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '操作提示',
+        description: '抽出一本书、点收音机时，在旁边出一个小气泡提示下一步；关闭后不再出现',
+        isOn: this.bookshelfBookcaseHints,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseHints = value;
+          this.onDisplaySettingChanged();
+        }
+      })
     }
     if (this.bookshelfLayoutMode === 'companion') {
       this.itemDivider()
@@ -596,6 +608,7 @@ struct BookshelfSettingsPage {
       this.bookshelfCompanionCoverShadow = settings.companionCoverShadow;
       this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
+      this.bookshelfBookcaseHints = settings.bookcaseHints;
       this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
       this.bookshelfBookcaseParchment = settings.bookcaseParchment;
       this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
@@ -800,6 +813,7 @@ struct BookshelfSettingsPage {
     settings.companionCoverShadow = this.bookshelfCompanionCoverShadow;
     settings.bookcaseTitleSlip = this.bookshelfBookcaseTitleSlip;
     settings.bookcaseDecor = this.bookshelfBookcaseDecor;
+    settings.bookcaseHints = this.bookshelfBookcaseHints;
     settings.bookcaseTitleStyle = this.bookshelfBookcaseTitleStyle;
     settings.bookcaseParchment = this.bookshelfBookcaseParchment;
     settings.bookcaseParchmentTone = this.bookshelfBookcaseParchmentTone;
