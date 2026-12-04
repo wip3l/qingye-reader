@@ -103,6 +103,9 @@ const STALL_RELOAD_MS: number = 25000;
 const MAX_STALL_RELOADS: number = 2;
 // 暂停超过这么久再继续，带时效的播放地址多半已过期，直接重新取地址。
 const PAUSE_REFRESH_MS: number = 10 * 60 * 1000;
+// 播放出错后自动重来的等待时间，条数即同一集最多自动重来几次。网络流频繁拖动时，
+// 源站可能短时间拒绝新连接：立刻重来往往再撞一次，隔一会儿再连才接得上。
+const ERROR_RETRY_DELAYS_MS: number[] = [1000, 2500, 5000];
 
 // 视频画面上的中性控件；图标保持高对比度，点击区域不少于 44vp。
 @Extend(Button)
@@ -156,8 +159,8 @@ struct VideoPlayerPage {
   @State videoPageUrl: string = '';
   /** 当前这集由书源接管播放列表请求（content.playlist）；没有时为 null。 */
   private videoPlaylist: VideoPlaylistMode | null = null;
-  /** Video 组件播直播失败后改用 AVPlayer 的那一集；换到别的集时清掉。 */
-  private liveAvEpisode: number = -1;
+  /** Video 组件播不下去（直播、反复读流出错）后改用 AVPlayer 的那一集；换到别的集时清掉。 */
+  private avEpisode: number = -1;
   @State @Watch('syncKeepScreenOn') playbackFailed: boolean = false;
   @State @Watch('syncKeepScreenOn') playbackReady: boolean = false;
   @State resumeNotice: string = '';
@@ -218,7 +221,9 @@ struct VideoPlayerPage {
   private boostPulseTimerId: number = -1;
   private boostTouchStartY: number = -1;
   private resumeSec: number = 0;
-  private retried: boolean = false;
+  /** 本集已自动重来的次数；恢复后稳定播满 30 秒、换集或手动重试时清零。 */
+  private errorRetries: number = 0;
+  private errorRetryTimerId: number = -1;
   private lastSavedSec: number = -1;
   private playerPageVisible: boolean = false;
   private keepScreenOnApplied: boolean = false;
@@ -494,7 +499,7 @@ struct VideoPlayerPage {
     this.stopPlayback();
     const serial = ++this.loadSerial;
     if (!isReload || !sameEpisode) {
-      this.retried = isRetry;
+      if (!isRetry || !sameEpisode) this.errorRetries = 0;
       this.stallReloads = 0;
     }
     this.resumeFailedSec = -1;
@@ -559,10 +564,10 @@ struct VideoPlayerPage {
     const attempt = new VideoNativeAttempt(++this.activeAttemptId, result.url);
     // 只有 User-Agent 时媒体服务器几乎不校验，仍用 Video 组件；有 Referer、Cookie 等才必须带上。
     // 书源要接管播放列表（content.playlist）时也用 AVPlayer：分片要带上书源请求头，Video 组件不发请求头。
-    // 直播在 Video 组件里会失败（见 onVideoError），同一集改用 AVPlayer 重播。
-    const liveOnAv = this.liveAvEpisode === target;
-    if (!liveOnAv) this.liveAvEpisode = -1;
-    if (result.playlist || liveOnAv ||
+    // 直播、反复读流出错在 Video 组件里播不下去（见 onVideoError），同一集改用 AVPlayer 重播。
+    const forceAv = this.avEpisode === target;
+    if (!forceAv) this.avEpisode = -1;
+    if (result.playlist || forceAv ||
       Object.keys(headers).some((name: string): boolean => name.toLowerCase() !== 'user-agent')) {
       attempt.surface = new XComponentController();
       attempt.session = new VideoAvSession(result.url, headers, this.speed, this.avListener(attempt), result.playlist);
@@ -764,7 +769,13 @@ struct VideoPlayerPage {
     if (this.webAttempts.length > 0) AppCookies.saveSync();
   }
 
+  private clearErrorRetry(): void {
+    if (this.errorRetryTimerId >= 0) clearTimeout(this.errorRetryTimerId);
+    this.errorRetryTimerId = -1;
+  }
+
   private stopPlayback(): void {
+    this.clearErrorRetry();
     this.showDisplayModes = false;
     this.resumeNotice = '';
     this.stopStallWatch();
@@ -1127,7 +1138,7 @@ struct VideoPlayerPage {
     if (this.recoveryFromSec >= 0 && this.positionSec >= this.recoveryFromSec + 30) {
       // 一集很长时偶尔卡一次不该耗尽额度：恢复后已正常播了一段，再遇到问题仍可自动重来。
       this.recoveryFromSec = -1;
-      this.retried = false;
+      this.errorRetries = 0;
       this.stallReloads = 0;
     }
     this.saveProgress();
@@ -1177,9 +1188,9 @@ struct VideoPlayerPage {
     // Video 组件每次播放都会设置“不循环”，直播会被系统拒绝（5400103：Can not SetLooping, it is live-stream），
     // 组件随即自己停掉。已经准备好、时长为 0 的就是直播：这一集改用 AVPlayer 重播，不算一次重试。
     if (!session && code === 5400103 && this.playbackReady && this.durationSec <= 0 &&
-      this.liveAvEpisode !== this.episodeIndex) {
+      this.avEpisode !== this.episodeIndex) {
       console.warn(`[VideoPlayer] live stream in Video component, replay with AVPlayer episode=${this.episodeIndex}`);
-      this.liveAvEpisode = this.episodeIndex;
+      this.avEpisode = this.episodeIndex;
       this.playEpisode(this.episodeIndex, 0, false, true);
       return;
     }
@@ -1190,18 +1201,31 @@ struct VideoPlayerPage {
     this.videoUrl = '';
     this.playbackFailed = true;
     this.statusText = playlistError || VideoPlaybackSupport.failureText(code);
-    console.warn(`[VideoPlayer] playback error code=${code}, episode=${this.episodeIndex}, playlist=${playlistError}`);
+    console.warn(`[VideoPlayer] playback error code=${code}, episode=${this.episodeIndex}, ` +
+      `retries=${this.errorRetries}, av=${!!session}, position=${position}, playlist=${playlistError}`);
     if (VideoPlaybackSupport.unsupported(code) && this.videoPageUrl && this.playerPageVisible) {
       this.openWebPlayback(true);
       return;
     }
-    // 403 也重取一次地址：带时效的地址过期后同样返回拒绝访问。
-    if (!VideoPlaybackSupport.unsupported(code) && !this.retried) {
-      this.playEpisode(this.episodeIndex, position, true);
-      return;
-    }
     this.isPlaying = false;
     this.showControls = true;
+    // 读流出错、超时、断网都隔一会儿重新取地址从原位置接着播；拒绝访问这类重来也没用的只重取一次。
+    const maxRetries = VideoPlaybackSupport.unsupported(code) ? 0 :
+      VideoPlaybackSupport.retryOnce(code) ? 1 : ERROR_RETRY_DELAYS_MS.length;
+    if (this.errorRetries >= maxRetries) return;
+    // Video 组件出错时拿不到具体原因，也没法控制拖动后的重新连接；第二次起这一集改用 AVPlayer。
+    if (!session && this.errorRetries >= 1) this.avEpisode = this.episodeIndex;
+    const delay = ERROR_RETRY_DELAYS_MS[Math.min(this.errorRetries, ERROR_RETRY_DELAYS_MS.length - 1)];
+    this.errorRetries++;
+    this.playbackFailed = false;
+    this.statusText = `播放中断，正在重新连接（${this.errorRetries}/${maxRetries}）…`;
+    const episode = this.episodeIndex;
+    const serial = this.loadSerial;
+    this.errorRetryTimerId = setTimeout((): void => {
+      this.errorRetryTimerId = -1;
+      if (serial !== this.loadSerial || episode !== this.episodeIndex || this.webMode) return;
+      this.playEpisode(episode, position, true);
+    }, delay);
   }
 
   private togglePlay(): void {
