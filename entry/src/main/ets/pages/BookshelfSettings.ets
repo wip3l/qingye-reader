@@ -27,6 +27,23 @@ import { PlatformInfo } from '../platform/PlatformInfo';
 import { ShelfBackdropStore } from '../utils/ShelfBackdropStore';
 import { DialogStyle } from '../theme/DialogStyle';
 import { ThemedDialog } from '../utils/ThemedDialog';
+import { ShelfParchment } from '../utils/ShelfParchment';
+import { shelfSpineSurface, shelfSpineTitle } from '../components/home/ShelfCaseSpineArt';
+
+/** 书脊书名样式的选项：存储值与设置里显示的名字。 */
+interface BookcaseTitleStyleOption {
+  value: string;
+  name: string;
+}
+
+const BOOKCASE_TITLE_STYLES: BookcaseTitleStyleOption[] = [
+  { value: 'slip', name: '题签' }, { value: 'print', name: '素印' }, { value: 'gilt', name: '烫金' }, { value: 'label', name: '皮标' }
+];
+/** 样式预览里的三本书：书名、羊皮纸纸色、原封面底色。 */
+const BOOKCASE_PREVIEW_TITLES: string[] = ['边城', '三体', '围城'];
+const BOOKCASE_PREVIEW_PAPERS: string[] = ['#E7C6C8', '#2F4A50', '#E9D99C'];
+const BOOKCASE_PREVIEW_COVERS: string[] = ['#9C4A3A', '#1E3A4C', '#C49A55'];
+const BOOKCASE_PREVIEW_HEIGHTS: number[] = [70, 76, 66];
 
 @Entry
 @Component
@@ -52,6 +69,10 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfCompanionCoverShadow') bookshelfCompanionCoverShadow: boolean = true;
   @StorageLink('bookshelfBookcaseTitleSlip') bookshelfBookcaseTitleSlip: boolean = true;
   @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
+  @StorageLink('bookshelfBookcaseTitleStyle') bookshelfBookcaseTitleStyle: string = 'slip';
+  @StorageLink('bookshelfBookcaseParchment') bookshelfBookcaseParchment: boolean = false;
+  @StorageLink('bookshelfBookcaseParchmentTone') bookshelfBookcaseParchmentTone: string = 'cover';
+  @StorageProp('readerActiveFontFamily') readerActiveFontFamily: string = '';
   @StorageLink('bookshelfCompanionThemeFolderMode') bookshelfCompanionThemeFolderMode: string = 'hardcover';
   @StorageLink('bookshelfTileCoverFrame') bookshelfTileCoverFrame: boolean = true;
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
@@ -182,8 +203,8 @@ struct BookshelfSettingsPage {
     if (this.bookshelfLayoutMode === 'bookcase') {
       this.itemDivider()
       SettingSwitchRow({
-        title: '书名签',
-        description: '书脊上贴一张写着书名的纸签；关闭后只看包在书脊上的封面',
+        title: '书脊显示书名',
+        description: '在书脊上印出书名，有四种样式可选；关闭后只看书脊本身',
         isOn: this.bookshelfBookcaseTitleSlip,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -191,6 +212,30 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
+      if (this.bookshelfBookcaseTitleSlip) {
+        this.bookcaseTitleStylePicker()
+      }
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '羊皮纸书封',
+        description: '书脊和封面换成纯色纸面，书名印在纸上；只在书柜里生效',
+        isOn: this.bookshelfBookcaseParchment,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseParchment = value;
+          this.onDisplaySettingChanged();
+        }
+      })
+      if (this.bookshelfBookcaseParchment) {
+        this.itemDivider()
+        this.selectItem('纸色', '跟随封面取原封面的主色再调淡；素雅色板从十二种纸色里按书分配',
+          [{ value: '跟随封面' }, { value: '素雅色板' }],
+          this.bookshelfBookcaseParchmentTone === 'palette' ? 1 : 0,
+          (index: number) => {
+            this.bookshelfBookcaseParchmentTone = index === 1 ? 'palette' : 'cover';
+            this.onDisplaySettingChanged();
+          })
+      }
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
@@ -540,6 +585,9 @@ struct BookshelfSettingsPage {
       this.bookshelfCompanionCoverShadow = settings.companionCoverShadow;
       this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
+      this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
+      this.bookshelfBookcaseParchment = settings.bookcaseParchment;
+      this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
@@ -741,6 +789,9 @@ struct BookshelfSettingsPage {
     settings.companionCoverShadow = this.bookshelfCompanionCoverShadow;
     settings.bookcaseTitleSlip = this.bookshelfBookcaseTitleSlip;
     settings.bookcaseDecor = this.bookshelfBookcaseDecor;
+    settings.bookcaseTitleStyle = this.bookshelfBookcaseTitleStyle;
+    settings.bookcaseParchment = this.bookshelfBookcaseParchment;
+    settings.bookcaseParchmentTone = this.bookshelfBookcaseParchmentTone;
     settings.companionThemeFolderMode = this.bookshelfCompanionThemeFolderMode;
     settings.companionReadingNote = this.bookshelfCompanionReadingNote;
     settings.tileCoverFrame = this.bookshelfTileCoverFrame;
@@ -889,6 +940,74 @@ struct BookshelfSettingsPage {
       },
       onCancel: (): void => this.sectionTitleEditorDialogSession.close(this.getUIContext())
     })
+  }
+
+  /** 书脊书名的四种样式，每种一格小书架预览，跟着“羊皮纸书封”开关换成纸面或原封面。 */
+  @Builder
+  bookcaseTitleStylePicker() {
+    Row({ space: 8 }) {
+      ForEach(BOOKCASE_TITLE_STYLES, (option: BookcaseTitleStyleOption) => {
+        Column({ space: 6 }) {
+          Stack({ alignContent: Alignment.BottomStart }) {
+            ForEach(BOOKCASE_PREVIEW_TITLES, (title: string, index: number) => {
+              Stack({ alignContent: Alignment.TopStart }) {
+                if (this.bookshelfBookcaseParchment) {
+                  shelfSpineSurface({ width: 20, height: BOOKCASE_PREVIEW_HEIGHTS[index], lying: false,
+                    look: ShelfParchment.look(BOOKCASE_PREVIEW_PAPERS[index]), bands: option.value !== 'gilt' })
+                } else {
+                  Column()
+                    .width(20)
+                    .height(BOOKCASE_PREVIEW_HEIGHTS[index])
+                    .backgroundColor(BOOKCASE_PREVIEW_COVERS[index])
+                    .linearGradient({ angle: 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
+                      ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
+                }
+                shelfSpineTitle({ title: title, style: option.value, width: 20, height: BOOKCASE_PREVIEW_HEIGHTS[index],
+                  lying: false, look: ShelfParchment.look(this.bookshelfBookcaseParchment ? BOOKCASE_PREVIEW_PAPERS[index] :
+                    BOOKCASE_PREVIEW_COVERS[index]), paper: this.bookshelfBookcaseParchment,
+                  fontFamily: this.readerActiveFontFamily })
+              }
+              .width(20)
+              .height(BOOKCASE_PREVIEW_HEIGHTS[index])
+              .borderRadius(2)
+              .clip(true)
+              .shadow({ radius: 3, color: '#40000000', offsetX: 2, offsetY: 1 })
+              .position({ x: 6 + index * 21, y: 92 - 10 - BOOKCASE_PREVIEW_HEIGHTS[index] })
+            }, (title: string) => title)
+            Row()
+              .width('100%')
+              .height(4)
+              .position({ x: 0, y: 92 - 10 })
+              .borderRadius({ bottomLeft: 2, bottomRight: 2 })
+              .linearGradient({ angle: 180, colors: this.appDarkMode ? [['#5A5C64', 0], ['#202226', 1]] :
+                [['#FFFFFF', 0], ['#D9D2C6', 1]] })
+              .shadow({ radius: 4, color: '#33000000', offsetY: 2 })
+          }
+          .width('100%')
+          .height(92)
+          .padding({ left: 3, right: 3 })
+          .borderRadius(14)
+          .backgroundColor(this.inputColor())
+          .border({ width: this.bookshelfBookcaseTitleStyle === option.value ? 2 : 0,
+            color: ThemeRuntime.accentColor(this.appDarkMode) })
+          .clip(true)
+          Text(option.name)
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(this.bookshelfBookcaseTitleStyle === option.value ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(this.bookshelfBookcaseTitleStyle === option.value ? this.primaryTextColor() : this.subTextColor())
+        }
+        .layoutWeight(1)
+        .accessibilityText(`书名样式：${option.name}`)
+        .accessibilitySelected(this.bookshelfBookcaseTitleStyle === option.value)
+        .onClick(() => {
+          if (this.bookshelfBookcaseTitleStyle === option.value) return;
+          this.bookshelfBookcaseTitleStyle = option.value;
+          this.onDisplaySettingChanged();
+        })
+      }, (option: BookcaseTitleStyleOption) => option.value)
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: 2, bottom: AppSpacing.LG })
   }
 
   bookshelfLayoutOptions(): SelectOption[] {

@@ -288,6 +288,9 @@ export default class EntryAbility extends UIAbility {
     PersistentStorage.persistProp('bookshelfCompanionCoverShadow', true);
     PersistentStorage.persistProp('bookshelfBookcaseTitleSlip', true);
     PersistentStorage.persistProp('bookshelfBookcaseDecor', true);
+    PersistentStorage.persistProp('bookshelfBookcaseTitleStyle', 'slip');
+    PersistentStorage.persistProp('bookshelfBookcaseParchment', false);
+    PersistentStorage.persistProp('bookshelfBookcaseParchmentTone', 'cover');
     PersistentStorage.persistProp('bookshelfCompanionThemeFolderMode', 'hardcover');
     PersistentStorage.persistProp('bookshelfCompanionReadingNote', true);
     PersistentStorage.persistProp('bookshelfTileCoverFrame', true);

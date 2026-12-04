@@ -77,6 +77,9 @@ import { CoverDimSettings } from '../../utils/CoverDimSettings';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { HexColor } from '../../utils/HexColor';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
+import { ShelfParchment, ShelfParchmentLook } from '../../utils/ShelfParchment';
+import { ShelfParchmentTones } from '../../utils/ShelfParchmentTones';
+import { shelfParchmentCover, shelfSpineSurface, shelfSpineTitle } from './ShelfCaseSpineArt';
 import { LocalBookService } from '../../core/book/LocalBookService';
 import { BookChangeSourceDialog } from '../../components/BookChangeSourceDialog';
 import { SystemDialogSession } from '../../utils/SystemDialogSession';
@@ -381,11 +384,11 @@ export struct BookshelfPage {
   static readonly MENU_RADIUS: number = ImmersiveMaterialRuntime.POPUP_MENU_RADIUS;
   static readonly MENU_PADDING: number = ImmersiveMaterialRuntime.POPUP_MENU_PADDING;
   static readonly MENU_ITEM_HEIGHT: number = 44;
-  /** 书柜书名签上竖排书名每格的高度。 */
-  static readonly SHELF_CASE_TITLE_STEP: number = 11;
   /** 书柜里抽出一本书时转到的角度，以及抽出时封面相对书脊高度的宽度。 */
   static readonly SHELF_CASE_PULL_TURN: number = 72;
   static readonly SHELF_CASE_PULL_COVER_RATIO: number = 0.69;
+  /** 羊皮纸封面截图的高度（vp），宽按封面比例；放大到整屏时也不糊。 */
+  static readonly SHELF_CASE_PARCHMENT_SHOT_HEIGHT: number = 320;
   // 加密的书源封面解密完成后递增，读取它的封面会重新取到本地文件地址。
   @StorageProp('sourceCoverRevision') sourceCoverRevision: number = 0;
   /** 动图开关切换或第一帧静图生成后递增，封面地址重新经过 AnimatedImagePolicy。 */
@@ -767,11 +770,39 @@ export struct BookshelfPage {
   /** 书架设置“封面阴影”：关闭后陪伴布局的书不再投下阴影，封面也去掉斜向打光，书脊与压槽保留。 */
   @StorageLink('bookshelfCompanionCoverShadow') @Watch('onCompanionStaggerChanged')
   bookshelfCompanionCoverShadow: boolean = true;
-  /** 书架设置“书名签”“摆件”（书柜布局）：书脊上贴不贴书名纸签；空位放不放摆件。两项都进分层的 key，改了整架重排。 */
+  /**
+   * 书架设置（书柜布局）：“书脊显示书名”（键名沿用旧的“书名签”开关）与书名样式、“羊皮纸书封”与纸色来源、“摆件”。
+   * 都进分层的 key，改了整架重画。
+   */
   @StorageLink('bookshelfBookcaseTitleSlip') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseTitleSlip: boolean = true;
   @StorageLink('bookshelfBookcaseDecor') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseDecor: boolean = true;
+  @StorageLink('bookshelfBookcaseTitleStyle') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseTitleStyle: string = 'slip';
+  @StorageLink('bookshelfBookcaseParchment') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseParchment: boolean = false;
+  @StorageLink('bookshelfBookcaseParchmentTone') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseParchmentTone: string = 'cover';
+  /** 书脊书名、羊皮纸封面的字体跟随阅读页当前字体；没有自定义字体时为空串，用系统字体。 */
+  @StorageProp('readerActiveFontFamily') shelfReaderFontFamily: string = '';
+  /** 羊皮纸“跟随封面”的封面主色陆续取到时加一，书脊、封面的纸色跟着重画。 */
+  @State shelfParchmentRevision: number = 0;
+  private shelfParchmentTimer: number = -1;
+  private shelfParchmentListener: () => void = (): void => {
+    if (this.shelfParchmentTimer >= 0) return;
+    this.shelfParchmentTimer = setTimeout((): void => {
+      this.shelfParchmentTimer = -1;
+      this.shelfParchmentRevision++;
+    }, 120);
+  };
+  /** 最近在读的那本（羊皮纸书柜里露出丝带书签）：按书架数组认缓存。 */
+  private shelfCaseRibbonBooks: Book[] | null = null;
+  private shelfCaseRibbonUrl: string = '';
+  /** 羊皮纸封面截成的图（给 3D 书贴、给阅读页放大缩回）：是哪本书、按哪套样式截的、文件在哪。 */
+  private shelfCaseParchmentBook: string = '';
+  private shelfCaseParchmentKey: string = '';
+  private shelfCaseParchmentFile: string = '';
   /**
    * 书柜里抽出来的那本书：点一下书脊先抽出来露出封面（shelfCasePullTurn 是转出来的角度，逐帧推到 SHELF_CASE_PULL_TURN），
    * 再点一下才打开；点别处、滚动、进多选都放回去。
@@ -953,6 +984,7 @@ export struct BookshelfPage {
     this.shelfComponentActive = true;
     ShelfCoverLocator.register(this.shelfCoverLocate, this.shelfBackdropSnapshot, this.shelfCoverLookup);
     ReaderOpenSnapshotStore.prepare(getContext(this)).catch((): void => {});
+    ShelfParchmentTones.onChange(this.shelfParchmentListener);
     // 开书时要据此判断关书截图里有没有护眼滤层，先读好。
     ReaderEyeCare.load(getContext(this));
     this.shelfAppliedSearchKeyword = BookshelfPage.normalizeShelfSearchText(this.shelfSearchKeyword);
@@ -1008,6 +1040,17 @@ export struct BookshelfPage {
       fs.unlink(this.shelfCaseCoverFile).catch((): void => {});
       this.shelfCaseCoverFile = '';
       this.shelfCaseCoverSource = '';
+    }
+    if (this.shelfCaseParchmentFile) {
+      fs.unlink(this.shelfCaseParchmentFile).catch((): void => {});
+      this.shelfCaseParchmentFile = '';
+      this.shelfCaseParchmentBook = '';
+      this.shelfCaseParchmentKey = '';
+    }
+    ShelfParchmentTones.offChange(this.shelfParchmentListener);
+    if (this.shelfParchmentTimer >= 0) {
+      clearTimeout(this.shelfParchmentTimer);
+      this.shelfParchmentTimer = -1;
     }
     this.shelfWindowWidthTracker?.stop();
     this.shelfWindowWidthTracker = null;
@@ -1105,6 +1148,9 @@ export struct BookshelfPage {
       this.bookshelfCompanionCoverShadow = settings.companionCoverShadow;
       this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
+      this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
+      this.bookshelfBookcaseParchment = settings.bookcaseParchment;
+      this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
@@ -2728,9 +2774,19 @@ export struct BookshelfPage {
         this.shelfCasePulledPage === this.shelfPageKey()) {
         // 关书时垫在转正的 3D 书下面的平面封面，和阅读页缩回来的那张封面一样大、一样裁。
         Stack() {
-          this.coverView(this.shelfCasePulledBook, this.shelfCaseFaceW, this.shelfCaseFaceH,
-            this.shelfCoverCropsImage(this.shelfCasePulledBook, this.shelfPageKey(), false) ? ImageFit.Cover : ImageFit.Fill,
-            false, false, '', 0, -1, true, true, false)
+          if (this.shelfCaseParchment() && this.shelfCaseParchmentBook === this.shelfCasePulledBook.bookUrl &&
+            this.shelfCaseParchmentFile) {
+            // 羊皮纸：垫的就是阅读页缩回来的那张截图，一模一样。
+            Image(`file://${this.shelfCaseParchmentFile}`)
+              .width(this.shelfCaseFaceW)
+              .height(this.shelfCaseFaceH)
+              .objectFit(ImageFit.Fill)
+              .syncLoad(true)
+          } else {
+            this.coverView(this.shelfCasePulledBook, this.shelfCaseFaceW, this.shelfCaseFaceH,
+              this.shelfCoverCropsImage(this.shelfCasePulledBook, this.shelfPageKey(), false) ? ImageFit.Cover : ImageFit.Fill,
+              false, false, '', 0, -1, true, true, false)
+          }
         }
         .width(this.shelfCaseFaceW)
         .height(this.shelfCaseFaceH)
@@ -7060,15 +7116,120 @@ export struct BookshelfPage {
     return trimmed || name;
   }
 
+  /** 书脊上书名的样式；“书脊显示书名”关着时为空串。 */
+  shelfCaseTitleStyle(): string {
+    return this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle : '';
+  }
+
+  shelfCaseParchment(): boolean {
+    return this.bookshelfBookcaseParchment && this.isBookcaseLayout();
+  }
+
+  /** 这本书在书架上显示的封面地址（主题封面或图集里正停着的那张）；资源图等拿不到地址的返回空串。 */
+  shelfCaseCoverAddress(book: Book): string {
+    let source: ResourceStr = '';
+    if (this.shouldUseThemeBookCoverFor(book)) {
+      source = this.themeCoverShown(book);
+    } else {
+      const cover = this.galleryCoverShown(book);
+      source = cover ? this.imageCover(cover) : '';
+    }
+    return typeof source === 'string' ? source : '';
+  }
+
+  /** 原封面主色（#RRGGBB），还没取到时排队去取并返回空串；读 shelfParchmentRevision，取到后重画。 */
+  shelfCaseCoverTone(book: Book): string {
+    if (this.shelfParchmentRevision < 0) return '';
+    const source = this.shelfCaseCoverAddress(book);
+    if (!source) return '';
+    const tone = ShelfParchmentTones.tone(source);
+    if (!tone) ShelfParchmentTones.request(getContext(this), source);
+    return tone;
+  }
+
+  /** 羊皮纸的纸色：跟随封面时由封面主色调出（还没取到先用色板），否则按书从色板里分配。 */
+  shelfCasePaper(book: Book): string {
+    if (this.bookshelfBookcaseParchmentTone === 'palette') return ShelfParchment.paletteColor(book.bookUrl);
+    return ShelfParchment.paperFromTone(this.shelfCaseCoverTone(book), book.bookUrl);
+  }
+
+  /** 书脊、封面的一套颜色：羊皮纸按纸色；包原封面时按封面主色（素印的字色、柔边，皮标的皮色），没取到按深底处理。 */
+  shelfCaseLook(book: Book): ShelfParchmentLook {
+    if (this.shelfCaseParchment()) return ShelfParchment.look(this.shelfCasePaper(book));
+    return ShelfParchment.look(this.shelfCaseCoverTone(book) || '#3A342E');
+  }
+
+  /** 羊皮纸书柜里最近在读的那本露出一截丝带书签。 */
+  shelfCaseRibbon(book: Book): boolean {
+    if (!this.shelfCaseParchment()) return false;
+    if (this.shelfCaseRibbonBooks !== this.allBooks) {
+      this.shelfCaseRibbonBooks = this.allBooks;
+      let latest: Book | null = null;
+      for (const item of this.allBooks) {
+        if (item.durChapterTime > 0 && (!latest || item.durChapterTime > latest.durChapterTime)) latest = item;
+      }
+      this.shelfCaseRibbonUrl = latest ? latest.bookUrl : '';
+    }
+    return this.shelfCaseRibbonUrl === book.bookUrl;
+  }
+
+  /** 书脊书名与羊皮纸封面的字体：阅读页当前字体，没有自定义字体时用系统字体。 */
+  shelfCaseFontFamily(): string {
+    return this.shelfReaderFontFamily || '';
+  }
+
+  shelfCaseAuthor(book: Book): string {
+    return (book.author || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** 书脊上的书名（四种样式之一）。 */
+  @Builder
+  shelfCaseTitleArt(book: Book, width: number, height: number, lying: boolean) {
+    if (this.shelfCaseTitleStyle()) {
+      shelfSpineTitle({
+        title: this.shelfCaseSpineTitle(book), style: this.shelfCaseTitleStyle(), width: width, height: height,
+        lying: lying, look: this.shelfCaseLook(book), paper: this.shelfCaseParchment(),
+        fontFamily: this.shelfCaseFontFamily()
+      })
+    }
+  }
+
+  /** 羊皮纸书脊的纸面；烫金样式的金线由书名那一层画，这里不再压线。 */
+  @Builder
+  shelfCasePaperSpine(book: Book, width: number, height: number, lying: boolean) {
+    shelfSpineSurface({
+      width: width, height: height, lying: lying, look: this.shelfCaseLook(book),
+      bands: this.shelfCaseTitleStyle() !== ShelfParchment.STYLE_GILT
+    })
+  }
+
+  /** 羊皮纸封面（抽出来露出的那一面、垫着接关书的那一面、截给 3D 书和阅读页的那一张都用它）。 */
+  @Builder
+  shelfCaseParchmentCoverArt(book: Book, width: number, height: number) {
+    shelfParchmentCover({
+      title: this.shelfCaseSpineTitle(book), author: this.shelfCaseAuthor(book),
+      style: this.shelfCaseTitleStyle() || ShelfParchment.STYLE_PRINT, width: width, height: height,
+      look: this.shelfCaseLook(book), fontFamily: this.shelfCaseFontFamily(), ribbon: this.shelfCaseRibbon(book)
+    })
+  }
+
   /**
-   * 竖排书名：书名签从书脊十分之一处往下，最长占到书脊高度的 72%（字号 9.5、每格 SHELF_CASE_TITLE_STEP），
-   * 放不下的最后一格换成竖省略号。书脊高 108–138vp 时一列 6–8 格。
+   * 抽出来的书的封面一面：羊皮纸时画纸面封面，否则是原封面。measureScope 不为空时带量位置的 id
+   * （开书从它放大），与原来 coverView 的写法一致。
    */
-  shelfCaseVerticalTitle(book: Book, height: number): string {
-    const chars = Array.from(this.shelfCaseSpineTitle(book));
-    const count = Math.max(2, Math.floor((height * 0.72 - 9) / BookshelfPage.SHELF_CASE_TITLE_STEP));
-    const shown = chars.length <= count ? chars : [...chars.slice(0, Math.max(1, count - 1)), '⋮'];
-    return shown.join('\n');
+  @Builder
+  shelfCaseCoverFace(book: Book, width: number, height: number, measureScope: string) {
+    if (this.shelfCaseParchment()) {
+      Stack() {
+        this.shelfCaseParchmentCoverArt(book, width, height)
+      }
+      .width(width)
+      .height(height)
+      .id(measureScope ? this.shelfCoverElementId(book, measureScope) : '')
+      .onAppear(() => this.ensureShelfBookCoverCache(book))
+    } else {
+      this.coverView(book, width, height, ImageFit.Cover, false, !!measureScope, measureScope, 0, -1, true, true, false)
+    }
   }
 
   /** pullable：书脊（立着的、平放的）先抽出来或展开，再点才打开；唱片封套一点就开。 */
@@ -7230,6 +7391,56 @@ export struct BookshelfPage {
     }
   }
 
+  /**
+   * 把这本书的羊皮纸封面离屏画一张存成图片：3D 书的封面贴它，开书、关书时阅读页从它放大、缩回到它上面，
+   * 垫着接关书的平面封面也是它，几处看到的是同一张。样式、纸色、字体、丝带都没变时沿用上一张；
+   * 换了就用一个没用过的文件名（3D 引擎按地址缓存贴图），删掉上一张。画不出来返回空串。
+   */
+  async shelfCaseParchmentTexture(book: Book): Promise<string> {
+    const height = BookshelfPage.SHELF_CASE_PARCHMENT_SHOT_HEIGHT;
+    const width = Math.round(height * BookshelfPage.SHELF_CASE_PULL_COVER_RATIO);
+    const key = [this.shelfCaseTitleStyle(), this.shelfCasePaper(book), this.shelfCaseFontFamily(),
+      this.shelfCaseRibbon(book) ? 'r' : '', this.shelfCaseSpineTitle(book), this.shelfCaseAuthor(book)].join('|');
+    if (this.shelfCaseParchmentBook === book.bookUrl && this.shelfCaseParchmentKey === key && this.shelfCaseParchmentFile) {
+      return this.shelfCaseParchmentFile;
+    }
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let file: fs.File | undefined = undefined;
+    try {
+      pixelMap = await this.getUIContext().getComponentSnapshot().createFromBuilder((): void => {
+        this.shelfCaseParchmentCoverArt(book, width, height);
+      }, 60, true);
+      const path = `${getContext(this).cacheDir}/shelf_case_parchment_${Date.now()}_${++this.shelfCaseSpineShot}.png`;
+      file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      packer = image.createImagePacker();
+      await packer.packToFile(pixelMap, file.fd, { format: 'image/png', quality: 100 });
+      const previous = this.shelfCaseParchmentFile;
+      this.shelfCaseParchmentFile = path;
+      this.shelfCaseParchmentBook = book.bookUrl;
+      this.shelfCaseParchmentKey = key;
+      if (previous && previous !== path) {
+        fs.unlink(previous).catch((): void => {});
+      }
+      return path;
+    } catch (error) {
+      console.warn('画羊皮纸封面失败:', error);
+      return '';
+    } finally {
+      try {
+        if (file) fs.closeSync(file);
+      } catch (_) {
+        // 已经关了。
+      }
+      try {
+        await packer?.release();
+        await pixelMap?.release();
+      } catch (_) {
+        // 已经释放。
+      }
+    }
+  }
+
   /** 3D 画面的大小（vp）：以书脊中心为中心，留够封面转出来（平放的书是抬起来）的位置。 */
   shelfCase3dBoxWidth(width: number, height: number, lying: boolean): number {
     return Math.round(lying ? width * 1.3 : height * 2);
@@ -7267,11 +7478,14 @@ export struct BookshelfPage {
       this.shelfCasePulledUrl = book.bookUrl;
       this.animateShelfCasePull(BookshelfPage.SHELF_CASE_PULL_TURN, use3d ? 440 : 320, (): void => {});
     };
-    const path = width > 0 && height > 0 ? this.shelfCase3dCoverPath(book) : '';
+    // 羊皮纸：3D 书的封面贴图是现画的羊皮纸封面截图（开书、关书时阅读页放大缩回的也是这张），不用原封面文件。
+    const parchment = this.shelfCaseParchment() && width > 0 && height > 0;
+    const path = width > 0 && height > 0 ? (parchment ? 'parchment' : this.shelfCase3dCoverPath(book)) : '';
     // 书脊现在在页面里的位置：3D 画面要对着它摆。量不到（已滚出去等）就用平面画法。
     const spot = path ? this.measureTileGroupRect(this.shelfCoverElementId(book,
       this.shelfCoverScope(this.shelfPageKey(), false))) : undefined;
     if (!path || !spot) {
+      if (this.shelfCaseParchment()) this.shelfCaseParchmentTexture(book).catch((): void => {});
       start(false);
       return;
     }
@@ -7283,10 +7497,11 @@ export struct BookshelfPage {
     // 场景马上换成这本书的贴图，原来记的那本不能再接关书了。
     this.shelfCase3dBook = '';
     let coverCopy = '';
-    this.shelfCaseCoverTexture(path).then((copied: string): Promise<string> => {
+    const coverStep: Promise<string> = parchment ? this.shelfCaseParchmentTexture(book) : this.shelfCaseCoverTexture(path);
+    coverStep.then((copied: string): Promise<string> => {
       coverCopy = copied;
       return this.shelfCaseSpineTexture(book);
-    }).then((spinePath: string): Promise<boolean> =>
+    }).then((spinePath: string): Promise<boolean> => parchment && !coverCopy ? Promise.resolve(false) :
       this.shelfCase3d.prepare(coverCopy || path, spinePath, thick, lying, boxHeight / unit))
       .then((ready: boolean): void => {
         if (serial !== this.shelfCasePullSerial) return;
@@ -7596,6 +7811,22 @@ export struct BookshelfPage {
         colors: [['#00000000', 0], ['#1F6B5A3C', 0.07], ['#00000000', 0.14]] })
   }
 
+  /** 抽出来的书（平面画法）的书脊底子：羊皮纸纸面，或包着的原封面加圆脊明暗。 */
+  @Builder
+  shelfCaseSpineBase(book: Book, width: number, height: number, lying: boolean) {
+    if (this.shelfCaseParchment()) {
+      this.shelfCasePaperSpine(book, width, height, lying)
+    } else {
+      this.coverView(book, width, height, ImageFit.Cover, false, false, '', 0, -1, true, true, false)
+      Column()
+        .width(width)
+        .height(height)
+        .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
+          ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
+        .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
   /**
    * 抽出来的立着的书：书顶、封面、书脊三个面，各套上 ShelfBookPerspective.pulled 算的矩阵（矩阵以各自左上角为原点，
    * 先用 scale 把变换中心挪过去）。书脊转成窄窄一条并随进度压暗，书顶露出书页，看起来是一本有厚度的书。
@@ -7618,8 +7849,7 @@ export struct BookshelfPage {
       }
       if (this.shelfCasePulledShape(width, height).coverShown) {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.coverView(book, this.shelfCasePullCoverWidth(height), height, ImageFit.Cover, false, true,
-            this.shelfCoverScope(pageKey, false), 0, -1, true, true, false)
+          this.shelfCaseCoverFace(book, this.shelfCasePullCoverWidth(height), height, this.shelfCoverScope(pageKey, false))
           Column()
             .width(this.shelfCasePullCoverWidth(height))
             .height(height)
@@ -7637,16 +7867,8 @@ export struct BookshelfPage {
         .transform(this.shelfCasePulledShape(width, height).coverMatrix)
       }
       Stack({ alignContent: Alignment.TopStart }) {
-        this.coverView(book, width, height, ImageFit.Cover, false, false, '', 0, -1, true, true, false)
-        Column()
-          .width(width)
-          .height(height)
-          .linearGradient({ angle: 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
-            ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
-          .hitTestBehavior(HitTestMode.None)
-        if (this.bookshelfBookcaseTitleSlip) {
-          this.shelfCaseTitleSlip(book, width, height, false)
-        }
+        this.shelfCaseSpineBase(book, width, height, false)
+        this.shelfCaseTitleArt(book, width, height, false)
         // 书脊转到侧面背光，压暗。
         Column()
           .width(width)
@@ -7693,8 +7915,7 @@ export struct BookshelfPage {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.shelfCasePulledFlatShape(length, thick).shown) {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.coverView(book, this.shelfCaseFlatCoverWidth(length), length, ImageFit.Cover, false, true,
-            this.shelfCoverScope(pageKey, false), 0, -1, true, true, false)
+          this.shelfCaseCoverFace(book, this.shelfCaseFlatCoverWidth(length), length, this.shelfCoverScope(pageKey, false))
           Column()
             .width(this.shelfCaseFlatCoverWidth(length))
             .height(length)
@@ -7711,16 +7932,8 @@ export struct BookshelfPage {
         .transform(this.shelfCasePulledFlatShape(length, thick).coverMatrix)
       }
       Stack({ alignContent: Alignment.TopStart }) {
-        this.coverView(book, length, thick, ImageFit.Cover, false, false, '', 0, -1, true, true, false)
-        Column()
-          .width(length)
-          .height(thick)
-          .linearGradient({ angle: 180, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
-            ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
-          .hitTestBehavior(HitTestMode.None)
-        if (this.bookshelfBookcaseTitleSlip) {
-          this.shelfCaseTitleSlip(book, length, thick, true)
-        }
+        this.shelfCaseSpineBase(book, length, thick, true)
+        this.shelfCaseTitleArt(book, length, thick, true)
       }
       .width(length)
       .height(thick)
@@ -7755,8 +7968,8 @@ export struct BookshelfPage {
   shelfCasePulled3d(book: Book, pageKey: string, width: number, height: number, lying: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack() {
-        this.coverView(book, lying ? this.shelfCaseFlatCoverWidth(width) : this.shelfCasePullCoverWidth(height),
-          lying ? width : height, ImageFit.Cover, false, true, this.shelfCoverScope(pageKey, false), 0, -1, true, true, false)
+        this.shelfCaseCoverFace(book, lying ? this.shelfCaseFlatCoverWidth(width) : this.shelfCasePullCoverWidth(height),
+          lying ? width : height, this.shelfCoverScope(pageKey, false))
       }
       .width(lying ? this.shelfCaseFlatCoverWidth(width) : this.shelfCasePullCoverWidth(height))
       .height(lying ? width : height)
@@ -7843,44 +8056,68 @@ export struct BookshelfPage {
   @Builder
   shelfCaseSpineLook(book: Book, pageKey: string, width: number, height: number, lying: boolean, live: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
-      Stack({ alignContent: Alignment.TopStart }) {
-        this.coverView(book, width, height, ImageFit.Cover, false, live, live ? this.shelfCoverScope(pageKey, false) : '',
-          0, -1, !live, true, false)
-        Column()
-          .width(width)
-          .height(height)
-          .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
-            ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width(lying ? width : Math.max(0.6, width * 0.02))
-          .height(lying ? Math.max(0.6, height * 0.02) : height)
-          .position({ x: lying ? 0 : width * 0.12, y: lying ? height * 0.12 : 0 })
-          .backgroundColor('#29000000')
-          .hitTestBehavior(HitTestMode.None)
-        Row()
-          .width(lying ? width : Math.max(0.6, width * 0.02))
-          .height(lying ? Math.max(0.6, height * 0.02) : height)
-          .position({ x: lying ? 0 : width * 0.86, y: lying ? height * 0.86 : 0 })
-          .backgroundColor('#2E000000')
-          .hitTestBehavior(HitTestMode.None)
-        if (!lying) {
+      if (this.shelfCaseParchment()) {
+        // 羊皮纸：纯色纸面，不加载封面图。量位置的 id 与包封面时一致，开书、关书照样量这一条。
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.shelfCasePaperSpine(book, width, height, lying)
+        }
+        .width(width)
+        .height(height)
+        .borderRadius(2)
+        .clip(true)
+        .id(live ? this.shelfCoverElementId(book, this.shelfCoverScope(pageKey, false)) : '')
+        .grayscale(CloudAutoSync.isPlaceholder(book) ? 0.6 : 0)
+        .opacity(live && this.tileGroupHiddenCovers.length > 0 && this.tileGroupHiddenCovers.includes(book.bookUrl) ? 0 :
+          (CloudAutoSync.isPlaceholder(book) ? 0.75 : 1))
+        .onAppear(() => this.ensureShelfBookCoverCache(book))
+      } else {
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.coverView(book, width, height, ImageFit.Cover, false, live, live ? this.shelfCoverScope(pageKey, false) : '',
+            0, -1, !live, true, false)
           Column()
             .width(width)
-            .height(height * 0.14)
-            .position({ x: 0, y: height * 0.86 })
-            .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#57000000', 1]] })
+            .height(height)
+            .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
+              ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
             .hitTestBehavior(HitTestMode.None)
+          Row()
+            .width(lying ? width : Math.max(0.6, width * 0.02))
+            .height(lying ? Math.max(0.6, height * 0.02) : height)
+            .position({ x: lying ? 0 : width * 0.12, y: lying ? height * 0.12 : 0 })
+            .backgroundColor('#29000000')
+            .hitTestBehavior(HitTestMode.None)
+          Row()
+            .width(lying ? width : Math.max(0.6, width * 0.02))
+            .height(lying ? Math.max(0.6, height * 0.02) : height)
+            .position({ x: lying ? 0 : width * 0.86, y: lying ? height * 0.86 : 0 })
+            .backgroundColor('#2E000000')
+            .hitTestBehavior(HitTestMode.None)
+          if (!lying) {
+            Column()
+              .width(width)
+              .height(height * 0.14)
+              .position({ x: 0, y: height * 0.86 })
+              .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#57000000', 1]] })
+              .hitTestBehavior(HitTestMode.None)
+          }
         }
+        .width(width)
+        .height(height)
+        .borderRadius(2)
+        .clip(true)
       }
-      .width(width)
-      .height(height)
-      .borderRadius(2)
-      .clip(true)
 
-      if (this.bookshelfBookcaseTitleSlip) {
-        this.shelfCaseTitleSlip(book, width, height, lying)
+      if (this.shelfCaseParchment() && this.shelfCaseRibbon(book) && !lying) {
+        // 最近在读的那本：书脊上沿露出一截丝带书签。
+        Column()
+          .width(4)
+          .height(16)
+          .position({ x: Math.round(width * 0.62), y: 0 })
+          .linearGradient({ angle: 90, colors: [['#7D1414', 0], ['#C8302A', 0.45], ['#8F1A17', 1]] })
+          .shadow({ radius: 1.5, color: '#59000000', offsetX: 1, offsetY: 1 })
+          .hitTestBehavior(HitTestMode.None)
       }
+      this.shelfCaseTitleArt(book, width, height, lying)
     }
     .width(width)
     .height(height)
@@ -7943,53 +8180,6 @@ export struct BookshelfPage {
       ),
       GestureMask.IgnoreInternal
     )
-  }
-
-  /** 书脊上的书名签：立着的书竖排，平放的书横排。抽出来的书用平面画法时书脊上也贴同一张。 */
-  @Builder
-  shelfCaseTitleSlip(book: Book, width: number, height: number, lying: boolean) {
-    if (lying) {
-      Row() {
-        Text(this.shelfCaseSpineTitle(book))
-          .fontSize(9.5)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#2A241C')
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-      .height(14)
-      .constraintSize({ maxWidth: width * 0.66 })
-      .padding({ left: 5, right: 5 })
-      .position({ x: Math.round(width * 0.13), y: (height - 14) / 2 })
-      .borderRadius(1)
-      .linearGradient({ angle: 180, colors: [['#F9F4E7', 0], ['#EBE2CF', 1]] })
-      .border({ width: 0.5, color: '#99503C23' })
-      .shadow({ radius: 2.5, color: '#66000000', offsetY: 1 })
-      .hitTestBehavior(HitTestMode.None)
-    } else {
-      Column() {
-        Column() {
-          Text(this.shelfCaseVerticalTitle(book, height))
-            .fontSize(9.5)
-            .lineHeight(BookshelfPage.SHELF_CASE_TITLE_STEP)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#2A241C')
-            .textAlign(TextAlign.Center)
-        }
-        .width('100%')
-        .padding({ top: 3, bottom: 3 })
-        .border({ width: 0.5, color: '#6B82643C' })
-        .alignItems(HorizontalAlign.Center)
-      }
-      .width(15)
-      .padding(1.5)
-      .position({ x: (width - 15) / 2, y: Math.round(height * 0.1) })
-      .borderRadius(1)
-      .linearGradient({ angle: 180, colors: [['#F9F4E7', 0], ['#EBE2CF', 1]] })
-      .border({ width: 0.5, color: '#99503C23' })
-      .shadow({ radius: 2.5, color: '#66000000', offsetY: 1 })
-      .hitTestBehavior(HitTestMode.None)
-    }
   }
 
   shelfCaseSpineSnapId(book: Book): string {
@@ -8174,13 +8364,17 @@ export struct BookshelfPage {
         ForEach(this.getTileGroupPreviewBooks(group.groupId, this.shelfBooksForPage(pageKey)).slice(0, 3),
           (book: Book, index: number) => {
             Stack({ alignContent: Alignment.TopStart }) {
-              this.coverView(book, this.shelfCaseBoxMiniWidth(3), this.shelfCaseBoxMiniHeight(book), ImageFit.Cover, false,
-                false, '', 0, -1, false, true, false)
-              Column()
-                .width(this.shelfCaseBoxMiniWidth(3))
-                .height(this.shelfCaseBoxMiniHeight(book))
-                .linearGradient({ angle: 90, colors: [['#8F000000', 0], ['#4DFFFFFF', 0.22], ['#00000000', 0.56],
-                  ['#8F000000', 1]] })
+              if (this.shelfCaseParchment()) {
+                this.shelfCasePaperSpine(book, this.shelfCaseBoxMiniWidth(3), this.shelfCaseBoxMiniHeight(book), false)
+              } else {
+                this.coverView(book, this.shelfCaseBoxMiniWidth(3), this.shelfCaseBoxMiniHeight(book), ImageFit.Cover, false,
+                  false, '', 0, -1, false, true, false)
+                Column()
+                  .width(this.shelfCaseBoxMiniWidth(3))
+                  .height(this.shelfCaseBoxMiniHeight(book))
+                  .linearGradient({ angle: 90, colors: [['#8F000000', 0], ['#4DFFFFFF', 0.22], ['#00000000', 0.56],
+                    ['#8F000000', 1]] })
+              }
             }
             .width(this.shelfCaseBoxMiniWidth(3))
             .height(this.shelfCaseBoxMiniHeight(book))
@@ -9823,6 +10017,13 @@ export struct BookshelfPage {
     } else {
       const cover = this.galleryCoverShown(book);
       opening.cover = cover ? this.imageCover(cover) : '';
+    }
+    // 羊皮纸书柜：翻开、合上的是抽出来时截的那张羊皮纸封面，和 3D 书、垫着的封面同一张。
+    if (this.shelfCaseParchment() && this.shelfCaseParchmentBook === book.bookUrl && this.shelfCaseParchmentFile) {
+      opening.cover = `file://${this.shelfCaseParchmentFile}`;
+      opening.themeCover = false;
+      opening.frameless = false;
+      opening.color = this.shelfCasePaper(book);
     }
     // 书柜里的书脊、抽出来的书都不带主题书框。
     opening.frame = this.isBookcaseLayout() ? '' : this.activeThemeShelfFrame();
@@ -11803,7 +12004,9 @@ export struct BookshelfPage {
       });
     }
     return ShelfBookcaseLayout.pack(entries, this.shelfTileViewportWidth,
-      `case_${key}_${this.bookshelfBookcaseTitleSlip ? 's' : 'n'}${this.bookshelfBookcaseDecor ? 'd' : 'n'}`,
+      `case_${key}_${this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle : 'n'}` +
+        `${this.bookshelfBookcaseDecor ? 'd' : 'n'}${this.bookshelfBookcaseParchment ?
+          `p${this.bookshelfBookcaseParchmentTone}` : ''}`,
       (book: Book): string => this.shelfBookRenderKey(book, 'case'), this.bookshelfBookcaseDecor);
   }
 

@@ -28,9 +28,15 @@ export class BookshelfDisplaySettings {
   companionStagger: boolean = true;
   // 陪伴布局书本的投影与封面斜向打光；关闭后书本不再投下阴影，书脊与压槽保留。
   companionCoverShadow: boolean = true;
-  // 书柜布局：书脊上贴不贴书名签；层间与层末空位放不放摆件。
+  // 书柜布局：书脊上显不显示书名（键名沿用旧的“书名签”开关）；层间与层末空位放不放摆件。
   bookcaseTitleSlip: boolean = true;
   bookcaseDecor: boolean = true;
+  // 书脊书名的样式：slip 题签（纸签上写书名）、print 素印（只有字）、gilt 烫金（金字加上下金线）、label 皮标（深色皮签压金字）。
+  bookcaseTitleStyle: string = 'slip';
+  // 羊皮纸书封：书柜里的书脊和封面换成纯色纸面，书名印在纸上。
+  bookcaseParchment: boolean = false;
+  // 羊皮纸的纸色：cover 取原封面主色再调淡，palette 从固定色板里按书分配。
+  bookcaseParchmentTone: string = 'cover';
   // 陪伴布局里主题分组插画的摆法：hardcover 插画当封面做成一本精装书（默认）；stack 插画在前、后面叠上组里的书；
   // image 只显示插画，铺满一本书的位置。
   companionThemeFolderMode: string = 'hardcover';
@@ -81,6 +87,9 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_COMPANION_COVER_SHADOW: string = 'bookshelfCompanionCoverShadow';
   private static readonly KEY_BOOKCASE_TITLE_SLIP: string = 'bookshelfBookcaseTitleSlip';
   private static readonly KEY_BOOKCASE_DECOR: string = 'bookshelfBookcaseDecor';
+  private static readonly KEY_BOOKCASE_TITLE_STYLE: string = 'bookshelfBookcaseTitleStyle';
+  private static readonly KEY_BOOKCASE_PARCHMENT: string = 'bookshelfBookcaseParchment';
+  private static readonly KEY_BOOKCASE_PARCHMENT_TONE: string = 'bookshelfBookcaseParchmentTone';
   private static readonly KEY_COMPANION_THEME_FOLDER_MODE: string = 'bookshelfCompanionThemeFolderMode';
   private static readonly KEY_COMPANION_READING_NOTE: string = 'bookshelfCompanionReadingNote';
   private static readonly KEY_TILE_COVER_FRAME: string = 'bookshelfTileCoverFrame';
@@ -149,6 +158,13 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP, true);
     settings.bookcaseDecor = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, true);
+    settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE, 'slip'));
+    settings.bookcaseParchment = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT, false);
+    settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE,
+        'cover'));
     settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
         'hardcover'));
@@ -215,6 +231,11 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_COVER_SHADOW, settings.companionCoverShadow !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP, settings.bookcaseTitleSlip !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE,
+      BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(settings.bookcaseTitleStyle));
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT, settings.bookcaseParchment === true);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE,
+      BookshelfDisplaySettingsStore.normalizeParchmentTone(settings.bookcaseParchmentTone));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, settings.companionReadingNote !== false);
@@ -290,6 +311,11 @@ export class BookshelfDisplaySettingsStore {
       settings.companionCoverShadow !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP, settings.bookcaseTitleSlip !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE,
+      BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(settings.bookcaseTitleStyle));
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT, settings.bookcaseParchment === true);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE,
+      BookshelfDisplaySettingsStore.normalizeParchmentTone(settings.bookcaseParchmentTone));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE,
@@ -341,6 +367,12 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_SLIP) ?? true;
     settings.bookcaseDecor =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR) ?? true;
+    settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE) ?? 'slip');
+    settings.bookcaseParchment =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT) ?? false;
+    settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE) ?? 'cover');
     settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE) ?? 'hardcover');
     settings.companionReadingNote =
@@ -396,6 +428,14 @@ export class BookshelfDisplaySettingsStore {
     return value === 'custom' || value === 'off' ? value : 'time';
   }
 
+  static normalizeBookcaseTitleStyle(value: string): string {
+    return value === 'print' || value === 'gilt' || value === 'label' ? value : 'slip';
+  }
+
+  static normalizeParchmentTone(value: string): string {
+    return value === 'palette' ? 'palette' : 'cover';
+  }
+
   static normalizeThemeFolderMode(value: string): string {
     return value === 'stack' || value === 'image' ? value : 'hardcover';
   }
@@ -441,6 +481,9 @@ export class BookshelfDisplaySettingsStore {
     settings.companionCoverShadow = source.companionCoverShadow !== false;
     settings.bookcaseTitleSlip = source.bookcaseTitleSlip !== false;
     settings.bookcaseDecor = source.bookcaseDecor !== false;
+    settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(source.bookcaseTitleStyle);
+    settings.bookcaseParchment = source.bookcaseParchment === true;
+    settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(source.bookcaseParchmentTone);
     settings.companionThemeFolderMode =
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(source.companionThemeFolderMode);
     settings.companionReadingNote = source.companionReadingNote !== false;
