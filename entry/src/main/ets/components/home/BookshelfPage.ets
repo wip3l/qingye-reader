@@ -918,7 +918,7 @@ export struct BookshelfPage {
    * 换了页就把书放回去（onShelfCasePageChanged 等），显示条件里也再按这个对一遍，不让它悬在别的页上挡住那里的书。
    */
   @State shelfCasePulledPage: string = '';
-  /** 书架设置“分组插画”：主题分组插画做成精装书（hardcover，默认）、后面叠上组里的书（stack）或只显示插画（image）。 */
+  /** 书架设置“分组插画”：主题分组插画做成精装书（hardcover，默认）、不用插画只叠组里的书（stack）或只显示插画（image）。 */
   @StorageLink('bookshelfCompanionThemeFolderMode') @Watch('onCompanionStaggerChanged')
   bookshelfCompanionThemeFolderMode: string = 'hardcover';
   /** 书架设置“显示书籍边框”：关闭后平铺布局的封面没有描边、投影与底色，透明底的主题封面直接放在书架上。 */
@@ -9857,12 +9857,6 @@ export struct BookshelfPage {
     .rotate({ angle: this.shelfFolderFanAngle(slot), centerX: '50%', centerY: '100%' })
   }
 
-  /** 主题插画后面叠的书：槽位 1、2 依次放组里最近读的第一、二本，先画最后面那本。 */
-  shelfThemeFolderBackSlots(previewBooks: Book[]): number[] {
-    const count = Math.min(2, previewBooks.length);
-    return count >= 2 ? [2, 1] : (count === 1 ? [1] : []);
-  }
-
   /**
    * 主题文件夹插画：本身画好了书柜、书箱或封面，不再包成精装书（书页、书脊、压槽都不画），只铺满外层并补上斜光；
    * 斜光与高光带跟着“封面阴影”开关走。外层负责尺寸、圆角、裁切与投影。
@@ -9912,17 +9906,22 @@ export struct BookshelfPage {
     return mode === 'stack' || mode === 'image' ? mode : 'hardcover';
   }
 
+  /** 陪伴布局的分组画不画主题插画：“分组插画”选叠书时不用插画，照普通分组把组里的书叠起来。 */
+  shelfFolderUsesThemeArt(): boolean {
+    const mode = this.themeShelfFolderMode();
+    return mode.length > 0 && mode !== 'stack';
+  }
+
   /**
-   * 陪伴布局的分组：最多三本精装书以书底为轴扇形张开（关闭错落摆放时向右上阶梯错开）。用主题插画的分组，
-   * 按“分组插画”：叠书时插画站在最前面那本的位置，后面叠组里的两本书；仅插画时插画平放、占一本书的位置；
-   * 精装书时插画当封面，整组画成一本精装书。打开分组时按 elementId 量这叠书的中心，作为整页缩放的中心。
+   * 陪伴布局的分组：最多三本精装书以书底为轴扇形张开（关闭错落摆放时向右上阶梯错开）。有主题插画时
+   * 按“分组插画”：叠书时不用插画，与普通分组一样；仅插画时插画平放、占一本书的位置；精装书时插画当封面，
+   * 整组画成一本精装书。打开分组时按 elementId 量这叠书的中心，作为整页缩放的中心。
    */
   @Builder
   shelfHardcoverFolder(previewBooks: Book[], elementId: string) {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.themeShelfFolderMode() === 'image' ||
-        (this.themeShelfFolderMode() === 'stack' && previewBooks.length === 0)) {
-        // 仅插画，或叠书时的空分组：插画平放，占一本书的整体宽度（封面加书口），不画书页与书脊，也不侧转。
+      if (this.themeShelfFolderMode() === 'image') {
+        // 仅插画：插画平放，占一本书的整体宽度（封面加书口），不画书页与书脊，也不侧转。
         Stack({ alignContent: Alignment.TopStart }) {
           this.shelfThemeFolderArt()
         }
@@ -9936,36 +9935,18 @@ export struct BookshelfPage {
         .borderRadius({ topLeft: 2, bottomLeft: 2, topRight: 3, bottomRight: 3 })
         .clip(true)
         .shadow(this.shelfHardcoverCoverShadow(this.shelfTileHardcoverWidth()))
-      } else if (this.themeShelfFolderMode() === 'stack') {
-        // 插画在最前，组里最近读的两本书叠在后面，摆法与普通分组相同（阶梯错开或扇形张开），一眼看出是一组书。
-        ForEach(this.shelfThemeFolderBackSlots(previewBooks), (slot: number) => {
-          this.shelfFolderFanBook(previewBooks[slot - 1], elementId, slot)
-        }, (slot: number) => this.shelfBookRenderKey(previewBooks[slot - 1], `group_theme_${elementId}_${slot}`))
-        Stack({ alignContent: Alignment.TopStart }) {
-          this.shelfThemeFolderArt()
-        }
-        .width(this.shelfBookShape(this.shelfFolderBookWidth(), this.shelfFolderBookHeight(), 24, 0.2).stageWidth)
-        .height(this.shelfFolderBookHeight())
-        .position({
-          x: Math.round((this.shelfTileColumnWidth() -
-            this.shelfBookShape(this.shelfFolderBookWidth(), this.shelfFolderBookHeight(), 24, 0.2).stageWidth) / 2) +
-            this.shelfFolderFanShift(0),
-          y: this.shelfTileHardcoverHeight() - this.shelfFolderBookHeight() - this.shelfFolderFanRise(0)
-        })
-        .borderRadius({ topLeft: 2, bottomLeft: 2, topRight: 3, bottomRight: 3 })
-        .clip(true)
-        .shadow(this.shelfHardcoverCoverShadow(this.shelfFolderBookWidth()))
-      } else if (this.useThemeShelfFolder() || previewBooks.length === 0) {
+      } else if (this.shelfFolderUsesThemeArt() || previewBooks.length === 0) {
         // “分组插画”选精装书时插画当封面做成一本精装书；空分组没有单本封面可张开，做成一本空的精装书。
         Stack({ alignContent: Alignment.TopStart }) {
           this.shelfHardcoverSide(this.shelfTileHardcoverWidth(), this.shelfTileHardcoverHeight(), 24, 0.2)
           Stack({ alignContent: Alignment.TopStart }) {
-            if (this.useThemeShelfFolder() && this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
+            if (this.shelfFolderUsesThemeArt() &&
+              this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
               ThemeCroppedImage({ src: this.activeThemeShelfFolder(),
                 crop: this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder()) as ThemeImageCrop })
                 .width('100%')
                 .height('100%')
-            } else if (this.useThemeShelfFolder()) {
+            } else if (this.shelfFolderUsesThemeArt()) {
               Image(this.activeThemeShelfFolder())
                 .width('100%')
                 .height('100%')

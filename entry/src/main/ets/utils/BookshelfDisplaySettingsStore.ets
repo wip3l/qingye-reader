@@ -58,7 +58,7 @@ export class BookshelfDisplaySettings {
   bookcaseParchment: boolean = false;
   // 羊皮纸的纸色：cover 取原封面主色再调淡，palette 从固定色板里按书分配。
   bookcaseParchmentTone: string = 'cover';
-  // 陪伴布局里主题分组插画的摆法：hardcover 插画当封面做成一本精装书（默认）；stack 插画在前、后面叠上组里的书；
+  // 陪伴布局里主题分组插画的摆法：hardcover 插画当封面做成一本精装书（默认）；stack 不用插画，照普通分组叠起组里的书；
   // image 只显示插画，铺满一本书的位置。
   companionThemeFolderMode: string = 'hardcover';
   // 陪伴布局问候与书架之间的“阅读小记”卡片。
