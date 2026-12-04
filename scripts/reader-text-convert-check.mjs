@@ -15,6 +15,7 @@ function load(file) {
   vm.runInContext(stripTypeScriptTypes(code, { mode: 'strip' }), context);
 }
 load(path.join(engine, 'ets/core/reader/ComicChineseDictionary.ts'));
+load(path.join(root, 'entry/src/main/ets/core/book/ReaderMarkerScan.ts'));
 load(path.join(root, 'entry/src/main/ets/core/reader/ReaderTextConvert.ts'));
 const Dictionary = vm.runInContext('ComicChineseDictionary', context);
 const Convert = vm.runInContext('ReaderTextConvert', context);

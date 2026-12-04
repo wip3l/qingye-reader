@@ -1,4 +1,5 @@
 import { BookChapter } from '@legado/sourceengine';
+import { ReaderMarkerScan } from './ReaderMarkerScan';
 
 /**
  * 目录里显示的章节字数。书源目录给了字数（章节变量 wordCount）时用书源的；没给的，按缓存正文算出的字数显示，
@@ -15,13 +16,19 @@ export class ChapterWordCounts {
    */
   static count(content: string): number {
     if (!content) return 0;
-    const text = content
-      .replace(/\[\[LEGADO_[A-Z0-9_]+:[\s\S]*?\]\]/g, '')
-      .replace(/<[^>]*>/g, '')
-      .replace(/&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);/g, ' ');
+    // 逐字扫描，不用正则：标记载荷可能很长（内嵌 base64 图片），方舟正则的惰性匹配每越过一个字都压一次回溯状态，
+    // 章末卡片在主线程分页时数字数，曾因此卡死十秒、内存涨几百 MB。去标记、去标签、去实体的结果与原先三条正则一致。
+    const text = ChapterWordCounts.stripTags(ReaderMarkerScan.replace(content, ''));
     let total = 0;
     for (let i = 0; i < text.length; i++) {
       const code = text.charCodeAt(i);
+      if (code === 0x26) {
+        const end = ChapterWordCounts.entityEnd(text, i);
+        if (end > i) {
+          i = end;
+          continue;
+        }
+      }
       if (code >= 0xDC00 && code <= 0xDFFF) continue;
       if (code <= 0x20 || code === 0x3000 || code === 0xA0 || code === 0xFEFF ||
         (code >= 0x2000 && code <= 0x200B) || code === 0x2028 || code === 0x2029) {
@@ -30,6 +37,58 @@ export class ChapterWordCounts {
       total++;
     }
     return total;
+  }
+
+  /** 去掉 <…>：从 < 到其后第一个 >；没有 > 的 < 原样留下。 */
+  private static stripTags(text: string): string {
+    let lt = text.indexOf('<');
+    if (lt < 0) return text;
+    const parts: string[] = [];
+    let from = 0;
+    while (lt >= 0) {
+      const gt = text.indexOf('>', lt + 1);
+      if (gt < 0) break;
+      parts.push(text.substring(from, lt));
+      from = gt + 1;
+      lt = text.indexOf('<', from);
+    }
+    if (from === 0) return text;
+    parts.push(text.substring(from));
+    return parts.join('');
+  }
+
+  /** start 处的 & 是 &#数字; &#x十六进制; &字母; 之一时返回分号位置，否则返回 -1。 */
+  private static entityEnd(text: string, start: number): number {
+    let p = start + 1;
+    if (p >= text.length) return -1;
+    let code = text.charCodeAt(p);
+    if (code === 0x23) {
+      p++;
+      let digits = p;
+      while (p < text.length && ChapterWordCounts.isDigit(text.charCodeAt(p))) p++;
+      if (p > digits && p < text.length && text.charCodeAt(p) === 0x3B) return p;
+      p = start + 2;
+      if (p >= text.length || text.charCodeAt(p) !== 0x78) return -1;
+      p++;
+      digits = p;
+      while (p < text.length && ChapterWordCounts.isHexDigit(text.charCodeAt(p))) p++;
+      return p > digits && p < text.length && text.charCodeAt(p) === 0x3B ? p : -1;
+    }
+    const letters = p;
+    while (p < text.length) {
+      code = text.charCodeAt(p);
+      if (!((code >= 0x41 && code <= 0x5A) || (code >= 0x61 && code <= 0x7A))) break;
+      p++;
+    }
+    return p > letters && p < text.length && text.charCodeAt(p) === 0x3B ? p : -1;
+  }
+
+  private static isDigit(code: number): boolean {
+    return code >= 0x30 && code <= 0x39;
+  }
+
+  private static isHexDigit(code: number): boolean {
+    return ChapterWordCounts.isDigit(code) || (code >= 0x41 && code <= 0x46) || (code >= 0x61 && code <= 0x66);
   }
 
   /** 用一本书全部缓存章节的字数替换进程内记录；值小于 0 表示还没补算。 */

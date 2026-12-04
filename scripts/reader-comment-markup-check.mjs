@@ -214,6 +214,8 @@ const ruleContext = vm.createContext({
     replace(text, replacement) { return text.replace(this.regex, replacement); }
   }
 });
+vm.runInContext(compile(fs.readFileSync(`${projectRoot}/entry/src/main/ets/core/book/ReaderMarkerScan.ts`, 'utf8')
+  .replace(/^export /gm, '')) + '\nglobalThis.ReaderMarkerScan = ReaderMarkerScan;', ruleContext);
 vm.runInContext(compile(preprocessor.slice(taskStart, taskEnd + 2)) +
   '\nglobalThis.applyRules = applyReaderRulesInTask;', ruleContext);
 const m = label => Marker.create(label, 'https://a.example/x', '段评');

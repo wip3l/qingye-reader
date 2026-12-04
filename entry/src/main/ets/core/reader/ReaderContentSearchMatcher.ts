@@ -1,3 +1,5 @@
+import { ReaderMarkerScan } from '../book/ReaderMarkerScan';
+
 /** 正文里的一处命中：start/end 是在被查文本里的字符位置，before/text/after 是给结果列表看的摘录。 */
 export class ReaderContentSearchMatch {
   start: number = 0;
@@ -87,12 +89,9 @@ export class ReaderContentSearchMatcher {
   static markerRanges(text: string): number[][] {
     const ranges: number[][] = [];
     if (text.indexOf('[[LEGADO_') < 0) return ranges;
-    const pattern = /\[\[LEGADO_[A-Z0-9_]+:[\s\S]*?\]\]/g;
-    let found = pattern.exec(text);
-    while (found) {
-      ranges.push([found.index, found.index + found[0].length]);
-      found = pattern.exec(text);
-    }
+    // 不用正则：载荷很长时方舟正则的惰性匹配会卡住主线程
+    const flat = ReaderMarkerScan.ranges(text);
+    for (let i = 0; i < flat.length; i += 2) ranges.push([flat[i], flat[i + 1]]);
     return ranges;
   }
 
@@ -105,9 +104,7 @@ export class ReaderContentSearchMatcher {
       if (marker[0] < end && marker[1] > end) end = marker[0];
     }
     if (end <= start) return '';
-    const value = text.substring(start, end)
-      .replace(/\[\[LEGADO_[A-Z0-9_]+:[\s\S]*?\]\]/g, ' ')
-      .replace(/\s+/g, ' ');
+    const value = ReaderMarkerScan.replace(text.substring(start, end), ' ').replace(/\s+/g, ' ');
     if (forward) {
       return value.replace(/^ /, '').substring(0, ReaderContentSearchMatcher.CONTEXT_AFTER);
     }

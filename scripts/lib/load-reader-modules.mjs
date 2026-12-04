@@ -10,6 +10,7 @@ import { ETS_ROOTS, readEtsModule, toNodeModuleSource } from './ets-module-stagi
 
 const MODULES = [
   'utils/HexColor.ts',
+  'core/book/ReaderMarkerScan.ts',
   'core/book/ReaderImageMarker.ts',
   'core/book/ReaderActionMarker.ts',
   'core/book/EpubNoteLink.ts',

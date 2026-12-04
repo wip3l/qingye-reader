@@ -1,3 +1,5 @@
+import { ReaderMarkerScan } from '../book/ReaderMarkerScan';
+
 /** 按书的繁→简与繁体检测。字典由 AI 引擎提供（与漫画文字层同一份 OpenCC 字典），这里只依赖它的转换方法。 */
 export interface ReaderTextConverter {
   convertSameLength(text: string): string;
@@ -18,9 +20,8 @@ export class ReaderTextConvert {
   /** 检测只看开头这么多字，够判断又不拖慢开书。 */
   static readonly SAMPLE_CHARS: number = 4000;
 
-  // 与 ReaderContentPreprocessor 的豁免一致：标记里是应用内部的交互数据和编码过的图片路径，不是正文。
-  private static readonly MARKER: RegExp =
-    /(\[\[LEGADO_(?:READER_ACTION(?:_V[23])?|EPUB_IMAGE):[\s\S]*?\]\])/g;
+  // 与 ReaderContentPreprocessor 的豁免一致：段评与图片标记里是应用内部的交互数据和编码过的图片路径，不是正文。
+  // 用 ReaderMarkerScan 逐段找，不用正则：载荷很长时方舟正则的惰性匹配会卡住主线程。
   /** 一次转换的片段上限；长章节按换行切开分批，宿主可在批次之间让出主线程。 */
   private static readonly CHUNK_CHARS: number = 8000;
 
@@ -49,7 +50,7 @@ export class ReaderTextConvert {
   static chunks(text: string): string[] {
     const source = text || '';
     if (!source) return [];
-    const pieces = source.indexOf('[[LEGADO_') >= 0 ? source.split(ReaderTextConvert.MARKER) : [source];
+    const pieces = source.indexOf('[[LEGADO_') >= 0 ? ReaderMarkerScan.split(source, true) : [source];
     const result: string[] = [];
     for (let index = 0; index < pieces.length; index++) {
       const piece = pieces[index];
@@ -76,7 +77,7 @@ export class ReaderTextConvert {
 
   static sample(converter: ReaderTextConverter, text: string): ReaderTraditionalSample {
     const result = new ReaderTraditionalSample();
-    const plain = (text || '').replace(ReaderTextConvert.MARKER, '').substring(0, ReaderTextConvert.SAMPLE_CHARS);
+    const plain = ReaderMarkerScan.replace(text || '', '', true).substring(0, ReaderTextConvert.SAMPLE_CHARS);
     const converted = converter.convertSameLength(plain);
     for (let index = 0; index < plain.length; index++) {
       const code = plain.charCodeAt(index);

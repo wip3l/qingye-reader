@@ -1,6 +1,7 @@
 import taskpool from '@ohos.taskpool';
 import { Book, BudgetedRegexReplace, JavaRegexCompat } from '@legado/sourceengine';
 import { ReaderReplaceRule } from '../../utils/ReaderReplaceRuleStore';
+import { ReaderMarkerScan } from '../book/ReaderMarkerScan';
 
 const SOURCE_CONTENT_REPLACE_BUDGET_MS = 3000;
 
@@ -44,9 +45,10 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
   // EPUB image markers carry percent-encoded absolute paths (local books) or image URLs (online
   // comics) — the same exemption applies: a rule matching inside an encoded payload corrupts the
   // path (e.g. "base" -> "ba色") and every comic page then fails to load.
+  // Markers are found with ReaderMarkerScan, not a lazy regex: on a multi-MB payload Ark's regex engine
+  // pushes a backtrack state per character, which also stalls shared-heap GC and the UI thread with it.
   const hasMarkers = (text || '').indexOf('[[LEGADO_') >= 0;
-  let segments: string[] = hasMarkers ?
-    (text || '').split(/(\[\[LEGADO_(?:READER_ACTION(?:_V[23])?|EPUB_IMAGE):[\s\S]*?\]\])/g) : [text || ''];
+  let segments: string[] = hasMarkers ? ReaderMarkerScan.split(text || '', true) : [text || ''];
   // For every action marker: whether its line holds nothing but markers. Compared before and after the rules,
   // so a bubble whose paragraph a rule deleted goes with it (Android keeps the bubble inside the line as an
   // <img>, where a whole-line rule removes both) instead of staying behind on a line of its own.
