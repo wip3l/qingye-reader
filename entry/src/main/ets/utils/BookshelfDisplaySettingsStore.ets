@@ -3,6 +3,7 @@ import preferences from '@ohos.data.preferences';
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
 import { BookshelfCoverBadgeSettings } from './BookshelfCoverBadgeSettings';
 import { ShelfOrnaments } from './ShelfOrnaments';
+import { ShelfFolderLooks } from './ShelfFolderLook';
 import { AmbientSoundStyles } from './AmbientSoundStyles';
 
 export class BookshelfDisplaySettings {
@@ -43,6 +44,10 @@ export class BookshelfDisplaySettings {
   bookcaseDecorSound: boolean = true;
   // 书柜的操作提示：抽出一本书、点收音机时在旁边出一个小气泡。
   bookcaseHints: boolean = true;
+  // 书柜里文件夹的样子：window 开窗书盒、slipcase 函套、filebox 杂志盒、band 束带（见 ShelfFolderLooks）。
+  bookcaseFolderStyle: string = 'filebox';
+  // 文件夹的盒面用不用主题的文件夹图片；关闭后不管主题有没有这张图，一律按主题色取色。
+  bookcaseFolderThemeImage: boolean = true;
   // 背景声：哪一种自然声（见 AmbientSoundStyles）、相对音量 0–100、朗读和听书时调低（lower）还是暂停（pause）。
   ambientSoundStyle: string = 'rain';
   ambientSoundVolume: number = 60;
@@ -111,6 +116,8 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_DECOR_EFFECTS: string = 'bookshelfBookcaseDecorEffects';
   private static readonly KEY_BOOKCASE_DECOR_SOUND: string = 'bookshelfBookcaseDecorSound';
   private static readonly KEY_BOOKCASE_HINTS: string = 'bookshelfBookcaseHints';
+  private static readonly KEY_BOOKCASE_FOLDER_STYLE: string = 'bookshelfBookcaseFolderStyle';
+  private static readonly KEY_BOOKCASE_FOLDER_THEME_IMAGE: string = 'bookshelfBookcaseFolderThemeImage';
   private static readonly KEY_AMBIENT_SOUND_STYLE: string = 'ambientSoundStyle';
   private static readonly KEY_AMBIENT_SOUND_VOLUME: string = 'ambientSoundVolume';
   private static readonly KEY_AMBIENT_SOUND_DUCK: string = 'ambientSoundDuck';
@@ -200,6 +207,10 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND, true);
     settings.bookcaseHints = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_HINTS, true);
+    settings.bookcaseFolderStyle = ShelfFolderLooks.normalizeStyle(await BookshelfDisplaySettingsStore.getString(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_STYLE, 'filebox'));
+    settings.bookcaseFolderThemeImage = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_THEME_IMAGE, true);
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(await BookshelfDisplaySettingsStore.getString(
       store, BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, 'rain'));
     const ambientVolume = await store.get(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, 60);
@@ -287,6 +298,8 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_EFFECTS, settings.bookcaseDecorEffects);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND, settings.bookcaseDecorSound);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_HINTS, settings.bookcaseHints);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_STYLE, settings.bookcaseFolderStyle);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_THEME_IMAGE, settings.bookcaseFolderThemeImage);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
@@ -377,6 +390,9 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_EFFECTS, settings.bookcaseDecorEffects);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND, settings.bookcaseDecorSound);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_HINTS, settings.bookcaseHints);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_STYLE, settings.bookcaseFolderStyle);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_THEME_IMAGE,
+      settings.bookcaseFolderThemeImage);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
@@ -449,6 +465,10 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseDecorSound =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_SOUND) ?? true;
     settings.bookcaseHints = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_HINTS) ?? true;
+    settings.bookcaseFolderStyle = ShelfFolderLooks.normalizeStyle(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_STYLE) ?? 'filebox');
+    settings.bookcaseFolderThemeImage =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_THEME_IMAGE) ?? true;
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE) ?? 'rain');
     settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(
@@ -583,6 +603,8 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseDecorEffects = source.bookcaseDecorEffects !== false;
     settings.bookcaseDecorSound = source.bookcaseDecorSound !== false;
     settings.bookcaseHints = source.bookcaseHints !== false;
+    settings.bookcaseFolderStyle = ShelfFolderLooks.normalizeStyle(source.bookcaseFolderStyle);
+    settings.bookcaseFolderThemeImage = source.bookcaseFolderThemeImage !== false;
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(source.ambientSoundStyle);
     settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(source.ambientSoundVolume);
     settings.ambientSoundDuck = BookshelfDisplaySettingsStore.normalizeAmbientDuck(source.ambientSoundDuck);

@@ -21,7 +21,7 @@ import { SharedElementBounds } from '../../utils/SharedElementBounds';
 import { DeleteParticles, DeleteParticleLayer, DeleteParticleBurst } from '../common/DeleteParticles';
 import { BookshelfCoverBadges } from '../BookshelfCoverBadges';
 import { BookshelfCoverBadgeSettings } from '../../utils/BookshelfCoverBadgeSettings';
-import { AnimatorResult, componentUtils, curves, FrameCallback, router, window } from '@kit.ArkUI';
+import { AnimatorResult, componentUtils, curves, FrameCallback, PathShape, router, window } from '@kit.ArkUI';
 import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
 import { BackgroundPermit } from '../../utils/BackgroundPermit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -82,6 +82,7 @@ import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { HexColor } from '../../utils/HexColor';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ShelfParchment, ShelfParchmentLook } from '../../utils/ShelfParchment';
+import { ShelfFolderLook, ShelfFolderLooks } from '../../utils/ShelfFolderLook';
 import { ShelfParchmentTones } from '../../utils/ShelfParchmentTones';
 import { shelfParchmentCover, shelfSpineSurface, shelfSpineTitle } from './ShelfCaseSpineArt';
 import { LocalBookService } from '../../core/book/LocalBookService';
@@ -817,6 +818,12 @@ export struct BookshelfPage {
   /** 抽出的那本书旁边的“再点一下打开”气泡：给哪本书定的位置，和位置。 */
   @State shelfBookBubbleUrl: string = '';
   @State shelfBookBubble: ShelfHintBubble = new ShelfHintBubble();
+  /** 书柜里文件夹的样式（书架设置“文件夹样式”）：改了整架重画。 */
+  @StorageLink('bookshelfBookcaseFolderStyle') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseFolderStyle: string = 'filebox';
+  /** 文件夹盒面用不用主题的文件夹图片（书架设置“文件夹使用主题图片”）；关掉一律按主题色。 */
+  @StorageLink('bookshelfBookcaseFolderThemeImage') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseFolderThemeImage: boolean = true;
   /** 书架设置的“操作提示”：关掉后上面两个气泡都不出现。 */
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
   private shelfDecoDrag: ShelfOrnamentDrag | null = null;
@@ -1211,6 +1218,8 @@ export struct BookshelfPage {
       this.bookshelfBookcaseDecorEffects = settings.bookcaseDecorEffects;
       this.bookshelfBookcaseDecorSound = settings.bookcaseDecorSound;
       this.bookshelfBookcaseHints = settings.bookcaseHints;
+      this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
+      this.bookshelfBookcaseFolderThemeImage = settings.bookcaseFolderThemeImage;
       // 背景声的设置由 AmbientSound 直接从 AppStorage 读。
       AppStorage.setOrCreate('ambientSoundStyle', settings.ambientSoundStyle);
       AppStorage.setOrCreate('ambientSoundVolume', settings.ambientSoundVolume);
@@ -8774,91 +8783,403 @@ export struct BookshelfPage {
     return Math.round((ShelfBookcaseLayout.BOX_HEIGHT - 60) * (0.86 + (ShelfBookcaseLayout.hash(book.bookUrl) % 10) / 100));
   }
 
+  shelfCaseFolderStyle(): string {
+    return ShelfFolderLooks.normalizeStyle(this.bookshelfBookcaseFolderStyle);
+  }
+
+  /** 设置里开着“文件夹使用主题图片”，主题也带了这张图（自定义方案没有选“不用”）：盒面铺这张图，不用纯色。 */
+  shelfCaseFolderTextured(): boolean {
+    if (!this.bookshelfBookcaseFolderThemeImage) return false;
+    const folder = this.activeThemeShelfFolder();
+    return typeof folder !== 'string' || folder.length > 0;
+  }
+
+  /** 文件夹的一套用色：盒面铺主题图片时字压在暗底上，否则由主题强调色和书架底色调出来。 */
+  shelfCaseFolderLook(): ShelfFolderLook {
+    return ShelfFolderLooks.of(ThemeRuntime.accentColor(this.appDarkMode),
+      ThemeRuntime.homeSurfaceColor(this.appDarkMode, this.bookshelfLayoutMode), this.appDarkMode,
+      this.shelfCaseFolderTextured());
+  }
+
+  shelfCaseFolderCount(group: BookGroup, pageKey: string): number {
+    return this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length;
+  }
+
+  /** 本数；正在检查更新时显示还在检查的本数。 */
+  shelfCaseFolderCountText(group: BookGroup, pageKey: string): string {
+    const checking = this.shelfRefreshActiveInGroup(group.groupId, pageKey);
+    return checking > 0 ? `检查 ${checking}` : `${this.shelfCaseFolderCount(group, pageKey)} 本`;
+  }
+
+  shelfCaseFolderPreview(group: BookGroup, pageKey: string): Book[] {
+    return this.getTileGroupPreviewBooks(group.groupId, this.shelfBooksForPage(pageKey)).slice(0, 3);
+  }
+
+  /** 函套题签上竖着写的分组名：最多六个字，多了末尾用省略号。 */
+  shelfCaseFolderTagChars(name: string): string[] {
+    const chars = Array.from((name || '').trim());
+    return chars.length <= 6 ? chars : chars.slice(0, 5).concat(['…']);
+  }
+
+  /** 文件夹的盒面：主题的文件夹图片（按主题给的取景盖满，没有取景就居中裁满），或一块主题色；上面压一层左右明暗。 */
+  @Builder
+  shelfCaseFolderSurface(width: number, height: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.shelfCaseFolderTextured()) {
+        if (this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder())) {
+          ThemeCroppedImage({ src: this.activeThemeShelfFolder(),
+            crop: this.themeImageCrop(ThemeImageSlots.FOLDER, this.activeThemeShelfFolder()) as ThemeImageCrop })
+        } else {
+          Image(this.activeThemeShelfFolder())
+            .width(width)
+            .height(height)
+            .objectFit(ImageFit.Cover)
+            .draggable(false)
+        }
+      } else {
+        Column()
+          .width(width)
+          .height(height)
+          .backgroundColor(this.shelfCaseFolderLook().body)
+      }
+      Column()
+        .width(width)
+        .height(height)
+        .linearGradient({ angle: 90, colors: [['#38000000', 0], ['#2EFFFFFF', 0.1], ['#08FFFFFF', 0.45],
+          ['#0F000000', 0.8], ['#3D000000', 1]] })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width(width)
+    .height(height)
+  }
+
+  /** 文件夹里露出来的一本小书脊：羊皮纸书封开着时是纸面，否则是封面加一层圆脊明暗。 */
+  @Builder
+  shelfCaseFolderMini(book: Book, width: number, height: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (this.shelfCaseParchment()) {
+        this.shelfCasePaperSpine(book, width, height, false)
+      } else {
+        this.coverView(book, width, height, ImageFit.Cover, false, false, '', 0, -1, false, true, false)
+        Column()
+          .width(width)
+          .height(height)
+          .linearGradient({ angle: 90, colors: [['#8F000000', 0], ['#4DFFFFFF', 0.22], ['#00000000', 0.56],
+            ['#8F000000', 1]] })
+      }
+    }
+    .width(width)
+    .height(height)
+    .borderRadius({ topLeft: 3, topRight: 3 })
+    .clip(true)
+  }
+
+  /** 书盒：盒面上方是写组名的标签槽，中间开一扇窗，窗里立着组里前三本书的书脊，下面一枚本数。 */
+  @Builder
+  shelfCaseFolderWindow(group: BookGroup, pageKey: string) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.shelfCaseFolderSurface(ShelfBookcaseLayout.BOX_WIDTH, ShelfBookcaseLayout.BOX_HEIGHT)
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH)
+    .height(ShelfBookcaseLayout.BOX_HEIGHT)
+    .borderRadius({ topLeft: 4, topRight: 4, bottomLeft: 2, bottomRight: 2 })
+    .clip(true)
+    .shadow({ radius: 8, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: 2 })
+    Text(group.groupName)
+      .width(ShelfBookcaseLayout.BOX_WIDTH - 14)
+      .height(15)
+      .position({ x: 7, y: 8 })
+      .padding({ left: 3, right: 3 })
+      .fontSize(8.5)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(this.shelfCaseFolderLook().insideInk)
+      .textAlign(TextAlign.Center)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .backgroundColor(this.shelfCaseFolderLook().inside)
+      .borderRadius(3)
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(this.shelfCaseFolderPreview(group, pageKey), (book: Book, index: number) => {
+        Stack() {
+          this.shelfCaseFolderMini(book, this.shelfCaseBoxMiniWidth(3), this.shelfCaseBoxMiniHeight(book))
+        }
+        .position({ x: 3 + index * (this.shelfCaseBoxMiniWidth(3) + 1),
+          y: ShelfBookcaseLayout.BOX_HEIGHT - 60 - this.shelfCaseBoxMiniHeight(book) })
+      }, (book: Book) => book.bookUrl)
+      Column()
+        .width('100%')
+        .height(9)
+        .linearGradient({ angle: 180, colors: [['#6B000000', 0], ['#00000000', 1]] })
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH - 16)
+    .height(ShelfBookcaseLayout.BOX_HEIGHT - 60)
+    .position({ x: 8, y: 30 })
+    .borderRadius(5)
+    .clip(true)
+    .backgroundColor(this.shelfCaseFolderLook().inside)
+    Row() {
+      Row({ space: 2 }) {
+        if (group.pinned) {
+          SymbolGlyph($r('sys.symbol.pin'))
+            .fontSize(8)
+            .fontColor([this.shelfCaseFolderLook().accentInk])
+        }
+        Text(this.shelfCaseFolderCountText(group, pageKey))
+          .fontSize(9.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.shelfCaseFolderLook().accentInk)
+          .maxLines(1)
+      }
+      .height(16)
+      .padding({ left: 7, right: 7 })
+      .borderRadius(8)
+      .backgroundColor(this.shelfCaseFolderLook().accent)
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH)
+    .justifyContent(FlexAlign.Center)
+    .position({ x: 0, y: ShelfBookcaseLayout.BOX_HEIGHT - 24 })
+  }
+
+  /** 函套：布面书匣，竖着的题签写分组名，右侧露出一截书口，小印章是本数。 */
+  @Builder
+  shelfCaseFolderSlipcase(group: BookGroup, pageKey: string) {
+    // 侧面的书口：一道道纸页，两条线是书与书之间的缝。
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width(15)
+        .height(ShelfBookcaseLayout.BOX_HEIGHT - 5)
+        .linearGradient({ angle: 90, repeating: true, colors: [['#F4EEE0', 0], ['#F4EEE0', 0.08], ['#D9CFBB', 0.08],
+          ['#D9CFBB', 0.133]] })
+      Column()
+        .width(15)
+        .height(ShelfBookcaseLayout.BOX_HEIGHT - 5)
+        .linearGradient({ angle: 90, colors: [['#73000000', 0], ['#00000000', 0.35]] })
+      Row().width(15).height(2).backgroundColor('#47000000').position({ x: 0, y: 38 })
+      Row().width(15).height(2).backgroundColor('#47000000').position({ x: 0, y: 81 })
+    }
+    .width(15)
+    .height(ShelfBookcaseLayout.BOX_HEIGHT - 5)
+    .position({ x: ShelfBookcaseLayout.BOX_WIDTH - 15, y: 5 })
+    .borderRadius({ topRight: 2, bottomRight: 1 })
+    .clip(true)
+    .opacity(this.appDarkMode ? 0.88 : 1)
+    .shadow({ radius: 6, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.shelfCaseFolderSurface(51, ShelfBookcaseLayout.BOX_HEIGHT)
+      Row().width(43).height(1).backgroundColor(this.shelfCaseFolderLook().ink).opacity(0.28).position({ x: 4, y: 6 })
+      Row().width(43).height(1).backgroundColor(this.shelfCaseFolderLook().ink).opacity(0.28)
+        .position({ x: 4, y: ShelfBookcaseLayout.BOX_HEIGHT - 7 })
+      Column() {
+        ForEach(this.shelfCaseFolderTagChars(group.groupName), (char: string) => {
+          Text(char)
+            .fontSize(10)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#2A241C')
+            .lineHeight(12.5)
+            .fontFamily(this.shelfCaseFontFamily())
+        }, (char: string, index: number) => `${index}_${char}`)
+      }
+      .width(17)
+      .padding({ top: 5, bottom: 4 })
+      .position({ x: 9, y: 12 })
+      .linearGradient({ angle: 180, colors: [['#F9F4E7', 0], ['#EBE2CF', 1]] })
+      .border({ width: 0.8, color: this.shelfCaseFolderLook().accent })
+      .borderRadius(1)
+      .shadow({ radius: 2.5, color: '#66000000', offsetY: 1 })
+      if (group.pinned) {
+        SymbolGlyph($r('sys.symbol.pin'))
+          .fontSize(8)
+          .fontColor([this.shelfCaseFolderLook().ink])
+          .position({ x: 36, y: 12 })
+      }
+      Text(this.shelfRefreshActiveInGroup(group.groupId, pageKey) > 0 ?
+        `${this.shelfRefreshActiveInGroup(group.groupId, pageKey)}` : `${this.shelfCaseFolderCount(group, pageKey)}`)
+        .constraintSize({ minWidth: 14 })
+        .height(14)
+        .padding({ left: 2, right: 2 })
+        .fontSize(8.5)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.shelfCaseFolderLook().accentInk)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+        .borderRadius(3)
+        .backgroundColor(this.shelfCaseFolderLook().accent)
+        .position({ x: 30, y: ShelfBookcaseLayout.BOX_HEIGHT - 25 })
+    }
+    .width(51)
+    .height(ShelfBookcaseLayout.BOX_HEIGHT)
+    .borderRadius({ topLeft: 3, topRight: 1, bottomLeft: 2, bottomRight: 1 })
+    .clip(true)
+    .shadow({ radius: 6, color: this.shelfCaseCastColor(), offsetX: 3, offsetY: 2 })
+  }
+
+  /** 杂志盒正面的轮廓：左低右高的斜口（px）。 */
+  shelfCaseFileboxFront(): string {
+    const unit = this.getUIContext().vp2px(1);
+    const width = ShelfBookcaseLayout.BOX_WIDTH * unit;
+    const height = ShelfBookcaseLayout.BOX_HEIGHT * unit;
+    return `M0 ${56 * unit} L${width} ${22 * unit} L${width} ${height} L0 ${height} Z`;
+  }
+
+  /** 杂志盒：斜口的文件盒，组里前三本书从上面露出来，正面插着写分组名的标签。 */
+  @Builder
+  shelfCaseFolderFilebox(group: BookGroup, pageKey: string) {
+    ForEach(this.shelfCaseFolderPreview(group, pageKey), (book: Book, index: number) => {
+      Stack() {
+        this.shelfCaseFolderMini(book, 17, 116 - ShelfBookcaseLayout.hash(book.bookUrl) % 9 - index * 7)
+      }
+      .position({ x: 5 + index * 18,
+        y: ShelfBookcaseLayout.BOX_HEIGHT - (116 - ShelfBookcaseLayout.hash(book.bookUrl) % 9 - index * 7) })
+    }, (book: Book) => book.bookUrl)
+    // 盒子的投影单画：正面那块按斜口裁过，裁过的节点投不出影子。
+    Row()
+      .width(ShelfBookcaseLayout.BOX_WIDTH - 6)
+      .height(ShelfBookcaseLayout.BOX_HEIGHT - 60)
+      .position({ x: 3, y: 58 })
+      .backgroundColor(this.shelfCaseFolderLook().shade)
+      .shadow({ radius: 8, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: 2 })
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.shelfCaseFolderSurface(ShelfBookcaseLayout.BOX_WIDTH, ShelfBookcaseLayout.BOX_HEIGHT)
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH)
+    .height(ShelfBookcaseLayout.BOX_HEIGHT)
+    .clipShape(new PathShape({ commands: this.shelfCaseFileboxFront() }))
+    // 斜口上沿的一道亮边。
+    Row()
+      .width(72.7)
+      .height(1.2)
+      .backgroundColor('#66FFFFFF')
+      .position({ x: 0, y: 56 })
+      .rotate({ angle: -28.4, centerX: 0, centerY: '50%' })
+      .hitTestBehavior(HitTestMode.None)
+    Text(group.groupName)
+      .width(ShelfBookcaseLayout.BOX_WIDTH - 18)
+      .height(19)
+      .position({ x: 9, y: 66 })
+      .padding({ left: 3, right: 3 })
+      .fontSize(9)
+      .fontWeight(FontWeight.Medium)
+      .fontColor('#2A241C')
+      .textAlign(TextAlign.Center)
+      .maxLines(1)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+      .linearGradient({ angle: 180, colors: [['#F9F4E7', 0], ['#EBE2CF', 1]] })
+      .border({ width: 1.2, color: this.shelfCaseFolderLook().shade })
+      .borderRadius(2)
+      .shadow({ radius: 2, color: '#59000000', offsetY: 1 })
+    Row()
+      .width(14)
+      .height(14)
+      .borderRadius(7)
+      .backgroundColor(this.shelfCaseFolderLook().inside)
+      .border({ width: 0.5, color: '#40FFFFFF' })
+      .position({ x: 12, y: ShelfBookcaseLayout.BOX_HEIGHT - 26 })
+    Row({ space: 2 }) {
+      if (group.pinned) {
+        SymbolGlyph($r('sys.symbol.pin'))
+          .fontSize(8)
+          .fontColor([this.shelfCaseFolderLook().ink])
+      }
+      Text(this.shelfCaseFolderCountText(group, pageKey))
+        .fontSize(9)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.shelfCaseFolderLook().ink)
+        .maxLines(1)
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH - 36)
+    .justifyContent(FlexAlign.End)
+    .position({ x: 28, y: ShelfBookcaseLayout.BOX_HEIGHT - 25 })
+    .opacity(0.9)
+  }
+
+  /** 束带里第 index 本书的宽、高、左边位置。 */
+  shelfCaseBandWidth(index: number): number {
+    return index === 0 ? 20 : (index === 1 ? 21 : 19);
+  }
+
+  shelfCaseBandHeight(index: number): number {
+    return index === 0 ? 118 : (index === 1 ? 126 : 110);
+  }
+
+  shelfCaseBandLeft(index: number): number {
+    return index === 0 ? 0 : (index === 1 ? 21 : 43);
+  }
+
+  /** 束带：不要盒子，组里前三本书立在一起，用一条带子捆住，带子上写分组名，右上角是本数。 */
+  @Builder
+  shelfCaseFolderBand(group: BookGroup, pageKey: string) {
+    ForEach(this.shelfCaseFolderPreview(group, pageKey), (book: Book, index: number) => {
+      Stack() {
+        this.shelfCaseFolderMini(book, this.shelfCaseBandWidth(index), this.shelfCaseBandHeight(index))
+      }
+      .position({ x: this.shelfCaseBandLeft(index), y: ShelfBookcaseLayout.BOX_HEIGHT - this.shelfCaseBandHeight(index) })
+      .shadow({ radius: 6, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
+    }, (book: Book) => book.bookUrl)
+    Stack({ alignContent: Alignment.Center }) {
+      if (this.shelfCaseFolderTextured()) {
+        this.shelfCaseFolderSurface(ShelfBookcaseLayout.BOX_WIDTH + 4, 22)
+        Column().width('100%').height('100%').backgroundColor('#59000000')
+      } else {
+        Column().width('100%').height('100%').backgroundColor(this.shelfCaseFolderLook().accent)
+        Column()
+          .width('100%')
+          .height('100%')
+          .linearGradient({ angle: 180, colors: [['#38FFFFFF', 0], ['#00FFFFFF', 0.3], ['#2E000000', 1]] })
+      }
+      Text(group.groupName)
+        .width(ShelfBookcaseLayout.BOX_WIDTH - 4)
+        .fontSize(9.5)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.shelfCaseFolderTextured() ? '#FFFFFF' : this.shelfCaseFolderLook().accentInk)
+        .textAlign(TextAlign.Center)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width(ShelfBookcaseLayout.BOX_WIDTH + 4)
+    .height(22)
+    .position({ x: -2, y: 62 })
+    .borderRadius(2)
+    .clip(true)
+    .shadow({ radius: 4, color: '#59000000', offsetY: 2 })
+    Row({ space: 2 }) {
+      if (group.pinned) {
+        SymbolGlyph($r('sys.symbol.pin'))
+          .fontSize(8)
+          .fontColor([this.shelfCaseFolderLook().accentInk])
+      }
+      Text(this.shelfRefreshActiveInGroup(group.groupId, pageKey) > 0 ?
+        `${this.shelfRefreshActiveInGroup(group.groupId, pageKey)}` : `${this.shelfCaseFolderCount(group, pageKey)}`)
+        .fontSize(9)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.shelfCaseFolderLook().accentInk)
+        .maxLines(1)
+    }
+    .constraintSize({ minWidth: 16 })
+    .height(16)
+    .padding({ left: 4, right: 4 })
+    .justifyContent(FlexAlign.Center)
+    .borderRadius(8)
+    .backgroundColor(this.shelfCaseFolderLook().accent)
+    .shadow({ radius: 3, color: '#59000000', offsetY: 1 })
+    .position({ x: ShelfBookcaseLayout.BOX_WIDTH - 14, y: -6 })
+  }
+
   /**
-   * 分组书盒：盒面上方是写组名的标签槽，中间开一扇窗，窗里立着组里前三本书的书脊，下面一枚本数。
-   * 点开、长按与平铺的文件夹相同。
+   * 书柜里的文件夹（分组）：四种样式按书架设置“文件夹样式”选——书盒、函套、杂志盒、束带，占的位置一样大。
+   * 盒面优先铺主题的文件夹图片，没有就按主题色取色（见 shelfCaseFolderLook）。点开、长按与平铺的文件夹相同。
    */
   @Builder
   shelfCaseBox(group: BookGroup, pageKey: string) {
     Stack({ alignContent: Alignment.TopStart }) {
-      Column()
-        .width(ShelfBookcaseLayout.BOX_WIDTH)
-        .height(ShelfBookcaseLayout.BOX_HEIGHT)
-        .borderRadius({ topLeft: 4, topRight: 4, bottomLeft: 2, bottomRight: 2 })
-        .backgroundColor(this.appDarkMode ? '#8B8072' : '#D0C3B1')
-        .linearGradient({ angle: 90, colors: [['#38000000', 0], ['#33FFFFFF', 0.1], ['#0AFFFFFF', 0.45],
-          ['#0F000000', 0.8], ['#3D000000', 1]] })
-        .shadow({ radius: 8, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: 2 })
-      Text(group.groupName)
-        .width(ShelfBookcaseLayout.BOX_WIDTH - 14)
-        .height(15)
-        .position({ x: 7, y: 8 })
-        .padding({ left: 3, right: 3 })
-        .fontSize(8.5)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.appDarkMode ? '#F3ECE1' : '#5B4E40')
-        .textAlign(TextAlign.Center)
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .backgroundColor('#293C2E1E')
-        .borderRadius(3)
-      Stack({ alignContent: Alignment.TopStart }) {
-        ForEach(this.getTileGroupPreviewBooks(group.groupId, this.shelfBooksForPage(pageKey)).slice(0, 3),
-          (book: Book, index: number) => {
-            Stack({ alignContent: Alignment.TopStart }) {
-              if (this.shelfCaseParchment()) {
-                this.shelfCasePaperSpine(book, this.shelfCaseBoxMiniWidth(3), this.shelfCaseBoxMiniHeight(book), false)
-              } else {
-                this.coverView(book, this.shelfCaseBoxMiniWidth(3), this.shelfCaseBoxMiniHeight(book), ImageFit.Cover, false,
-                  false, '', 0, -1, false, true, false)
-                Column()
-                  .width(this.shelfCaseBoxMiniWidth(3))
-                  .height(this.shelfCaseBoxMiniHeight(book))
-                  .linearGradient({ angle: 90, colors: [['#8F000000', 0], ['#4DFFFFFF', 0.22], ['#00000000', 0.56],
-                    ['#8F000000', 1]] })
-              }
-            }
-            .width(this.shelfCaseBoxMiniWidth(3))
-            .height(this.shelfCaseBoxMiniHeight(book))
-            .position({ x: 3 + index * (this.shelfCaseBoxMiniWidth(3) + 1),
-              y: ShelfBookcaseLayout.BOX_HEIGHT - 60 - this.shelfCaseBoxMiniHeight(book) })
-            .borderRadius({ topLeft: 3, topRight: 3 })
-            .clip(true)
-          }, (book: Book) => book.bookUrl)
-        Column()
-          .width('100%')
-          .height(9)
-          .linearGradient({ angle: 180, colors: [['#6B000000', 0], ['#00000000', 1]] })
+      if (this.shelfCaseFolderStyle() === 'window') {
+        this.shelfCaseFolderWindow(group, pageKey)
+      } else if (this.shelfCaseFolderStyle() === 'slipcase') {
+        this.shelfCaseFolderSlipcase(group, pageKey)
+      } else if (this.shelfCaseFolderStyle() === 'band') {
+        this.shelfCaseFolderBand(group, pageKey)
+      } else {
+        this.shelfCaseFolderFilebox(group, pageKey)
       }
-      .width(ShelfBookcaseLayout.BOX_WIDTH - 16)
-      .height(ShelfBookcaseLayout.BOX_HEIGHT - 60)
-      .position({ x: 8, y: 30 })
-      .borderRadius(5)
-      .clip(true)
-      .backgroundColor(this.appDarkMode ? '#6A5F52' : '#AB9C86')
-      Row() {
-        Row({ space: 2 }) {
-          if (group.pinned) {
-            SymbolGlyph($r('sys.symbol.pin'))
-              .fontSize(8)
-              .fontColor(['#FFFFFF'])
-          }
-          Text(this.shelfRefreshActiveInGroup(group.groupId, pageKey) > 0 ?
-            `检查 ${this.shelfRefreshActiveInGroup(group.groupId, pageKey)}` :
-            `${this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length} 本`)
-            .fontSize(9.5)
-            .fontWeight(FontWeight.Bold)
-            .fontColor('#FFFFFF')
-            .maxLines(1)
-        }
-        .height(16)
-        .padding({ left: 7, right: 7 })
-        .borderRadius(8)
-        .backgroundColor('#D1342A20')
-      }
-      .width(ShelfBookcaseLayout.BOX_WIDTH)
-      .justifyContent(FlexAlign.Center)
-      .position({ x: 0, y: ShelfBookcaseLayout.BOX_HEIGHT - 24 })
       if (this.isBookMultiSelect) {
         this.shelfFolderSelectMark(group, pageKey)
       }
@@ -12447,7 +12768,7 @@ export struct BookshelfPage {
     }
     return ShelfBookcaseLayout.pack(entries, this.shelfTileViewportWidth,
       `case_${key}_${this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle : 'n'}` +
-        `${this.bookshelfBookcaseDecor ? 'd' : 'n'}${this.bookshelfBookcaseParchment ?
+        `${this.bookshelfBookcaseDecor ? 'd' : 'n'}${this.shelfCaseFolderStyle()}${this.bookshelfBookcaseFolderThemeImage ? 'i' : 'c'}${this.bookshelfBookcaseParchment ?
           `p${this.bookshelfBookcaseParchmentTone}` : ''}`,
       // 摆件只摆在书架上；文件夹页通常只有一两层书，不摆。
       (book: Book): string => this.shelfBookRenderKey(book, 'case'),

@@ -28,6 +28,7 @@ import { ShelfBackdropStore } from '../utils/ShelfBackdropStore';
 import { DialogStyle } from '../theme/DialogStyle';
 import { ThemedDialog } from '../utils/ThemedDialog';
 import { ShelfParchment } from '../utils/ShelfParchment';
+import { SHELF_FOLDER_STYLES, ShelfFolderLooks } from '../utils/ShelfFolderLook';
 import { shelfSpineSurface, shelfSpineTitle } from '../components/home/ShelfCaseSpineArt';
 
 /** 书脊书名样式的选项：存储值与设置里显示的名字。 */
@@ -70,6 +71,8 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseTitleSlip') bookshelfBookcaseTitleSlip: boolean = true;
   @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
+  @StorageLink('bookshelfBookcaseFolderStyle') bookshelfBookcaseFolderStyle: string = 'filebox';
+  @StorageLink('bookshelfBookcaseFolderThemeImage') bookshelfBookcaseFolderThemeImage: boolean = true;
   @StorageLink('bookshelfBookcaseTitleStyle') bookshelfBookcaseTitleStyle: string = 'slip';
   @StorageLink('bookshelfBookcaseParchment') bookshelfBookcaseParchment: boolean = false;
   @StorageLink('bookshelfBookcaseParchmentTone') bookshelfBookcaseParchmentTone: string = 'cover';
@@ -237,6 +240,25 @@ struct BookshelfSettingsPage {
             this.onDisplaySettingChanged();
           })
       }
+      this.itemDivider()
+      this.selectItem('文件夹样式', '文件夹在书柜里的样子：书盒、函套、杂志盒或束带',
+        SHELF_FOLDER_STYLES.map((style: string): SelectOption => ({ value: ShelfFolderLooks.styleLabel(style) })),
+        Math.max(0, SHELF_FOLDER_STYLES.indexOf(ShelfFolderLooks.normalizeStyle(this.bookshelfBookcaseFolderStyle))),
+        (index: number) => {
+          this.bookshelfBookcaseFolderStyle = SHELF_FOLDER_STYLES[index] ?? 'filebox';
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '文件夹使用主题图片',
+        description: '主题带了文件夹图片时铺在盒面上；关闭后，或主题没有这张图时，按主题色取色',
+        isOn: this.bookshelfBookcaseFolderThemeImage,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseFolderThemeImage = value;
+          this.onDisplaySettingChanged();
+        }
+      })
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
@@ -609,6 +631,8 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
       this.bookshelfBookcaseHints = settings.bookcaseHints;
+      this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
+      this.bookshelfBookcaseFolderThemeImage = settings.bookcaseFolderThemeImage;
       this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
       this.bookshelfBookcaseParchment = settings.bookcaseParchment;
       this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
@@ -814,6 +838,8 @@ struct BookshelfSettingsPage {
     settings.bookcaseTitleSlip = this.bookshelfBookcaseTitleSlip;
     settings.bookcaseDecor = this.bookshelfBookcaseDecor;
     settings.bookcaseHints = this.bookshelfBookcaseHints;
+    settings.bookcaseFolderStyle = this.bookshelfBookcaseFolderStyle;
+    settings.bookcaseFolderThemeImage = this.bookshelfBookcaseFolderThemeImage;
     settings.bookcaseTitleStyle = this.bookshelfBookcaseTitleStyle;
     settings.bookcaseParchment = this.bookshelfBookcaseParchment;
     settings.bookcaseParchmentTone = this.bookshelfBookcaseParchmentTone;
