@@ -51,9 +51,13 @@ export class ExploreReadingValidator {
     this.cancelled = true;
   }
 
+  /**
+   * sources 可以只是列表里的轻量记录，这时传 loadSource：轮到某个书源再取完整书源，返回 null 表示书源已不在，跳过。
+   */
   async validateSources(sources: BookSource[],
     onProgress?: (progress: ExploreReadingValidationProgress) => void,
-    onSourceComplete?: (source: BookSource, result: ExploreReadingValidationResult) => Promise<void>):
+    onSourceComplete?: (source: BookSource, result: ExploreReadingValidationResult) => Promise<void>,
+    loadSource?: (summary: BookSource) => Promise<BookSource | null>):
     Promise<void> {
     this.cancelled = false;
     let done = 0;
@@ -62,8 +66,14 @@ export class ExploreReadingValidator {
       while (!this.cancelled) {
         const index = await queue.next((): boolean => this.cancelled);
         if (index < 0) return;
-        const source = sources[index];
         try {
+          const source = await this.loadSource(sources[index], loadSource);
+          if (this.cancelled) return;
+          if (!source) {
+            done++;
+            this.publishProgress(onProgress, done, sources.length, sources[index], '已跳过');
+            continue;
+          }
           this.publishProgress(onProgress, done, sources.length, source, '发现分类');
           const result = await this.validateWithDeadline(source, (stage: string): void => {
             this.publishProgress(onProgress, done, sources.length, source, stage);
@@ -87,6 +97,17 @@ export class ExploreReadingValidator {
     const workerCount = Math.min(ExploreReadingValidator.SOURCE_CONCURRENCY, sources.length);
     for (let i = 0; i < workerCount; i++) workers.push(runWorker());
     await Promise.all(workers);
+  }
+
+  private async loadSource(summary: BookSource,
+    loadSource?: (summary: BookSource) => Promise<BookSource | null>): Promise<BookSource | null> {
+    if (!loadSource) return summary;
+    try {
+      return await loadSource(summary);
+    } catch (e) {
+      console.error('[ERV] load source failed:', summary.bookSourceName, e);
+      return null;
+    }
   }
 
   /** 超过总时限就先交回临时错误；被放弃的那次检查在下一个检查点停下，不再发新请求。 */

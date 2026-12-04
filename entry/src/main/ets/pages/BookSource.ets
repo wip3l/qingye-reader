@@ -5898,8 +5898,9 @@ struct BookSourcePage {
     this.checkInvalidAction = action === 'disable' || action === 'delete' ? action : 'none';
     this.showCheckOptionsDialog = false;
 
-    const db = AppDatabase.getInstance();
-    const enabledSources = await db.getEnabledBookSources();
+    // 只取列表字段，完整书源在校验轮到时再读，见 loadSourceForCheck。
+    const summaries = await AppDatabase.getInstance().getBookSourceSummaries();
+    const enabledSources = summaries.filter((source: BookSource) => source.enabled);
     if (enabledSources.length === 0) {
       HdsFeedback.showToast('暂无启用书源');
       return;
@@ -5939,8 +5940,8 @@ struct BookSourcePage {
     }
 
     try {
-      const allSources = await AppDatabase.getInstance().getAllBookSources();
-      const targetSources = allSources.filter((source: BookSource) => selectedUrls.has(source.bookSourceUrl));
+      const summaries = await AppDatabase.getInstance().getBookSourceSummaries();
+      const targetSources = summaries.filter((source: BookSource) => selectedUrls.has(source.bookSourceUrl));
       if (targetSources.length === 0) {
         HdsFeedback.showToast('所选书源不存在');
         return;
@@ -5986,6 +5987,14 @@ struct BookSourcePage {
     if (taskSerial !== this.checkTaskSerial || !this.isCheckingSources) {
       return;
     }
+    // 一开始就申请后台任务：没点“后台”直接回桌面时，应用不会被冻住、校验停在半路。只校验一个书源时不申请，免得通知栏闪一下。
+    if (targetSources.length > 1) {
+      await this.startBookSourceCheckBackgroundRunning();
+      if (taskSerial !== this.checkTaskSerial || !this.isCheckingSources) {
+        return;
+      }
+    }
+    const loadSource = (summary: BookSource): Promise<BookSource | null> => this.loadSourceForCheck(summary);
 
     try {
       if (validationMode === 'exploreReading') {
@@ -6006,7 +6015,7 @@ struct BookSourcePage {
         }, async (source: BookSource, result: ExploreReadingValidationResult): Promise<void> => {
           if (taskSerial !== this.checkTaskSerial || !this.isCheckingSources) return;
           await this.handleExploreReadingCompletion(source, result);
-        });
+        }, loadSource);
       } else {
         const coordinator = new SearchCoordinator(SearchExploreSettingsStore.getSearchConcurrency());
         this.checkCoordinator = coordinator;
@@ -6030,6 +6039,7 @@ struct BookSourcePage {
             await this.handleCheckedSourceCompletion(source, result);
           },
           targetSources: targetSources,
+          loadSource: loadSource,
           validationOnly: true
         });
       }
@@ -6070,6 +6080,14 @@ struct BookSourcePage {
         this.releaseBookSourceCheckCancelSubscriber();
       }
     }
+  }
+
+  /**
+   * 校验列表里是只带列表字段的轻量记录，轮到某个书源时才读完整规则和脚本库，校验完就丢掉。
+   * 书源在校验中途被删了返回 null，校验跳过它。
+   */
+  async loadSourceForCheck(summary: BookSource): Promise<BookSource | null> {
+    return await AppDatabase.getInstance().getBookSource(summary.bookSourceUrl);
   }
 
   cancelBookSourceCheck(showToast: boolean): void {

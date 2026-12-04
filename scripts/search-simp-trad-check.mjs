@@ -122,7 +122,7 @@ assert.equal(planner.isTraditional('Overlord'), false);
 // 接入点：搜索协调器按书源选关键词、补搜并折简体比对；聚合按简体分组；设置与同步带上开关。
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8');
 const coordinator = read('entry/src/main/ets/core/book/SearchCoordinator.ts');
-assert.ok(coordinator.includes('await this.searchSourceForScript(sources[sourceIndex], keyword, options, onPartial)'));
+assert.ok(coordinator.includes('await this.searchSourceForScript(source, keyword, options, onPartial)'));
 assert.ok(coordinator.includes('script.plan(source, variants)'));
 assert.ok(coordinator.includes("result.reason === '未搜索到结果'"), '超时与出错不补搜');
 assert.ok(coordinator.includes('this.chineseScript ? this.chineseScript.fold(normalized) : normalized'));

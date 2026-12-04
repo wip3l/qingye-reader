@@ -4,6 +4,7 @@ import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
 import { BookSourceMetadataSupport } from './BookSourceMetadataSupport';
 import { BookSourceStageRuleSupport } from './BookSourceStageRuleSupport';
 import { SearchChineseScript, SearchKeywordVariants, SearchSourcePlan } from './SearchChineseScript';
+import { SourceHostProbe } from './SourceHostProbe';
 import { SourceHostQueue } from './SourceHostQueue';
 import { SourceFormProfile } from './SourceFormProfile';
 
@@ -181,6 +182,11 @@ export interface SearchOptions {
   exactMatchAuthor?: boolean;
   sourceGroups?: string[];
   targetSources?: BookSource[];
+  /**
+   * targetSources 只是列表里的轻量记录时，轮到某个书源再用它取完整书源（规则、脚本库）；返回 null 表示书源已不在，跳过。
+   * 几百上千个书源一起校验时，不必一开始就把所有脚本库读进内存。
+   */
+  loadSource?: (summary: BookSource) => Promise<BookSource | null>;
   onSourceComplete?: (source: BookSource, result: SearchSourceResult) => Promise<void>;
   validationOnly?: boolean;
   leanResult?: boolean;
@@ -350,8 +356,16 @@ export class SearchCoordinator {
     };
 
     const hostQueue = validationOnly ? new SourceHostQueue(sources, MAX_VALIDATION_PER_HOST) : null;
+    const hostProbe = validationOnly ? new SourceHostProbe(this.http, (): boolean => this.cancelled) : null;
     const runSource = async (sourceIndex: number): Promise<void> => {
       currentSourceLabel = sources[sourceIndex].bookSourceName || `书源 ${sourceIndex + 1}`;
+      const source = await this.loadTargetSource(sources[sourceIndex], options);
+      if (this.cancelled) return;
+      if (!source) {
+        done++;
+        emitProgress();
+        return;
+      }
       AppStorage.setOrCreate('searchLastSource', currentSourceLabel);
       AppStorage.setOrCreate('searchLastSourceIndex', sourceIndex + 1);
       // Books the source hands over while its script is still running go to the page right away; the final
@@ -368,16 +382,20 @@ export class SearchCoordinator {
         all.push(...displayBooks);
         emitProgress();
       };
-      const sourceResult = await this.searchSourceForScript(sources[sourceIndex], keyword, options, onPartial);
+      const unreachable = hostProbe ? await hostProbe.unreachableReason(source) : '';
+      if (this.cancelled) return;
+      const sourceResult = unreachable ?
+        this.sourceResult([], BookSource.VALIDATION_TEMPORARY_ERROR, unreachable) :
+        await this.searchSourceForScript(source, keyword, options, onPartial);
       if (sourceResult.books.length === 0 && sourceResult.reason && sourceResult.reason !== '未搜索到结果') {
-        this.lastFailureReason = `${sources[sourceIndex].bookSourceName || '书源'}：${sourceResult.reason}`;
+        this.lastFailureReason = `${source.bookSourceName || '书源'}：${sourceResult.reason}`;
       }
       const books = emittedKeys.size === 0 ? sourceResult.books :
         sourceResult.books.filter((book: SearchBook): boolean => !emittedKeys.has(this.searchBookKey(book)));
       if (this.cancelled) return;
       if (options.onSourceComplete) {
         try {
-          await options.onSourceComplete(sources[sourceIndex], sourceResult);
+          await options.onSourceComplete(source, sourceResult);
         } catch (e) {
           console.error('[SC] source completion callback failed:', e);
         }
@@ -431,6 +449,16 @@ export class SearchCoordinator {
     } finally {
       RuleExecutionService.get().clearOwner(runtimeOwnerId);
       if (this.stageRuntimeOwnerId === runtimeOwnerId) this.stageRuntimeOwnerId = '';
+    }
+  }
+
+  private async loadTargetSource(summary: BookSource, options: SearchOptions): Promise<BookSource | null> {
+    if (!options.loadSource) return summary;
+    try {
+      return await options.loadSource(summary);
+    } catch (e) {
+      console.error('[SC] load source failed:', summary.bookSourceName, e);
+      return null;
     }
   }
 
