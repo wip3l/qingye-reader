@@ -1428,6 +1428,8 @@ struct ReadBookPage {
   private readerFrontSpecInputs: string = '';
   private readerFrontSpecCache: ReaderFrontPageSpec | null = null;
   @StorageLink('readerChapterEndCardEnabled') @Watch('onReaderChapterEndEnabledChanged') readerChapterEndEnabled: boolean = true;
+  /** 本地 EPUB 默认用文件排版（全局）；本书单独选过的按书籍变量，见 LocalBookService.usesEpubOriginalLayout。 */
+  @StorageLink('readerEpubFileLayout') readerEpubFileLayout: boolean = true;
   /** 今天这本书读了多少毫秒（章末卡片）；-1 还没取到。 */
   private readerTodayReadMs: number = -1;
   private readerTodayReadFetchedAt: number = 0;
@@ -16815,6 +16817,20 @@ struct ReadBookPage {
           menuColor: this.readerSolidPanelColor(),
           onSelect: (index: number): void => this.setReaderNightImageMode(index)
         })
+        if (LocalBookService.canUseEpubOriginalLayout(this.book)) {
+          ReaderSettingSwitchRow({
+            title: 'EPUB 使用文件排版',
+            description: '本地 EPUB 默认按书里自带的样式排版；单独切换过排版的书按各自的选择，本书可在“更多”里切换',
+            checked: this.readerEpubFileLayout, textColor: this.readerPanelTextColor(),
+            subTextColor: this.readerPanelSubTextColor(),
+            onChange: (checked: boolean) => {
+              this.readerEpubFileLayout = checked;
+              ReaderSettingsStore.saveEpubFileLayout(getContext(this), checked).catch((error: Error) => {
+                console.warn('保存 EPUB 文件排版设置失败:', error);
+              });
+            }
+          })
+        }
       }
     }
 

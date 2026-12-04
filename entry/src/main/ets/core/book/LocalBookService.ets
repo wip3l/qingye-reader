@@ -193,7 +193,7 @@ export class LocalBookService {
 
   /**
    * 书籍变量：这本 EPUB 用哪种排版打开。'1' 文件排版（原版 CSS，网页组件渲染），'0' 应用排版；
-   * 空表示用户还没选过，按默认用文件排版。用户在阅读页切换后记住选择。
+   * 空表示用户还没选过，按阅读设置“EPUB 使用文件排版”（默认开）决定。用户在阅读页切换后记住选择。
    */
   static readonly EPUB_ORIGINAL_LAYOUT_KEY: string = 'epubOriginalLayout';
   static readonly EPUB_LAYOUT_FILE: string = '1';
@@ -206,10 +206,16 @@ export class LocalBookService {
       book.getVariable('readerComicManualMode') !== 'comic';
   }
 
-  /** 默认用文件排版；用户选过应用排版的书（'0'）才走普通阅读页。 */
+  /**
+   * 这本书单独选过排版就按它的选择；没选过按全局开关（AppStorage 'readerEpubFileLayout'，
+   * 即 ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT，启动时载入，默认开）。
+   */
   static usesEpubOriginalLayout(book: Book | null): boolean {
-    return LocalBookService.canUseEpubOriginalLayout(book) &&
-      book?.getVariable(LocalBookService.EPUB_ORIGINAL_LAYOUT_KEY) !== LocalBookService.EPUB_LAYOUT_APP;
+    if (!LocalBookService.canUseEpubOriginalLayout(book)) return false;
+    const choice = book?.getVariable(LocalBookService.EPUB_ORIGINAL_LAYOUT_KEY);
+    if (choice === LocalBookService.EPUB_LAYOUT_FILE) return true;
+    if (choice === LocalBookService.EPUB_LAYOUT_APP) return false;
+    return AppStorage.get<boolean>('readerEpubFileLayout') ?? true;
   }
 
   private static parserVersionFor(format: string): string {

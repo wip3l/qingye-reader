@@ -75,6 +75,8 @@ export class ReaderSettings {
   chapterEndCardEnabled: boolean = true;
   /** 夜间模式下插图的处理：保持原色 / 调暗 / 反色 / 自动（见 ReaderNightImage）。 */
   nightImageMode: string = ReaderNightImage.ORIGINAL;
+  /** 本地 EPUB 默认用文件排版打开；在阅读页单独切换过排版的书按它自己的选择（见 LocalBookService）。 */
+  epubFileLayout: boolean = true;
   // 阅读页眉页脚配置。默认页眉关闭、页脚保持现有章节/页码信息。
   readerHeaderEnabled: boolean = false;
   readerHeaderContentMode: string = 'chapter';
@@ -178,6 +180,7 @@ export class ReaderSettingsStore {
   static readonly KEY_FRONT_PAGE_ENABLED: string = 'readerFrontPageEnabled';
   static readonly KEY_CHAPTER_END_CARD_ENABLED: string = 'readerChapterEndCardEnabled';
   static readonly KEY_NIGHT_IMAGE_MODE: string = 'readerNightImageMode';
+  static readonly KEY_EPUB_FILE_LAYOUT: string = 'readerEpubFileLayout';
   static readonly KEY_HEADER_ENABLED: string = 'readerHeaderEnabled';
   static readonly KEY_HEADER_CONTENT_MODE: string = 'readerHeaderContentMode';
   static readonly KEY_FOOTER_ENABLED: string = 'readerFooterEnabled';
@@ -537,6 +540,8 @@ export class ReaderSettingsStore {
       store, ReaderSettingsStore.KEY_CHAPTER_END_CARD_ENABLED, true);
     settings.nightImageMode = ReaderNightImage.normalize(await ReaderSettingsStore.getString(
       store, ReaderSettingsStore.KEY_NIGHT_IMAGE_MODE, ReaderNightImage.ORIGINAL));
+    settings.epubFileLayout = await ReaderSettingsStore.getBoolean(
+      store, ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT, true);
     settings.readerHeaderEnabled = await ReaderSettingsStore.getBoolean(
       store, ReaderSettingsStore.KEY_HEADER_ENABLED, false);
     settings.readerHeaderContentMode = ReaderSettingsStore.normalizeHeaderContentMode(
@@ -945,6 +950,17 @@ export class ReaderSettingsStore {
     await store.flush();
   }
 
+  static async saveEpubFileLayout(context: Context, enabled: boolean): Promise<void> {
+    const settings = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
+    settings.epubFileLayout = enabled;
+    ReaderSettingsStore.cachedSettings = ReaderSettingsStore.clone(settings);
+    AppStorage.setOrCreate(ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT, enabled);
+    const store = await preferences.getPreferences(context, ReaderSettingsStore.STORE_NAME);
+    await store.put(ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT, enabled);
+    await ReaderSettingsStore.persistActiveThemeProfile(store, settings);
+    await store.flush();
+  }
+
   static async saveAiProcessingIndicatorEnabled(context: Context,
     enabled: boolean = AppStorage.get<boolean>(ReaderSettingsStore.KEY_AI_PROCESSING_INDICATOR_ENABLED) ?? true): Promise<void> {
     const settings = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
@@ -1281,6 +1297,7 @@ export class ReaderSettingsStore {
     await ReaderSettingsStore.saveFrontPageEnabled(context, settings.frontPageEnabled);
     await ReaderSettingsStore.saveChapterEndCardEnabled(context, settings.chapterEndCardEnabled);
     await ReaderSettingsStore.saveNightImageMode(context, settings.nightImageMode);
+    await ReaderSettingsStore.saveEpubFileLayout(context, settings.epubFileLayout);
     await ReaderSettingsStore.saveFontSettings(
       context,
       settings.fontFamily,
@@ -1342,6 +1359,7 @@ export class ReaderSettingsStore {
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_FRONT_PAGE_ENABLED, normalized.frontPageEnabled);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_CHAPTER_END_CARD_ENABLED, normalized.chapterEndCardEnabled);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_NIGHT_IMAGE_MODE, normalized.nightImageMode);
+    AppStorage.setOrCreate(ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT, normalized.epubFileLayout);
     ReaderSettingsStore.applyReaderChromeToStorage(normalized);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_FONT_FAMILY, normalized.fontFamily);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_FONT_FILE_PATH, normalized.fontFilePath);
@@ -1559,6 +1577,7 @@ export class ReaderSettingsStore {
     target.frontPageEnabled = source.frontPageEnabled;
     target.chapterEndCardEnabled = source.chapterEndCardEnabled;
     target.nightImageMode = source.nightImageMode;
+    target.epubFileLayout = source.epubFileLayout;
     target.readerHeaderContentMode = source.readerHeaderContentMode;
     target.readerFooterLeftMode = source.readerFooterLeftMode;
     target.readerFooterProgressMode = source.readerFooterProgressMode;
@@ -2171,6 +2190,8 @@ export class ReaderSettingsStore {
       (AppStorage.get<boolean>(ReaderSettingsStore.KEY_CHAPTER_END_CARD_ENABLED) ?? true);
     settings.nightImageMode = ReaderNightImage.normalize(source.nightImageMode ??
       (AppStorage.get<string>(ReaderSettingsStore.KEY_NIGHT_IMAGE_MODE) || ReaderNightImage.ORIGINAL));
+    settings.epubFileLayout = typeof source.epubFileLayout === 'boolean' ? source.epubFileLayout :
+      (AppStorage.get<boolean>(ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT) ?? true);
     settings.readerHeaderEnabled = source.readerHeaderEnabled === true;
     settings.readerHeaderContentMode = ReaderSettingsStore.normalizeHeaderContentMode(source.readerHeaderContentMode);
     settings.readerFooterEnabled = source.readerFooterEnabled !== false;
@@ -2331,6 +2352,7 @@ export class ReaderSettingsStore {
     settings.chapterEndCardEnabled = AppStorage.get<boolean>(ReaderSettingsStore.KEY_CHAPTER_END_CARD_ENABLED) ?? true;
     settings.nightImageMode = ReaderNightImage.normalize(
       AppStorage.get<string>(ReaderSettingsStore.KEY_NIGHT_IMAGE_MODE) || ReaderNightImage.ORIGINAL);
+    settings.epubFileLayout = AppStorage.get<boolean>(ReaderSettingsStore.KEY_EPUB_FILE_LAYOUT) ?? true;
     settings.readerHeaderEnabled = AppStorage.get<boolean>(ReaderSettingsStore.KEY_HEADER_ENABLED) ?? false;
     settings.readerHeaderContentMode = ReaderSettingsStore.normalizeHeaderContentMode(
       AppStorage.get<string>(ReaderSettingsStore.KEY_HEADER_CONTENT_MODE) || 'chapter');

@@ -180,6 +180,7 @@ struct SettingsPage {
   @StorageLink('readerQuickBookmarkEnabled') readerQuickBookmarkEnabled: boolean = true;
   @StorageLink('readerFrontPageEnabled') readerFrontPageEnabled: boolean = true;
   @StorageLink('readerChapterEndCardEnabled') readerChapterEndEnabled: boolean = true;
+  @StorageLink('readerEpubFileLayout') readerEpubFileLayout: boolean = true;
   @StorageLink('readerScrollTapTurn') readerScrollTapTurn: boolean = false;
   @StorageProp('readerPageTurnHapticsScope') readerPageTurnHapticsScope: number = 0;
   @StorageLink('appLightAccentColor') appLightAccentColor: string = '#007DFF';
@@ -1287,6 +1288,7 @@ struct SettingsPage {
     this.readerQuickBookmarkEnabled = settings.quickBookmarkEnabled;
     this.readerFrontPageEnabled = settings.frontPageEnabled;
     this.readerChapterEndEnabled = settings.chapterEndCardEnabled;
+    this.readerEpubFileLayout = settings.epubFileLayout;
     this.readerScrollTapTurn = settings.scrollTapTurn;
     this.readerFontFamily = settings.fontFamily || '';
     this.readerFontFilePath = settings.fontFilePath || '';
@@ -2607,6 +2609,13 @@ struct SettingsPage {
     });
   }
 
+  setReaderEpubFileLayout(enabled: boolean): void {
+    this.readerEpubFileLayout = enabled;
+    ReaderSettingsStore.saveEpubFileLayout(getContext(this), enabled).catch((e: Error) => {
+      console.error('保存 EPUB 文件排版设置失败:', e);
+    });
+  }
+
   pageColor(): string {
     return ThemeRuntime.pageColor(this.appDarkMode);
   }
@@ -3299,7 +3308,7 @@ struct SettingsPage {
       SettingNavRow({ title: '恢复主题预设', description: '字号、间距、边距用主题预设，页眉页脚和字体等回到默认',
         onTap: () => { this.confirmRestoreThemePreset(); } })
       SettingRow({ title: '从其他主题复制排版', description: this.typographyCopySources.length > 0 ?
-        '把那套主题的排版（含页眉页脚与阅读字体）用到当前主题' : '还没有其他主题保存过排版', showDivider: false }) {
+        '把那套主题的排版（含页眉页脚与阅读字体）用到当前主题' : '还没有其他主题保存过排版' }) {
         ForEach(this.typographyCopySources.length > 0 ? [this.typographyCopyRevision] : [], () => {
           Select(this.typographyCopySources.map((source: TypographyThemeOption): SelectOption => {
             const option: SelectOption = { value: source.name };
@@ -3332,6 +3341,15 @@ struct SettingsPage {
             })
         }, (revision: number) => `typography_copy_${revision}`)
       }
+      SettingSwitchRow({
+        title: 'EPUB 使用文件排版',
+        description: '本地 EPUB 按书里自带的样式排版；在阅读页单独切换过排版的书按各自的选择',
+        isOn: this.readerEpubFileLayout,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.setReaderEpubFileLayout(value);
+        }
+      })
     }
     .width('calc(100% - 24vp)')
     .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
