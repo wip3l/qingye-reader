@@ -194,6 +194,9 @@ struct AudioBookPage {
   private latestDurationMs: number = 0;
   /** 关了自动播放时，打开后停在上次位置、还没点过播放。这时没有播放器，进度也没变，不用存。 */
   private awaitingFirstPlay: boolean = false;
+  /** 本页自己的引擎，见 contentEngine。 */
+  private ownEngine: ReadBookEngine | null = null;
+  private ownEngineOpening: Promise<ReadBookEngine> | null = null;
 
   aboutToAppear(): void {
     this.syncBars();
@@ -241,8 +244,42 @@ struct AudioBookPage {
     if (!ReaderTtsFloatingSession.isOwner(this.floatingSessionOwnerId)) {
       this.playback.detach(this.playbackListener);
       this.clearProgressSaveTimer();
+    } else {
+      this.detachContentEngine();
     }
     this.clearSleepTimer();
+  }
+
+  /**
+   * 取音频地址用的引擎。共享引擎跟着当前打开的阅读页、视频页走：听书页关掉后在后台接着播，这时打开别的书，
+   * 共享引擎就换成了那本书，再按本书的章节序号去取，拿到的是那本书的正文（刷新重取还会删掉它的正文缓存）。
+   * 所以离开页面时先复制一份备着（detachContentEngine），共享引擎换了书就改用它，没复制到再另开一个。
+   * 共享引擎还是本书时照旧用它：书源要网页验证时只有它能弹出验证页。
+   */
+  private async contentEngine(book: Book): Promise<ReadBookEngine> {
+    const shared = ReadBookEngine.get();
+    if (shared.book?.bookUrl === book.bookUrl && shared.chapters.length > 0) return shared;
+    if (this.ownEngine) return this.ownEngine;
+    let opening = this.ownEngineOpening;
+    if (!opening) {
+      const worker = ReadBookEngine.createBackgroundWorker();
+      opening = worker.openBook(book).then((): ReadBookEngine => {
+        this.ownEngine = worker;
+        return worker;
+      });
+      this.ownEngineOpening = opening;
+    }
+    try {
+      return await opening;
+    } finally {
+      if (this.ownEngineOpening === opening) this.ownEngineOpening = null;
+    }
+  }
+
+  /** 页面关掉、播放留在后台时调用：趁共享引擎还是本书，连同已取到的章节地址复制一份。 */
+  private detachContentEngine(): void {
+    if (this.ownEngine || !this.book) return;
+    this.ownEngine = ReadBookEngine.forkSession(this.book.bookUrl);
   }
 
   /** 从底部滑上来、向底部滑下去，与左上角向下箭头的关闭含义一致；所有入口都一样。 */
@@ -852,6 +889,11 @@ struct AudioBookPage {
       engine.book.putVariable('custom', value);
       engine.clearCurrentBookMemoryCache();
     }
+    const ownEngine = this.ownEngine;
+    if (ownEngine && ownEngine.book) {
+      ownEngine.book.putVariable('custom', value);
+      ownEngine.clearCurrentBookMemoryCache();
+    }
     this.showVoiceDialog = false;
     this.statusText = value ? `正在切换音色 ${value}...` : '正在恢复书源默认音色...';
     this.publishFloatingSession();
@@ -917,7 +959,8 @@ struct AudioBookPage {
         timing.mark('offline-file');
         await this.playback.play(book.bookUrl, chapterIndex, localPath, {}, startPositionMs, this.speed, timing);
       } else {
-        const engine = ReadBookEngine.get();
+        const engine = await this.contentEngine(book);
+        if (serial !== this.loadingSerial) return;
         const content = await this.withAudioResolveTimeout(
           forceRefresh ? engine.reloadContent(chapterIndex, cancelled) : engine.loadContent(chapterIndex, cancelled),
           (): void => {
@@ -1142,8 +1185,8 @@ struct AudioBookPage {
     (async (): Promise<void> => {
       if (await AudioOfflineStore.localFile(book.bookUrl, next, chapter.url, chapter.title,
         book.getVariable('custom') || '')) return;
-      const engine = ReadBookEngine.get();
-      if (engine.book?.bookUrl !== book.bookUrl || this.book !== book) return;
+      const engine = await this.contentEngine(book);
+      if (this.book !== book) return;
       await engine.peekContent(next);
     })().catch((error: Error) => {
       console.warn('提前获取下一章音频地址失败:', error);
@@ -1387,6 +1430,7 @@ struct AudioBookPage {
     const keepPlaying = !!this.bookUrl && this.playback.bookUrl === this.bookUrl && !!this.playback.mediaUrl &&
       this.playback.state !== 'idle' && this.playback.state !== 'error' && this.playback.state !== 'completed';
     if (keepPlaying) {
+      this.detachContentEngine();
       this.publishFloatingSession();
     } else {
       await this.stopAudioPlayback();
