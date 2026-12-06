@@ -17,19 +17,22 @@ function load(file, globals, names) {
 function harness() {
   let now = 10000000, pending = 1, user = 'alice', token = 'token-a', device = 'phone';
   let full = 0, stats = 0, flushes = 0, statsHook = async () => {}, wifi = true;
-  const forceRefreshes = [], timers = [], storage = new Map();
+  const forceRefreshes = [], timers = [], storage = new Map(), renewals = [];
+  class ApiError extends Error { constructor(message, errorCode) { super(message); this.errorCode = errorCode; } }
   const settings = { enabled: true, autoSyncEnabled: true, foregroundSyncEnabled: true,
     readingDataEnabled: true, wifiOnly: false, pendingCount: 0, status: 'synced', lastSuccessAt: 0 };
   const AppStorage = { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) };
   const { CloudSyncChangeTracker: tracker } = load('account/CloudSyncChangeTracker.ts', { AppStorage }, 'CloudSyncChangeTracker');
   const db = { initWithContext: async () => {}, getReadStatsUploadBoundary: async () => 1000,
-    getPendingReadStats: async () => pending ? [{}] : [] };
+    getPendingReadStats: async () => pending ? [{}] : [],
+    moveUnsyncedReadStats: async (owner, from, to) => { renewals.push([owner, from, to]); } };
   const state = { cursor: 0, entities: {} };
   const { CloudSyncCoordinator: sync } = load('account/CloudSyncCoordinator.ets', {
     AppStorage, CloudSyncChangeTracker: tracker, util: { TextEncoder },
     Date: class extends Date { static now() { return now; } },
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
-    clearTimeout() {}, AccountApiError: class extends Error {},
+    clearTimeout() {}, AccountApiError: ApiError,
+    ReadStatsDevice: { renew: async () => { device = 'renewed-' + (renewals.length + 1); return device; } },
     AccountSessionStore: { load: async () => {}, isLoggedIn: () => true,
       account: () => ({ userId: user }), token: () => token },
     CloudSyncSettingsStore: { STATUS_SYNCING: 'syncing', STATUS_SYNCED: 'synced', STATUS_ERROR: 'error',
@@ -60,7 +63,7 @@ function harness() {
   sync.dropMergeOrphans = async () => {};
   sync.isWifiConnected = () => wifi;
   return { sync, tracker, settings, storage, timers, forceRefreshes,
-    counters: () => ({ full, stats, flushes }),
+    counters: () => ({ full, stats, flushes }), ApiError, renewals, currentDevice: () => device,
     advance: (ms = 60000) => { now += ms; }, pending: value => { pending = value; },
     session: (u, tok = u) => { user = u; token = tok; }, device: value => { device = value; },
     wifi: value => { wifi = value; }, hook: value => { statsHook = value; },
@@ -157,4 +160,37 @@ test('short-interval lifecycle requests are merged by the existing throttle', as
   h.advance(15000); await h.timers[0].fn();
   for (let i = 0; i < 40; i++) await Promise.resolve();
   assert.equal(h.counters().stats, 2); assert.equal(h.counters().full, 1);
+});
+
+test('a rejected device ID is renewed once: always for another account, for a removed device only on manual sync', async () => {
+  const reject = (h, code, always = false) => {
+    const accept = h.sync.exchangeSyncWithRetry, seen = [];
+    h.sync.exchangeSyncWithRetry = async (...args) => {
+      seen.push(h.currentDevice());
+      if (always || h.currentDevice() === 'phone') throw new h.ApiError('rejected by server', code);
+      return accept(...args);
+    };
+    return seen;
+  };
+  const removed = harness(), seen = reject(removed, 'SYNC_DEVICE_REVOKED');
+  await removed.auto();
+  assert.deepEqual(removed.renewals, [], 'a removed device must not rejoin by itself');
+  assert.equal(removed.settings.status, 'error');
+  assert.match(removed.settings.errorMessage, /手动同步/);
+  await removed.sync.syncNow({});
+  assert.deepEqual(removed.renewals, [['alice', 'phone', 'renewed-1']]);
+  assert.deepEqual(seen, ['phone', 'phone', 'renewed-1']);
+  assert.equal(removed.settings.status, 'synced');
+  assert.equal(removed.counters().stats, 1);
+
+  const other = harness(); reject(other, 'SYNC_DEVICE_ACCOUNT_MISMATCH');
+  await other.auto();
+  assert.deepEqual(other.renewals, [['alice', 'phone', 'renewed-1']]);
+  assert.equal(other.settings.status, 'synced');
+
+  const stuck = harness(), tries = reject(stuck, 'SYNC_DEVICE_REVOKED', true);
+  await assert.rejects(stuck.sync.syncNow({}));
+  assert.equal(stuck.renewals.length, 1, 'renewal is attempted once per run');
+  assert.equal(tries.length, 2);
+  assert.equal(stuck.settings.status, 'error');
 });

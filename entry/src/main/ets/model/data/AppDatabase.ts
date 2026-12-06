@@ -4345,6 +4345,16 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     try { return result.goToFirstRow() ? result.getLong(0) : 0; } finally { result.close(); }
   }
 
+  /** 这台设备在账号下换了同步设备号：从没上传过的阅读时长改记到新号下，传过的留在原来的号下。 */
+  async moveUnsyncedReadStats(ownerId: string, fromDeviceId: string, toDeviceId: string): Promise<void> {
+    if (!this.store) throw new Error('统计数据库尚未就绪');
+    if (!ownerId || !fromDeviceId || !toDeviceId || fromDeviceId === toDeviceId) return;
+    await this.readStatsWriteTask;
+    await this.store.executeSql(
+      'UPDATE read_stats_records SET deviceId=? WHERE ownerId=? AND deviceId=? AND syncedVersion=0 AND cloudSequence=0',
+      [toDeviceId, ownerId, fromDeviceId]);
+  }
+
   async updateReadStatsDeviceNames(ownerId: string, devices: ReadStatsDeviceOption[]): Promise<void> {
     if (!this.store) throw new Error('统计数据库尚未就绪');
     for (const device of devices) {

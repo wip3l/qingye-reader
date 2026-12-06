@@ -59,7 +59,7 @@ struct SyncDevicesPage {
         this.errorMessage = '请先登录账号';
         return;
       }
-      this.currentDeviceId = await CloudSyncStateStore.deviceId(getContext(this));
+      this.currentDeviceId = await CloudSyncStateStore.deviceId(getContext(this), AccountSessionStore.account().userId);
       const response = await AccountCommerceApi.fetchSyncDevices(AccountSessionStore.token());
       // 服务端会保留已移除设备的记录，列表里只显示仍然有效的设备。
       this.devices = (response.devices || []).filter((device: CloudSyncDevice) => !device.revokedAt);

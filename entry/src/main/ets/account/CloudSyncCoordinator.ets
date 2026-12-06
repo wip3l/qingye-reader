@@ -11,6 +11,7 @@ import { AccountApiError } from './AccountCommerceModels';
 import { AccountSessionStore } from './AccountSessionStore';
 import { ReadStatsCloudSync } from './ReadStatsCloudSync';
 import { readStatsTracker } from '../core/stats/ReadStatsTracker';
+import { ReadStatsDevice } from '../core/stats/ReadStatsDevice';
 import {
   CloudSyncAcknowledgement,
   CloudSyncChange,
@@ -431,7 +432,7 @@ export class CloudSyncCoordinator {
       await db.initWithContext(context);
       await readStatsTracker.flushAndWait();
       const pending = await db.getPendingReadStats(userId,
-        await CloudSyncStateStore.deviceId(context), await db.getReadStatsUploadBoundary());
+        await CloudSyncStateStore.deviceId(context, userId), await db.getReadStatsUploadBoundary());
       hasLocalChanges = hasLocalChanges || pending.length > 0;
     }
     hasLocalChanges = hasLocalChanges || CloudSyncChangeTracker.hasUnsyncedChanges();
@@ -479,8 +480,29 @@ export class CloudSyncCoordinator {
     }, Math.max(500, Math.floor(delayMs)));
   }
 
+  /**
+   * 服务端不认这台设备在这个账号下的设备号时，要不要换一个新号重新加入。
+   * 设备号属于别的账号（同一台设备换了账号登录）：直接换。被移除：移除时说的是“该设备将停止同步”，所以自动同步
+   * 不自己加回去，只有用户在这台设备上手动同步才重新加入。
+   */
+  private static deviceNeedsRenewal(error: Object, automatic: boolean): boolean {
+    if (!(error instanceof AccountApiError)) return false;
+    if (error.errorCode === 'SYNC_DEVICE_ACCOUNT_MISMATCH') return true;
+    return error.errorCode === 'SYNC_DEVICE_REVOKED' && !automatic;
+  }
+
+  private static async renewDevice(context: Context, db: AppDatabase, userId: string): Promise<void> {
+    const previous = await CloudSyncStateStore.deviceId(context, userId);
+    // 先换号，再等正在写的阅读时长落库：之后写进来的都带新号，之前的下面一起挪。
+    const next = await ReadStatsDevice.renew(context, userId);
+    await readStatsTracker.flushAndWait();
+    // 阅读时长按设备号上传。从没上传过的挪到新号下，否则这段时间读的再也传不上去。
+    await db.moveUnsyncedReadStats(userId, previous, next);
+    console.warn('同步设备号已更换，重新加入同步');
+  }
+
   private static async run(context: Context, conflictPolicy: string,
-    automatic: boolean = false): Promise<CloudSyncRunResult> {
+    automatic: boolean = false, deviceRenewed: boolean = false): Promise<CloudSyncRunResult> {
     await AccountSessionStore.load(context);
     if (!AccountSessionStore.isLoggedIn()) {
       throw new Error('请先登录账号');
@@ -513,7 +535,7 @@ export class CloudSyncCoordinator {
     try {
       const db = AppDatabase.getInstance();
       await db.initWithContext(context);
-      const deviceId = await CloudSyncStateStore.deviceId(context);
+      const deviceId = await CloudSyncStateStore.deviceId(context, userId);
       const statsOnly = automatic && settings.readingDataEnabled && !previousError &&
         !CloudSyncChangeTracker.hasUnsyncedChanges() &&
         CloudSyncCoordinator.lastFullSyncUserId === userId &&
@@ -675,8 +697,25 @@ export class CloudSyncCoordinator {
       }
       return result;
     } catch (error) {
+      if (!deviceRenewed && CloudSyncCoordinator.deviceNeedsRenewal(error as Object, automatic) &&
+        AccountSessionStore.isLoggedIn() && AccountSessionStore.account().userId === userId &&
+        AccountSessionStore.token() === sessionToken) {
+        let renewed = false;
+        try {
+          const db = AppDatabase.getInstance();
+          await db.initWithContext(context);
+          await CloudSyncCoordinator.renewDevice(context, db, userId);
+          renewed = true;
+        } catch (renewError) {
+          console.warn('更换同步设备号失败:', renewError);
+        }
+        // 设备是在每次交换一开始登记的，被拒时这一轮什么都没有应用，整轮重来即可；只重来一次。
+        if (renewed) return await CloudSyncCoordinator.run(context, conflictPolicy, automatic, true);
+      }
       settings.status = CloudSyncSettingsStore.STATUS_ERROR;
-      settings.errorMessage = error instanceof Error ? error.message : String(error);
+      settings.errorMessage = error instanceof AccountApiError && error.errorCode === 'SYNC_DEVICE_REVOKED' ?
+        '这台设备已被移出同步设备，手动同步一次即可重新加入' :
+        (error instanceof Error ? error.message : String(error));
       await CloudSyncSettingsStore.saveRuntimeState(context, userId, settings.status,
         settings.lastSuccessAt, settings.pendingCount, settings.errorMessage);
       // Items rejected on earlier pages are still worth reporting alongside the failure itself.
@@ -778,7 +817,8 @@ export class CloudSyncCoordinator {
     if (entries.length === 0) {
       return 0;
     }
-    const deviceId = await CloudSyncStateStore.deviceId(context);
+    const deviceId = await CloudSyncStateStore.deviceId(context,
+      AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '');
     const current = new Map<string, LocalSyncEntity>();
     for (const entity of await CloudSyncCoordinator.buildPreferenceEntities(context)) {
       current.set(CloudSyncStateStore.entityKey(entity.entityType, entity.entityId), entity);
@@ -827,7 +867,7 @@ export class CloudSyncCoordinator {
     if (CloudSyncCoordinator.running) {
       try { await CloudSyncCoordinator.running; } catch (e) { /* 下面会再同步一次。 */ }
     }
-    const deviceId = await CloudSyncStateStore.deviceId(context);
+    const deviceId = await CloudSyncStateStore.deviceId(context, AccountSessionStore.account().userId);
     const result = await AccountCommerceApi.restoreSyncHistory(deviceId, historyIds, AccountSessionStore.token());
     await CloudSyncCoordinator.syncNow(context, 'cloud');
     return Math.max(0, Math.floor(Number(result.restored) || 0));

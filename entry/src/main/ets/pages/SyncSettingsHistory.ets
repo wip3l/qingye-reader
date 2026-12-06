@@ -82,7 +82,9 @@ struct SyncSettingsHistoryPage {
     const context = getContext(this);
     const rows: HistoryRow[] = [];
     try {
-      this.ownDeviceId = await CloudSyncStateStore.deviceId(context);
+      await AccountSessionStore.load(context);
+      this.ownDeviceId = await CloudSyncStateStore.deviceId(context,
+        AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '');
       for (const record of await SettingsHistoryStore.list(context)) {
         const row = this.localRow(record);
         if (row.categories.length > 0) rows.push(row);

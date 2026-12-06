@@ -163,9 +163,9 @@ export class ReadStatsTracker {
         await appDb.init(this.context);
         this.dbReady = true;
       }
-      const deviceId = await ReadStatsDevice.id(this.context);
       const entries = this.pendingEntries.slice();
-      entries.forEach((entry: ReadStatsEntry): void => { entry.deviceId = deviceId; });
+      // 设备号按账号取：这台设备在某个账号下可能换过号。
+      for (const entry of entries) entry.deviceId = await ReadStatsDevice.id(this.context, entry.ownerId);
       await appDb.addReadStats(entries);
       this.pendingEntries.splice(0, entries.length);
     });

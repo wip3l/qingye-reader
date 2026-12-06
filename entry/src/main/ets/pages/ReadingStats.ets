@@ -199,7 +199,7 @@ struct ReadingStatsPage {
       const mode = await store.get('mode', 'week');
       const device = await store.get(`device:${this.ownerId}`, '');
       const sort = await store.get('sort', 'duration');
-      const localId = await ReadStatsDevice.id(context);
+      const localId = await ReadStatsDevice.id(context, ownerId);
       if (!this.alive || initialization !== this.initializationVersion) return;
       const currentOwner = AccountSessionStore.isLoggedIn() ? AccountSessionStore.account().userId : '';
       if (currentOwner !== ownerId) { await this.initialize(); return; }

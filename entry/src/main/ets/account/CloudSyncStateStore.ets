@@ -20,8 +20,9 @@ export class CloudSyncStateStore {
   private static readonly KEY_STATE_PREFIX: string = 'state_';
   private static writeQueue: Promise<void> = Promise.resolve();
 
-  static async deviceId(context: Context): Promise<string> {
-    return ReadStatsDevice.id(context);
+  /** 这台设备在这个账号下的同步设备号。 */
+  static async deviceId(context: Context, userId: string): Promise<string> {
+    return ReadStatsDevice.id(context, userId);
   }
 
   static async load(context: Context, userId: string): Promise<CloudSyncLocalState> {

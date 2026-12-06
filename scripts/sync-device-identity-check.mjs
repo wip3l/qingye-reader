@@ -23,7 +23,8 @@ function installation() {
       } }
     });
     vm.runInContext(stripTypeScriptTypes(source) + '\nthis.device=ReadStatsDevice;', context);
-    return { id: () => context.device.id({ appVersion: version }), device: context.device };
+    return { id: owner => context.device.id({ appVersion: version }, owner),
+      renew: owner => context.device.renew({ appVersion: version }, owner), device: context.device };
   };
   return { disk, boot, generated: () => generated, fail: value => { failFlush = value; } };
 }
@@ -83,4 +84,32 @@ test('retry in the same process cannot mistake an unflushed cache value for dura
   assert.equal(app.disk.get('account_device_identity').get('device_id'), recovered);
   assert.equal(await app.boot('4.4.935').id(), recovered);
   assert.equal(app.generated(), 1);
+});
+
+test('an account can be given its own ID without touching the installation ID or other accounts', async () => {
+  const app = installation(), running = app.boot('4.6.062');
+  const base = await running.id();
+  assert.equal(await running.id('alice'), base);
+  const renewed = await running.renew('alice');
+  assert.notEqual(renewed, base);
+  assert.equal(await running.id('alice'), renewed);
+  assert.equal(await running.id('bob'), base);
+  assert.equal(await running.id(), base);
+  const restarted = app.boot('4.6.063');
+  assert.equal(await restarted.id('alice'), renewed);
+  assert.equal(await restarted.id('bob'), base);
+  assert.equal(await restarted.id(), base);
+  await assert.rejects(restarted.renew(''), /未登录/);
+});
+
+test('a renewed ID that could not be persisted is not handed out', async () => {
+  const app = installation(), running = app.boot('4.6.062');
+  const base = await running.id();
+  const first = await running.renew('alice');
+  app.fail(true);
+  await assert.rejects(running.renew('alice'), /disk unavailable/);
+  assert.equal(await running.id('alice'), first);
+  app.fail(false);
+  assert.equal(await app.boot('4.6.063').id('alice'), first);
+  assert.equal(await app.boot('4.6.063').id(), base);
 });
