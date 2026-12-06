@@ -61,6 +61,46 @@ export class ReaderMarkerScan {
     return parts.join('');
   }
 
+  /**
+   * parts 是 split 的结果。逐个标记给出“它所在的行除了标记是否什么都没有”。替换净化前后各算一次，
+   * 用来找出“所在段落被规则删光”的段评按钮。
+   */
+  static markersAlone(parts: string[]): boolean[] {
+    const alone: boolean[] = [];
+    const blank = new RegExp('^[\\s' + String.fromCharCode(0x200B, 0x2060, 0xFEFF) + ']*$');
+    for (let si = 1; si < parts.length; si += 2) {
+      let hasText = false;
+      for (let left = si - 1; left >= 0 && !hasText; left -= 2) {
+        const part = parts[left] || '';
+        const cut = part.lastIndexOf('\n');
+        hasText = !blank.test(part.substring(cut + 1));
+        if (cut >= 0) break;
+      }
+      for (let right = si + 1; right < parts.length && !hasText; right += 2) {
+        const part = parts[right] || '';
+        const cut = part.indexOf('\n');
+        hasText = !blank.test(cut >= 0 ? part.substring(0, cut) : part);
+        if (cut >= 0) break;
+      }
+      alone.push(!hasText);
+    }
+    return alone;
+  }
+
+  /**
+   * 规则执行后，把“原来和文字同一行、现在独占一行”的段评按钮从 parts 里清掉（原地改）：段落被规则删掉时，
+   * 按钮跟着一起消失，不单独留在一行上。aloneBefore 是规则执行前 markersAlone 的结果。
+   */
+  static dropOrphanedActions(parts: string[], aloneBefore: boolean[]): void {
+    const aloneAfter = ReaderMarkerScan.markersAlone(parts);
+    for (let index = 0; index < aloneAfter.length; index++) {
+      const si = index * 2 + 1;
+      if (aloneAfter[index] && !aloneBefore[index] && parts[si].startsWith('[[LEGADO_READER_ACTION')) {
+        parts[si] = '';
+      }
+    }
+  }
+
   /** start 起是合法的“名字:”时返回冒号位置，否则返回 -1。 */
   private static nameColon(text: string, start: number, knownOnly: boolean): number {
     if (knownOnly) {

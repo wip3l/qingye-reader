@@ -1,9 +1,12 @@
 import taskpool from '@ohos.taskpool';
+import { JSScriptSession, JSScriptSessionOptions } from '@devzeng/quickjs';
 import { Book, BudgetedRegexReplace, JavaRegexCompat } from '@legado/sourceengine';
-import { ReaderReplaceRule } from '../../utils/ReaderReplaceRuleStore';
+import { ReaderReplaceRule, ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { ReaderMarkerScan } from '../book/ReaderMarkerScan';
 
 const SOURCE_CONTENT_REPLACE_BUDGET_MS = 3000;
+/** 脚本替换规则一次处理的正文上限；再长的章节不跑脚本，保留原文。 */
+const SCRIPT_RULE_MAX_TEXT = 2 * 1024 * 1024;
 
 /**
  * 书源正文替换规则的后台执行（应用启动时注入为 WebBookService.contentRegexReplacer）。与下面的阅读净化同理用
@@ -52,28 +55,7 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
   // For every action marker: whether its line holds nothing but markers. Compared before and after the rules,
   // so a bubble whose paragraph a rule deleted goes with it (Android keeps the bubble inside the line as an
   // <img>, where a whole-line rule removes both) instead of staying behind on a line of its own.
-  const markerAlone = (parts: string[]): boolean[] => {
-    const alone: boolean[] = [];
-    const blank = new RegExp('^[\\s' + String.fromCharCode(0x200B, 0x2060, 0xFEFF) + ']*$');
-    for (let si = 1; si < parts.length; si += 2) {
-      let hasText = false;
-      for (let left = si - 1; left >= 0 && !hasText; left -= 2) {
-        const part = parts[left] || '';
-        const cut = part.lastIndexOf('\n');
-        hasText = !blank.test(part.substring(cut + 1));
-        if (cut >= 0) break;
-      }
-      for (let right = si + 1; right < parts.length && !hasText; right += 2) {
-        const part = parts[right] || '';
-        const cut = part.indexOf('\n');
-        hasText = !blank.test(cut >= 0 ? part.substring(0, cut) : part);
-        if (cut >= 0) break;
-      }
-      alone.push(!hasText);
-    }
-    return alone;
-  };
-  const aloneBefore: boolean[] = hasMarkers ? markerAlone(segments) : [];
+  const aloneBefore: boolean[] = hasMarkers ? ReaderMarkerScan.markersAlone(segments) : [];
   const target = (scopeText || '').toLowerCase();
   const textHasCarriageReturn = (text || '').indexOf('\r') >= 0;
   // A regex running here still stalls the UI thread through shared-heap GC, so every rule gets a
@@ -146,6 +128,8 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
       if (!(budget > 0)) budget = 3000;
       const deadline = Math.min(taskDeadline, ruleStartedAt + Math.min(3000, Math.max(100, budget)));
       if (rule['isRegex'] !== false) {
+        // 脚本替换（@js:）由 ReaderContentPreprocessor.applyScriptRule 在脚本线程里做，这里不能把脚本当文字放进正文。
+        if (replacement.trim().startsWith('@js:')) continue;
         // 规则多数来自 Android 阅读，按 Java 正则方言转换后再编译，与标题净化和规则检查页保持一致。
         const conversion = JavaRegexCompat.convert(pattern, 'g');
         // Nested unbounded quantifiers are a common source of catastrophic backtracking. Imported
@@ -185,15 +169,7 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
     } catch (_) {
     }
   }
-  if (hasMarkers) {
-    const aloneAfter = markerAlone(segments);
-    for (let index = 0; index < aloneAfter.length; index++) {
-      const si = index * 2 + 1;
-      if (aloneAfter[index] && !aloneBefore[index] && segments[si].startsWith('[[LEGADO_READER_ACTION')) {
-        segments[si] = '';
-      }
-    }
-  }
+  if (hasMarkers) ReaderMarkerScan.dropOrphanedActions(segments, aloneBefore);
   return segments.join('');
 }
 
@@ -215,6 +191,32 @@ export class ReaderContentPreprocessor {
     if (!text || !ReaderContentPreprocessor.hasActiveContentRules(rules)) return text;
     const scopeText = book ? `${book.name || ''}\n${book.author || ''}\n${book.originName || ''}\n` +
       `${book.origin || ''}\n${book.bookUrl || ''}` : '';
+    const isScript = (rule: ReaderReplaceRule): boolean =>
+      rule.enabled !== false && rule.applyToContent !== false && ReaderReplaceRuleStore.isScriptReplacement(rule);
+    if (!rules.some(isScript)) return ReaderContentPreprocessor.applyInTask(text, rules, scopeText);
+    // 规则按列表顺序生效：脚本规则前后的普通规则各成一批进 TaskPool，脚本规则单独交给脚本线程。
+    let current = text;
+    let batch: ReaderReplaceRule[] = [];
+    for (let index = 0; index < rules.length; index++) {
+      const rule = rules[index];
+      if (!isScript(rule)) {
+        batch.push(rule);
+        continue;
+      }
+      if (ReaderContentPreprocessor.hasActiveContentRules(batch)) {
+        current = await ReaderContentPreprocessor.applyInTask(current, batch, scopeText);
+      }
+      batch = [];
+      current = await ReaderContentPreprocessor.applyScriptRule(current, rule, book);
+    }
+    if (ReaderContentPreprocessor.hasActiveContentRules(batch)) {
+      current = await ReaderContentPreprocessor.applyInTask(current, batch, scopeText);
+    }
+    return current;
+  }
+
+  private static async applyInTask(text: string, rules: ReaderReplaceRule[], scopeText: string): Promise<string> {
+    if (!text) return text;
     try {
       const value = await taskpool.execute(applyReaderRulesInTask, text, JSON.stringify(rules), scopeText);
       return typeof value === 'string' ? value : text;
@@ -222,5 +224,71 @@ export class ReaderContentPreprocessor {
       console.warn('[ReaderPreprocessor] TaskPool failed, keep original content:', error);
       return text;
     }
+  }
+
+  /**
+   * “替换为”以 @js: 开头的正则规则（Android 阅读的写法）：每处匹配交给脚本，脚本里的 result 是匹配到的文字，
+   * 脚本最后一个表达式的值就是替换结果。
+   *
+   * 脚本在 QuickJS 的后台线程里执行，不占界面线程；不开放网络、文件等宿主接口，只做文字计算。脚本出错、超时，
+   * 或没有给出替换结果时，这条规则不生效，正文保持上一条规则的结果。段评按钮、图片标记不交给脚本。
+   */
+  private static async applyScriptRule(text: string, rule: ReaderReplaceRule, book: Book | null): Promise<string> {
+    const pattern = rule.pattern || '';
+    const script = ReaderReplaceRuleStore.scriptOf(rule);
+    if (!text || !pattern || pattern.length > 4096 || !script.trim() || text.length > SCRIPT_RULE_MAX_TEXT ||
+      !ReaderReplaceRuleStore.scopeAllows(rule, book)) {
+      return text;
+    }
+    const label = rule.name || pattern;
+    let source = '';
+    let flags = 'g';
+    try {
+      const conversion = JavaRegexCompat.convert(pattern, 'g');
+      // 与普通规则同一道防线：嵌套的无界量词容易灾难性回溯，直接不执行。
+      if (/(?:\([^)]*[+*][^)]*\)|\[[^\]]+\][+*])[+*{]/.test(conversion.source)) return text;
+      source = conversion.source;
+      flags = conversion.flags.includes('g') ? conversion.flags : conversion.flags + 'g';
+    } catch (_) {
+      return text;
+    }
+    const hasMarkers = text.indexOf('[[LEGADO_') >= 0;
+    const segments: string[] = hasMarkers ? ReaderMarkerScan.split(text, true) : [text];
+    const aloneBefore: boolean[] = hasMarkers ? ReaderMarkerScan.markersAlone(segments) : [];
+    const parts: string[] = [];
+    for (let si = 0; si < segments.length; si += 2) parts.push(segments[si]);
+    // U+2028/U+2029 在旧式脚本解析里算换行，嵌进字符串字面量前转义掉。
+    const literal = (value: Object): string => JSON.stringify(value)
+      .split(String.fromCharCode(0x2028)).join('\\u2028').split(String.fromCharCode(0x2029)).join('\\u2029');
+    // 脚本用直接 eval 执行，才能像 Android 阅读那样取“最后一个表达式的值”；它声明的变量留在 __lgRun 里，不外泄。
+    const code = '(function(){var __lgIn=' + literal(parts) + ';var __lgRe=new RegExp(' + literal(source) + ',' +
+      literal(flags) + ');var __lgSrc=' + literal(script) + ';' +
+      'var __lgRun=function(result){return eval(__lgSrc);};var __lgOut=[];' +
+      'for(var __lgI=0;__lgI<__lgIn.length;__lgI++){__lgOut.push(__lgIn[__lgI].replace(__lgRe,function(m){' +
+      'var v=__lgRun(m);if(v===undefined||v===null)throw new Error("script returned no value");return String(v);}));}' +
+      'return JSON.stringify(__lgOut);})()';
+    const budget = Math.min(5000, Math.max(100, Number(rule.timeoutMs) > 0 ? Number(rule.timeoutMs) : 3000));
+    let session: JSScriptSession | null = null;
+    try {
+      session = new JSScriptSession((): string => {
+        throw new Error('替换净化脚本不开放宿主接口');
+      }, new JSScriptSessionOptions());
+      const run = await session.evaluate(code, 'replace-rule.js', budget);
+      if (!run.success) {
+        console.warn('[ReaderPreprocessor] script rule skipped: ' + label + ' ' +
+          (run.timedOut ? 'timed out after ' + budget + 'ms' : run.error));
+        return text;
+      }
+      const replaced = JSON.parse(run.value) as string[];
+      if (!Array.isArray(replaced) || replaced.length !== parts.length) return text;
+      for (let index = 0; index < replaced.length; index++) segments[index * 2] = String(replaced[index]);
+    } catch (error) {
+      console.warn('[ReaderPreprocessor] script rule failed, keep content: ' + label, error);
+      return text;
+    } finally {
+      session?.release();
+    }
+    if (hasMarkers) ReaderMarkerScan.dropOrphanedActions(segments, aloneBefore);
+    return segments.join('');
   }
 }

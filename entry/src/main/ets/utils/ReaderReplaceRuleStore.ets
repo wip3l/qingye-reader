@@ -359,7 +359,8 @@ export class ReaderReplaceRuleStore {
     const steps: ReaderTitleReplaceStep[] = [];
     for (const sourceRule of rules) {
       const rule = ReaderReplaceRuleStore.normalize(sourceRule);
-      if (!rule.enabled || !rule.pattern || !rule.applyToTitle) {
+      // 脚本替换只对正文做（见 isScriptReplacement）；标题同步出字，等不了脚本线程。
+      if (!rule.enabled || !rule.pattern || !rule.applyToTitle || ReaderReplaceRuleStore.isScriptReplacement(rule)) {
         continue;
       }
       const step = new ReaderTitleReplaceStep();
@@ -395,6 +396,24 @@ export class ReaderReplaceRuleStore {
       console.warn(`替换净化规则无效: ${step.name || step.pattern}`, error);
       return text;
     }
+  }
+
+  /**
+   * “替换为”以 @js: 开头的正则规则：替换结果由脚本算出（Android 阅读的写法，脚本里 result 是匹配到的文字）。
+   * 只有正文净化（ReaderContentPreprocessor）会执行脚本；其他同步路径一律跳过这种规则，不能把脚本当文字替换进去。
+   */
+  static isScriptReplacement(rule: ReaderReplaceRule): boolean {
+    return rule.isRegex !== false && (rule.replacement || '').trim().startsWith('@js:');
+  }
+
+  /** 脚本替换规则的脚本正文（去掉 @js: 前缀）。 */
+  static scriptOf(rule: ReaderReplaceRule): string {
+    return (rule.replacement || '').trim().substring(4);
+  }
+
+  /** 规则的“作用范围/排除范围”是否允许用在这本书上。 */
+  static scopeAllows(rule: ReaderReplaceRule, book: Book | null): boolean {
+    return ReaderReplaceRuleStore.matchesBookScope(rule, book);
   }
 
   static applyContent(text: string, rules: ReaderReplaceRule[], book: Book | null): string {
@@ -435,6 +454,17 @@ export class ReaderReplaceRuleStore {
       return result;
     }
     try {
+      if (ReaderReplaceRuleStore.isScriptReplacement(rule)) {
+        // 脚本替换只对正文做，结果要到打开正文时由脚本算出，这里只看有没有匹配到。
+        result.contentMatched = rule.applyToContent && !!content &&
+          JavaRegexCompat.compile(rule.pattern, 'g').test(content);
+        result.compatibilityNotes = JavaRegexCompat.notes(rule.pattern);
+        if (result.contentMatched) {
+          result.state = 'effective';
+          result.label = '当前章节已匹配，由脚本替换';
+        }
+        return result;
+      }
       if (rule.isRegex) {
         // 规则多数来自 Android 阅读，按 Java 正则方言编译后再校验。
         const replacement = JavaRegexCompat.convertReplacement(rule.replacement);
@@ -488,7 +518,7 @@ export class ReaderReplaceRuleStore {
     for (const sourceRule of rules) {
       const rule = ReaderReplaceRuleStore.normalize(sourceRule);
       if (!rule.enabled || !rule.pattern || (title ? !rule.applyToTitle : !rule.applyToContent) ||
-        !ReaderReplaceRuleStore.matchesBookScope(rule, book)) {
+        ReaderReplaceRuleStore.isScriptReplacement(rule) || !ReaderReplaceRuleStore.matchesBookScope(rule, book)) {
         continue;
       }
       const startedAt = Date.now();
