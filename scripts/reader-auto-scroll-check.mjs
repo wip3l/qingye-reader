@@ -44,6 +44,8 @@ let storedSpeed = 20;
 let storedMode = 'scroll';
 const sandbox = vm.createContext({
   console, Date: { now: () => now },
+  // 自动滚动时让缓存任务两章之间多歇一会儿；这里只记开关。
+  ReaderSmoothMotion: { setAutoScrolling() {} },
   getContext: () => ({}), px2vp: n => n / 2, vp2px: n => n * 2,
   READER_CURRENT_PAGINATION_AHEAD_PAGE_COUNT: 4,
   ReaderPageRasterizer: { parseColor: () => ({ alpha: 255, red: 0, green: 0, blue: 0 }) },
