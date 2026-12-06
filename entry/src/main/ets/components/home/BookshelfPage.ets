@@ -31,6 +31,7 @@ import fs from '@ohos.file.fs';
 import { fileUri } from '../../platform/FileUri';
 import picker from '@ohos.file.picker';
 import { Book, BookChapter, BookGroup, SearchBook, BookTypeSupport, sleepMs } from '@legado/sourceengine';
+import { ReaderSmoothMotion } from '../../core/reader/ReaderSmoothMotion';
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { SearchCoordinator, SearchProgress } from '../../core/book/SearchCoordinator';
 import { CUSTOM_INTRO_SOURCE_KEY, NetworkIntroCandidate, NetworkIntroSearch } from '../../core/book/NetworkIntroSearch';
@@ -13371,7 +13372,8 @@ export struct BookshelfPage {
           this.syncCacheDialogChapterState(task, engine.chapters);
           if (this.shouldCancelShelfFullTextCache(task)) break;
           await this.publishShelfFullTextCacheProgress(task, false);
-          await sleepMs(0);
+          // 阅读页正在自动滚动时两章之间多歇一会儿，见 ReaderSmoothMotion。
+          await ReaderSmoothMotion.breathe();
         }
       } finally {
         if (progressTimer >= 0) clearInterval(progressTimer);

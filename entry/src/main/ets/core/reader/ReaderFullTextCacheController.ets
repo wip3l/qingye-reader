@@ -1,6 +1,7 @@
 import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { BookChapter, sleepMs } from '@legado/sourceengine';
+import { ReaderSmoothMotion } from './ReaderSmoothMotion';
 import { AppDatabase } from '../../model/data/AppDatabase';
 import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
@@ -225,7 +226,7 @@ export class ReaderFullTextCacheController {
       }
       if (this.shouldCancel()) break;
       await this.publishProgress(false);
-      await sleepMs(0);
+      await ReaderSmoothMotion.breathe();
     }
 
     if (taskId !== this.taskId) {

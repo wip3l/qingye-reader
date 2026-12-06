@@ -201,6 +201,7 @@ import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { ReaderAutoScrollCapsule, ReaderAutoScrollSpeedPanel } from '../components/reader/ReaderAutoScrollControls';
 import { ReaderAutoScrollClock } from '../core/reader/ReaderAutoScrollClock';
+import { ReaderSmoothMotion } from '../core/reader/ReaderSmoothMotion';
 import {
   READER_AUTO_SCROLL_MODE_BLINDS, READER_AUTO_SCROLL_MODE_SCROLL, ReaderAutoScrollSettingsStore
 } from '../utils/ReaderAutoScrollSettingsStore';
@@ -8117,6 +8118,7 @@ struct ReadBookPage {
    */
   startReaderAutoScrollTicker(): void {
     this.stopReaderAutoScrollTicker();
+    ReaderSmoothMotion.setAutoScrolling(true);
     const sync = this.ensureReaderAutoScrollSync();
     if (sync) {
       try {
@@ -8131,6 +8133,7 @@ struct ReadBookPage {
   }
 
   stopReaderAutoScrollTicker(): void {
+    ReaderSmoothMotion.setAutoScrolling(false);
     if (this.readerAutoScrollTimer >= 0) clearInterval(this.readerAutoScrollTimer);
     this.readerAutoScrollTimer = -1;
     if (!this.readerAutoScrollSyncStarted) return;
