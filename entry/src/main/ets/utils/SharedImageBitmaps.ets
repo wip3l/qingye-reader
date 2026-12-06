@@ -6,11 +6,14 @@ class SharedImageBitmap {
   bitmap: image.PixelMap;
   width: number;
   height: number;
+  /** 图带透明通道（多半是透明底的 PNG）。 */
+  alpha: boolean;
 
-  constructor(bitmap: image.PixelMap, width: number, height: number) {
+  constructor(bitmap: image.PixelMap, width: number, height: number, alpha: boolean) {
     this.bitmap = bitmap;
     this.width = width;
     this.height = height;
+    this.alpha = alpha;
   }
 }
 
@@ -45,6 +48,12 @@ export class SharedImageBitmaps {
   static aspect(src: ResourceStr): number {
     const entry = SharedImageBitmaps.entry(src);
     return entry && entry.height > 0 ? entry.width / entry.height : 0;
+  }
+
+  /** 已解好、确定不带透明通道的图；没解好或不处理的地址（网络图、动图）是 false，调用方按“可能透明”对待。 */
+  static knownOpaque(src: ResourceStr): boolean {
+    const entry = SharedImageBitmaps.entry(src);
+    return !!entry && !entry.alpha;
   }
 
   /** 提前开始后台解码，比如点书的那一刻。 */
@@ -90,7 +99,8 @@ export class SharedImageBitmaps {
       source = image.createImageSource(file.fd);
       const bitmap = await source.createPixelMap();
       const info = await bitmap.getImageInfo();
-      return new SharedImageBitmap(bitmap, info.size.width, info.size.height);
+      const alpha = info.alphaType === image.AlphaType.PREMUL || info.alphaType === image.AlphaType.UNPREMUL;
+      return new SharedImageBitmap(bitmap, info.size.width, info.size.height, alpha);
     } finally {
       if (source) await source.release();
       await fs.close(file);

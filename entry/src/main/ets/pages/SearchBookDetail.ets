@@ -725,6 +725,8 @@ struct SearchBookDetailPage {
       .sharedTransition(this.sharedCoverId, { duration: 360, curve: Curve.Friction, type: SharedTransitionEffectType.Exchange })
       // 投影按外层形状绘制，不给圆角会是直角矩形的影子，在封面四角露出来。
       .borderRadius(8)
+      // 和书架、搜索卡片一样垫“输入框色”：透明底的封面不会只剩一圈矩形投影，从卡片飞过来时底色也接得上。
+      .backgroundColor(this.inputColor())
       .shadow({ radius: 16, color: this.appDarkMode ? '#66000000' : '#33000000', offsetX: 0, offsetY: 6 })
 
       Column() {

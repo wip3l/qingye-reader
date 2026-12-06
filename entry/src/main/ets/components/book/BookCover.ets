@@ -303,6 +303,11 @@ export struct BookCover {
     return CoverDimSettings.opacity(this.appDarkMode, this.darkCoverDim, this.darkCoverDimLevel);
   }
 
+  /** 深色模式调暗封面：压在图片自己的颜色上，透明底的封面不会多出一块深色底；主题封面不调暗。 */
+  dimFilter(): number[] {
+    return CoverDimSettings.filter(this.themeCover ? 0 : this.dimOpacity());
+  }
+
   preparedSync(): boolean {
     return this.preparedSelection !== null && this.syncDecode;
   }
@@ -345,6 +350,7 @@ export struct BookCover {
         .objectFit(this.themeCover && this.themeFrame ? ImageFit.Fill : ImageFit.Cover)
         .sourceSize({ width: this.decodeWidth, height: this.decodeHeight })
         .borderRadius(this.cornerRadius)
+        .colorFilter(this.dimFilter())
         .onComplete(() => {
           this.markDecoded(url);
           this.markLoaded(url);
@@ -365,6 +371,7 @@ export struct BookCover {
           .height('100%')
           .sourceSize({ width: this.decodeWidth, height: this.decodeHeight })
           .objectFit(this.themeCover && this.themeFrame ? ImageFit.Fill : ImageFit.Cover)
+          .colorFilter(this.dimFilter())
       } else if (!this.isActiveCoverReady()) {
         Column() {
           Text((this.name || '书').substring(0, 1))
@@ -375,6 +382,15 @@ export struct BookCover {
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .backgroundColor(this.placeholderColor)
+        // 首字色块是不透明的，调暗照旧盖一层；封面图自己用滤镜压暗（见 dimFilter）。
+        if (!this.themeCover && this.dimOpacity() > 0) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#000000')
+            .opacity(this.dimOpacity())
+            .hitTestBehavior(HitTestMode.None)
+        }
       }
       if (this.covers.length === 1) {
         // Builder 的按值参数不能承担异步地址绑定；以实际地址为 key，地址改变时重建对应 Image。
@@ -414,16 +430,8 @@ export struct BookCover {
           .height('100%')
           .objectFit(ImageFit.Cover)
           .borderRadius(this.cornerRadius)
+          .colorFilter(this.dimFilter())
           .transition(TransitionEffect.OPACITY.animation({ duration: 280, curve: Curve.EaseOut }))
-          .hitTestBehavior(HitTestMode.None)
-      }
-      // 深色模式调暗封面；主题自带的书籍封面是为深色单独设计的，不调暗。
-      if (!this.themeCover && this.dimOpacity() > 0) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#000000')
-          .opacity(this.dimOpacity())
           .hitTestBehavior(HitTestMode.None)
       }
       if (this.themeFrame) {

@@ -572,15 +572,17 @@ export struct SearchBookResultList {
       Stack({ alignContent: Alignment.TopEnd }) {
         Stack() {
           Column() {
-            Text(this.safeText(this.resultBook(key).name, '书').substring(0, 1))
-              .fontSize(AppFontSize.HEADLINE)
-              .fontColor(this.showResultCover ? this.secondaryTextColor : '#FFFFFF')
+            // 显示封面时这里只当封面的底：首字由 BookCover 自己的占位画，留在这儿会从透明底的封面后面透出来。
+            if (!this.showResultCover) {
+              Text(this.safeText(this.resultBook(key).name, '书').substring(0, 1))
+                .fontSize(AppFontSize.HEADLINE)
+                .fontColor('#FFFFFF')
+            }
           }
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
-          // 有封面时使用中性底色，避免圆角抗锯齿边缘透出主题色。
-          .backgroundColor(this.showResultCover ? this.cardColor : this.accentColor())
+          .backgroundColor(this.showResultCover ? this.coverBackdropColor() : this.accentColor())
 
           if (this.showResultCover) {
             this.resultCover(key, 8, 360, 480)
@@ -784,6 +786,7 @@ export struct SearchBookResultList {
         .width(this.isCompactRank() ? 44 : 46)
         .height(this.isCompactRank() ? 59 : 62)
         .borderRadius(5)
+        .backgroundColor(this.coverBackdropColor())
         .clip(true)
       }
 
@@ -867,14 +870,16 @@ export struct SearchBookResultList {
       Stack({ alignContent: Alignment.TopStart }) {
         Stack() {
           Column() {
-            Text(this.safeText(this.resultBook(key).name, '书').substring(0, 1))
-              .fontSize(AppFontSize.HEADLINE)
-              .fontColor(this.showResultCover ? this.secondaryTextColor : '#FFFFFF')
+            if (!this.showResultCover) {
+              Text(this.safeText(this.resultBook(key).name, '书').substring(0, 1))
+                .fontSize(AppFontSize.HEADLINE)
+                .fontColor('#FFFFFF')
+            }
           }
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.showResultCover ? this.cardColor : this.accentColor())
+          .backgroundColor(this.showResultCover ? this.coverBackdropColor() : this.accentColor())
 
           if (this.showResultCover) {
             this.resultCover(key, 6, 240, 320)
@@ -1235,7 +1240,16 @@ export struct SearchBookResultList {
     .width(54)
     .height(72)
     .borderRadius(6)
+    .backgroundColor(this.coverBackdropColor())
     .clip(true)
+  }
+
+  /**
+   * 封面底下垫的颜色：和书架一样用主题的“输入框色”，透明底的封面（PNG 立绘之类）不会直接落在卡片底色或
+   * 封面模糊背景上。读一下 themeRevision，换主题后跟着重画。
+   */
+  coverBackdropColor(): string {
+    return ThemeRuntime.inputColor(this.themeRevision >= 0 ? this.isDarkMode() : false);
   }
 
   resultSharedCoverId(key: string): string {

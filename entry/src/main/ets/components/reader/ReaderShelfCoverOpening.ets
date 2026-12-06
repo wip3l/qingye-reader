@@ -39,7 +39,10 @@ export interface ShelfOpeningCover {
    * 淡出，交给垫在后面的书架图里那本立体书，免得侧转角在一帧里消失或出现。
    */
   turned?: boolean;
-  /** 书架上这枚主题封面没有底色（平铺布局关了“显示书籍边框”）：翻开时不垫底色、不画书脊折痕。 */
+  /**
+   * 书架上这枚封面没有底色（平铺布局关了“显示书籍边框”）：翻开时不垫底色；透明底的封面（主题封面，
+   * 或没确认是不透明的图）还不画书脊折痕、转动时不压暗。
+   */
   frameless?: boolean;
 }
 
@@ -230,6 +233,17 @@ export struct ReaderShelfCoverOpening {
     return SharedImageBitmaps.bitmap(this.cover.cover) ?? this.cover.cover;
   }
 
+  /**
+   * 没有底色、封面图又可能是透明底的：只有图案本身，没有一整块书皮。主题封面按透明底算；其它封面要等后台
+   * 解好的位图确认不带透明通道才当成整块书皮——没确认前先不画折痕和压暗，晚几帧补上看不出来，反过来
+   * 透明封面开头闪一块黑框很显眼。
+   */
+  bareCover(): boolean {
+    if (!this.cover.frameless || !this.cover.cover) return false;
+    return this.cover.themeCover ||
+      !(this.sharedBitmapRevision >= 0 && SharedImageBitmaps.knownOpaque(this.cover.cover));
+  }
+
   /** 用位图显示时 onComplete 不一定回报尺寸，宽高比从共用位图取。 */
   bitmapAspect(): number {
     return this.sharedBitmapRevision >= 0 ? SharedImageBitmaps.aspect(this.cover.cover) : 0;
@@ -275,6 +289,8 @@ export struct ReaderShelfCoverOpening {
           // 多半赶在首次布局前换成位图；没赶上才在首帧里解。
           .syncLoad(true)
           .draggable(false)
+          // 和书架上一样调暗，翻开与缩回时封面亮度不跳；主题封面不调暗。压在图片自己的颜色上，透明底的封面不多出深色底。
+          .colorFilter(CoverDimSettings.filter(this.cover.themeCover ? 0 : this.dimOpacity()))
           .onComplete((event) => {
             if (event && event.width > 0 && event.height > 0) this.imageAspect = event.width / event.height;
           })
@@ -288,20 +304,20 @@ export struct ReaderShelfCoverOpening {
         .height('100%')
         .justifyContent(FlexAlign.Center)
         .backgroundColor(this.cover.color)
-      }
-      // 和书架上一样调暗，翻开与缩回时封面亮度不跳；主题封面不调暗。
-      if (!this.cover.themeCover && this.dimOpacity() > 0) {
-        Column()
-          .width('100%')
-          .height('100%')
-          .backgroundColor('#000000')
-          .opacity(this.dimOpacity())
+        // 首字色块不透明，调暗照旧盖一层。
+        if (!this.cover.themeCover && this.dimOpacity() > 0) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#000000')
+            .opacity(this.dimOpacity())
+        }
       }
       if (this.cover.frame) {
         this.frameLayer()
       }
       // 书脊的折痕阴影；透明底的封面没有书皮，画上去只是一道脏印。
-      if (!this.cover.frameless || !this.cover.themeCover) {
+      if (!this.bareCover()) {
         Column()
           .width(18)
           .height('100%')
@@ -309,7 +325,7 @@ export struct ReaderShelfCoverOpening {
           .linearGradient({ angle: 90, colors: [['#55000000', 0], ['#00000000', 1]] })
       }
       // 转向侧面时背光变暗；透明底的封面不压暗，否则转动时露出一块黑色方框。
-      if (!this.cover.frameless || !this.cover.themeCover) {
+      if (!this.bareCover()) {
         Column()
           .width('100%')
           .height('100%')

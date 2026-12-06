@@ -3252,15 +3252,17 @@ export struct BookshelfPage {
               .width('100%')
               .height('100%')
               .objectFit(flyer.fill ? ImageFit.Fill : ImageFit.Cover)
+              // fill 是主题封面，不调暗。
+              .colorFilter(CoverDimSettings.filter(flyer.fill ? 0 : this.shelfCoverDimOpacity()))
               .syncLoad(this.coverSyncLoadable(flyer.cover))
               .draggable(false)
           } else {
             Text(flyer.initial)
               .fontSize(28)
               .fontColor('#FFFFFF')
-          }
-          if (!flyer.fill && this.shelfCoverDimOpacity() > 0) {
-            this.shelfCoverDimLayer()
+            if (!flyer.fill && this.shelfCoverDimOpacity() > 0) {
+              this.shelfCoverDimLayer()
+            }
           }
           if (flyer.frame) {
             Image(flyer.frame)
@@ -10767,6 +10769,8 @@ export struct BookshelfPage {
     } else {
       const cover = this.galleryCoverShown(book);
       opening.cover = cover ? this.imageCover(cover) : '';
+      // 有图时垫和书架封面一样的底色（透明底的封面图露出来的是它）；按书名取的颜色只给没有封面的首字色块。
+      if (opening.cover) opening.color = opening.frameless ? '#00000000' : this.inputColor();
     }
     // 羊皮纸书柜：翻开、合上的是抽出来时截的那张羊皮纸封面，和 3D 书、垫着的封面同一张。
     if (this.shelfCaseParchment() && this.shelfCaseParchmentBook === book.bookUrl && this.shelfCaseParchmentFile) {
@@ -11608,11 +11612,16 @@ export struct BookshelfPage {
         .height(height)
         .backgroundColor(this.getBookColor(book.name))
         .justifyContent(FlexAlign.Center)
+        // 首字色块不透明，深色模式调暗照旧盖一层；封面图自己用滤镜压暗（见 shelfCoverDimFilter）。
+        if (this.shelfCoverDimOpacity() > 0) {
+          this.shelfCoverDimLayer()
+        }
       } else if (this.getShelfCoverList(book).length === 1 || !animateCovers) {
         Image(this.imageCover(this.getShelfCover(book, animateCovers)))
           .width(width)
           .height(height)
           .objectFit(imageFit)
+          .colorFilter(this.shelfCoverDimFilter())
           // 分组开合时新建的封面同步解码：陪伴布局的书底板和书页先画出来，封面晚一两帧就是一本空书一闪。
           .syncLoad(this.shelfCoverSync(this.shelfCoverSyncLoad(this.imageCover(this.getShelfCover(book, animateCovers)),
             syncDecode || book.bookUrl === this.shelfLastOpenedBookUrl)))
@@ -11629,6 +11638,7 @@ export struct BookshelfPage {
               .width(width)
               .height(height)
               .objectFit(imageFit)
+              .colorFilter(this.shelfCoverDimFilter())
               // 返回书架后进度变了的卡片会整体重建，封面异步加载会先空一帧；本地封面同步解码，让关书动画落地后无缝。
               .syncLoad(this.shelfCoverSync(this.coverSyncLoadable(this.imageCover(cover))))
           }, (cover: string) => cover)
@@ -11642,11 +11652,7 @@ export struct BookshelfPage {
         .indicator(false)
         .loop(true)
       }
-      // 深色模式调暗封面：盖在图片上、角标和标记之下；主题封面不调暗。
-      if (!this.shouldUseThemeBookCoverFor(book) && this.shelfCoverDimOpacity() > 0) {
-        this.shelfCoverDimLayer()
-      }
-      // 主题边框不论封面来源都套，压在调暗层之上：深色边框是单独画的，不再调暗。
+      // 主题边框不论封面来源都套，不跟着封面调暗：深色边框是单独画的。
       if (this.activeThemeShelfFrame()) {
         Image(this.activeThemeShelfFrame())
           .width(width)
@@ -11774,6 +11780,15 @@ export struct BookshelfPage {
     return CoverDimSettings.opacity(this.appDarkMode, this.bookshelfDarkCoverDim, this.bookshelfDarkCoverDimLevel);
   }
 
+  /**
+   * 深色模式调暗封面图用的颜色滤镜（不调暗时是原样）。压在图片自己的颜色上：透明底的 PNG 封面盖黑色
+   * 半透明层会在镂空处露出一块深色矩形。主题封面不调暗，不挂这个滤镜。
+   */
+  shelfCoverDimFilter(): number[] {
+    return CoverDimSettings.filter(this.shelfCoverDimOpacity());
+  }
+
+  /** 只给不透明的首字色块用；封面图用 shelfCoverDimFilter。 */
   @Builder
   shelfCoverDimLayer() {
     Column()
@@ -15059,9 +15074,7 @@ export struct BookshelfPage {
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Cover)
-        if (this.shelfCoverDimOpacity() > 0) {
-          this.shelfCoverDimLayer()
-        }
+          .colorFilter(this.shelfCoverDimFilter())
       }
     }
     .width(24)
