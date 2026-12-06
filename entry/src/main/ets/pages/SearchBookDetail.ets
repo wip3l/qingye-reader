@@ -1665,11 +1665,50 @@ struct SearchBookDetailPage {
   async loadBookInfo(): Promise<void> {
     try {
       const fullBook = await this.resolveBookInfo();
-      if (fullBook) this.syncStateFromBook(fullBook, false);
+      if (fullBook) {
+        this.syncStateFromBook(fullBook, false);
+        await this.saveFetchedDetailToShelf(fullBook);
+      }
       if (!this.intro) this.scheduleBookInfoRetry();
     } catch (e) {
       console.warn('加载书籍详情失败:', e);
       this.scheduleBookInfoRetry();
+    }
+  }
+
+  /**
+   * 书已在书架时，把刚从书源取到的分类、状态、字数、更新时间写回书架记录。不写回的话，新值只在这一次详情页里有：
+   * 从阅读页回来 checkShelf 会拿书架里的旧值盖回去，书架上也一直是旧的，看起来像“改了书源详情页不变”。
+   * 只写取到的非空新值；取不到的保留原值（站点偶尔取空，或字段本来来自搜索列表）。
+   */
+  private async saveFetchedDetailToShelf(fetched: Book): Promise<void> {
+    if (!fetched.bookUrl || !fetched.origin) return;
+    try {
+      const db = AppDatabase.getInstance();
+      await db.initWithContext(getContext(this));
+      const existing = await db.getBook(fetched.bookUrl);
+      if (!existing || existing.origin !== fetched.origin ||
+        SearchExplorePendingBook.isPendingAddToShelf(existing)) {
+        return;
+      }
+      const kind = BookFieldSanitizer.prefer(fetched.kind, existing.kind);
+      const status = BookFieldSanitizer.prefer(fetched.status, existing.status);
+      const wordCount = BookFieldSanitizer.prefer(fetched.wordCount, existing.wordCount);
+      const updateTime = BookFieldSanitizer.prefer(fetched.updateTime, existing.updateTime);
+      if (kind === existing.kind && status === existing.status && wordCount === existing.wordCount &&
+        updateTime === existing.updateTime) {
+        return;
+      }
+      // 字数、更新时间几乎每次都变（“3 小时前”），只有它们变时不触发云同步上传。
+      const syncRelevant = kind !== existing.kind || status !== existing.status;
+      existing.kind = kind;
+      existing.status = status;
+      existing.wordCount = wordCount;
+      existing.updateTime = updateTime;
+      await db.updateBook(existing, syncRelevant, 'detail_refresh_fields');
+      AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    } catch (e) {
+      console.warn('详情字段写回书架失败:', e);
     }
   }
 
