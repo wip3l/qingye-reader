@@ -510,9 +510,9 @@ function readerBody(e: Effective): HTMLElement {
   }
   // 整图模式也可以带角饰，叠在整图上面。
   if (r.source === 'pack' && (r.mode === 'ornaments' || r.mode === 'image')) {
-    // 同 ReaderThemeDecorationLayout.size：倍数乘在默认尺寸上，最大到短边 0.8；两角同一张图时右下角旋转 180°。
+    // 同 ReaderThemeDecorationLayout.size：倍数乘在默认尺寸上，最大到短边（铺满屏幕宽度）；两角同一张图时右下角旋转 180°。
     const sized = (scale: number): string => {
-      const size = scale === 1 ? ORNAMENT : Math.min(ORNAMENT * scale, PHONE_W * 0.8);
+      const size = scale === 1 ? ORNAMENT : Math.min(ORNAMENT * scale, PHONE_W);
       return `width:${size}px;height:${size}px`;
     };
     const mirrored = !!r.leading && r.trailing === r.leading;

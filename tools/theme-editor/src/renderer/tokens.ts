@@ -66,7 +66,7 @@ export interface Effective {
     /** pack：包里的角饰/整图；base-art：沿用基底主题的背景素材（编辑器里画占位）；none：只有底色。 */
     source: 'pack' | 'base-art' | 'none';
     mode: string; leading: string; trailing: string; image: string; imageFit: string;
-    /** 左上、右下角饰各自的大小倍数，格式层夹在 0.5–2。 */
+    /** 左上、右下角饰各自的大小倍数，格式层夹在 0.5–3。 */
     leadingScale: number; trailingScale: number;
     /** 左上、右下角饰各自的边距倍数，格式层夹在 0–3，0 是贴边。 */
     leadingInset: number; trailingInset: number;

@@ -192,7 +192,8 @@ export class ThemePackagePartReader {
 }
 
 export const READER_ORNAMENT_SCALE_MIN: number = 0.5;
-export const READER_ORNAMENT_SCALE_MAX: number = 2;
+/** 3 倍在手机上已经超过屏幕宽度（默认尺寸是短边的 0.36），显示时夹到短边：角饰最大铺满屏幕宽度。只认到 2 的旧版本应用按 2 显示。 */
+export const READER_ORNAMENT_SCALE_MAX: number = 3;
 export const READER_ORNAMENT_INSET_MAX: number = 3;
 
 /** 角饰边距倍数：缺省或非法值当 1，0 是贴边；其余夹在 0–3，保留两位小数。 */
@@ -202,7 +203,7 @@ export function normalizeOrnamentInset(value: number | null | undefined): number
   return Math.round(clamped * 100) / 100;
 }
 
-/** 缺省、0 或非法值都当 1；其余夹在 0.5–2，保留两位小数。 */
+/** 缺省、0 或非法值都当 1；其余夹在 0.5–3，保留两位小数。 */
 export function normalizeOrnamentScale(value: number | null | undefined): number {
   if (typeof value !== 'number' || !isFinite(value) || value <= 0) return 1;
   const clamped = Math.max(READER_ORNAMENT_SCALE_MIN, Math.min(READER_ORNAMENT_SCALE_MAX, value));

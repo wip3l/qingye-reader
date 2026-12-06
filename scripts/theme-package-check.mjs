@@ -464,10 +464,10 @@ test('v2 theme: parts resolve by path, settings optional, kinds and required fie
   assert.equal(decodedSingle.light.reader.leadingScale, 0.7);
   assert.equal(format.partsUseSingleCorner(decodedSingle), true);
   assert.equal(format.partsUseSingleCorner(parts), false);
-  // 两角大小缺省按 1，超出范围夹到 0.5–2。
+  // 两角大小缺省按 1，超出范围夹到 0.5–3。
   assert.equal(parts.light.reader.leadingScale, 1);
   assert.equal(parts.light.reader.trailingScale, 1);
-  assert.equal(format.normalizeOrnamentScale(9), 2);
+  assert.equal(format.normalizeOrnamentScale(9), 3);
   assert.equal(format.normalizeOrnamentScale(0.1), 0.5);
   assert.equal(format.normalizeOrnamentScale(undefined), 1);
   // 两角边距缺省按 1，0 是贴边要保留，超出范围夹到 0–3。
@@ -903,7 +903,7 @@ test('chapter head: decode, per-mode fallback, refs, encode, pack:self', () => {
   const again = byPath(format.decodeTheme(format.encodeTheme(exported), manifest).parts);
   assert.equal(again.light.chapterHead.image, 'assets/logo.svg');
   assert.equal(again.dark.chapterHead.numberColor, '#99FFFFFF');
-  // 缺省值不写；不认得的位置按标题左侧；大小夹在 0.5–10（比正文角饰的 0.5–2 宽）。
+  // 缺省值不写；不认得的位置按标题左侧；大小夹在 0.5–10（比正文角饰的 0.5–3 宽）。
   const plain = decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg', placement: 'corner', scale: 12 } } });
   assert.equal(plain.light.chapterHead.placement, '');
   assert.equal(plain.light.chapterHead.scale, 10);

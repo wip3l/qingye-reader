@@ -4070,7 +4070,7 @@ struct ThemeColorSettingsPage {
           .fontColor(this.subTextColor())
       }
       .width('100%')
-      Slider({ value: this.readerOrnamentScalePercent(trailing), min: 50, max: 200, step: 10,
+      Slider({ value: this.readerOrnamentScalePercent(trailing), min: 50, max: 300, step: 10,
         style: SliderStyle.OutSet })
         .id(trailing ? 'theme_editor_reader_trailing_scale' : 'theme_editor_reader_leading_scale')
         .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
@@ -4646,19 +4646,33 @@ struct ThemeColorSettingsPage {
     return !!own && !!pack && !!pack.record.parts.navigation && this.currentSources().navigationThemeId === own;
   }
 
+  /** 浅色那套（也是深色没单独上传时沿用的那套）里的图标。 */
   navSlotValue(key: string): string {
     const pack = this.ownPack();
     if (!this.ownNavigationActive() || !pack || !pack.record.parts.navigation) return '';
     return (pack.record.parts.navigation as Object as Record<string, string>)[key] || '';
   }
 
+  /** 深色模式单独上传的图标；没有时深色沿用浅色那张。 */
+  navSlotDarkValue(key: string): string {
+    const pack = this.ownPack();
+    if (!this.ownNavigationActive() || !pack || !pack.record.parts.navigationDark) return '';
+    return (pack.record.parts.navigationDark as Object as Record<string, string>)[key] || '';
+  }
+
+  /** 格子跟着浅色/深色切换：深色下“已上传”指深色单独那张，沿用浅色的那张按沿用显示（半透明）。 */
   navSlotState(key: string): string {
-    if (this.navSlotValue(key)) return 'own';
+    if (this.selectedMode === 'dark') {
+      if (this.navSlotDarkValue(key)) return 'own';
+      if (this.navSlotValue(key)) return 'inherit';
+    } else if (this.navSlotValue(key)) {
+      return 'own';
+    }
     return key.endsWith('Selected') ? 'empty' : 'inherit';
   }
 
   navSlotImage(key: string): ResourceStr {
-    const value = this.navSlotValue(key);
+    const value = (this.selectedMode === 'dark' ? this.navSlotDarkValue(key) : '') || this.navSlotValue(key);
     if (value) return this.ownAssetUri(value);
     if (key.endsWith('Selected')) return '';
     return ThemeAssetRegistry.navigationIcon(this.customPreviewTheme().navigation.iconPackId, key, false);
@@ -4673,7 +4687,7 @@ struct ThemeColorSettingsPage {
   @Builder
   navigationSlots() {
     Column({ space: AppSpacing.MD }) {
-      Text('普通')
+      Text(`普通 · ${this.modeLabel()}`)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
         .width('100%')
@@ -4722,6 +4736,10 @@ struct ThemeColorSettingsPage {
         if (this.advancedLocked()) this.ensureAdvanced();
         else this.uploadNavigation();
       } })
+    if (this.selectedMode === 'dark' && this.ownNavigationActive() && this.assetRevision >= 0 &&
+      SchemeAssetService.hasNavigationDark(this.ownPackageId)) {
+      this.resetRow('移除深色单独的导航图标，沿用浅色那套', () => this.clearNavigationDarkAssets())
+    }
     if (this.ownNavigationActive()) {
       this.resetRow('移除全部上传的导航图标', () => this.clearNavigationAssets())
     }
@@ -4733,8 +4751,12 @@ struct ThemeColorSettingsPage {
     if (this.ownNavigationActive() && missing > 0) {
       return `还差 ${missing} 个普通图标：缺的先用基底主题的图标，传齐三个之前分享导出时不带导航图标`;
     }
-    return 'SVG 跟随主题色着色；位图（PNG、WebP、JPG、GIF）保持原色。选中态没给的页签，选中时仍用普通图标。' +
-      '“听”“足迹”是可选的第四个页签，不传就用基底主题的图标';
+    if (this.selectedMode === 'dark' && this.ownNavigationActive()) {
+      return '现在上传的图标只用于深色模式，没单独上传的沿用浅色那张（半透明的格子）。位图保持原色，' +
+        '深色线条的图标在深色底上看不清时，在这里换一套浅色线条的';
+    }
+    return 'SVG 跟随主题色着色；位图（PNG、WebP、JPG、GIF）保持原色，深色模式可以切到“深色”单独换一套。' +
+      '选中态没给的页签，选中时仍用普通图标。“听”“足迹”是可选的第四个页签，不传就用基底主题的图标';
   }
 
   navLabelsHidden(): boolean {
@@ -4755,10 +4777,18 @@ struct ThemeColorSettingsPage {
   }
 
   async tapNavSlot(key: string): Promise<void> {
+    // 菜单和选图期间用户可能切换浅色/深色，操作的是点开时那个模式的那张。
+    const dark = this.selectedMode === 'dark';
     if (this.navSlotState(key) === 'own') {
-      const choice = await this.slotMenu(SchemeAssetService.navigationLabel(key), '替换', '移除');
+      const label = SchemeAssetService.navigationLabel(key);
+      const choice = await this.slotMenu(dark ? `深色 · ${label}` : label, '替换', dark ? '移除，沿用浅色那张' : '移除');
       if (choice === 0) {
-        await this.replaceGuarded(() => this.uploadNavigationIcon(key));
+        await this.replaceGuarded(() => this.uploadNavigationIcon(key, dark));
+      } else if (choice === 1 && dark) {
+        // 浅色那套还在，导航来源不用退回基底主题：按一次普通的素材更新刷新。
+        await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+          SchemeAssetService.clearNavigationIcon(getContext(this), this.schemeId, key, true), '', false, false,
+          `深色模式的${label}改回沿用浅色那张`);
       } else if (choice === 1) {
         await this.runAssetClear((): Promise<SchemeAssetResult> =>
           SchemeAssetService.clearNavigationIcon(getContext(this), this.schemeId, key), 'navigation');
@@ -4770,15 +4800,17 @@ struct ThemeColorSettingsPage {
       HdsFeedback.showToast('先上传普通图标，再给它配选中态');
       return;
     }
-    await this.uploadNavigationIcon(key);
+    await this.uploadNavigationIcon(key, dark);
   }
 
-  async uploadNavigationIcon(key: string): Promise<void> {
+  async uploadNavigationIcon(key: string, dark: boolean = this.selectedMode === 'dark'): Promise<void> {
     const uris = await SchemeAssetService.pickArtworkFiles(getContext(this), 1);
     if (uris.length === 0) return;
+    const label = SchemeAssetService.navigationLabel(key);
     await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-      SchemeAssetService.setNavigationIcon(getContext(this), this.schemeId, key, uris[0], this.sourceThemeId('navigation')),
-      'navigation', true, true, `${SchemeAssetService.navigationLabel(key)}已更新`);
+      SchemeAssetService.setNavigationIcon(getContext(this), this.schemeId, key, uris[0],
+        this.sourceThemeId('navigation'), dark),
+      'navigation', true, true, dark ? `深色模式的${label}已更新` : `${label}已更新`);
   }
 
   ownBookActive(): boolean {
@@ -5442,33 +5474,44 @@ struct ThemeColorSettingsPage {
             }, commit);
           }
         })
-        this.shelfDisplaySlider(`淡化 · ${this.modeLabel()}`, this.shelfDisplayWash(), SHELF_BACKDROP_MAX_WASH, '%',
-          'wash')
-        this.shelfDisplaySlider('模糊', this.shelfDisplayBlur(), SHELF_BACKDROP_MAX_BLUR, '', 'blur')
+        this.shelfDisplaySlider(SHELF_BACKDROP_MAX_WASH, '%', 'wash')
+        this.shelfDisplaySlider(SHELF_BACKDROP_MAX_BLUR, '', 'blur')
       }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 
+  shelfDisplaySliderTitle(field: string): string {
+    return field === 'blur' ? '模糊' : `淡化 · ${this.modeLabel()}`;
+  }
+
+  shelfDisplaySliderValue(field: string): number {
+    return field === 'blur' ? this.shelfDisplayBlur() : this.shelfDisplayWash();
+  }
+
+  /**
+   * 标题和数值在这里按 field 现读，不当参数传进来：按值传的 @Builder 参数只在建出来时取一次，
+   * 拖动滑条、切换浅色/深色后右侧数值和标题都不会跟着变。
+   */
   @Builder
-  shelfDisplaySlider(title: string, value: number, max: number, unit: string, field: string) {
+  shelfDisplaySlider(max: number, unit: string, field: string) {
     Column({ space: AppSpacing.XS }) {
       Row() {
-        Text(title)
+        Text(this.shelfDisplaySliderTitle(field))
           .fontSize(AppFontSize.BODY)
           .fontColor(this.primaryTextColor())
           .layoutWeight(1)
-        Text(`${value}${unit}`)
+        Text(`${this.shelfDisplaySliderValue(field)}${unit}`)
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
       }
       .width('100%')
-      Slider({ value: value, min: 0, max: max, step: 1, style: SliderStyle.OutSet })
+      Slider({ value: this.shelfDisplaySliderValue(field), min: 0, max: max, step: 1, style: SliderStyle.OutSet })
         .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
         .width('100%')
         .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
-        .accessibilityText(title)
+        .accessibilityText(this.shelfDisplaySliderTitle(field))
         .onChange((next: number, mode: SliderChangeMode) => {
           const dark = this.selectedMode === 'dark';
           this.changeShelfDisplay((display: ThemePackageShelfBackdropDisplay): void => {
@@ -6575,11 +6618,12 @@ struct ThemeColorSettingsPage {
   }
 
   async uploadNavigation(): Promise<void> {
+    const dark = this.selectedMode === 'dark';
     const uris = await SchemeAssetService.pickArtworkFiles(getContext(this), SchemeAssetService.NAVIGATION_TABS.length);
     if (uris.length === 0) return;
     await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-      SchemeAssetService.setNavigation(getContext(this), this.schemeId, uris, this.sourceThemeId('navigation')),
-      'navigation', true, true, '导航图标已更新');
+      SchemeAssetService.setNavigation(getContext(this), this.schemeId, uris, this.sourceThemeId('navigation'), dark),
+      'navigation', true, true, dark ? '深色模式的导航图标已更新' : '导航图标已更新');
   }
 
   async uploadTtsArtwork(): Promise<void> {
@@ -6713,6 +6757,12 @@ struct ThemeColorSettingsPage {
   async clearNavigationAssets(): Promise<void> {
     await this.runAssetClear((): Promise<SchemeAssetResult> =>
       SchemeAssetService.clearNavigation(getContext(this), this.schemeId), 'navigation');
+  }
+
+  async clearNavigationDarkAssets(): Promise<void> {
+    await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.clearNavigationDark(getContext(this), this.schemeId), '', false, false,
+      '深色模式的导航图标改回沿用浅色那套');
   }
 
   async clearTtsAssets(): Promise<void> {

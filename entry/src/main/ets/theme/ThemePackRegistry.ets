@@ -117,7 +117,7 @@ export class InstalledThemePackReader {
   trailing: string = '';
   image: string = '';
   imageFit: string = 'cover';
-  // 左上、右下角饰各自的显示大小倍数（0.5–2）。
+  // 左上、右下角饰各自的显示大小倍数（0.5–3）。
   leadingScale: number = 1;
   trailingScale: number = 1;
   // 左上、右下角饰各自的边距倍数（0–3，0 是贴边）。

@@ -17,6 +17,7 @@ import {
   findShelfBackdrop,
   isPackThemeId,
   NAVIGATION_ICON_KEYS,
+  navigationIsEmpty,
   normalizeOrnamentInset,
   normalizeOrnamentScale,
   normalizeShelfBackdropKey,
@@ -290,7 +291,7 @@ export class SchemeAssetService {
     });
   }
 
-  /** 左上（trailing 为 false）或右下角饰的显示大小倍数（0.5–2）。 */
+  /** 左上（trailing 为 false）或右下角饰的显示大小倍数（0.5–3）。 */
   static async setReaderOrnamentScale(context: Context, schemeId: string, darkMode: boolean, trailing: boolean,
     scale: number): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
@@ -865,9 +866,10 @@ export class SchemeAssetService {
 
   /**
    * 一次选多个导航图标：按文件名里的 bookshelf / explore / mine / listen / footprint 对号入座，认不出的按选择
-   * 顺序补进还空着的页签。已有的选中态和“只显示图标”保留。
+   * 顺序补进还空着的页签。已有的选中态和“只显示图标”保留。dark 为 true 时放进深色那套（见 putNavigationIcon）。
    */
-  static async setNavigation(context: Context, schemeId: string, uris: string[], baseTheme: string): Promise<SchemeAssetResult> {
+  static async setNavigation(context: Context, schemeId: string, uris: string[], baseTheme: string,
+    dark: boolean = false): Promise<SchemeAssetResult> {
     if (uris.length === 0 || uris.length > SchemeAssetService.NAVIGATION_TABS.length) {
       throw new Error(`导航图标一次最多选 ${SchemeAssetService.NAVIGATION_TABS.length} 个`);
     }
@@ -897,27 +899,63 @@ export class SchemeAssetService {
         }
         if (!placed) leftover.push(uri);
       }
-      const fields = navigation as Object as Record<string, string>;
+      // 这次要写的那一套里已有的图标：深色看深色那套。
+      const existing = (dark ? (record.parts.navigationDark || new ThemePackageNavigation()) : navigation) as Object as
+        Record<string, string>;
       // 认不出名字的先补没有图标的页签，再按顺序覆盖。
       for (let slot = 0; slot < tabs.length && leftover.length > 0; slot++) {
-        if (!slots[slot] && !fields[tabs[slot]]) slots[slot] = leftover.shift() || '';
+        if (!slots[slot] && !existing[tabs[slot]]) slots[slot] = leftover.shift() || '';
       }
       for (let slot = 0; slot < tabs.length && leftover.length > 0; slot++) {
         if (!slots[slot]) slots[slot] = leftover.shift() || '';
       }
+      record.parts.navigation = navigation;
       for (let slot = 0; slot < tabs.length; slot++) {
         if (!slots[slot]) continue;
-        fields[tabs[slot]] = await ThemePackStore.importAsset(context, record.packageId, slots[slot],
+        const path = await ThemePackStore.importAsset(context, record.packageId, slots[slot],
           SchemeAssetService.ARTWORK, SchemeAssetService.navigationLabel(tabs[slot]));
+        SchemeAssetService.putNavigationIcon(record, tabs[slot], path, dark);
       }
-      record.parts.navigation = navigation;
     });
   }
 
+  /** 移除全部导航图标，深色单独那套一起清。 */
   static async clearNavigation(context: Context, schemeId: string): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       record.parts.navigation = null;
+      record.parts.navigationDark = null;
     });
+  }
+
+  /** 只移除深色单独那套导航图标，深色模式改回沿用浅色那套。 */
+  static async clearNavigationDark(context: Context, schemeId: string): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
+      record.parts.navigationDark = null;
+    });
+  }
+
+  /** 方案自己的素材包有没有深色单独的导航图标。 */
+  static hasNavigationDark(packageId: string): boolean {
+    const pack = ThemePackRegistry.getByPackageId(packageId);
+    return !!pack && !!pack.record.parts.navigation && !navigationIsEmpty(pack.record.parts.navigationDark);
+  }
+
+  /**
+   * 把一个导航图标写进记录，record.parts.navigation 要已经在。深色模式的图标放进 navigationDark：包格式里
+   * 深色那套是在浅色之上按项替换的，所以浅色还没有这个页签的普通图标时一并用这张，之后在浅色模式下替换只改浅色。
+   */
+  private static putNavigationIcon(record: ThemePackRecord, key: string, path: string, dark: boolean): void {
+    const navigation = record.parts.navigation;
+    if (!navigation) return;
+    const fields = navigation as Object as Record<string, string>;
+    if (!dark) {
+      fields[key] = path;
+      return;
+    }
+    const darkSet = record.parts.navigationDark || new ThemePackageNavigation();
+    (darkSet as Object as Record<string, string>)[key] = path;
+    record.parts.navigationDark = darkSet;
+    if (!key.endsWith('Selected') && !fields[key]) fields[key] = path;
   }
 
   /** 朗读面板插画；天空色、面板底色和柔光色从方案当前配色推出来。 */
@@ -1314,30 +1352,42 @@ export class SchemeAssetService {
 
   /**
    * 单个导航图标（key 是 bookshelf / exploreSelected 这类字段名）。三个普通图标不必一次传齐：
-   * 没传的页签显示基底主题的图标，传齐三个之前分享导出时不带导航图标。
+   * 没传的页签显示基底主题的图标，传齐三个之前分享导出时不带导航图标。dark 为 true 时只换深色模式的这一个。
    */
   static async setNavigationIcon(context: Context, schemeId: string, key: string, uri: string,
-    baseTheme: string): Promise<SchemeAssetResult> {
+    baseTheme: string, dark: boolean = false): Promise<SchemeAssetResult> {
     if (!NAVIGATION_ICON_KEYS.includes(key)) throw new Error('未知的导航图标');
     return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
       if (!record.parts.navigation) SchemeAssetService.rememberNavigationFallback(record, baseTheme);
       const navigation = record.parts.navigation || new ThemePackageNavigation();
       const path = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.ARTWORK,
         SchemeAssetService.navigationLabel(key));
-      (navigation as Object as Record<string, string>)[key] = path;
       record.parts.navigation = navigation;
+      SchemeAssetService.putNavigationIcon(record, key, path, dark);
     });
   }
 
-  /** 移除单个导航图标；普通图标一个都不剩时连选中态和“只显示图标”一起清掉。 */
-  static async clearNavigationIcon(context: Context, schemeId: string, key: string): Promise<SchemeAssetResult> {
+  /**
+   * 移除单个导航图标；普通图标一个都不剩时连选中态、深色那套和“只显示图标”一起清掉。
+   * dark 为 true 时只移除深色单独的这一个，深色模式改回沿用浅色那张。
+   */
+  static async clearNavigationIcon(context: Context, schemeId: string, key: string,
+    dark: boolean = false): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       const navigation = record.parts.navigation;
       if (!navigation || !NAVIGATION_ICON_KEYS.includes(key)) return;
+      if (dark) {
+        const darkSet = record.parts.navigationDark;
+        if (!darkSet) return;
+        (darkSet as Object as Record<string, string>)[key] = '';
+        if (navigationIsEmpty(darkSet)) record.parts.navigationDark = null;
+        return;
+      }
       (navigation as Object as Record<string, string>)[key] = '';
       if (!navigation.bookshelf && !navigation.explore && !navigation.mine && !navigation.listen &&
         !navigation.footprint) {
         record.parts.navigation = null;
+        record.parts.navigationDark = null;
       }
     });
   }
