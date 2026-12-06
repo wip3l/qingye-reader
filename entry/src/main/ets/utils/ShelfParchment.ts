@@ -183,6 +183,18 @@ export class ShelfParchment {
   }
 
   /** 书名几乎全是英文字母时，书脊上整行侧着排（像西文书那样），不再一个字母一格。 */
+  /**
+   * 竖排书名里用字母拼的罗马数字（II、III、IV … XII）换成单个罗马数字字符，占一格：“三体III”逐字竖排会排成
+   * 三个孤零零的 I。只换前后都不挨着字母数字的整段；单个字母（X、V、I）不动，它多半是书名本身的字。
+   */
+  static foldRomanNumerals(title: string): string {
+    const values: string[] = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI', 'XII'];
+    return (title || '').replace(/[A-Za-z0-9]+/g, (run: string): string => {
+      const index = values.indexOf(run);
+      return index >= 0 && run.length > 1 ? String.fromCharCode(0x2161 + index) : run;
+    });
+  }
+
   static isLatinTitle(title: string): boolean {
     const text = (title || '').trim();
     if (!text) return false;

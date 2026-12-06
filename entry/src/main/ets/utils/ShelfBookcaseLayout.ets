@@ -188,23 +188,16 @@ export class ShelfBookcaseLayout {
    * 把书、分组（和多选分段标题）排成一层层。bookKey 给出每本书的渲染 key，书的状态变了这一层的 key 跟着变，
    * LazyForEach 才会重建这一层。places 是摆出来的摆件和它们的位置，不摆传空数组；记的层数比书实际占的层数多时，
    * 排到书下面另开的空层上（书少的分组页里，摆件不和书抢位置）。
+   *
+   * 书实际占几层要连摆件一起排了才知道：摆件会把书挤到后面的层上。所以记的层数不在这里按“不摆摆件时的层数”
+   * 截断（那样拖到最下面一层的摆件会被挪回上一层），由 packRows 排完书以后再收拢。
    */
   static pack(entries: ShelfTileSortEntry[], viewportWidth: number, prefix: string,
     bookKey: (book: Book) => string, places: ShelfOrnamentPlace[]): ShelfCaseRow[] {
     if (places.length === 0) return ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, []);
-    let shelves = 0;
-    for (const row of ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, [])) {
-      if (!row.header) shelves++;
-    }
-    if (shelves === 0) return [];
-    const clamped = places.map((place: ShelfOrnamentPlace): ShelfOrnamentPlace => {
-      const item = new ShelfOrnamentPlace();
-      item.kind = place.kind;
-      item.row = Math.min(place.row, shelves);
-      item.ratio = place.ratio;
-      return item;
-    });
-    return ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, clamped);
+    // 一本书、一个分组都没有时不摆摆件。
+    if (!entries.some((entry: ShelfTileSortEntry): boolean => entry.kind !== 'header')) return [];
+    return ShelfBookcaseLayout.packRows(entries, viewportWidth, prefix, bookKey, places);
   }
 
   private static packRows(entries: ShelfTileSortEntry[], viewportWidth: number, prefix: string,
@@ -218,14 +211,16 @@ export class ShelfBookcaseLayout {
     const wantX = (place: ShelfOrnamentPlace): number =>
       Math.round(place.ratio * Math.max(0, width - ShelfBookcaseLayout.decoWidth(place.kind)));
     // 这一层还没摆上去的摆件，按想要的位置从左到右。
-    const pendingFor = (row: number): ShelfOrnamentPlace[] =>
+    // 书排完以后剩下的摆件一次收拢（见末尾），之后不再按层取。
+    let collected = false;
+    const pendingFor = (row: number): ShelfOrnamentPlace[] => collected ? [] :
       places.filter((place: ShelfOrnamentPlace): boolean => place.row === row)
         .sort((a: ShelfOrnamentPlace, b: ShelfOrnamentPlace): number => wantX(a) - wantX(b));
     // 一层上摆件加起来不超过留给它们的宽度（至少放一件），多出来的顺延到下一层：位置是在别的屏幕宽度下记的时候，
     // 不让一排摆件把书整层挤走。
     let deferred: ShelfOrnamentPlace[] = [];
-    const admit = (row: number): ShelfOrnamentPlace[] => {
-      const wanted = deferred.concat(pendingFor(row))
+    const admitFrom = (list: ShelfOrnamentPlace[]): ShelfOrnamentPlace[] => {
+      const wanted = list
         .sort((a: ShelfOrnamentPlace, b: ShelfOrnamentPlace): number => wantX(a) - wantX(b));
       const taken: ShelfOrnamentPlace[] = [];
       deferred = [];
@@ -241,6 +236,7 @@ export class ShelfBookcaseLayout {
       }
       return taken;
     };
+    const admit = (row: number): ShelfOrnamentPlace[] => admitFrom(deferred.concat(pendingFor(row)));
     let pending: ShelfOrnamentPlace[] = admit(0);
     const reserved = (): number => {
       let total = 0;
@@ -404,6 +400,10 @@ export class ShelfBookcaseLayout {
       index++;
     }
     close();
+    // 记的层数比书排到的层数还靠下的摆件（书少了、屏幕宽了）：都收到书下面第一层，不在中间留空层。
+    const lower = places.filter((item: ShelfOrnamentPlace): boolean => item.row > shelf);
+    if (lower.length > 0) pending = admitFrom(pending.concat(deferred, lower));
+    collected = true;
     // 书排完了还有没摆的摆件（记在书下面那一层的、顺延下来的）：接着往下开空层，每层至少摆下一件。
     for (let guard = 0; guard < 12 && pending.length > 0; guard++) close();
     return rows;

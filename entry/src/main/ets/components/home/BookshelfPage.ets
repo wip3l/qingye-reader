@@ -7579,7 +7579,9 @@ export struct BookshelfPage {
     const name = this.shelfTileBookDisplayName(book) || '书';
     const trimmed = name.replace(/[（(【\[〔《<][^）)】\]〕》>]*[）)】\]〕》>]/g, '')
       .replace(/[\s\p{P}\p{S}]/gu, '');
-    return trimmed || name;
+    const title = trimmed || name;
+    // 西文书名整行转着排，不用换；中文书名逐字竖排，字母拼的罗马数字并成一格。
+    return ShelfParchment.isLatinTitle(title) ? title : ShelfParchment.foldRomanNumerals(title);
   }
 
   /** 书脊上书名的样式；“书脊显示书名”关着时为空串。 */
@@ -8891,7 +8893,8 @@ export struct BookshelfPage {
       .height(15)
       .position({ x: 7, y: 8 })
       .padding({ left: 3, right: 3 })
-      .fontSize(8.5)
+      .maxFontSize(8.5)
+      .minFontSize(6)
       .fontWeight(FontWeight.Medium)
       .fontColor(this.shelfCaseFolderLook().insideInk)
       .textAlign(TextAlign.Center)
@@ -9057,8 +9060,10 @@ export struct BookshelfPage {
       .width(ShelfBookcaseLayout.BOX_WIDTH - 18)
       .height(19)
       .position({ x: 9, y: 66 })
-      .padding({ left: 3, right: 3 })
-      .fontSize(9)
+      .padding({ left: 2, right: 2 })
+      // 标签只有四个字宽：名字长就缩小字号放全，缩到最小还放不下才省略。
+      .maxFontSize(9)
+      .minFontSize(6)
       .fontWeight(FontWeight.Medium)
       .fontColor('#2A241C')
       .textAlign(TextAlign.Center)
