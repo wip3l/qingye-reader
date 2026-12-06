@@ -21,7 +21,8 @@ const names = [
   'isTrimChar', 'isHighSurrogate', 'safeHardCutIndex', 'backOffHardCut', 'snapPageBreakOffset',
   'splitCloudFocusChunks', 'appendFocusChunk', 'cloudFocusChunkForSpeechRange',
   'buildProsodyCloudCues', 'normalizeChunkForSpeechWithMap', 'normalizeChunkForSpeech',
-  'normalizeMathNotationForSpeech', 'replaceUnsafeSpeechCharacters', 'stripDecorativeSpeechSymbols'
+  'normalizeMathNotationForSpeech', 'replaceUnsafeSpeechCharacters', 'stripDecorativeSpeechSymbols',
+  'stripKaomojiForSpeech', 'stripBracketKaomoji', 'isKaomojiFace', 'isKaomojiSymbolCode', 'isKaomojiArmCode', 'hasSpeakableContent'
 ];
 const methods = names.map(name => {
   const start = source.indexOf(`  private ${name}(`);
@@ -316,6 +317,38 @@ const footnoteMap = reader.normalizeChunkForSpeechWithMap('门[12]开了。');
 assert.equal(footnoteMap.text, '门开了。');
 for (let index = 1; index < footnoteMap.sourceToSpeechOffsets.length; index++) {
   assert.ok(footnoteMap.sourceToSpeechOffsets[index] >= footnoteMap.sourceToSpeechOffsets[index - 1], 'monotonic map');
+}
+
+// Kaomoji are not spoken, and a chunk left without anything pronounceable is never sent to an engine.
+assert.equal(reader.normalizeChunkForSpeech('来。”\n　　(⊙o⊙)…\n　　这位可是国家二级保护动物，谁敢抓啊！'),
+  '来。”。…。这位可是国家二级保护动物，谁敢抓啊！');
+assert.equal(reader.normalizeChunkForSpeech('ε=(´ο｀*)))唉，她是真的累了。'), '唉，她是真的累了。');
+assert.equal(reader.normalizeChunkForSpeech('掀桌(╯‵□′)╯︵ ┻━┻走人。'), '掀桌走人。');
+assert.equal(reader.normalizeChunkForSpeech('好开心o(*￣▽￣*)o呀ヽ(✿ﾟ▽ﾟ)ノ'), '好开心呀');
+assert.equal(reader.normalizeChunkForSpeech('他哭了T_T，她却>_<|||笑。'), '他哭了，她却笑。');
+assert.equal(reader.normalizeChunkForSpeech('（T_T）不要啊'), '不要啊');
+for (const kept of ['他说(笑)着走了。', '共(50)人左右', '变量(a_b)和(C++)还有(A&B)', '见图(1)与（二）', '好的(ok)吧',
+  'FAT_TABLE 不动', '（旁白：安静）']) {
+  assert.equal(reader.normalizeChunkForSpeech(kept), kept.trim(), `kept as prose: ${kept}`);
+}
+for (const silent of ['(⊙o⊙)…', '……', '┻━┻', '→_→', '😂😂', '(ಥ﹏ಥ)', '“……”', 'ω']) {
+  assert.equal(reader.normalizeChunkForSpeech(silent), '', `nothing to speak: ${silent}`);
+}
+assert.equal(reader.normalizeChunkForSpeech('Привет, мир!'), 'Привет, мир!');
+assert.equal(reader.normalizeChunkForSpeech('ＡＢＣ１２３'), 'ＡＢＣ１２３');
+const kaomojiText = '“严肃点！”\n　　(⊙o⊙)…\n　　这位可是国家二级保护动物，谁敢抓啊！';
+for (const chunks of [reader.splitSystemText(kaomojiText), reader.splitCustomText(kaomojiText, 64),
+  reader.splitSystemSentenceText(kaomojiText, [])]) {
+  const merged = reader.coalescePunctuationOnlyChunks(chunks, kaomojiText);
+  checkRanges(kaomojiText, merged);
+  for (const chunk of merged) {
+    assert.notEqual(reader.normalizeChunkForSpeech(chunk.text), '', 'every kept chunk can be spoken');
+  }
+}
+const kaomojiMap = reader.normalizeChunkForSpeechWithMap('唉(⊙o⊙)走了。');
+assert.equal(kaomojiMap.text, '唉走了。');
+for (let index = 1; index < kaomojiMap.sourceToSpeechOffsets.length; index++) {
+  assert.ok(kaomojiMap.sourceToSpeechOffsets[index] >= kaomojiMap.sourceToSpeechOffsets[index - 1], 'monotonic map');
 }
 
 console.log(`TTS boundary checks passed: ${cases} length/tail cases, screenshot, pages, source maps, playback cues, sentence packing and system cues.`);

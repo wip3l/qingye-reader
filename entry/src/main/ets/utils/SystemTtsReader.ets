@@ -2840,7 +2840,7 @@ export class SystemTtsReader {
    */
   private normalizeChunkForSpeech(text: string, protectTailPause: boolean = true): string {
     const normalized = this.stripFootnoteMarkers(this.stripDecorativeSpeechSymbols(
-      this.normalizeMathNotationForSpeech(this.replaceUnsafeSpeechCharacters(text || ''))))
+      this.normalizeMathNotationForSpeech(this.stripKaomojiForSpeech(this.replaceUnsafeSpeechCharacters(text || '')))))
       .replace(/\r\n/g, '\n')
       .replace(/\s*\n+\s*/g, '。')
       .replace(/[ \t]{2,}/g, ' ')
@@ -2850,6 +2850,10 @@ export class SystemTtsReader {
       .replace(/(?:\.{3,}|…{2,})/g, '…')
       .replace(/^[，。！？；;：:,.!?…]+/, '')
       .trim();
+    // 只剩标点、符号、表情的片段引擎出不了声，也不回完成回调，朗读会卡在这里直到超时报错；当作不用读。
+    if (!this.hasSpeakableContent(normalized)) {
+      return '';
+    }
     if (protectTailPause) {
       return normalized;
     }
@@ -2884,16 +2888,53 @@ export class SystemTtsReader {
     return result;
   }
 
-  /** Return true when a normalized chunk has no letters/numbers/words, only punctuation. */
+  /** Return true when a normalized chunk has no letters/numbers/words, only punctuation or symbols. */
   private isSpeechOnlyPunctuation(text: string): boolean {
     const value = (text || '').trim();
     if (!value) return true;
     for (let index = 0; index < value.length; index++) {
       const code = value.charCodeAt(index);
       if (this.isSpeechPunctuationCode(code)) continue;
-      return false;
+      return !this.hasSpeakableContent(value);
     }
     return true;
+  }
+
+  /**
+   * 片段里有没有引擎念得出声的内容：汉字、假名、拉丁字母、数字有一个就算；其它文字（希腊、西里尔、
+   * 韩文等）要连着出现几个才算——整句外文照读，颜文字里零星的“ω”“д”不算。符号、制表符、表情不算。
+   */
+  private hasSpeakableContent(text: string): boolean {
+    const value = text || '';
+    let otherLetters = 0;
+    for (let index = 0; index < value.length; index++) {
+      const code = value.charCodeAt(index);
+      if ((code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a)) {
+        return true;
+      }
+      if (code < 0xc0) continue;
+      if ((code >= 0x3400 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff) ||
+        (code >= 0xd840 && code <= 0xd87f)) {
+        return true;
+      }
+      if ((code >= 0x3041 && code <= 0x3096) || (code >= 0x30a1 && code <= 0x30fa) ||
+        (code >= 0x3105 && code <= 0x312f)) {
+        return true;
+      }
+      if ((code >= 0xff10 && code <= 0xff19) || (code >= 0xff21 && code <= 0xff3a) ||
+        (code >= 0xff41 && code <= 0xff5a)) {
+        return true;
+      }
+      if (code <= 0x024f) {
+        if (code !== 0xd7 && code !== 0xf7) return true;
+        continue;
+      }
+      if ((code >= 0x0370 && code <= 0x1fff) || (code >= 0xac00 && code <= 0xd7af)) {
+        otherLetters++;
+        if (otherLetters >= 4) return true;
+      }
+    }
+    return false;
   }
 
   private isSpeechPunctuationCode(code: number): boolean {
@@ -3003,6 +3044,137 @@ export class SystemTtsReader {
   private stripDecorativeSpeechSymbols(text: string): string {
     if (!text) return '';
     return text.replace(/[*＊※★☆◆◇■□●◎▲△▼▽♦♢❖✦✧]+/g, '');
+  }
+
+  /**
+   * 去掉颜文字，免得被念成“圆圈、o、圆圈”或者让引擎卡住：括号里的脸“(⊙o⊙)”“(´ο｀*)”连同两边的
+   * 手臂“ε=”“╯︵ ┻━┻”和多出来的“)))”，以及不带括号的“>_<”“T_T”。括号里有汉字或数字的、
+   * 字母比符号多的（“(笑)”“(50%)”“(a_b)”“(C++)”）都当正文照读。只作用于合成文本，原文偏移不变。
+   */
+  private stripKaomojiForSpeech(text: string): string {
+    if (!text) return '';
+    // 先去带括号的：“(T_T)”要整个去掉，先处理里面的眼睛会剩下一对空括号。
+    const faces = text.indexOf('(') < 0 && text.indexOf('（') < 0 ? text : this.stripBracketKaomoji(text);
+    if (faces.indexOf('_') < 0 && faces.indexOf('＿') < 0 && faces.indexOf('﹏') < 0) return faces;
+    return faces.replace(
+      /(^|[^A-Za-z0-9])[\^＾>＞<＜→←=＝\-￣TＴ;；°][_＿﹏]{1,3}[\^＾>＞<＜→←=＝\-￣TＴ;；°]\|{0,3}(?![A-Za-z0-9])/g, '$1');
+  }
+
+  private stripBracketKaomoji(source: string): string {
+    let result = '';
+    let index = 0;
+    while (index < source.length) {
+      const code = source.charCodeAt(index);
+      if (code !== 0x28 && code !== 0xff08) {
+        result += source.charAt(index);
+        index++;
+        continue;
+      }
+      let close = -1;
+      for (let cursor = index + 1; cursor < source.length && cursor <= index + 16; cursor++) {
+        const inner = source.charCodeAt(cursor);
+        if (inner === 0x29 || inner === 0xff09) {
+          close = cursor;
+          break;
+        }
+        if (inner === 0x28 || inner === 0xff08 || inner === 0x0a) break;
+      }
+      if (close < 0 || !this.isKaomojiFace(source.substring(index + 1, close))) {
+        result += source.charAt(index);
+        index++;
+        continue;
+      }
+      // 左臂：已经写进 result 的末尾几个符号。
+      let keep = result.length;
+      while (keep > 0 && result.length - keep < 4 &&
+        this.isKaomojiArmCode(result.charCodeAt(keep - 1), keep > 1 ? result.charCodeAt(keep - 2) : 0)) {
+        keep--;
+      }
+      result = result.substring(0, keep);
+      // 右臂：多出来的右括号、符号，中间隔一个空格的“ ┻━┻”也算。
+      let next = close + 1;
+      while (next < source.length && next - close <= 8) {
+        const arm = source.charCodeAt(next);
+        const after = next + 1 < source.length ? source.charCodeAt(next + 1) : 0;
+        if (arm === 0x29 || arm === 0xff09 || this.isKaomojiArmCode(arm, after)) {
+          next++;
+        } else if (arm === 0x20 && after !== 0 && this.isKaomojiSymbolCode(after)) {
+          next += 2;
+        } else {
+          break;
+        }
+      }
+      index = next;
+    }
+    return result;
+  }
+
+  /** 括号里的内容是不是一张脸：没有汉字和数字，有符号，而且符号不比字母少（或是“T_T”这样对称的眼睛）。 */
+  private isKaomojiFace(content: string): boolean {
+    if (!content) return false;
+    let symbols = 0;
+    let words = 0;
+    for (let index = 0; index < content.length; index++) {
+      const code = content.charCodeAt(index);
+      if ((code >= 0x3400 && code <= 0x9fff) || (code >= 0xf900 && code <= 0xfaff) ||
+        (code >= 0x30 && code <= 0x39) || (code >= 0xff10 && code <= 0xff19)) {
+        return false;
+      }
+      if (this.isKaomojiSymbolCode(code)) {
+        symbols++;
+      } else if ((code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) ||
+        (code >= 0xc0 && code <= 0x024f) || (code >= 0xff21 && code <= 0xff3a) || (code >= 0xff41 && code <= 0xff5a) ||
+        (code >= 0x3041 && code <= 0x3096) || (code >= 0x30a1 && code <= 0x30fa)) {
+        words++;
+      }
+    }
+    if (symbols === 0) return false;
+    if (words === 0 || symbols > words) return true;
+    return words === 2 && content.length <= 5 && content.charAt(0) === content.charAt(content.length - 1) &&
+      !this.isKaomojiSymbolCode(content.charCodeAt(0));
+  }
+
+  /**
+   * 颜文字里当五官用、正文里没有读音的符号。逗号句号引号、连接号和省略号不算；“+ # & @ $ / \ %”
+   * 在“(C++)”“(A&B)”里是正文，也不算。
+   */
+  private isKaomojiSymbolCode(code: number): boolean {
+    if (code < 0x80) {
+      return code === 0x5e || code === 0x5f || code === 0x60 || code === 0x3d || code === 0x7e || code === 0x2a ||
+        code === 0x3c || code === 0x3e || code === 0x7c;
+    }
+    if (code <= 0xbf) return code >= 0xa1;
+    if (code === 0xd7 || code === 0xf7) return true;
+    if (code >= 0x02b0 && code <= 0x036f) return true;
+    if (code >= 0x2020 && code <= 0x205e) return code !== 0x2026;
+    if ((code >= 0x2190 && code <= 0x245f) || (code >= 0x2500 && code <= 0x2bff)) return true;
+    if ((code >= 0x309b && code <= 0x309e) || code === 0x30fb || code === 0x30fd || code === 0x30fe) return true;
+    if (code >= 0xfe30 && code <= 0xfe6f) return true;
+    if (code === 0xff0a || code === 0xff1c || code === 0xff1d || code === 0xff1e || code === 0xff3e ||
+      code === 0xff3f || code === 0xff40 || code === 0xff5c || code === 0xff5e) {
+      return true;
+    }
+    return (code >= 0xff61 && code <= 0xff9f) || (code >= 0xffe0 && code <= 0xffee);
+  }
+
+  /**
+   * 紧挨着脸的手臂：符号、单独一个的外文字母（“ε”“σ”“٩”“ლ”）、当手用的假名（“ノ”“ヽ”“っ”“づ”）
+   * 和单独一个的“o”“d”“b”“m”。neighbor 是它外侧那个字：同一种文字说明它属于一个词，不是手臂。
+   */
+  private isKaomojiArmCode(code: number, neighbor: number): boolean {
+    if (this.isKaomojiSymbolCode(code)) return true;
+    if (code === 0x2b || code === 0x5c || code === 0x2f || code === 0xff3c || code === 0xff0f) return true;
+    if (code >= 0x0370 && code <= 0x1fff) {
+      return !(neighbor >= 0x0370 && neighbor <= 0x1fff);
+    }
+    if (code === 0x30ce || code === 0x30b7 || code === 0x30c4 || code === 0x3063 || code === 0x3065) {
+      return !(neighbor >= 0x3041 && neighbor <= 0x30fa);
+    }
+    if (code === 0x6f || code === 0x4f || code === 0x64 || code === 0x62 || code === 0x6d) {
+      return !((neighbor >= 0x30 && neighbor <= 0x39) || (neighbor >= 0x41 && neighbor <= 0x5a) ||
+        (neighbor >= 0x61 && neighbor <= 0x7a));
+    }
+    return false;
   }
 
   /**
