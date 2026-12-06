@@ -15,6 +15,12 @@ export class ReaderBrightnessSession {
   private static mainWindow: window.Window | null = null;
   private static windowQueue: Promise<void> = Promise.resolve();
   private static saveQueue: Promise<void> = Promise.resolve();
+  /**
+   * 窗口上现在是不是我们写进去的手动亮度。窗口本来就跟随系统时不再写 -1：切后台、回前台各写一次 -1 没有任何
+   * 作用，却是在窗口正在隐藏或恢复的当口去动亮度，有用户反馈系统自动亮度下切回前台亮度被拉满。
+   * 初值为 true：进程里第一次进阅读页时窗口状态未知，照旧交还一次。
+   */
+  private static windowManual: boolean = true;
   private active: boolean = false;
   private revision: number = 0;
   private loaded: boolean = false;
@@ -80,7 +86,10 @@ export class ReaderBrightnessSession {
       if (!this.active || revision !== this.revision) return;
       ReaderBrightnessSession.mainWindow = mainWindow;
       ReaderBrightnessSession.owner = this;
-      await setWindowBrightness(mainWindow, this.value < 0 ? ReaderBrightnessSession.FOLLOW_SYSTEM : this.value / 100);
+      const follow = this.value < 0;
+      if (follow && !ReaderBrightnessSession.windowManual) return;
+      await setWindowBrightness(mainWindow, follow ? ReaderBrightnessSession.FOLLOW_SYSTEM : this.value / 100);
+      ReaderBrightnessSession.windowManual = !follow;
     }).catch((error: Error) => {
       console.warn('设置阅读亮度失败:', error);
       if (this.active && revision === this.revision) this.reportError();
@@ -97,7 +106,10 @@ export class ReaderBrightnessSession {
       // A retained page must not restore brightness over the reader that replaced it.
       if (this.active || ReaderBrightnessSession.owner !== this) return;
       const mainWindow = ReaderBrightnessSession.mainWindow;
-      if (mainWindow) await setWindowBrightness(mainWindow, ReaderBrightnessSession.FOLLOW_SYSTEM);
+      if (mainWindow && ReaderBrightnessSession.windowManual) {
+        await setWindowBrightness(mainWindow, ReaderBrightnessSession.FOLLOW_SYSTEM);
+        ReaderBrightnessSession.windowManual = false;
+      }
       ReaderBrightnessSession.owner = null;
       ReaderBrightnessSession.mainWindow = null;
     }).catch((error: Error) => console.warn('恢复窗口亮度失败:', error));

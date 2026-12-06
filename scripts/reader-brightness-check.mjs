@@ -125,4 +125,21 @@ function harness(initial = -1) {
   returned.deactivate(); await h.drain();
   assert.equal(h.value, -1, 'the next release still hands the window back to the system after a failed restore');
 }
+{
+  // 跟随系统时，切后台/回前台（deactivate/activate）不再反复写窗口亮度。
+  const h = harness(), s = new h.Session();
+  await s.activate({}, () => {}, () => assert.fail()); await h.drain();
+  const before = h.writes.length;
+  for (let i = 0; i < 3; ++i) {
+    s.deactivate(); await h.drain();
+    await s.activate({}, () => {}, () => assert.fail()); await h.drain();
+  }
+  assert.equal(h.writes.length, before, 'following the system: background/foreground must not touch window brightness');
+  s.set(40, true); await h.drain();
+  s.deactivate(); await h.drain();
+  assert.equal(h.value, -1, 'a manual level is still handed back when the reader hides');
+  await s.activate({}, () => {}, () => assert.fail()); await h.drain();
+  assert.equal(h.value, 0.4, 'and re-applied when it shows again');
+  s.deactivate(); await h.drain();
+}
 console.log('Reader brightness: persistence, ownership, drag coalescing, restoration and error recovery passed.');
