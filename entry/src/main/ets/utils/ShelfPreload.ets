@@ -25,6 +25,8 @@ export class ShelfSnapshot {
   /** 刚读出来的，用完不必再读一遍；否则书架页显示后还要照常重读。 */
   fresh: boolean = false;
   loadedAt: number = 0;
+  /** 开始读库的时间：比它晚的书架改动不在这份数据里。 */
+  readStartedAt: number = 0;
 }
 
 /**
@@ -90,13 +92,24 @@ export class ShelfPreload {
     return result;
   }
 
-  /** 书架页每次读完书架后留一份。 */
-  static remember(storedBooks: Book[], groups: BookGroup[]): void {
+  /** 书架页每次读完书架后留一份；readStartedAt 是那次开始读库的时间。 */
+  static remember(storedBooks: Book[], groups: BookGroup[], readStartedAt: number = 0): void {
     const snapshot = new ShelfSnapshot();
     snapshot.storedBooks = storedBooks;
     snapshot.groups = groups;
     snapshot.loadedAt = Date.now();
+    snapshot.readStartedAt = readStartedAt;
     ShelfPreload.snapshot = snapshot;
+  }
+
+  /**
+   * 书架上全部书（含暂时隐藏的）：最近一份书架数据是在 changedAt（最后一次书架改动，即 shelfUpdateTime）
+   * 之后才开始读的，就直接用它，省一次整表读库；否则返回 null，由调用方自己读。只读，不要改里面的书。
+   */
+  static booksReadAfter(changedAt: number): Book[] | null {
+    const current = ShelfPreload.snapshot;
+    if (!current || current.readStartedAt <= 0 || current.readStartedAt <= changedAt) return null;
+    return current.storedBooks;
   }
 
   private static async run(context: Context): Promise<void> {

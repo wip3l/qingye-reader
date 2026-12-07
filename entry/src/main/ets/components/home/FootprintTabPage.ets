@@ -116,7 +116,7 @@ export struct FootprintTabPage {
       const startKey = lastWeek.startKey < month.startKey ? lastWeek.startKey : month.startKey;
       const endKey = week.endKey > month.endKey ? week.endKey : month.endKey;
       const rows = await appDb.getReadStatsByDayRange(startKey, endKey, '', ownerId);
-      const bookmarks = await appDb.getAllBookmarks();
+      const bookmarks = await appDb.getAllBookmarks(FootprintTabPage.EXCERPT_LOAD_LIMIT);
       const excerpts = await appDb.getExcerptAnnotations(FootprintTabPage.EXCERPT_LOAD_LIMIT);
       const marks = await appDb.getAllBookMarks(FootprintTabPage.EXCERPT_LOAD_LIMIT);
       const fold = await ReadStatsFold.load(context);

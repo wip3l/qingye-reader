@@ -1417,6 +1417,12 @@ export struct BookshelfPage {
 
   async loadBooks(forceDataSourceReload: boolean = false): Promise<void> {
     const loadSerial = ++this.shelfLoadSerial;
+    // 这次读库已包含此前的全部写入：挂着的延时重读（多半是同一操作 shelfUpdateTime 触发的 onShelfChanged）
+    // 再跑一遍只是把整架读库、排序、数据源重建和封面预取重做一次。
+    if (this.loadTimer >= 0) {
+      clearTimeout(this.loadTimer);
+      this.loadTimer = -1;
+    }
     // 没经过关书动画回到书架（打开失败、阅读页被换成别的页再返回）时，按住的阅读时间在这里放掉。
     if (!this.shelfReturnMotionActive && Number(router.getLength()) <= 1) {
       BookshelfSortHelper.releaseReadTimes();
@@ -1432,6 +1438,7 @@ export struct BookshelfPage {
       await db.initWithContext(getContext(this));
       await PrivateShelfStore.load(getContext(this));
       if (!this.shelfMarkStatusesLoaded) await this.loadShelfMarkStatuses();
+      const readStartedAt = Date.now();
       const storedBooks = await db.getAllBooks();
       const visibleStored = this.shelfRemovingUrls.size === 0 ? storedBooks :
         storedBooks.filter((book: Book) => !this.shelfRemovingUrls.has(book.bookUrl));
@@ -1478,7 +1485,7 @@ export struct BookshelfPage {
         return;
       }
       this.commitShelfData(loadedBooks, loadedGroups, forceDataSourceReload, false);
-      ShelfPreload.remember(storedBooks, loadedGroups);
+      ShelfPreload.remember(storedBooks, loadedGroups, readStartedAt);
     } catch (e) {
       if (loadSerial === this.shelfLoadSerial) console.error('加载书籍失败:', e);
     } finally {

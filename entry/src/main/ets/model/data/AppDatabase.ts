@@ -180,6 +180,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   /** 本地 EPUB/MOBI 章节还没有正文行时记的缓存时间（见 markLocalEpubChaptersAvailable），只表示“可离线读”。 */
   private static readonly LOCAL_CHAPTER_AVAILABLE_DATE: number = 1;
   private static instance: AppDatabase | null = null;
+  /** 结果集 → 列名到列号，见 columnIndexMap；结果集关闭后随对象回收。 */
+  private static resultSetColumns: WeakMap<relationalStore.ResultSet, Map<string, number>> =
+    new WeakMap<relationalStore.ResultSet, Map<string, number>>();
   /**
    * 删书前回调：书和它的划线还在库里。票夹借它把封面和票上那句留一份（见 TicketKeepsake），
    * 所以调用方要在 deleteBook 之后再删本地书文件和封面缓存。失败不影响删书。
@@ -617,7 +620,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       const resultSet = await this.store.querySql(`SELECT value FROM schema_meta WHERE key = 'schema_version'`);
       try {
         if (resultSet.goToFirstRow()) {
-          return resultSet.getLong(resultSet.getColumnIndex('value'));
+          return resultSet.getLong(this.columnIndex(resultSet, 'value'));
         }
       } finally {
         resultSet.close();
@@ -722,7 +725,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     try {
       const resultSet = await this.store.querySql(`PRAGMA table_info(${migration.table})`);
       try {
-        const nameIndex = resultSet.getColumnIndex('name');
+        const nameIndex = this.columnIndex(resultSet, 'name');
         while (resultSet.goToNextRow()) {
           if (resultSet.getString(nameIndex) === migration.column) {
             return;
@@ -876,7 +879,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     let shouldInsertDefaults = true;
     try {
       if (resultSet.goToFirstRow()) {
-        shouldInsertDefaults = resultSet.getLong(resultSet.getColumnIndex('count')) === 0;
+        shouldInsertDefaults = resultSet.getLong(this.columnIndex(resultSet, 'count')) === 0;
       }
     } finally {
       resultSet.close();
@@ -1313,11 +1316,13 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     return bookmarks;
   }
 
-  async getAllBookmarks(): Promise<Bookmark[]> {
+  /** limit 大于 0 时只取最新的这么多条（逐行读取在主线程上，足迹页只显示几条）。 */
+  async getAllBookmarks(limit: number = 0): Promise<Bookmark[]> {
     const bookmarks: Bookmark[] = [];
     if (!this.store) return bookmarks;
     const predicates = new relationalStore.RdbPredicates('bookmarks');
     predicates.orderByDesc('createTime');
+    if (limit > 0) predicates.limitAs(limit);
     const resultSet = await this.store.query(predicates, []);
     try {
       while (resultSet.goToNextRow()) {
@@ -1532,24 +1537,24 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   private resultSetToBookAnnotation(resultSet: relationalStore.ResultSet): BookAnnotation {
     const annotation = new BookAnnotation();
-    annotation.id = resultSet.getLong(resultSet.getColumnIndex('id'));
-    annotation.bookUrl = resultSet.getString(resultSet.getColumnIndex('bookUrl'));
-    annotation.bookName = resultSet.getString(resultSet.getColumnIndex('bookName'));
-    annotation.chapterIndex = resultSet.getLong(resultSet.getColumnIndex('chapterIndex'));
-    annotation.chapterName = resultSet.getString(resultSet.getColumnIndex('chapterName'));
-    annotation.start = resultSet.getLong(resultSet.getColumnIndex('startPos'));
-    annotation.end = resultSet.getLong(resultSet.getColumnIndex('endPos'));
-    annotation.quote = resultSet.getString(resultSet.getColumnIndex('quote'));
-    annotation.prefix = resultSet.getString(resultSet.getColumnIndex('prefix'));
-    annotation.suffix = resultSet.getString(resultSet.getColumnIndex('suffix'));
-    annotation.color = BookAnnotationStyles.normalizeColor(resultSet.getString(resultSet.getColumnIndex('color')));
-    annotation.style = BookAnnotationStyles.normalizeStyle(resultSet.getString(resultSet.getColumnIndex('style')));
-    annotation.note = resultSet.getString(resultSet.getColumnIndex('note'));
+    annotation.id = resultSet.getLong(this.columnIndex(resultSet, 'id'));
+    annotation.bookUrl = resultSet.getString(this.columnIndex(resultSet, 'bookUrl'));
+    annotation.bookName = resultSet.getString(this.columnIndex(resultSet, 'bookName'));
+    annotation.chapterIndex = resultSet.getLong(this.columnIndex(resultSet, 'chapterIndex'));
+    annotation.chapterName = resultSet.getString(this.columnIndex(resultSet, 'chapterName'));
+    annotation.start = resultSet.getLong(this.columnIndex(resultSet, 'startPos'));
+    annotation.end = resultSet.getLong(this.columnIndex(resultSet, 'endPos'));
+    annotation.quote = resultSet.getString(this.columnIndex(resultSet, 'quote'));
+    annotation.prefix = resultSet.getString(this.columnIndex(resultSet, 'prefix'));
+    annotation.suffix = resultSet.getString(this.columnIndex(resultSet, 'suffix'));
+    annotation.color = BookAnnotationStyles.normalizeColor(resultSet.getString(this.columnIndex(resultSet, 'color')));
+    annotation.style = BookAnnotationStyles.normalizeStyle(resultSet.getString(this.columnIndex(resultSet, 'style')));
+    annotation.note = resultSet.getString(this.columnIndex(resultSet, 'note'));
     // 列由 migrateTables 补上；万一没补上（版本号没升）也别让整个划线列表读不出来。
-    const excerptIndex = resultSet.getColumnIndex('excerpt');
+    const excerptIndex = this.columnIndex(resultSet, 'excerpt');
     annotation.excerpt = excerptIndex >= 0 && resultSet.getLong(excerptIndex) === 1;
-    annotation.createTime = resultSet.getLong(resultSet.getColumnIndex('createTime'));
-    annotation.updateTime = resultSet.getLong(resultSet.getColumnIndex('updateTime'));
+    annotation.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
+    annotation.updateTime = resultSet.getLong(this.columnIndex(resultSet, 'updateTime'));
     return annotation;
   }
 
@@ -1622,21 +1627,21 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   private resultSetToBookMark(resultSet: relationalStore.ResultSet): BookMark {
     const mark = new BookMark();
-    mark.workKey = resultSet.getString(resultSet.getColumnIndex('workKey'));
-    mark.bookName = resultSet.getString(resultSet.getColumnIndex('bookName'));
-    mark.author = resultSet.getString(resultSet.getColumnIndex('author'));
-    mark.bookUrl = resultSet.getString(resultSet.getColumnIndex('bookUrl'));
-    mark.origin = resultSet.getString(resultSet.getColumnIndex('origin'));
-    mark.originName = resultSet.getString(resultSet.getColumnIndex('originName'));
-    mark.coverUrl = resultSet.getString(resultSet.getColumnIndex('coverUrl'));
-    mark.bookType = resultSet.getLong(resultSet.getColumnIndex('bookType'));
-    mark.rating = BookMarkRules.normalizeRating(resultSet.getLong(resultSet.getColumnIndex('rating')));
-    mark.status = resultSet.getLong(resultSet.getColumnIndex('status'));
-    mark.categories = BookMarkRules.parseCategories(resultSet.getString(resultSet.getColumnIndex('categories')));
-    mark.review = resultSet.getString(resultSet.getColumnIndex('review'));
-    mark.createTime = resultSet.getLong(resultSet.getColumnIndex('createTime'));
-    mark.updateTime = resultSet.getLong(resultSet.getColumnIndex('updateTime'));
-    mark.finishTime = resultSet.getLong(resultSet.getColumnIndex('finishTime'));
+    mark.workKey = resultSet.getString(this.columnIndex(resultSet, 'workKey'));
+    mark.bookName = resultSet.getString(this.columnIndex(resultSet, 'bookName'));
+    mark.author = resultSet.getString(this.columnIndex(resultSet, 'author'));
+    mark.bookUrl = resultSet.getString(this.columnIndex(resultSet, 'bookUrl'));
+    mark.origin = resultSet.getString(this.columnIndex(resultSet, 'origin'));
+    mark.originName = resultSet.getString(this.columnIndex(resultSet, 'originName'));
+    mark.coverUrl = resultSet.getString(this.columnIndex(resultSet, 'coverUrl'));
+    mark.bookType = resultSet.getLong(this.columnIndex(resultSet, 'bookType'));
+    mark.rating = BookMarkRules.normalizeRating(resultSet.getLong(this.columnIndex(resultSet, 'rating')));
+    mark.status = resultSet.getLong(this.columnIndex(resultSet, 'status'));
+    mark.categories = BookMarkRules.parseCategories(resultSet.getString(this.columnIndex(resultSet, 'categories')));
+    mark.review = resultSet.getString(this.columnIndex(resultSet, 'review'));
+    mark.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
+    mark.updateTime = resultSet.getLong(this.columnIndex(resultSet, 'updateTime'));
+    mark.finishTime = resultSet.getLong(this.columnIndex(resultSet, 'finishTime'));
     return mark;
   }
 
@@ -1665,17 +1670,17 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   private resultSetToBookmark(resultSet: relationalStore.ResultSet): Bookmark {
     const bookmark = new Bookmark();
-    bookmark.id = resultSet.getLong(resultSet.getColumnIndex('id'));
-    bookmark.bookUrl = resultSet.getString(resultSet.getColumnIndex('bookUrl'));
-    bookmark.bookName = resultSet.getString(resultSet.getColumnIndex('bookName'));
-    bookmark.bookAuthor = resultSet.getString(resultSet.getColumnIndex('bookAuthor'));
-    bookmark.chapterIndex = resultSet.getLong(resultSet.getColumnIndex('chapterIndex'));
-    bookmark.chapterName = resultSet.getString(resultSet.getColumnIndex('chapterName'));
-    bookmark.pageIndex = resultSet.getLong(resultSet.getColumnIndex('pageIndex'));
-    bookmark.startPos = resultSet.getLong(resultSet.getColumnIndex('startPos'));
-    bookmark.endPos = resultSet.getLong(resultSet.getColumnIndex('endPos'));
-    bookmark.content = resultSet.getString(resultSet.getColumnIndex('content'));
-    bookmark.createTime = resultSet.getLong(resultSet.getColumnIndex('createTime'));
+    bookmark.id = resultSet.getLong(this.columnIndex(resultSet, 'id'));
+    bookmark.bookUrl = resultSet.getString(this.columnIndex(resultSet, 'bookUrl'));
+    bookmark.bookName = resultSet.getString(this.columnIndex(resultSet, 'bookName'));
+    bookmark.bookAuthor = resultSet.getString(this.columnIndex(resultSet, 'bookAuthor'));
+    bookmark.chapterIndex = resultSet.getLong(this.columnIndex(resultSet, 'chapterIndex'));
+    bookmark.chapterName = resultSet.getString(this.columnIndex(resultSet, 'chapterName'));
+    bookmark.pageIndex = resultSet.getLong(this.columnIndex(resultSet, 'pageIndex'));
+    bookmark.startPos = resultSet.getLong(this.columnIndex(resultSet, 'startPos'));
+    bookmark.endPos = resultSet.getLong(this.columnIndex(resultSet, 'endPos'));
+    bookmark.content = resultSet.getString(this.columnIndex(resultSet, 'content'));
+    bookmark.createTime = resultSet.getLong(this.columnIndex(resultSet, 'createTime'));
     return bookmark;
   }
 
@@ -1702,7 +1707,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.query(predicates, ['bookUrl']);
     const urls: string[] = [];
     try {
-      const column = resultSet.getColumnIndex('bookUrl');
+      const column = this.columnIndex(resultSet, 'bookUrl');
       while (resultSet.goToNextRow()) {
         urls.push(resultSet.getString(column));
       }
@@ -1856,12 +1861,12 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     try {
       while (resultSet.goToNextRow()) {
         const group = new BookGroup();
-        group.groupId = resultSet.getLong(resultSet.getColumnIndex('groupId'));
-        group.groupName = resultSet.getString(resultSet.getColumnIndex('groupName'));
-        group.order = resultSet.getLong(resultSet.getColumnIndex('groupOrder'));
-        group.show = resultSet.getLong(resultSet.getColumnIndex('show')) === 1;
-        group.enableRefresh = resultSet.getLong(resultSet.getColumnIndex('enableRefresh')) === 1;
-        group.pinned = resultSet.getLong(resultSet.getColumnIndex('pinned')) === 1;
+        group.groupId = resultSet.getLong(this.columnIndex(resultSet, 'groupId'));
+        group.groupName = resultSet.getString(this.columnIndex(resultSet, 'groupName'));
+        group.order = resultSet.getLong(this.columnIndex(resultSet, 'groupOrder'));
+        group.show = resultSet.getLong(this.columnIndex(resultSet, 'show')) === 1;
+        group.enableRefresh = resultSet.getLong(this.columnIndex(resultSet, 'enableRefresh')) === 1;
+        group.pinned = resultSet.getLong(this.columnIndex(resultSet, 'pinned')) === 1;
         groups.push(group);
       }
     } finally {
@@ -2021,30 +2026,60 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     return book;
   }
 
-  /** 列名到列号；整表读书时每个结果集只查一次，免得每行每列都跨一次原生接口按名字找。 */
+  /**
+   * 列名到列号；每个结果集只查一次（按结果集对象记住），免得每行每列都跨一次原生接口按名字找。
+   * 逐行读取的循环跑在主线程上，书架、书源、目录动辄几千行，这里省下的是成千上万次原生调用。
+   */
   private columnIndexMap(resultSet: relationalStore.ResultSet): Map<string, number> {
+    const cached = AppDatabase.resultSetColumns.get(resultSet);
+    if (cached) return cached;
     const columns = new Map<string, number>();
     const names = resultSet.columnNames || [];
-    for (let i = 0; i < names.length; i++) columns.set(names[i], i);
+    for (let i = 0; i < names.length; i++) {
+      if (!columns.has(names[i])) columns.set(names[i], i);
+    }
+    // SQLite 列名不分大小写：写法不同的名字也认，与原生 getColumnIndex 一致。
+    for (let i = 0; i < names.length; i++) {
+      const lower = names[i].toLowerCase();
+      if (!columns.has(lower)) columns.set(lower, i);
+    }
+    AppDatabase.resultSetColumns.set(resultSet, columns);
     return columns;
+  }
+
+  /**
+   * 与 resultSet.getColumnIndex 相同（没有这一列时为 -1），但同一结果集里每个列名只查一次：
+   * 先看列名表，表里没有的再问一次原生接口并记下结果（列名表取不到时也不会把有的列当成没有）。
+   */
+  private columnIndex(resultSet: relationalStore.ResultSet, column: string): number {
+    const columns = this.columnIndexMap(resultSet);
+    const index = columns.get(column);
+    if (index !== undefined) return index;
+    const lower = columns.get(column.toLowerCase());
+    if (lower !== undefined) return lower;
+    const native = resultSet.getColumnIndex(column);
+    columns.set(column, native);
+    return native;
   }
 
   private readStringColumn(resultSet: relationalStore.ResultSet, columns: Map<string, number>, column: string,
     fallback: string = ''): string {
-    const index = columns.get(column);
-    if (index === undefined) return fallback;
+    const known = columns.get(column);
+    const index = known !== undefined ? known : this.columnIndex(resultSet, column);
+    if (index < 0) return fallback;
     return resultSet.getString(index) || fallback;
   }
 
   private readLongColumn(resultSet: relationalStore.ResultSet, columns: Map<string, number>, column: string,
     fallback: number = 0): number {
-    const index = columns.get(column);
-    if (index === undefined) return fallback;
+    const known = columns.get(column);
+    const index = known !== undefined ? known : this.columnIndex(resultSet, column);
+    if (index < 0) return fallback;
     return resultSet.getLong(index);
   }
 
   private getStringColumn(resultSet: relationalStore.ResultSet, column: string, fallback: string = ''): string {
-    const index = resultSet.getColumnIndex(column);
+    const index = this.columnIndex(resultSet, column);
     if (index < 0) {
       return fallback;
     }
@@ -2052,7 +2087,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   }
 
   private getLongColumn(resultSet: relationalStore.ResultSet, column: string, fallback: number = 0): number {
-    const index = resultSet.getColumnIndex(column);
+    const index = this.columnIndex(resultSet, column);
     if (index < 0) {
       return fallback;
     }
@@ -2234,7 +2269,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     if (!this.store) return 0;
     const resultSet = await this.store.querySql('SELECT COUNT(*) as count FROM book_sources');
     try {
-      return resultSet.goToFirstRow() ? resultSet.getLong(resultSet.getColumnIndex('count')) : 0;
+      return resultSet.goToFirstRow() ? resultSet.getLong(this.columnIndex(resultSet, 'count')) : 0;
     } finally {
       resultSet.close();
     }
@@ -2355,7 +2390,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.querySql('SELECT bookSourceUrl FROM book_sources');
     try {
       while (resultSet.goToNextRow()) {
-        existing.add(resultSet.getString(resultSet.getColumnIndex('bookSourceUrl')));
+        existing.add(resultSet.getString(this.columnIndex(resultSet, 'bookSourceUrl')));
       }
     } finally {
       resultSet.close();
@@ -2376,7 +2411,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.querySql('SELECT bookSourceUrl, addedTime FROM book_sources');
     try {
       while (resultSet.goToNextRow()) {
-        times.set(resultSet.getString(resultSet.getColumnIndex('bookSourceUrl')),
+        times.set(resultSet.getString(this.columnIndex(resultSet, 'bookSourceUrl')),
           this.getLongColumn(resultSet, 'addedTime'));
       }
     } finally {
@@ -2423,19 +2458,19 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       while (resultSet.goToNextRow()) {
         const source = new BookSource();
         source.sourceFormat = this.getStringColumn(resultSet, 'jsLibHead') === NATIVE_SOURCE_JSLIB_HEAD ? 'native' : '';
-        source.bookSourceUrl = resultSet.getString(resultSet.getColumnIndex('bookSourceUrl'));
-        source.bookSourceName = resultSet.getString(resultSet.getColumnIndex('bookSourceName'));
-        source.bookSourceGroup = SourceGroupName.clean(resultSet.getString(resultSet.getColumnIndex('bookSourceGroup')));
-        source.loginUrl = resultSet.getString(resultSet.getColumnIndex('loginUrl'));
-        source.loginUi = resultSet.getString(resultSet.getColumnIndex('loginUi'));
-        source.loginCheckJs = resultSet.getString(resultSet.getColumnIndex('loginCheckJs'));
-        source.loginHeader = resultSet.getString(resultSet.getColumnIndex('loginHeader'));
-        source.exploreUrl = resultSet.getString(resultSet.getColumnIndex('exploreUrl'));
-        source.lastUpdateTime = resultSet.getLong(resultSet.getColumnIndex('lastUpdateTime'));
-        source.customOrder = resultSet.getLong(resultSet.getColumnIndex('customOrder'));
+        source.bookSourceUrl = resultSet.getString(this.columnIndex(resultSet, 'bookSourceUrl'));
+        source.bookSourceName = resultSet.getString(this.columnIndex(resultSet, 'bookSourceName'));
+        source.bookSourceGroup = SourceGroupName.clean(resultSet.getString(this.columnIndex(resultSet, 'bookSourceGroup')));
+        source.loginUrl = resultSet.getString(this.columnIndex(resultSet, 'loginUrl'));
+        source.loginUi = resultSet.getString(this.columnIndex(resultSet, 'loginUi'));
+        source.loginCheckJs = resultSet.getString(this.columnIndex(resultSet, 'loginCheckJs'));
+        source.loginHeader = resultSet.getString(this.columnIndex(resultSet, 'loginHeader'));
+        source.exploreUrl = resultSet.getString(this.columnIndex(resultSet, 'exploreUrl'));
+        source.lastUpdateTime = resultSet.getLong(this.columnIndex(resultSet, 'lastUpdateTime'));
+        source.customOrder = resultSet.getLong(this.columnIndex(resultSet, 'customOrder'));
         source.isPinned = this.getLongColumn(resultSet, 'isPinned') === 1;
-        source.enabled = resultSet.getLong(resultSet.getColumnIndex('enabled')) === 1;
-        source.enabledExplore = resultSet.getLong(resultSet.getColumnIndex('enabledExplore')) === 1;
+        source.enabled = resultSet.getLong(this.columnIndex(resultSet, 'enabled')) === 1;
+        source.enabledExplore = resultSet.getLong(this.columnIndex(resultSet, 'enabledExplore')) === 1;
         source.isLocked = this.getLongColumn(resultSet, 'isLocked') === 1;
         source.validationStatus = this.normalizeBookSourceValidationStatus(
           this.getLongColumn(resultSet, 'validationStatus'));
@@ -2479,7 +2514,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const urls: string[] = [];
     try {
       while (resultSet.goToNextRow()) {
-        urls.push(resultSet.getString(resultSet.getColumnIndex('bookSourceUrl')));
+        urls.push(resultSet.getString(this.columnIndex(resultSet, 'bookSourceUrl')));
       }
     } finally {
       resultSet.close();
@@ -3025,11 +3060,11 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   async getBookChapterCount(bookUrl: string): Promise<number> {
     if (!this.store) return 0;
-    const predicates = new relationalStore.RdbPredicates('book_chapters');
-    predicates.equalTo('bookUrl', bookUrl);
-    const resultSet = await this.store.query(predicates, []);
+    // rowCount 要把整本目录逐行走一遍（在主线程），COUNT(*) 走 bookUrl 索引只回一行。
+    const resultSet = await this.store.querySql(
+      'SELECT COUNT(*) AS n FROM book_chapters WHERE bookUrl = ?', [bookUrl]);
     try {
-      return resultSet.rowCount;
+      return resultSet.goToFirstRow() ? resultSet.getLong(0) : 0;
     } finally {
       resultSet.close();
     }
@@ -3042,8 +3077,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       'SELECT chapterIndex, length(content) AS len FROM book_contents WHERE bookUrl = ?', [bookUrl]);
     const lengths: number[] = [];
     try {
-      const indexColumn = resultSet.getColumnIndex('chapterIndex');
-      const lengthColumn = resultSet.getColumnIndex('len');
+      const indexColumn = this.columnIndex(resultSet, 'chapterIndex');
+      const lengthColumn = this.columnIndex(resultSet, 'len');
       while (resultSet.goToNextRow()) {
         const index = resultSet.getLong(indexColumn);
         if (index < 0 || index > 1000000) continue;
@@ -3069,12 +3104,12 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.query(predicates, expected ? ['content', 'chapterUrl', 'chapterName'] : ['content']);
     try {
       if (!resultSet.goToFirstRow()) return '';
-      if (expected && !CachedChapterRealign.matches(resultSet.getString(resultSet.getColumnIndex('chapterUrl')) || '',
-        resultSet.getString(resultSet.getColumnIndex('chapterName')) || '', expected)) {
+      if (expected && !CachedChapterRealign.matches(resultSet.getString(this.columnIndex(resultSet, 'chapterUrl')) || '',
+        resultSet.getString(this.columnIndex(resultSet, 'chapterName')) || '', expected)) {
         console.warn('[AppDatabase] cached content belongs to another chapter, ignore:', chapterIndex);
         return '';
       }
-      return resultSet.getString(resultSet.getColumnIndex('content')) || '';
+      return resultSet.getString(this.columnIndex(resultSet, 'content')) || '';
     } finally {
       resultSet.close();
     }
@@ -3363,7 +3398,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
         `${AppDatabase.ONLINE_CONTENT_WHERE} LIMIT ?)`, [batchSize]);
     let pending = 0;
     try {
-      if (resultSet.goToFirstRow()) pending = resultSet.getLong(resultSet.getColumnIndex('n'));
+      if (resultSet.goToFirstRow()) pending = resultSet.getLong(this.columnIndex(resultSet, 'n'));
     } finally {
       resultSet.close();
     }
@@ -3435,7 +3470,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.querySql(
       `SELECT SUM(MAX(contentBytes, 0)) AS total FROM book_contents WHERE ${AppDatabase.ONLINE_CONTENT_WHERE} AND pinned = ${pinned ? 1 : 0}`);
     try {
-      return resultSet.goToFirstRow() ? resultSet.getLong(resultSet.getColumnIndex('total')) : 0;
+      return resultSet.goToFirstRow() ? resultSet.getLong(this.columnIndex(resultSet, 'total')) : 0;
     } finally {
       resultSet.close();
     }
@@ -3450,16 +3485,16 @@ export class AppDatabase implements BookSourceRuntimePersistence {
         `FROM book_contents WHERE ${AppDatabase.ONLINE_CONTENT_WHERE}${onlyAuto ? ' AND pinned = 0' : ''} ` +
         'ORDER BY usedAt ASC');
     try {
-      const rid = resultSet.getColumnIndex('rid');
-      const book = resultSet.getColumnIndex('bookUrl');
-      const bytes = resultSet.getColumnIndex('bytes');
-      const usedAt = resultSet.getColumnIndex('usedAt');
+      const rid = this.columnIndex(resultSet, 'rid');
+      const book = this.columnIndex(resultSet, 'bookUrl');
+      const bytes = this.columnIndex(resultSet, 'bytes');
+      const usedAt = this.columnIndex(resultSet, 'usedAt');
       while (resultSet.goToNextRow()) {
         const entry = new CachedContentEntry();
         entry.rowId = resultSet.getLong(rid);
-        entry.chapterIndex = resultSet.getLong(resultSet.getColumnIndex('chapterIndex'));
-        entry.revision = resultSet.getLong(resultSet.getColumnIndex('cacheRevision'));
-        entry.pinned = resultSet.getLong(resultSet.getColumnIndex('pinned')) === 1;
+        entry.chapterIndex = resultSet.getLong(this.columnIndex(resultSet, 'chapterIndex'));
+        entry.revision = resultSet.getLong(this.columnIndex(resultSet, 'cacheRevision'));
+        entry.pinned = resultSet.getLong(this.columnIndex(resultSet, 'pinned')) === 1;
         entry.bookUrl = resultSet.getString(book);
         entry.bytes = resultSet.getLong(bytes);
         entry.usedAt = resultSet.getLong(usedAt);
@@ -3683,8 +3718,8 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.query(predicates, ['starts', 'ends']);
     try {
       if (!resultSet.goToFirstRow()) return null;
-      const starts = JSON.parse(resultSet.getString(resultSet.getColumnIndex('starts'))) as number[];
-      const ends = JSON.parse(resultSet.getString(resultSet.getColumnIndex('ends'))) as number[];
+      const starts = JSON.parse(resultSet.getString(this.columnIndex(resultSet, 'starts'))) as number[];
+      const ends = JSON.parse(resultSet.getString(this.columnIndex(resultSet, 'ends'))) as number[];
       if (!Array.isArray(starts) || !Array.isArray(ends) || starts.length === 0 || starts.length !== ends.length) {
         return null;
       }
@@ -3761,6 +3796,16 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   }
 
   /** bookUrl 为空时列出全部。 */
+  /** 下载过离线音频（合计大小大于 0）的书，一条汇总查询；听书页“已下载”角标用，免得逐本列出文件。 */
+  async getAudioOfflineBookUrlsWithBytes(): Promise<Set<string>> {
+    const urls = new Set<string>();
+    if (!this.store) return urls;
+    const rs = await this.store.querySql(
+      'SELECT bookUrl FROM audio_offline_files GROUP BY bookUrl HAVING SUM(MAX(bytes, 0)) > 0', []);
+    try { while (rs.goToNextRow()) urls.add(rs.getString(0)); } finally { rs.close(); }
+    return urls;
+  }
+
   async listAudioOfflineFiles(bookUrl: string = ''): Promise<AudioOfflineFile[]> {
     return bookUrl ? await this.queryAudioOfflineFiles(' WHERE bookUrl=?', [bookUrl]) :
       await this.queryAudioOfflineFiles('', []);
@@ -3882,9 +3927,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       'WHERE r.bookUrl=c.bookUrl AND r.chapterIndex=c.chapterIndex AND i.state=\'missing\')', [bookUrl]);
     const counts: Map<number, number> = new Map();
     try {
-      const indexColumn = resultSet.getColumnIndex('chapterIndex');
-      const dateColumn = resultSet.getColumnIndex('cacheDate');
-      const charsColumn = resultSet.getColumnIndex('contentChars');
+      const indexColumn = this.columnIndex(resultSet, 'chapterIndex');
+      const dateColumn = this.columnIndex(resultSet, 'cacheDate');
+      const charsColumn = this.columnIndex(resultSet, 'contentChars');
       while (resultSet.goToNextRow()) {
         const index = resultSet.getLong(indexColumn);
         cacheDates.set(index, resultSet.getLong(dateColumn));
@@ -3927,17 +3972,18 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   private resultSetToBookChapter(resultSet: relationalStore.ResultSet): BookChapter {
     const chapter = new BookChapter();
-    chapter.url = resultSet.getString(resultSet.getColumnIndex('url'));
-    chapter.title = resultSet.getString(resultSet.getColumnIndex('title'));
-    chapter.bookUrl = resultSet.getString(resultSet.getColumnIndex('bookUrl'));
-    chapter.index = resultSet.getLong(resultSet.getColumnIndex('chapterIndex'));
-    chapter.isVip = resultSet.getLong(resultSet.getColumnIndex('isVip')) === 1;
-    chapter.isPay = resultSet.getLong(resultSet.getColumnIndex('isPay')) === 1;
-    chapter.resourceUrl = resultSet.getString(resultSet.getColumnIndex('resourceUrl'));
-    chapter.tag = resultSet.getString(resultSet.getColumnIndex('tag'));
-    chapter.start = resultSet.getLong(resultSet.getColumnIndex('startOffset'));
-    chapter.end = resultSet.getLong(resultSet.getColumnIndex('endOffset'));
-    chapter.variable = resultSet.getString(resultSet.getColumnIndex('variable'));
+    const columns = this.columnIndexMap(resultSet);
+    chapter.url = this.readStringColumn(resultSet, columns, 'url');
+    chapter.title = this.readStringColumn(resultSet, columns, 'title');
+    chapter.bookUrl = this.readStringColumn(resultSet, columns, 'bookUrl');
+    chapter.index = this.readLongColumn(resultSet, columns, 'chapterIndex');
+    chapter.isVip = this.readLongColumn(resultSet, columns, 'isVip') === 1;
+    chapter.isPay = this.readLongColumn(resultSet, columns, 'isPay') === 1;
+    chapter.resourceUrl = this.readStringColumn(resultSet, columns, 'resourceUrl');
+    chapter.tag = this.readStringColumn(resultSet, columns, 'tag');
+    chapter.start = this.readLongColumn(resultSet, columns, 'startOffset');
+    chapter.end = this.readLongColumn(resultSet, columns, 'endOffset');
+    chapter.variable = this.readStringColumn(resultSet, columns, 'variable');
     return chapter;
   }
 
@@ -3950,9 +3996,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     try {
       while (resultSet.goToNextRow()) {
         const keyword = new SearchKeyword();
-        keyword.keyword = resultSet.getString(resultSet.getColumnIndex('keyword'));
-        keyword.usage = resultSet.getLong(resultSet.getColumnIndex('usage'));
-        keyword.lastUseTime = resultSet.getLong(resultSet.getColumnIndex('lastUseTime'));
+        keyword.keyword = resultSet.getString(this.columnIndex(resultSet, 'keyword'));
+        keyword.usage = resultSet.getLong(this.columnIndex(resultSet, 'usage'));
+        keyword.lastUseTime = resultSet.getLong(this.columnIndex(resultSet, 'lastUseTime'));
         keywords.push(keyword);
       }
     } finally {
@@ -3970,7 +4016,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     let usage = 0;
     try {
       if (resultSet.goToFirstRow()) {
-        usage = resultSet.getLong(resultSet.getColumnIndex('usage')) + 1;
+        usage = resultSet.getLong(this.columnIndex(resultSet, 'usage')) + 1;
       }
     } finally {
       resultSet.close();
@@ -4181,9 +4227,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     try {
       while (resultSet.goToNextRow()) {
         const row = new ReadStatsRow();
-        row.dayKey = resultSet.getString(resultSet.getColumnIndex('dayKey'));
-        row.bookUrl = resultSet.getString(resultSet.getColumnIndex('bookUrl'));
-        row.durationMs = resultSet.getLong(resultSet.getColumnIndex('durationMs'));
+        row.dayKey = resultSet.getString(this.columnIndex(resultSet, 'dayKey'));
+        row.bookUrl = resultSet.getString(this.columnIndex(resultSet, 'bookUrl'));
+        row.durationMs = resultSet.getLong(this.columnIndex(resultSet, 'durationMs'));
         row.bookKey = this.getStringColumn(resultSet, 'bookKey');
         row.deviceId = this.getStringColumn(resultSet, 'deviceId');
         row.deviceName = this.getStringColumn(resultSet, 'deviceName');
