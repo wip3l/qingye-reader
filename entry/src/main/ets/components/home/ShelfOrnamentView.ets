@@ -11,7 +11,8 @@ const PLAIN_FILTER: number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 
  * - 干花：瓶身加三束花枝，点一下三束以不同幅度来回摇，掉几粒花籽。
  * - 烛台：烛身、火苗、光晕，火苗平时轻轻跳，点一下像被风带过；周围有一圈暖光。
  * - 收音机：背景声开着时旋钮亮灯、有音符飘出来；点它由外面去开关背景声。
- * - 地球仪：支架是一张图，球面是按真实球面预先渲好的转一圈 36 帧（拼成一张图），点一下顺序放一遍。
+ * - 地球仪：支架是一张图，球面是按真实球面预先渲好的转一圈 120 帧（拼成一张图），点一下顺序放一遍，
+ *   相邻两帧按进度叠化；不转的时候盖一张清晰的静止帧。
  * - 相框：点一下由外面换一张里面的画（最近读的书的封面），这里只管把传进来的那张画上去。
  * 走时和常驻动画只在自己出现在屏幕里时运行，滚出去或页面被盖住就停。
  */
@@ -27,8 +28,8 @@ export struct ShelfOrnamentView {
   @Prop accent: string = '#2F5D50';
   /** 相框里换上的那张图；空串是相框自带的风景。 */
   @Prop @Watch('onFrameCoverChanged') frameCover: string = '';
-  private static readonly GLOBE_FRAMES: number = 36;
-  private static readonly GLOBE_COLUMNS: number = 6;
+  private static readonly GLOBE_FRAMES: number = 120;
+  private static readonly GLOBE_COLUMNS: number = 12;
   private static readonly GLOBE_CELL: number = 48;
   /** 只画样子：不走时、没有常驻动画、点了没反应（设置页里的小图、多选时、被拿起来的那一件留在架上的本体）。 */
   @Prop @Watch('syncLive') still: boolean = false;
@@ -48,8 +49,11 @@ export struct ShelfOrnamentView {
   @State gustGlow: number = 1;
   @State wobble: number = 0;
   @State press: number = 1;
-  // 球面现在露出的是第几帧（0–35）；不转的时候停在第 0 帧。
+  // 球面现在露出的是第几帧（0–119），和下一帧叠上来的分量（0–1）；不转的时候停在第 0 帧。
   @State globeFrame: number = 0;
+  @State globeBlend: number = 0;
+  // 正在转：这时收起上面那张静止帧，露出下面的转动帧。
+  @State globeTurning: boolean = false;
   // 淡出时还要画着上一张，所以另存一份。
   @State frameShown: string = '';
   @State noteA: number = 0;
@@ -213,7 +217,10 @@ export struct ShelfOrnamentView {
     }));
   }
 
-  /** 转一圈：两秒多里把 36 帧从头放到尾，先快后慢，停回第 0 帧（和第 36 帧是同一个朝向）。 */
+  /**
+   * 转一圈：两秒多里把 120 帧从头放到尾，先快后慢，停回第 0 帧（和第 120 帧是同一个朝向）。
+   * 一帧 3°，慢下来以后一帧要停好几个刷新周期，所以每个刷新周期都按小数部分把下一帧叠上来，看着是连续在转。
+   */
   private spinGlobe(): void {
     if (this.globeSpinning) return;
     this.globeSpinning = true;
@@ -221,17 +228,28 @@ export struct ShelfOrnamentView {
       this.globeSpinning = false;
       this.globeAnimator = null;
       this.globeFrame = 0;
+      this.globeBlend = 0;
+      this.globeTurning = false;
     };
     try {
       const animator = this.getUIContext().createAnimator({
-        duration: 2300, easing: 'cubic-bezier(0.2, 0.6, 0.3, 1)', delay: 0, fill: 'forwards',
+        duration: 2400, easing: 'cubic-bezier(0.22, 0.5, 0.2, 1)', delay: 0, fill: 'forwards',
         direction: 'normal', iterations: 1, begin: 0, end: ShelfOrnamentView.GLOBE_FRAMES
       });
       this.globeAnimator = animator;
+      try {
+        // 只有这一小块在动时屏幕会自己降刷新率，转起来发顿；转的这两秒要满帧。
+        animator.setExpectedFrameRateRange({ min: 60, max: 120, expected: 120 });
+      } catch (_) {
+        // 设不上就按系统给的帧率放。
+      }
       animator.onFrame = (value: number): void => {
-        const frame = Math.floor(value) % ShelfOrnamentView.GLOBE_FRAMES;
+        const whole = Math.floor(value);
+        const frame = whole % ShelfOrnamentView.GLOBE_FRAMES;
         if (frame !== this.globeFrame) this.globeFrame = frame;
+        this.globeBlend = value - whole;
       };
+      this.globeTurning = true;
       animator.onFinish = finish;
       animator.onCancel = finish;
       animator.play();
@@ -415,23 +433,52 @@ export struct ShelfOrnamentView {
   @Builder
   globe() {
     this.layer($r('app.media.shelf_deco_globe_stand'))
-    // 球面：36 帧拼成 6 列 6 行，每格 48 见方（球直径 46，四周留一圈透明边），这里只露出当前那一格。
-    // 球心在摆件的 (30, 33)。
+    // 球面：120 帧拼成 12 列 10 行，每格 48 见方（球直径 46，四周留一圈透明边），这里只露出当前那一格，
+    // 上面再叠半透明的下一格。转动帧是两倍图（动起来看不出），停着的时候盖一张三倍的静止帧。球心在摆件的 (30, 33)。
     Stack({ alignContent: Alignment.TopStart }) {
-      Image($r('app.media.shelf_deco_globe_spin'))
-        .width(ShelfOrnamentView.GLOBE_CELL * ShelfOrnamentView.GLOBE_COLUMNS)
-        .height(ShelfOrnamentView.GLOBE_CELL * ShelfOrnamentView.GLOBE_FRAMES / ShelfOrnamentView.GLOBE_COLUMNS)
+      this.globeSheet(false)
+      this.globeSheet(true)
+      Image($r('app.media.shelf_deco_globe_ball'))
+        .width(ShelfOrnamentView.GLOBE_CELL)
+        .height(ShelfOrnamentView.GLOBE_CELL)
         .objectFit(ImageFit.Fill)
         .syncLoad(true)
         .draggable(false)
         .colorFilter(this.dim())
-        .position({ x: -(this.globeFrame % ShelfOrnamentView.GLOBE_COLUMNS) * ShelfOrnamentView.GLOBE_CELL,
-          y: -Math.floor(this.globeFrame / ShelfOrnamentView.GLOBE_COLUMNS) * ShelfOrnamentView.GLOBE_CELL })
+        .opacity(this.globeTurning ? 0 : 1)
+        .animation({ duration: 160, curve: Curve.EaseOut })
     }
     .width(ShelfOrnamentView.GLOBE_CELL)
     .height(ShelfOrnamentView.GLOBE_CELL)
     .clip(true)
     .position({ x: 6, y: 9 })
+  }
+
+  private globeSheetX(frame: number): number {
+    return -(frame % ShelfOrnamentView.GLOBE_COLUMNS) * ShelfOrnamentView.GLOBE_CELL;
+  }
+
+  private globeSheetY(frame: number): number {
+    return -Math.floor(frame / ShelfOrnamentView.GLOBE_COLUMNS) * ShelfOrnamentView.GLOBE_CELL;
+  }
+
+  /**
+   * 转动帧那张拼图，挪到只露出当前格；ahead 的那一层露出下一格，按叠化分量半透明地盖在上面。
+   * 帧号和分量在这里面读（按值传进来的参数不会跟着状态重画）。平时被静止帧盖着，不用抢在首帧解码。
+   */
+  @Builder
+  globeSheet(ahead: boolean) {
+    Image($r('app.media.shelf_deco_globe_spin'))
+      .width(ShelfOrnamentView.GLOBE_CELL * ShelfOrnamentView.GLOBE_COLUMNS)
+      .height(ShelfOrnamentView.GLOBE_CELL * ShelfOrnamentView.GLOBE_FRAMES / ShelfOrnamentView.GLOBE_COLUMNS)
+      .objectFit(ImageFit.Fill)
+      .draggable(false)
+      .colorFilter(this.dim())
+      .opacity(ahead ? this.globeBlend : 1)
+      .position({
+        x: this.globeSheetX(ahead ? (this.globeFrame + 1) % ShelfOrnamentView.GLOBE_FRAMES : this.globeFrame),
+        y: this.globeSheetY(ahead ? (this.globeFrame + 1) % ShelfOrnamentView.GLOBE_FRAMES : this.globeFrame)
+      })
   }
 
   @Builder
