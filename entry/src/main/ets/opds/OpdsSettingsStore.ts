@@ -1,7 +1,7 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { util } from '@kit.ArkTS';
-import { OpdsServerConfig, OPDS_KIND_BOOKORBIT } from './OpdsModels';
+import { OpdsServerConfig, OPDS_KIND_BOOKORBIT, OPDS_LOGIN_WEB } from './OpdsModels';
 
 export class OpdsSettingsStore {
   private static readonly STORE_NAME: string = 'opds_settings';
@@ -80,6 +80,9 @@ export class OpdsSettingsStore {
     result.syncEnabled = result.kind === OPDS_KIND_BOOKORBIT && source.syncEnabled === true;
     result.syncUsername = String(source.syncUsername || '').trim();
     result.lastSyncAt = Math.max(0, Math.floor(Number(source.lastSyncAt) || 0));
+    result.loginMode = result.kind === OPDS_KIND_BOOKORBIT &&
+      String(source.loginMode || '').trim().toLowerCase() === OPDS_LOGIN_WEB ? OPDS_LOGIN_WEB : 'opds';
+    result.loginExpired = result.loginMode === OPDS_LOGIN_WEB && source.loginExpired === true;
     return result;
   }
 
@@ -94,6 +97,17 @@ export class OpdsSettingsStore {
     const found = servers.find((item: OpdsServerConfig): boolean => item.id === serverId);
     if (!found) return;
     found.lastSyncAt = Math.max(0, Math.floor(time));
+    const store = await preferences.getPreferences(context, OpdsSettingsStore.STORE_NAME);
+    await store.put(OpdsSettingsStore.KEY_CONNECTIONS, JSON.stringify(servers));
+    await store.flush();
+  }
+
+  /** 网页账号的令牌续不上了（或重新登录成功）：只改这个标记，不动更新时间和“当前书库”。 */
+  static async markLoginExpired(context: Context, serverId: string, expired: boolean): Promise<void> {
+    const servers = await OpdsSettingsStore.loadServers(context);
+    const found = servers.find((item: OpdsServerConfig): boolean => item.id === serverId);
+    if (!found || found.loginExpired === expired) return;
+    found.loginExpired = expired;
     const store = await preferences.getPreferences(context, OpdsSettingsStore.STORE_NAME);
     await store.put(OpdsSettingsStore.KEY_CONNECTIONS, JSON.stringify(servers));
     await store.flush();

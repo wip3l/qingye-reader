@@ -15,14 +15,17 @@ let OpdsXmlParser;
 let opdsFormatOfType;
 let opdsCatalogCandidates;
 let opdsIdentityHref;
+let bookOrbitFileKey;
+let bookOrbitFileId;
 let orbit;
+let orbitWeb;
 try {
-  for (const name of ['OpdsXmlParser.ts', 'OpdsModels.ts', 'BookOrbitSync.ts']) {
+  for (const name of ['OpdsXmlParser.ts', 'OpdsModels.ts', 'BookOrbitSync.ts', 'BookOrbitWeb.ts']) {
     let text = fs.readFileSync(path.join(moduleDir, name), 'utf8');
-    if (name === 'OpdsXmlParser.ts') {
-      const rewritten = text.replace(/(from\s+['"])(\.\/OpdsModels)(['"])/g, '$1$2.ts$3');
-      if (rewritten === text && !/from\s+['"]\.\/OpdsModels\.ts['"]/.test(text)) {
-        throw new Error(`无法为 node 回归改写 OpdsXmlParser.ts 的相对导入: ${name}`);
+    if (name === 'OpdsXmlParser.ts' || name === 'BookOrbitWeb.ts') {
+      const rewritten = text.replace(/(from\s+['"])(\.\/(?:OpdsModels|BookOrbitSync))(['"])/g, '$1$2.ts$3');
+      if (rewritten === text) {
+        throw new Error(`无法为 node 回归改写相对导入: ${name}`);
       }
       text = rewritten;
     }
@@ -35,7 +38,10 @@ try {
   opdsFormatOfType = models.opdsFormatOfType;
   opdsCatalogCandidates = models.opdsCatalogCandidates;
   opdsIdentityHref = models.opdsIdentityHref;
+  bookOrbitFileKey = models.bookOrbitFileKey;
+  bookOrbitFileId = models.bookOrbitFileId;
   orbit = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitSync.ts')).href);
+  orbitWeb = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitWeb.ts')).href);
 } finally {
   fs.rmSync(stagingDir, { recursive: true, force: true });
 }
@@ -418,6 +424,163 @@ function main() {
   assertTrue(orbit.bookOrbitIsAhead(0.62, 0.4), 'orbit: 书库明显靠后要提示');
   assertTrue(!orbit.bookOrbitIsAhead(0.402, 0.4), 'orbit: 差不到半个百分点不提示');
   assertTrue(!orbit.bookOrbitIsAhead(0.3, 0.4), 'orbit: 书库靠前不提示');
+
+  // ---- BookOrbit：两种登录方式下的同一个文件 ----
+  assertEquals(bookOrbitFileKey('https://b.example/api/v1/opds/7/download?fileId=11&selection=AAA.bbb'),
+    'bookorbit-file:11', 'file: OPDS 链接按文件编号认');
+  assertEquals(bookOrbitFileKey('https://b.example/api/v1/opds/7/download?fileId=11&variant=original&selection=A'),
+    'bookorbit-file:11', 'file: original 就是文件本身');
+  assertEquals(bookOrbitFileKey('https://b.example/api/v1/opds/7/download?fileId=11&variant=kepub'),
+    'bookorbit-file:11:kepub', 'file: 转换过的格式另算');
+  assertEquals(bookOrbitFileKey('https://b.example/api/v1/books/files/11/download'),
+    'bookorbit-file:11', 'file: 接口链接和 OPDS 链接认成同一个文件');
+  assertEquals(bookOrbitFileKey('https://b.example/api/v1/opds/7/download?selection=A'), '', 'file: 没有文件编号认不出');
+  assertEquals(bookOrbitFileKey('https://c.example/get/epub/5/lib?fileId=3'), '', 'file: 其他书库的链接不认');
+  assertEquals(bookOrbitFileId('https://b.example/api/v1/opds/7/download?fileId=11&variant=kepub'), '11',
+    'file: 取文件编号');
+  assertEquals(bookOrbitFileId('https://c.example/a.epub'), '', 'file: 认不出时为空');
+
+  // ---- BookOrbit：网页账号的地址 ----
+  assertEquals(orbit.bookOrbitSiteUrl('https://books.example.com/api/v1/libraries'),
+    'https://books.example.com', 'web: 网页账号存的地址取回站点地址');
+  assertEquals(orbit.bookOrbitCatalogUrl('https://books.example.com/api/v1/libraries'),
+    'https://books.example.com/api/v1/opds', 'web: 换回 OPDS 账号时的目录地址');
+  assertEquals(orbit.bookOrbitSyncUrl('https://books.example.com/lib/api/v1/libraries'),
+    'https://books.example.com/lib/api/v1/koreader', 'web: 子路径下的同步地址');
+  assertEquals(orbitWeb.bookOrbitLibrariesUrl('https://books.example.com/'),
+    'https://books.example.com/api/v1/libraries', 'web: 站点地址补出入口');
+  assertEquals(orbitWeb.bookOrbitLibrariesUrl('https://books.example.com/api/v1/opds'),
+    'https://books.example.com/api/v1/libraries', 'web: OPDS 目录地址换成入口');
+  assertEquals(orbitWeb.bookOrbitLoginUrl('http://192.168.1.5:3000'),
+    'http://192.168.1.5:3000/api/v1/auth/login', 'web: 登录地址');
+  assertEquals(orbitWeb.bookOrbitProgressUrl('https://books.example.com/api/v1/libraries', '42'),
+    'https://books.example.com/api/v1/books/files/42/progress', 'web: 进度地址');
+
+  // ---- BookOrbit：登录与令牌 ----
+  assertEquals(JSON.parse(orbitWeb.bookOrbitLoginBody(' kai ', 'p w', 'Mate')),
+    { username: 'kai', password: 'p w', clientKind: 'native', deviceLabel: 'Mate' }, 'web: 登录请求体');
+  const issued = orbitWeb.bookOrbitTokensFromResponse(JSON.stringify({
+    accessToken: 'A1', accessTokenExpiresAt: '2030-01-01T00:10:00.000Z',
+    refreshToken: 'R1', refreshTokenExpiresAt: '2030-02-01T00:00:00.000Z', sessionId: 3, user: { id: 1 }
+  }));
+  assertEquals([issued.accessToken, issued.refreshToken, issued.accessExpiresAt, issued.refreshExpiresAt],
+    ['A1', 'R1', Date.parse('2030-01-01T00:10:00.000Z'), Date.parse('2030-02-01T00:00:00.000Z')], 'web: 登录响应取令牌');
+  assertEquals(orbitWeb.bookOrbitTokensFromResponse('{"accessToken":"A1"}'), null, 'web: 没有续期令牌的响应不算登录');
+  assertEquals(orbitWeb.bookOrbitTokensFromResponse('<html>login</html>'), null, 'web: 回的是网页不算登录');
+  const renewed = orbitWeb.bookOrbitTokensFromResponse('{"accessToken":"A2","accessTokenExpiresAt":"2030-01-01T00:20:00.000Z"}', issued);
+  assertEquals([renewed.accessToken, renewed.refreshToken, renewed.refreshExpiresAt],
+    ['A2', 'R1', issued.refreshExpiresAt], 'web: 续期响应没带新续期令牌时沿用旧的');
+  const rotated = orbitWeb.bookOrbitTokensFromResponse('{"accessToken":"A3","refreshToken":"R2"}', issued);
+  assertEquals([rotated.refreshToken, rotated.refreshExpiresAt], ['R2', 0], 'web: 续期令牌换新');
+  const restored = orbitWeb.bookOrbitTokensFromSecret(orbitWeb.bookOrbitTokensToSecret(issued));
+  assertEquals([restored.accessToken, restored.accessExpiresAt, restored.refreshToken, restored.refreshExpiresAt],
+    [issued.accessToken, issued.accessExpiresAt, issued.refreshToken, issued.refreshExpiresAt], 'web: 令牌存取来回一致');
+  assertEquals(orbitWeb.bookOrbitTokensFromSecret('hunter2'), null, 'web: 存的是 OPDS 密码时不当令牌');
+  assertEquals(orbitWeb.bookOrbitTokensFromSecret(''), null, 'web: 没存过');
+  const beforeExpiry = Date.parse('2030-01-01T00:00:00.000Z');
+  assertTrue(issued.accessUsable(beforeExpiry), 'web: 访问令牌离到期还远时可用');
+  assertTrue(!issued.accessUsable(Date.parse('2030-01-01T00:09:30.000Z')), 'web: 离到期不到一分钟就先换');
+  assertTrue(issued.renewable(Date.parse('2030-01-15T00:00:00.000Z')), 'web: 续期令牌在有效期内');
+  assertTrue(!issued.renewable(Date.parse('2030-02-02T00:00:00.000Z')), 'web: 续期令牌过期');
+  assertTrue(orbitWeb.bookOrbitPasswordLoginEnabled('{"passwordLoginEnabled":true,"oidcProviders":[]}'), 'web: 允许密码登录');
+  assertTrue(!orbitWeb.bookOrbitPasswordLoginEnabled('{"passwordLoginEnabled":false}'), 'web: 站点关了密码登录');
+  assertTrue(orbitWeb.bookOrbitPasswordLoginEnabled('not json'), 'web: 认不出登录选项时照常登录');
+  assertTrue(orbitWeb.bookOrbitLoginFailure(401, '{"message":"Invalid credentials"}').indexOf('账号或密码不对') === 0,
+    'web: 密码不对');
+  assertTrue(orbitWeb.bookOrbitLoginFailure(401,
+    '{"message":"locked","errorCode":"ACCOUNT_LOCKED","retryAfterSeconds":130}').indexOf('约 3 分钟') > 0, 'web: 账号被锁');
+  assertTrue(orbitWeb.bookOrbitLoginFailure(404, '').indexOf('没有找到 BookOrbit') > 0, 'web: 地址不对');
+
+  // ---- BookOrbit：列表请求 ----
+  const libraryRequest = orbitWeb.bookOrbitListRequest('https://b.example/api/v1/libraries/3/books?page=2&sort=title');
+  assertEquals(libraryRequest.url, 'https://b.example/api/v1/libraries/3/books', 'web: 书库列表的请求地址');
+  assertEquals(JSON.parse(libraryRequest.body),
+    { pagination: { page: 2, size: 50 }, sort: [{ field: 'title', dir: 'asc' }] }, 'web: 书库列表的查询体');
+  const defaultRequest = orbitWeb.bookOrbitListRequest('https://b.example/api/v1/books/query?page=0');
+  assertEquals(JSON.parse(defaultRequest.body),
+    { pagination: { page: 0, size: 50 }, sort: [{ field: 'addedAt', dir: 'desc' }] }, 'web: 默认按最近添加');
+  const searchRequest = orbitWeb.bookOrbitListRequest('https://b.example/api/v1/books/query?page=0&q=%E4%B8%89%E4%BD%93%20II');
+  assertEquals(searchRequest.url, 'https://b.example/api/v1/books/query', 'web: 搜索的请求地址');
+  assertEquals(JSON.parse(searchRequest.body),
+    { pagination: { page: 0, size: 50 }, q: '三体 II', sort: [] }, 'web: 搜索的查询体');
+  assertEquals(orbitWeb.bookOrbitListRequest('https://b.example/api/v1/libraries'), null, 'web: 入口不是列表请求');
+  assertEquals(orbitWeb.bookOrbitListRequest('https://b.example/api/v1/books/9'), null, 'web: 详情不是列表请求');
+
+  // ---- BookOrbit：接口数据换成目录 ----
+  const orbitLibraries = orbitWeb.bookOrbitLibrariesFeed(JSON.stringify([
+    { id: 1, name: '小说', displayOrder: 0 }, { id: 2, name: '漫画', displayOrder: 1 }
+  ]), 'https://b.example/api/v1/libraries');
+  assertEquals(orbitLibraries.entries.map((entry) => [entry.title, entry.navigationLink().href]), [
+    ['全部图书', 'https://b.example/api/v1/books/query?page=0'],
+    ['小说', 'https://b.example/api/v1/libraries/1/books?page=0'],
+    ['漫画', 'https://b.example/api/v1/libraries/2/books?page=0']
+  ], 'web: 入口目录');
+  assertTrue(orbitLibraries.isNavigationFeed(), 'web: 入口是导航目录');
+  assertEquals(orbitLibraries.searchLink().href, 'https://b.example/api/v1/books/query?page=0&q={searchTerms}', 'web: 搜索模板');
+  const orbitSingle = orbitWeb.bookOrbitLibrariesFeed('[{"id":5,"name":"书"}]', 'https://b.example/api/v1/libraries');
+  assertEquals(orbitSingle.entries.map((entry) => entry.title), ['书'], 'web: 只有一个书库时不加“全部图书”');
+  assertThrows(() => orbitWeb.bookOrbitLibrariesFeed('{"message":"nope"}', 'https://b.example/api/v1/libraries'),
+    ['无法识别'], 'web: 书库列表内容不对');
+
+  const orbitPageUrl = 'https://b.example/api/v1/libraries/1/books?page=0&sort=title';
+  const orbitBooks = orbitWeb.bookOrbitBooksFeed(JSON.stringify({
+    total: 120, page: 0, size: 50,
+    items: [
+      { id: 7, title: '三体', authors: ['刘慈欣'], seriesName: '地球往事', seriesIndex: 1, genres: ['科幻'], tags: ['x'],
+        language: 'zh', publisher: '重庆出版社', hasCover: true, coverVersion: 'v 1', addedAt: '2026-01-01T00:00:00Z',
+        updatedAt: null, subtitle: '第一部',
+        files: [
+          { id: 11, format: 'epub', role: 'primary', sizeBytes: 2048 },
+          { id: 12, format: 'm4b', role: 'content', sizeBytes: 9 },
+          { id: 13, format: 'jpg', role: 'cover', sizeBytes: 9 },
+          { id: 14, format: 'azw3', role: 'content', sizeBytes: null }
+        ] },
+      { id: 8, title: null, authors: [], seriesName: null, seriesIndex: null, genres: [], tags: [], hasCover: false,
+        files: [{ id: 21, format: 'pdf', role: 'primary', sizeBytes: 5 }] },
+      { id: 9, title: '只有音频', authors: [], files: [{ id: 31, format: 'mp3', role: 'primary', sizeBytes: 5 }] }
+    ]
+  }), orbitPageUrl);
+  assertEquals(orbitBooks.entries.map((entry) => entry.title), ['三体', '未命名'], 'web: 只有音频的书不列出');
+  const orbitFirst = orbitBooks.entries[0];
+  assertEquals([orbitFirst.displayAuthor(), orbitFirst.series, orbitFirst.categories, orbitFirst.language, orbitFirst.publisher, orbitFirst.summary],
+    ['刘慈欣', '地球往事 #1', ['科幻'], 'zh', '重庆出版社', '第一部'], 'web: 图书条目的字段');
+  assertEquals(orbitFirst.acquisitionLinks().map((link) => [link.href, link.type, link.length]), [
+    ['https://b.example/api/v1/books/files/11/download', 'application/epub+zip', 2048],
+    ['https://b.example/api/v1/books/files/14/download', 'application/vnd.amazon.ebook', 0]
+  ], 'web: 可下载的文件（不含音频和封面）');
+  assertEquals(orbitFirst.acquisitionLinks().map((link) => opdsFormatOfType(link.type)), ['epub', 'azw3'], 'web: 浏览页认得出格式');
+  assertEquals(orbitFirst.artworkThumbnail(), 'https://b.example/api/v1/books/7/thumbnail?t=v%201', 'web: 封面缩略图');
+  assertEquals(orbitFirst.alternateEntryLink().href, 'https://b.example/api/v1/books/7', 'web: 详情地址');
+  assertEquals(orbitFirst.navigationLink(), null, 'web: 图书条目不当目录点开');
+  assertEquals(orbitBooks.entries[1].artworkThumbnail(), '', 'web: 没封面的书不给封面地址');
+  assertEquals(orbitBooks.nextLink().href, 'https://b.example/api/v1/libraries/1/books?page=1&sort=title', 'web: 下一页');
+  assertEquals(orbitBooks.totalResults, 120, 'web: 总数');
+  const orbitSortGroups = orbitBooks.facetGroups();
+  assertEquals(orbitSortGroups.length, 1, 'web: 一组排序项');
+  assertEquals(orbitSortGroups[0].links.map((link) => [link.title, link.activeFacet]),
+    [['最近添加', false], ['书名', true], ['作者', false], ['最近阅读', false]], 'web: 排序项和当前选中');
+  assertEquals(orbitSortGroups[0].links[3].href, 'https://b.example/api/v1/libraries/1/books?page=0&sort=read', 'web: 排序项的地址');
+  const orbitLastPage = orbitWeb.bookOrbitBooksFeed('{"items":[{"id":1,"title":"a","files":[{"id":2,"format":"txt","role":"primary"}]}],"total":51,"page":1,"size":50}',
+    'https://b.example/api/v1/books/query?page=1&q=a');
+  assertEquals(orbitLastPage.nextLink(), null, 'web: 最后一页没有下一页');
+  assertEquals(orbitLastPage.facetGroups().length, 0, 'web: 搜索结果不给排序项');
+  assertThrows(() => orbitWeb.bookOrbitBooksFeed('[]', orbitPageUrl), ['无法识别'], 'web: 图书列表内容不对');
+  const orbitDetail = orbitWeb.bookOrbitDetailEntry(JSON.stringify({
+    id: 7, title: '三体', description: '<p>文化大革命如火如荼进行的同时……</p>',
+    authors: [{ id: 1, name: '刘慈欣', sortName: null }], files: [{ id: 11, format: 'kepub', role: 'primary', sizeBytes: 1 }]
+  }), 'https://b.example/api/v1/books/7');
+  assertEquals([orbitDetail.displayAuthor(), orbitDetail.contentIsHtml, orbitDetail.displayText().indexOf('文化大革命') > 0],
+    ['刘慈欣', true, true], 'web: 详情带简介');
+  assertEquals(opdsFormatOfType(orbitDetail.acquisitionLinks()[0].type), 'epub', 'web: KEPUB 按 EPUB 读');
+
+  // ---- BookOrbit：网页账号的进度 ----
+  assertEquals(orbitWeb.bookOrbitProgressFromResponse('{"cfi":null,"percentage":0,"textUpdatedAt":null}').found, false,
+    'web: 没读过的文件不算有进度');
+  const orbitRead = orbitWeb.bookOrbitProgressFromResponse('{"cfi":"epubcfi(/6/4)","percentage":62.5,"textUpdatedAt":"2026-01-01T00:00:00Z"}');
+  assertEquals([orbitRead.found, orbitRead.fraction], [true, 0.625], 'web: 百分数换成比例');
+  assertEquals(orbitWeb.bookOrbitProgressFromResponse('oops'), null, 'web: 进度内容不对');
+  assertEquals(JSON.parse(orbitWeb.bookOrbitProgressBody(0.123456)), { percentage: 12.35 }, 'web: 推进度按百分数');
+  assertEquals(JSON.parse(orbitWeb.bookOrbitProgressBody(2)), { percentage: 100 }, 'web: 比例封顶');
 }
 
 try {

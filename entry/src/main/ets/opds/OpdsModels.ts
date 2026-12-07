@@ -52,6 +52,39 @@ export function opdsCatalogCandidates(url: string): string[] {
   return candidates;
 }
 
+/**
+ * BookOrbit 下载链接指向的文件，形如 "bookorbit-file:12"（带转换格式时是 "bookorbit-file:12:kepub"）；
+ * 不是它的下载链接时返回空串。OPDS 目录里的链接（/opds/<书号>/download?fileId=12）和网页账号用的
+ * 接口链接（/api/v1/books/files/12/download）指向同一个文件时结果相同，所以换登录方式后还认得出已下载的书。
+ */
+export function bookOrbitFileKey(href: string): string {
+  const value = (href || '').replace(/#.*$/, '');
+  const queryAt = value.indexOf('?');
+  const path = queryAt < 0 ? value : value.substring(0, queryAt);
+  const direct = path.match(/\/api\/v\d+\/books\/files\/(\d+)\/download$/i);
+  if (direct) return `bookorbit-file:${direct[1]}`;
+  if (queryAt < 0 || !/\/opds\/\d+\/download$/i.test(path)) return '';
+  let fileId = '';
+  let variant = '';
+  for (const part of value.substring(queryAt + 1).split('&')) {
+    const at = part.indexOf('=');
+    const name = (at < 0 ? part : part.substring(0, at)).toLowerCase();
+    const text = at < 0 ? '' : part.substring(at + 1);
+    if (name === 'fileid' && /^\d+$/.test(text)) fileId = text;
+    if (name === 'variant') variant = text.toLowerCase();
+  }
+  if (!fileId) return '';
+  // original 就是文件本身，和接口链接下到的是同一份。
+  if (variant === 'original') variant = '';
+  return variant ? `bookorbit-file:${fileId}:${variant}` : `bookorbit-file:${fileId}`;
+}
+
+/** BookOrbit 下载链接里的文件编号；认不出时返回空串。 */
+export function bookOrbitFileId(href: string): string {
+  const key = bookOrbitFileKey(href);
+  return key ? key.split(':')[1] : '';
+}
+
 // 算书籍身份用的获取链接。BookOrbit 的 EPUB 下载链接带 selection 参数，里面含文件内容版本，
 // 服务器改写文件后就变，照原样算身份会把同一本书当成新书，所以去掉；下载仍用原链接。
 // 只认它的下载路径（/opds/<书号>/download），其他书库的链接原样返回。
@@ -260,9 +293,22 @@ export class OpdsServerConfig {
   syncUsername: string = '';
   /** BookOrbit：上次同步成功的时间。 */
   lastSyncAt: number = 0;
+  /**
+   * BookOrbit 的登录方式。'opds'：它设置里单独建的 OPDS 账号（进度同步另走 KOReader 账号）；
+   * 'web'：网页账号，登录一次换回令牌，浏览、下载、进度都用它，本机不存密码。
+   */
+  loginMode: string = 'opds';
+  /** 网页账号：令牌续不上了，要重新登录。 */
+  loginExpired: boolean = false;
 }
 
 export const OPDS_KIND_BOOKORBIT: string = 'bookorbit';
+export const OPDS_LOGIN_WEB: string = 'web';
+
+/** 这个书库是不是用网页账号登录的 BookOrbit。 */
+export function opdsUsesWebLogin(server: OpdsServerConfig | null | undefined): boolean {
+  return !!server && server.kind === OPDS_KIND_BOOKORBIT && server.loginMode === OPDS_LOGIN_WEB;
+}
 
 export class OpdsFeedCacheEntry {
   feed: OpdsFeed = new OpdsFeed();

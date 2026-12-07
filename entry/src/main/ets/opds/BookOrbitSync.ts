@@ -1,18 +1,20 @@
 // BookOrbit 书库的地址换算、认书用的文件指纹取样位置、全书进度与章内位置的互换。
 // 都是纯函数，不依赖系统接口，scripts/opds-parser-check.mjs 直接加载校验。
 
-// 接口根地址。存下来的目录地址形如 https://host/api/v1/opds，用户新填的是站点地址 https://host。
-function bookOrbitApiRoot(url: string): string {
+// 接口根地址（https://host/api/v1）。存下来的地址形如 https://host/api/v1/opds（OPDS 账号）或
+// https://host/api/v1/libraries（网页账号），用户新填的是站点地址 https://host。
+export function bookOrbitApiRoot(url: string): string {
   const value = (url || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
   if (!value) return '';
-  if (/\/api\/v\d+\/opds$/i.test(value)) return value.substring(0, value.length - '/opds'.length);
+  const api = value.match(/^(.*\/api\/v\d+)(?:\/.*)?$/i);
+  if (api) return api[1];
   return `${value.replace(/\/opds$/i, '')}/api/v1`;
 }
 
-/** 站点地址（表单和列表里显示的那一段）：去掉目录地址后面的 /api/v1/opds 或 /opds。 */
+/** 站点地址（表单和列表里显示的那一段）：去掉存下来的地址里 /api/v1 往后的部分，或末尾的 /opds。 */
 export function bookOrbitSiteUrl(url: string): string {
   const value = (url || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '');
-  return value.replace(/\/api\/v\d+\/opds$/i, '').replace(/\/opds$/i, '');
+  return value.replace(/\/api\/v\d+(?:\/.*)?$/i, '').replace(/\/opds$/i, '');
 }
 
 /** 书库目录地址。它的 /opds 回的是网页，目录在 /api/v1/opds。 */

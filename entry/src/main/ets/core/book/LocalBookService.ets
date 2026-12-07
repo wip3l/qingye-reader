@@ -26,7 +26,7 @@ import { FileHashTask } from '../concurrency/FileHashTask';
 import { TxtTocRuleStore } from '../../utils/TxtTocRuleStore';
 import { ReadBookEngine } from './ReadBookEngine';
 import { copyFile, saveDocuments, selectDocuments } from '../../platform/Files';
-import { opdsIdentityHref } from '../../opds/OpdsModels';
+import { bookOrbitFileKey, opdsIdentityHref } from '../../opds/OpdsModels';
 
 
 export class LocalBookExportResult {
@@ -676,18 +676,22 @@ export class LocalBookService {
     return `webdav://${connectionId}/`;
   }
 
+  // BookOrbit 的书按“书库 + 文件编号”认，两种登录方式下到的同一个文件是同一本书；其他书库按获取链接认。
   static opdsBookUrl(serverId: string, acquisitionUrl: string): string {
-    return `${LocalBookService.opdsBookUrlPrefix(serverId)}${LocalBookService.hashText(opdsIdentityHref(acquisitionUrl))}`;
+    const identity = bookOrbitFileKey(acquisitionUrl) || opdsIdentityHref(acquisitionUrl);
+    return `${LocalBookService.opdsBookUrlPrefix(serverId)}${LocalBookService.hashText(identity)}`;
   }
 
   /**
    * 判断一本 OPDS 书是否已在书架时要查的全部书架地址：现行的在前；
-   * 获取链接在算身份时被归一化过的，再带上按原链接算的旧地址（归一化之前下载的书存的是它）。
+   * 后面是以前的算法存下的旧地址（按归一化后的链接、按原链接），那时下载的书存的是它们。
    */
   static opdsBookUrlCandidates(serverId: string, acquisitionUrl: string): string[] {
+    const prefix = LocalBookService.opdsBookUrlPrefix(serverId);
     const urls: string[] = [LocalBookService.opdsBookUrl(serverId, acquisitionUrl)];
-    if (opdsIdentityHref(acquisitionUrl) !== acquisitionUrl) {
-      urls.push(`${LocalBookService.opdsBookUrlPrefix(serverId)}${LocalBookService.hashText(acquisitionUrl)}`);
+    for (const legacy of [opdsIdentityHref(acquisitionUrl), acquisitionUrl]) {
+      const url = `${prefix}${LocalBookService.hashText(legacy)}`;
+      if (urls.indexOf(url) < 0) urls.push(url);
     }
     return urls;
   }
@@ -701,7 +705,14 @@ export class LocalBookService {
     name: string, format: string, acquisitionUrl: string, remoteSize: number,
     documentHash: string = ''): Promise<Book> {
     if (!LocalBookService.isSupportedFormat(format)) throw new Error(LocalBookService.UNSUPPORTED_FORMAT_MESSAGE);
-    const identity = LocalBookService.opdsBookUrl(serverId, acquisitionUrl);
+    // 重新下载一本按旧算法存过的书时沿用它原来的地址，免得书架上多出一本。
+    let identity = LocalBookService.opdsBookUrl(serverId, acquisitionUrl);
+    for (const candidate of LocalBookService.opdsBookUrlCandidates(serverId, acquisitionUrl)) {
+      if (await appDb.getBook(candidate)) {
+        identity = candidate;
+        break;
+      }
+    }
     const storageVariables: Record<string, string> = {
       'storageKind': 'opds',
       'opdsServerId': serverId,

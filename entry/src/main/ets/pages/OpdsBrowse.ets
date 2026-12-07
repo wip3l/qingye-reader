@@ -13,7 +13,8 @@ import {
   OpdsFeedCacheEntry,
   OpdsLink,
   OpdsSearchTemplate,
-  OpdsServerConfig
+  OpdsServerConfig,
+  opdsUsesWebLogin
 } from '../opds/OpdsModels';
 import { OpdsSecretStore } from '../opds/OpdsSecretStore';
 import { OpdsSettingsStore } from '../opds/OpdsSettingsStore';
@@ -835,7 +836,8 @@ struct OpdsBrowsePage {
           .fontColor(Color.White)
           .backgroundColor(this.accentColor())
           .onClick(() => this.retry())
-        if (this.errorCode === 'auth') {
+        // 用网页账号登录的 BookOrbit 靠令牌，过期了要回书库列表重新登录，网页里登录帮不上忙。
+        if (this.errorCode === 'auth' && !opdsUsesWebLogin(this.server)) {
           Button('网页登录')
             .fontColor(this.primaryTextColor())
             .backgroundColor(this.softColor())
@@ -1556,6 +1558,25 @@ struct OpdsBrowsePage {
     });
     this.ensureCover(this.detailArtworkRaw());
     this.prefetchImportedStates();
+    this.loadDetailText(entry);
+  }
+
+  /** 用网页账号登录的 BookOrbit：列表里不带简介，详情打开后再取这本书的条目补上。 */
+  loadDetailText(entry: OpdsEntry): void {
+    const client = this.client;
+    const link = entry.alternateEntryLink();
+    if (!client || !link || !opdsUsesWebLogin(this.server)) return;
+    const run = async (): Promise<void> => {
+      try {
+        const full = await client.fetchEntry(link.href);
+        const text = this.computeDetailText(full);
+        if (!text || !this.showDetail || this.detailEntry !== entry) return;
+        this.detailText = text;
+        this.detailTextLong = text.length > 160;
+      } catch (_) {
+      }
+    };
+    run();
   }
 
   onDetailFlagChanged(): void {

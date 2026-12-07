@@ -3,9 +3,11 @@ import deviceInfo from '@ohos.deviceInfo';
 import { HdsListItem, HdsSwipeActionOptions } from '../platform/Hds';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { syncSystemBars } from '../utils/SystemBars';
-import { OpdsServerConfig, OPDS_KIND_BOOKORBIT } from '../opds/OpdsModels';
+import { OpdsServerConfig, OPDS_KIND_BOOKORBIT, OPDS_LOGIN_WEB, opdsUsesWebLogin } from '../opds/OpdsModels';
 import { bookOrbitCatalogUrl, bookOrbitSiteUrl } from '../opds/BookOrbitSync';
 import { BookOrbitSyncClient } from '../opds/BookOrbitSyncClient';
+import { BookOrbitSession } from '../opds/BookOrbitSession';
+import { BookOrbitTokens, bookOrbitLibrariesUrl, bookOrbitTokensFromSecret } from '../opds/BookOrbitWeb';
 import { OpdsSettingsStore } from '../opds/OpdsSettingsStore';
 import { OpdsSecretStore } from '../opds/OpdsSecretStore';
 import { OpdsClient } from '../opds/OpdsClient';
@@ -67,6 +69,12 @@ struct OpdsServersPage {
   @State draftSyncSeparate: boolean = false;
   @State draftSyncUsername: string = '';
   @State draftSyncPassword: string = '';
+  /** BookOrbit 表单里选的登录方式：网页账号（默认）还是 OPDS 账号。 */
+  @State draftWebLogin: boolean = true;
+  /** 用网页账号登录、但登录已经过期（或本机没有登录状态）的书库。 */
+  @State expiredIds: string[] = [];
+  /** 正在编辑的书库原来存的 OPDS 密码；切到网页账号再切回来时填回去。 */
+  private savedOpdsPassword: string = '';
   private editorDialogSession: SystemDialogSession = new SystemDialogSession();
 
   aboutToAppear(): void {
@@ -264,19 +272,41 @@ struct OpdsServersPage {
     Row({ space: AppSpacing.LG }) {
       SymbolGlyph(this.isOrbit() ? $r('sys.symbol.star_planet') : $r('sys.symbol.bookshelf'))
         .fontSize(26)
-        .fontColor([this.accentColor()])
+        .fontColor([this.isLoginExpired(server) ? ThemeRuntime.warningColor(this.appDarkMode) : this.accentColor()])
       Column({ space: AppSpacing.XS }) {
-        Text(server.name)
-          .fontSize(AppFontSize.BODY_LARGE)
-          .fontColor(this.primaryTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Row({ space: AppSpacing.SM }) {
+          Text(server.name)
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontColor(this.primaryTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
+          if (this.isOrbit()) {
+            // 两种登录方式的书库排在一起，靠这个小标签分清。
+            Text(opdsUsesWebLogin(server) ? '网页账号' : 'OPDS 账号')
+              .fontSize(11)
+              .fontColor(opdsUsesWebLogin(server) ? this.accentColor() : this.subTextColor())
+              .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: 2, bottom: 2 })
+              .borderRadius(9)
+              .backgroundColor(opdsUsesWebLogin(server) ? `#1F${this.accentColor().substring(1)}` : this.softColor())
+              .flexShrink(0)
+          }
+        }
+        .width('100%')
         Text(this.isOrbit() ? bookOrbitSiteUrl(server.baseUrl) : OpdsKavita.maskedUrl(server.baseUrl))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.isOrbit()) {
+        if (this.isOrbit() && this.isLoginExpired(server)) {
+          Text('登录已过期，点开重新登录')
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ThemeRuntime.warningColor(this.appDarkMode))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        if (this.isOrbit() && !this.isLoginExpired(server)) {
           Row({ space: AppSpacing.XS }) {
             if (server.syncEnabled) {
               SymbolGlyph($r('sys.symbol.icloud'))
@@ -596,41 +626,101 @@ struct OpdsServersPage {
           }
           .width('100%')
           Divider().color(ThemeRuntime.dividerColor(this.appDarkMode))
-          Column({ space: AppSpacing.MD }) {
-            Column({ space: AppSpacing.XXS }) {
-              Text('账号')
-                .fontSize(AppFontSize.BODY)
-                .fontColor(this.primaryTextColor())
-              Text('在 BookOrbit 的设置 › OPDS 里创建，不是网页登录的账号')
-                .fontSize(AppFontSize.CAPTION)
-                .fontColor(this.subTextColor())
+          // 两种登录方式各是一整块（输入框跟着重建），切换时填的内容才会换过来。
+          if (this.draftWebLogin) {
+            Column({ space: AppSpacing.MD }) {
+              Column({ space: AppSpacing.XXS }) {
+                Text('账号')
+                  .fontSize(AppFontSize.BODY)
+                  .fontColor(this.primaryTextColor())
+                Text('就是登录 BookOrbit 网页用的账号。密码只在登录时用一次，本机不保存')
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(this.subTextColor())
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              Row({ space: AppSpacing.MD }) {
+                Column() {
+                  this.orbitField('账号', this.draftUsername, '账号', false, (value: string) => {
+                    this.draftUsername = value;
+                  })
+                }
+                .layoutWeight(1)
+                Column() {
+                  this.orbitField('密码', this.draftPassword, this.editingStillLoggedIn() ? '不改就留空' : '密码', true,
+                    (value: string) => {
+                      this.draftPassword = value;
+                    })
+                }
+                .layoutWeight(1)
+              }
+              .width('100%')
+              Row({ space: AppSpacing.XS }) {
+                Text('没有密码（单点登录）？改用 OPDS 账号')
+                  .fontSize(AppFontSize.BODY)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.accentColor())
+                SymbolGlyph($r('sys.symbol.chevron_right'))
+                  .fontSize(12)
+                  .fontColor([this.accentColor()])
+              }
+              .height(44)
+              .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
+              .accessibilityGroup(true)
+              .accessibilityText('没有密码，改用 OPDS 账号')
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick(() => this.switchOrbitLogin(false))
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
-            Row({ space: AppSpacing.MD }) {
-              Column() {
-                this.orbitField('账号', this.draftUsername, '账号', false, (value: string) => {
-                  this.draftUsername = value;
-                })
+          }
+          if (!this.draftWebLogin) {
+            Column({ space: AppSpacing.MD }) {
+              Column({ space: AppSpacing.XXS }) {
+                Text('OPDS 账号')
+                  .fontSize(AppFontSize.BODY)
+                  .fontColor(this.primaryTextColor())
+                Text('在 BookOrbit 的设置 › OPDS 里创建，不是网页登录的账号')
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(this.subTextColor())
               }
-              .layoutWeight(1)
-              Column() {
-                this.orbitField('密码', this.draftPassword, '密码', true, (value: string) => {
-                  this.draftPassword = value;
-                })
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              Row({ space: AppSpacing.MD }) {
+                Column() {
+                  this.orbitField('OPDS 账号', this.draftUsername, '账号', false, (value: string) => {
+                    this.draftUsername = value;
+                  })
+                }
+                .layoutWeight(1)
+                Column() {
+                  this.orbitField('OPDS 密码', this.draftPassword, '密码', true, (value: string) => {
+                    this.draftPassword = value;
+                  })
+                }
+                .layoutWeight(1)
               }
-              .layoutWeight(1)
+              .width('100%')
+              Text('改回用网页账号登录')
+                .fontSize(AppFontSize.BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentColor())
+                .height(44)
+                .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .onClick(() => this.switchOrbitLogin(true))
             }
             .width('100%')
+            .alignItems(HorizontalAlign.Start)
           }
-          .width('100%')
           Divider().color(ThemeRuntime.dividerColor(this.appDarkMode))
           Row({ space: AppSpacing.MD }) {
             Column({ space: AppSpacing.XXS }) {
               Text('同步阅读进度')
                 .fontSize(AppFontSize.BODY)
                 .fontColor(this.primaryTextColor())
-              Text('要先在 BookOrbit 的设置 › KOReader 里建好同步账号')
+              Text(this.draftWebLogin ? '开书时取书库里的进度，合书时把本机的推上去' :
+                '要先在 BookOrbit 的设置 › KOReader 里建好同步账号')
                 .fontSize(AppFontSize.CAPTION)
                 .fontColor(this.subTextColor())
             }
@@ -644,7 +734,7 @@ struct OpdsServersPage {
             })
           }
           .width('100%')
-          if (this.draftSyncEnabled && !this.draftSyncSeparate) {
+          if (!this.draftWebLogin && this.draftSyncEnabled && !this.draftSyncSeparate) {
             Row({ space: AppSpacing.MD }) {
               SymbolGlyph($r('sys.symbol.icloud'))
                 .fontSize(18)
@@ -669,7 +759,7 @@ struct OpdsServersPage {
             .borderRadius(ThemeRuntime.mediumRadius())
             .backgroundColor(`#1A${this.accentColor().substring(1)}`)
           }
-          if (this.draftSyncEnabled && this.draftSyncSeparate) {
+          if (!this.draftWebLogin && this.draftSyncEnabled && this.draftSyncSeparate) {
             Column({ space: AppSpacing.XS }) {
               Row({ space: AppSpacing.MD }) {
                 Column() {
@@ -719,7 +809,7 @@ struct OpdsServersPage {
           .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode))
           .fontColor(this.primaryTextColor())
           .onClick(() => this.closeEditorDialog())
-        Button('连接')
+        Button(this.orbitSubmitText())
           .layoutWeight(1)
           .height(42)
           .backgroundColor(DialogStyle.fill('primary', this.appDarkMode))
@@ -738,7 +828,52 @@ struct OpdsServersPage {
 
   async loadServers(): Promise<void> {
     const all = await OpdsSettingsStore.loadServers(getContext(this));
-    this.servers = all.filter((item: OpdsServerConfig): boolean => item.kind === this.kind);
+    const servers = all.filter((item: OpdsServerConfig): boolean => item.kind === this.kind);
+    // 网页账号的书库：除了续期被拒时记下的标记，本机没有登录状态（换了设备、从备份恢复）也算过期。
+    const expired: string[] = [];
+    for (const server of servers) {
+      if (!opdsUsesWebLogin(server)) continue;
+      let lost = server.loginExpired;
+      if (!lost) {
+        try {
+          const tokens = bookOrbitTokensFromSecret(await OpdsSecretStore.password(getContext(this), server.id));
+          lost = !tokens || !tokens.renewable(Date.now());
+        } catch (_) {
+          lost = true;
+        }
+      }
+      if (lost) expired.push(server.id);
+    }
+    this.expiredIds = expired;
+    this.servers = servers;
+  }
+
+  isLoginExpired(server: OpdsServerConfig): boolean {
+    return opdsUsesWebLogin(server) && this.expiredIds.indexOf(server.id) >= 0;
+  }
+
+  /** 正在编辑一个用网页账号登录、登录还有效的书库：这时不填密码也能保存别的改动。 */
+  editingStillLoggedIn(): boolean {
+    const existing = this.servers.find((item: OpdsServerConfig): boolean => item.id === this.editingServerId);
+    return !!existing && opdsUsesWebLogin(existing) && !this.isLoginExpired(existing);
+  }
+
+  orbitSubmitText(): string {
+    if (!this.draftWebLogin) return '连接';
+    return this.editingStillLoggedIn() && !this.draftPassword ? '保存' : '登录';
+  }
+
+  /** 表单里换登录方式。两种方式的账号不是同一个：换回书库原来的方式时填回原来的，否则清空。 */
+  switchOrbitLogin(web: boolean): void {
+    const existing = this.servers.find((item: OpdsServerConfig): boolean => item.id === this.editingServerId);
+    if (existing && opdsUsesWebLogin(existing) === web) {
+      this.draftUsername = existing.username;
+      this.draftPassword = web ? '' : this.savedOpdsPassword;
+    } else {
+      this.draftUsername = '';
+      this.draftPassword = '';
+    }
+    this.draftWebLogin = web;
   }
 
   orbitSyncText(server: OpdsServerConfig): string {
@@ -760,6 +895,10 @@ struct OpdsServersPage {
 
   openServer(server: OpdsServerConfig): void {
     if (this.busy) return;
+    if (this.isLoginExpired(server)) {
+      this.openEditDialog(server);
+      return;
+    }
     router.pushUrl({ url: 'pages/OpdsBrowse', params: { serverId: server.id, title: server.name } })
       .catch((error: Error) => {
         HdsFeedback.showToast(`无法打开书库：${this.message(error)}`);
@@ -822,11 +961,13 @@ struct OpdsServersPage {
     } catch (error) {
       const failure = error instanceof OpdsError ? error : null;
       const detail = failure ? failure.userMessage : this.message(error);
-      if (failure && failure.code === 'auth') {
+      if (failure && failure.code === 'auth' && !opdsUsesWebLogin(server)) {
         HdsFeedback.showToast(`连接失败：${detail}，请检查账号和密码`);
       } else {
         HdsFeedback.showToast(`连接失败：${detail}`);
       }
+      // 网页账号登录过期时卡片上要标出来。
+      if (opdsUsesWebLogin(server)) await this.loadServers();
     } finally {
       this.busy = false;
       this.busyText = '';
@@ -841,6 +982,11 @@ struct OpdsServersPage {
       buttons: [{ text: '取消', color: this.subTextColor() }, { text: '删除', color: ThemeRuntime.dangerColor(this.appDarkMode) }]
     });
     if (confirmation.index !== 1) return;
+    if (opdsUsesWebLogin(server)) {
+      // 顺带让服务器作废这次登录；连不上就算了，不等它。
+      const secret = await OpdsSecretStore.password(getContext(this), server.id);
+      BookOrbitSession.drop(server, secret).catch((): void => {});
+    }
     await OpdsSecretStore.deletePassword(getContext(this), server.id);
     await OpdsSecretStore.deletePassword(getContext(this), OpdsSettingsStore.syncSecretId(server.id));
     await OpdsSettingsStore.deleteServer(getContext(this), server.id);
@@ -879,6 +1025,8 @@ struct OpdsServersPage {
     this.draftSyncSeparate = false;
     this.draftSyncUsername = '';
     this.draftSyncPassword = '';
+    this.draftWebLogin = true;
+    this.savedOpdsPassword = '';
     this.openEditorDialog();
   }
 
@@ -890,7 +1038,10 @@ struct OpdsServersPage {
     this.draftNeedLogin = server.authType === 'basic';
     this.draftUsername = server.username;
     this.draftRememberPassword = server.rememberPassword;
-    this.draftPassword = await OpdsSecretStore.password(getContext(this), server.id);
+    // 网页账号的书库存的是令牌不是密码：密码框留空，要重新登录才填。
+    this.draftWebLogin = this.isOrbit() && opdsUsesWebLogin(server);
+    this.savedOpdsPassword = this.draftWebLogin ? '' : await OpdsSecretStore.password(getContext(this), server.id);
+    this.draftPassword = this.savedOpdsPassword;
     this.draftSyncEnabled = server.syncEnabled;
     this.draftSyncSeparate = !!server.syncUsername;
     this.draftSyncUsername = server.syncUsername;
@@ -926,9 +1077,14 @@ struct OpdsServersPage {
     this.draftSyncSeparate = false;
     this.draftSyncUsername = '';
     this.draftSyncPassword = '';
+    this.savedOpdsPassword = '';
   }
 
-  /** BookOrbit 表单的“连接”：先连上书库（顺带校验账号），开了同步再校验同步账号，都过了才保存。 */
+  /**
+   * BookOrbit 表单的“登录 / 连接”，都过了才保存。
+   * 网页账号：用账号密码登录一次换回令牌，只存令牌；登录还有效、站点和账号都没改时可以不填密码。
+   * OPDS 账号：先连上书库（顺带校验账号），开了同步再校验同步账号。
+   */
   async submitOrbitDialog(): Promise<void> {
     if (this.busy) return;
     const site = bookOrbitSiteUrl(this.draftBaseUrl);
@@ -936,13 +1092,18 @@ struct OpdsServersPage {
       HdsFeedback.showToast('站点地址必须以 http:// 或 https:// 开头');
       return;
     }
+    const web = this.draftWebLogin;
     const username = this.draftUsername.trim();
     const password = this.draftPassword;
-    if (!username || !password) {
-      HdsFeedback.showToast('请填写账号和密码');
+    const existing = this.servers.find((item: OpdsServerConfig): boolean =>
+      item.id === this.editingServerId);
+    const keepLogin = web && !password && !!existing && this.editingStillLoggedIn() &&
+      existing.username === username && bookOrbitSiteUrl(existing.baseUrl) === site;
+    if (!username || (!password && !keepLogin)) {
+      HdsFeedback.showToast(web && this.editingStillLoggedIn() ? '改了站点地址或账号要重新登录，请填写密码' : '请填写账号和密码');
       return;
     }
-    const separate = this.draftSyncEnabled && this.draftSyncSeparate;
+    const separate = !web && this.draftSyncEnabled && this.draftSyncSeparate;
     const syncUsername = separate ? this.draftSyncUsername.trim() : '';
     const syncPassword = separate ? this.draftSyncPassword : '';
     if (separate && (!syncUsername || !syncPassword)) {
@@ -950,8 +1111,6 @@ struct OpdsServersPage {
       return;
     }
     const server = new OpdsServerConfig();
-    const existing = this.servers.find((item: OpdsServerConfig): boolean =>
-      item.id === this.editingServerId);
     if (existing) {
       server.id = existing.id;
       server.createdAt = existing.createdAt;
@@ -959,8 +1118,9 @@ struct OpdsServersPage {
       server.lastSyncAt = existing.lastSyncAt;
     }
     server.kind = OPDS_KIND_BOOKORBIT;
+    server.loginMode = web ? OPDS_LOGIN_WEB : 'opds';
     server.name = this.draftName.trim() || 'BookOrbit';
-    server.baseUrl = bookOrbitCatalogUrl(site);
+    server.baseUrl = web ? bookOrbitLibrariesUrl(site) : bookOrbitCatalogUrl(site);
     server.authType = 'basic';
     server.username = username;
     server.rememberPassword = true;
@@ -968,20 +1128,30 @@ struct OpdsServersPage {
     server.syncUsername = syncUsername;
     this.showServerEditorDialog = false;
     this.busy = true;
-    this.busyText = '正在连接书库...';
+    this.busyText = web ? (keepLogin ? '正在保存...' : '正在登录...') : '正在连接书库...';
     this.busyProgress = 30;
     let failure = '';
     let warning = '';
+    let tokens: BookOrbitTokens | null = null;
     try {
-      try {
-        const catalog = await new OpdsClient(server, password).fetchCatalog(server.baseUrl);
-        server.baseUrl = catalog.url;
-      } catch (error) {
-        // 改已有的书库时连不上网（不在家、服务器没开）照样存，账号不对或地址不对才拦下。
-        if (existing && this.isOffline(error as Object)) warning = '；暂时连不上书库，账号还没校验';
-        else failure = `连接失败：${this.failureText(error as Object)}`;
+      if (web && !keepLogin) {
+        try {
+          tokens = await BookOrbitSession.login(site, username, password, this.orbitDeviceLabel());
+        } catch (error) {
+          failure = `登录失败：${this.failureText(error as Object)}`;
+        }
       }
-      if (!failure && !warning && server.syncEnabled) {
+      if (!web) {
+        try {
+          const catalog = await new OpdsClient(server, password).fetchCatalog(server.baseUrl);
+          server.baseUrl = catalog.url;
+        } catch (error) {
+          // 改已有的书库时连不上网（不在家、服务器没开）照样存，账号不对或地址不对才拦下。
+          if (existing && this.isOffline(error as Object)) warning = '；暂时连不上书库，账号还没校验';
+          else failure = `连接失败：${this.failureText(error as Object)}`;
+        }
+      }
+      if (!web && !failure && !warning && server.syncEnabled) {
         this.busyText = '正在校验同步账号...';
         this.busyProgress = 65;
         try {
@@ -998,21 +1168,41 @@ struct OpdsServersPage {
         }
       }
       if (!failure) {
-        const saved = await OpdsSettingsStore.saveServer(getContext(this), server);
-        try {
-          await OpdsSecretStore.savePassword(getContext(this), saved.id, password, true);
-          await OpdsSecretStore.savePassword(getContext(this), OpdsSettingsStore.syncSecretId(saved.id),
-            syncPassword, !!syncPassword);
-        } catch (credentialError) {
-          await OpdsSecretStore.savePassword(getContext(this), saved.id, password, false);
-          await OpdsSecretStore.savePassword(getContext(this), OpdsSettingsStore.syncSecretId(saved.id),
-            syncPassword, false);
-          warning += '；系统密钥库不可用，密码仅本次会话有效';
-          console.warn('[OPDS] 凭据持久化已降级:', this.message(credentialError as Object));
+        const context = getContext(this);
+        // 原来是网页账号、这次换了登录方式或重新登录：原来那次登录用不上了，让服务器作废它。
+        if (existing && opdsUsesWebLogin(existing) && !keepLogin) {
+          const stale = await OpdsSecretStore.password(context, existing.id);
+          BookOrbitSession.drop(existing, stale).catch((): void => {});
+        }
+        const saved = await OpdsSettingsStore.saveServer(context, server);
+        if (web) {
+          if (tokens) {
+            const secret = BookOrbitSession.adopt(saved, tokens);
+            try {
+              await OpdsSecretStore.savePassword(context, saved.id, secret, true);
+            } catch (credentialError) {
+              await OpdsSecretStore.savePassword(context, saved.id, secret, false);
+              warning += '；系统密钥库不可用，这次登录只在本次运行期间有效';
+              console.warn('[OPDS] 凭据持久化已降级:', this.message(credentialError as Object));
+            }
+          }
+          await OpdsSecretStore.deletePassword(context, OpdsSettingsStore.syncSecretId(saved.id));
+        } else {
+          try {
+            await OpdsSecretStore.savePassword(context, saved.id, password, true);
+            await OpdsSecretStore.savePassword(context, OpdsSettingsStore.syncSecretId(saved.id),
+              syncPassword, !!syncPassword);
+          } catch (credentialError) {
+            await OpdsSecretStore.savePassword(context, saved.id, password, false);
+            await OpdsSecretStore.savePassword(context, OpdsSettingsStore.syncSecretId(saved.id),
+              syncPassword, false);
+            warning += '；系统密钥库不可用，密码仅本次会话有效';
+            console.warn('[OPDS] 凭据持久化已降级:', this.message(credentialError as Object));
+          }
         }
         await this.loadServers();
         this.busyProgress = 100;
-        HdsFeedback.showToast(`书库已连接${warning}`);
+        HdsFeedback.showToast(`${web ? (tokens ? '已登录' : '已保存') : '书库已连接'}${warning}`);
       }
     } catch (error) {
       failure = `保存失败：${this.message(error)}`;
@@ -1022,12 +1212,22 @@ struct OpdsServersPage {
       this.busyProgress = 0;
     }
     if (failure) {
-      // 没保存：把表单原样再打开，改完可以接着连。
+      // 没保存：把表单原样再打开，改完可以接着试。
       HdsFeedback.showToast(failure);
       this.openEditorDialog();
       return;
     }
     this.closeEditorDialog();
+  }
+
+  // 登录时报给 BookOrbit 的设备名，它的“已登录设备”里按这个显示。
+  private orbitDeviceLabel(): string {
+    let device = '';
+    try {
+      device = deviceInfo.marketName || deviceInfo.productModel || '';
+    } catch (_) {
+    }
+    return device ? `开源轻页（${device}）` : '开源轻页';
   }
 
   private failureText(error: Object): string {

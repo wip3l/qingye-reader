@@ -9,8 +9,17 @@ import {
   OpdsLink,
   OpdsSearchTemplate,
   OpdsServerConfig,
-  opdsCatalogCandidates
+  opdsCatalogCandidates,
+  opdsUsesWebLogin
 } from './OpdsModels';
+import { BookOrbitSession } from './BookOrbitSession';
+import {
+  bookOrbitBooksFeed,
+  bookOrbitDetailEntry,
+  bookOrbitLibrariesFeed,
+  bookOrbitLibrariesUrl,
+  bookOrbitListRequest
+} from './BookOrbitWeb';
 import { OpdsXmlParser } from './OpdsXmlParser';
 import { OpdsError } from './OpdsError';
 import { OpdsKavita } from './OpdsKavita';
@@ -53,15 +62,20 @@ export class OpdsClient {
   private readonly password: string;
   private readonly timeout: number;
   private readonly httpClient: HttpClient;
+  // 用网页账号登录的 BookOrbit：目录不走 OPDS，由它的接口数据换算而来；请求带令牌而不是账号密码。
+  // 这时 password 传进来的是凭据库里存的令牌。
+  private readonly web: BookOrbitSession | null;
 
   constructor(server: OpdsServerConfig, password: string) {
     this.server = server;
     this.password = password || '';
     this.timeout = 30000;
     this.httpClient = new HttpClient(this.timeout);
+    this.web = opdsUsesWebLogin(server) ? BookOrbitSession.of(server, this.password) : null;
   }
 
   async fetchFeed(url: string): Promise<OpdsFeed> {
+    if (this.web) return await this.fetchWebFeed(this.web, url);
     const body = await this.fetchAtom(url);
     try {
       return OpdsXmlParser.parseFeed(body, url);
@@ -72,6 +86,10 @@ export class OpdsClient {
 
   // 书库入口：按用户填的地址连不上时，依次换尾斜杠写法、补 /opds、补 /api/v1/opds 再试，返回实际可用的地址。
   async fetchCatalog(url: string): Promise<OpdsCatalogRoot> {
+    if (this.web) {
+      const entrance = bookOrbitLibrariesUrl(url);
+      return { url: entrance, feed: await this.fetchWebFeed(this.web, entrance) };
+    }
     const candidates = OpdsClient.catalogCandidates(url);
     let first: Error | null = null;
     // 补出来的地址要求登录：目录就在那里，只是账号不对。报这个错，而不是第一个地址的“不是 OPDS 目录”。
@@ -168,7 +186,35 @@ export class OpdsClient {
     return opdsCatalogCandidates(url);
   }
 
+  // 网页账号的目录：图书列表是 POST 加查询体，其余地址一律当书库列表（入口）。
+  private async fetchWebFeed(session: BookOrbitSession, url: string): Promise<OpdsFeed> {
+    try {
+      const list = bookOrbitListRequest(url);
+      if (list) {
+        const page = await session.send('POST', list.url, list.body, OpdsClient.MAX_FEED_BYTES);
+        BookOrbitSession.check(page, '读取图书列表');
+        return bookOrbitBooksFeed(page.body || '', url);
+      }
+      const entrance = bookOrbitLibrariesUrl(url);
+      const libraries = await session.send('GET', entrance);
+      BookOrbitSession.check(libraries, '读取书库列表');
+      return bookOrbitLibrariesFeed(libraries.body || '', entrance);
+    } catch (error) {
+      if (error instanceof OpdsError) throw error;
+      throw new OpdsError('not-opds', OpdsError.message(error as Object, 'BookOrbit 返回的内容无法识别'));
+    }
+  }
+
   async fetchEntry(url: string): Promise<OpdsEntry> {
+    if (this.web) {
+      const detail = await this.web.send('GET', url);
+      BookOrbitSession.check(detail, '读取图书详情');
+      try {
+        return bookOrbitDetailEntry(detail.body || '', url);
+      } catch (error) {
+        throw new OpdsError('not-opds', OpdsError.message(error as Object, 'BookOrbit 返回的内容无法识别'));
+      }
+    }
     const body = await this.fetchAtom(url);
     try {
       return OpdsXmlParser.parseEntry(body, url);
@@ -231,6 +277,7 @@ export class OpdsClient {
 
   // 需要带凭据才能取到的资源（如开启登录的 Calibre 封面）；无凭据或跨主机时返回 false。
   usesCredentialsFor(url: string): boolean {
+    if (this.web) return this.sameHost(url);
     // Kavita 的密钥就在地址里，账号密码只用于登录换密钥，不随请求发送。
     if (OpdsKavita.isOpdsUrl(url) || OpdsKavita.isOpdsUrl(this.server.baseUrl)) return false;
     return !!this.server.username && this.sameHost(url);
@@ -271,6 +318,9 @@ export class OpdsClient {
             });
         });
         if (result.writeError) throw new OpdsError('unknown', result.writeError);
+        if (this.web && result.statusCode === 403) {
+          throw new OpdsError('auth', '书库拒绝下载：这个账号在 BookOrbit 里没有下载权限');
+        }
         if (result.statusCode === 401 || result.statusCode === 403) {
           throw new OpdsError('auth', `书库拒绝下载（HTTP ${result.statusCode}），请检查账号、密码和下载权限`);
         }
@@ -419,6 +469,13 @@ export class OpdsClient {
   private async sendAuthorized<T extends OpdsWireResponse>(url: string,
     send: (authorization: string) => Promise<T>): Promise<T> {
     if (!this.usesCredentialsFor(url)) return await send('');
+    if (this.web) {
+      // 令牌快到期时 accessToken 会先续；服务器仍然不认（被提前作废）就再续一次重发。登录已过期由它抛出。
+      const token = await this.web.accessToken();
+      const first = await send(`Bearer ${token}`);
+      if (first.statusCode !== 401) return first;
+      return await send(`Bearer ${await this.web.renew(token)}`);
+    }
     const state = this.authState();
     const wasDigest = state.scheme === 'digest';
     let response = await send(this.authorization(state, url));

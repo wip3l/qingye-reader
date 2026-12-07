@@ -17,10 +17,26 @@ export class OpdsSecretStore {
   private static readonly KEY_ALIAS: string = 'legado_harmony_opds_secret_v1';
   private static runtimePasswords: Record<string, string> = {};
   private static readonly cipher: KeystoreCipher = new KeystoreCipher(OpdsSecretStore.KEY_ALIAS);
+  // 最近一次读写凭据时的应用上下文。网页账号的令牌在请求途中换新，那时手上没有页面上下文，靠它落盘。
+  private static appContext: Context | null = null;
+
+  /** 读写过凭据之后才有；没有时返回 null。 */
+  static rememberedContext(): Context | null {
+    return OpdsSecretStore.appContext;
+  }
+
+  private static remember(context: Context): void {
+    try {
+      OpdsSecretStore.appContext = context.getApplicationContext();
+    } catch (_) {
+      OpdsSecretStore.appContext = context;
+    }
+  }
 
   static async savePassword(context: Context, serverId: string, password: string,
     persistent: boolean): Promise<void> {
     if (!serverId) return;
+    OpdsSecretStore.remember(context);
     OpdsSecretStore.runtimePasswords[serverId] = password || '';
     const store = await preferences.getPreferences(context, OpdsSecretStore.STORE_NAME);
     if (!persistent || !password) {
@@ -46,6 +62,7 @@ export class OpdsSecretStore {
 
   static async password(context: Context, serverId: string): Promise<string> {
     if (!serverId) return '';
+    OpdsSecretStore.remember(context);
     const runtime = OpdsSecretStore.runtimePasswords[serverId];
     if (runtime !== undefined) return runtime;
     const store = await preferences.getPreferences(context, OpdsSecretStore.STORE_NAME);
