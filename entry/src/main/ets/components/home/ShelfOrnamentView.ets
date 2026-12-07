@@ -1,4 +1,4 @@
-import { curves } from '@kit.ArkUI';
+import { AnimatorResult, curves } from '@kit.ArkUI';
 import { ShelfOrnaments } from '../../utils/ShelfOrnaments';
 
 // 深色书架上把图压暗一成。用颜色矩阵而不是透明度：半透明的摆件拖过别的书时会透出后面的东西。
@@ -11,7 +11,7 @@ const PLAIN_FILTER: number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 
  * - 干花：瓶身加三束花枝，点一下三束以不同幅度来回摇，掉几粒花籽。
  * - 烛台：烛身、火苗、光晕，火苗平时轻轻跳，点一下像被风带过；周围有一圈暖光。
  * - 收音机：背景声开着时旋钮亮灯、有音符飘出来；点它由外面去开关背景声。
- * - 地球仪：底座、球面上的陆地、高光与支架三层，点一下陆地横着滚两圈，看起来是球在转。
+ * - 地球仪：支架是一张图，球面是按真实球面预先渲好的转一圈 36 帧（拼成一张图），点一下顺序放一遍。
  * - 相框：点一下由外面换一张里面的画（最近读的书的封面），这里只管把传进来的那张画上去。
  * 走时和常驻动画只在自己出现在屏幕里时运行，滚出去或页面被盖住就停。
  */
@@ -27,6 +27,9 @@ export struct ShelfOrnamentView {
   @Prop accent: string = '#2F5D50';
   /** 相框里换上的那张图；空串是相框自带的风景。 */
   @Prop @Watch('onFrameCoverChanged') frameCover: string = '';
+  private static readonly GLOBE_FRAMES: number = 36;
+  private static readonly GLOBE_COLUMNS: number = 6;
+  private static readonly GLOBE_CELL: number = 48;
   /** 只画样子：不走时、没有常驻动画、点了没反应（设置页里的小图、多选时、被拿起来的那一件留在架上的本体）。 */
   @Prop @Watch('syncLive') still: boolean = false;
   onTap: (kind: string) => void = (_kind: string): void => {
@@ -45,7 +48,8 @@ export struct ShelfOrnamentView {
   @State gustGlow: number = 1;
   @State wobble: number = 0;
   @State press: number = 1;
-  @State globeTurn: number = 0;
+  // 球面现在露出的是第几帧（0–35）；不转的时候停在第 0 帧。
+  @State globeFrame: number = 0;
   // 淡出时还要画着上一张，所以另存一份。
   @State frameShown: string = '';
   @State noteA: number = 0;
@@ -56,6 +60,7 @@ export struct ShelfOrnamentView {
   private secondTurns: number = 0;
   private idleRunning: boolean = false;
   private globeSpinning: boolean = false;
+  private globeAnimator: AnimatorResult | null = null;
   private notesRunning: boolean = false;
 
   aboutToAppear(): void {
@@ -65,6 +70,12 @@ export struct ShelfOrnamentView {
   aboutToDisappear(): void {
     this.visible = false;
     this.stopClock();
+    try {
+      this.globeAnimator?.cancel();
+    } catch (_) {
+      // 已经结束。
+    }
+    this.globeAnimator = null;
   }
 
   onFrameCoverChanged(): void {
@@ -202,16 +213,31 @@ export struct ShelfOrnamentView {
     }));
   }
 
-  /** 陆地那一条图是按球的直径周期重复的：滚过两个周期后画面和开头一样，结束时不带动画地拨回去。 */
+  /** 转一圈：两秒多里把 36 帧从头放到尾，先快后慢，停回第 0 帧（和第 36 帧是同一个朝向）。 */
   private spinGlobe(): void {
     if (this.globeSpinning) return;
     this.globeSpinning = true;
-    this.getUIContext().animateTo({ duration: 1700, curve: Curve.EaseOut, onFinish: (): void => {
+    const finish = (): void => {
       this.globeSpinning = false;
-      this.globeTurn = 0;
-    } }, (): void => {
-      this.globeTurn = 1;
-    });
+      this.globeAnimator = null;
+      this.globeFrame = 0;
+    };
+    try {
+      const animator = this.getUIContext().createAnimator({
+        duration: 2300, easing: 'cubic-bezier(0.2, 0.6, 0.3, 1)', delay: 0, fill: 'forwards',
+        direction: 'normal', iterations: 1, begin: 0, end: ShelfOrnamentView.GLOBE_FRAMES
+      });
+      this.globeAnimator = animator;
+      animator.onFrame = (value: number): void => {
+        const frame = Math.floor(value) % ShelfOrnamentView.GLOBE_FRAMES;
+        if (frame !== this.globeFrame) this.globeFrame = frame;
+      };
+      animator.onFinish = finish;
+      animator.onCancel = finish;
+      animator.play();
+    } catch (_) {
+      finish();
+    }
   }
 
   private tapped(): void {
@@ -389,23 +415,23 @@ export struct ShelfOrnamentView {
   @Builder
   globe() {
     this.layer($r('app.media.shelf_deco_globe_stand'))
-    // 球面：圆心在 (29, 34)、半径 24，陆地在这个圆里横着滚。
+    // 球面：36 帧拼成 6 列 6 行，每格 48 见方（球直径 46，四周留一圈透明边），这里只露出当前那一格。
+    // 球心在摆件的 (30, 33)。
     Stack({ alignContent: Alignment.TopStart }) {
-      Image($r('app.media.shelf_deco_globe_land'))
-        .width(144)
-        .height(48)
+      Image($r('app.media.shelf_deco_globe_spin'))
+        .width(ShelfOrnamentView.GLOBE_CELL * ShelfOrnamentView.GLOBE_COLUMNS)
+        .height(ShelfOrnamentView.GLOBE_CELL * ShelfOrnamentView.GLOBE_FRAMES / ShelfOrnamentView.GLOBE_COLUMNS)
         .objectFit(ImageFit.Fill)
         .syncLoad(true)
         .draggable(false)
         .colorFilter(this.dim())
-        .position({ x: -96 + 96 * this.globeTurn, y: 0 })
+        .position({ x: -(this.globeFrame % ShelfOrnamentView.GLOBE_COLUMNS) * ShelfOrnamentView.GLOBE_CELL,
+          y: -Math.floor(this.globeFrame / ShelfOrnamentView.GLOBE_COLUMNS) * ShelfOrnamentView.GLOBE_CELL })
     }
-    .width(48)
-    .height(48)
-    .borderRadius(24)
+    .width(ShelfOrnamentView.GLOBE_CELL)
+    .height(ShelfOrnamentView.GLOBE_CELL)
     .clip(true)
-    .position({ x: 5, y: 10 })
-    this.layer($r('app.media.shelf_deco_globe_gloss'))
+    .position({ x: 6, y: 9 })
   }
 
   @Builder
