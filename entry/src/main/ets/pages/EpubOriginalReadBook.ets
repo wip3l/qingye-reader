@@ -56,7 +56,8 @@ import { WebDavBookService } from '../webdav/WebDavBookService';
 import {
   ReaderShelfCoverOpening, SHELF_COVER_OPEN_ANGLE, SHELF_COVER_OPEN_DURATION, SHELF_COVER_OPEN_START_CAP,
   SHELF_COVER_CLOSE_DURATION, SHELF_COVER_FRAME_RATE, SHELF_BOOK_MOTION_UNTIL_KEY, SHELF_BOOK_MOTION_SETTLE,
-  detachedShelfSharedCoverId, shelfCoverCropAspect, shelfCoverLean, shelfCoverTurned, SHELF_TURNED_FADE_IN,
+  detachedShelfSharedCoverId, shelfCoverCropAspect, shelfCoverLean, shelfCoverTurned, shelfCoverSeeThrough, SHELF_SEE_THROUGH_TEXT_FADE,
+  SHELF_SEE_THROUGH_BACK_DELAY, SHELF_SEE_THROUGH_BACK_FADE, SHELF_TURNED_FADE_IN,
   SHELF_TURNED_FADE_OUT,
   SHELF_OPENING_BACKDROP_KEY, SHELF_OPENING_COVER_KEY, ShelfOpeningCover, ShelfOpeningFrameStarter,
   SHELF_COVER_MOTION_CURVE, SHELF_OPENING_PAGE_SNAPSHOT_KEY
@@ -577,6 +578,13 @@ struct EpubOriginalReadBookPage {
    * 纸张背景也跟着透出来，封面一片发白（真机录屏）。
    */
   @State shelfTurnedBlend: boolean = false;
+  /**
+   * 透明底封面缩回书架（见 shelfCoverSeeThrough）：页面层（正文连同它的底色）先淡出，露出另垫的一块页底，页底再淡出，
+   * 落地前只剩封面图案。期间整层不铺底色。
+   */
+  @State shelfCloseSeeThrough: boolean = false;
+  @State shelfCloseTextOpacity: number = 1;
+  @State shelfCloseBackOpacity: number = 1;
   /** 开书放大、关书缩回时垫在整页后面的书架截图（与 PDF 页、普通阅读页相同）。 */
   @State shelfMotionBackdrop: image.PixelMap | null = null;
   private shelfMotionBackdropHandedOff: boolean = false;
@@ -3922,6 +3930,22 @@ struct EpubOriginalReadBookPage {
         this.shelfCoverScaleX = 1;
         this.shelfCoverShade = 0;
       });
+      if (!shelfCoverTurned(target) && this.shelfMotionBackdrop && this.shelfOpeningCover &&
+        shelfCoverSeeThrough(this.shelfOpeningCover)) {
+        // 透明底封面：镂空处透出的页面先淡、垫着的页底后淡，露出书架图，落地时和书架上一样只剩图案。
+        this.shelfCloseSeeThrough = true;
+        this.getUIContext().animateTo({
+          duration: SHELF_SEE_THROUGH_TEXT_FADE, curve: Curve.EaseInOut, expectedFrameRateRange: SHELF_COVER_FRAME_RATE
+        }, (): void => {
+          this.shelfCloseTextOpacity = 0;
+        });
+        this.getUIContext().animateTo({
+          duration: SHELF_SEE_THROUGH_BACK_FADE, delay: SHELF_SEE_THROUGH_BACK_DELAY, curve: Curve.EaseInOut,
+          expectedFrameRateRange: SHELF_COVER_FRAME_RATE
+        }, (): void => {
+          this.shelfCloseBackOpacity = 0;
+        });
+      }
       if (shelfCoverTurned(target) && this.shelfMotionBackdrop) {
         // 落地前淡出，露出垫在后面书架图里那本侧转的书，不在最后一帧从正面跳成侧转。
         this.shelfTurnedBlend = true;
@@ -4779,6 +4803,15 @@ struct EpubOriginalReadBookPage {
           .draggable(false)
       }
     Stack({ alignContent: Alignment.TopStart }) {
+      // 透明底封面缩回时替整层垫的页底，在正文层淡掉之后再淡出。
+      if (this.shelfCloseSeeThrough) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .backgroundColor(this.darkMode ? '#141414' : '#FFFFFF')
+          .opacity(this.shelfCloseBackOpacity)
+          .hitTestBehavior(HitTestMode.None)
+      }
       // 正文层：网页加页眉页脚，截图翻页截的就是这一层。
       Stack({ alignContent: Alignment.TopStart }) {
         // 两个网页组件放在自己的一层里、顺序固定（换前后时不重建组件），用 zIndex 让前面的盖住后面的；
@@ -4802,6 +4835,7 @@ struct EpubOriginalReadBookPage {
       .width('100%')
       .height('100%')
       .backgroundColor(this.darkMode ? '#141414' : '#FFFFFF')
+      .opacity(this.shelfCloseTextOpacity)
       .id(PAGE_SURFACE_ID)
       // 触摸照常交给网页（点按、链接、长按选字），这里只把横向拖动转给翻页层跟手。
       .onTouch((event: TouchEvent): void => {
@@ -4992,7 +5026,7 @@ struct EpubOriginalReadBookPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.darkMode ? '#141414' : '#FFFFFF')
+    .backgroundColor(this.shelfCloseSeeThrough ? Color.Transparent : (this.darkMode ? '#141414' : '#FFFFFF'))
     .id('epub_original_root')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .scale({ x: this.shelfOpenScaleX, y: this.shelfOpenScaleY, centerX: 0, centerY: 0 })

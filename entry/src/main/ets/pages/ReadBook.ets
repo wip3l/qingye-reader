@@ -19,7 +19,8 @@ import {
   detachedShelfSharedCoverId, shelfCoverCropAspect, shelfCoverLean, shelfCoverTurned, SHELF_TURNED_FADE_IN,
   SHELF_TURNED_FADE_OUT,
   SHELF_OPENING_BACKDROP_KEY, SHELF_OPENING_COVER_KEY, ShelfOpeningCover, ShelfOpeningFrameStarter,
-  SHELF_COVER_MOTION_CURVE, SHELF_OPENING_PAGE_SNAPSHOT_KEY
+  SHELF_COVER_MOTION_CURVE, SHELF_OPENING_PAGE_SNAPSHOT_KEY, shelfCoverSeeThrough, SHELF_SEE_THROUGH_TEXT_FADE,
+  SHELF_SEE_THROUGH_BACK_DELAY, SHELF_SEE_THROUGH_BACK_FADE
 } from '../components/reader/ReaderShelfCoverOpening';
 import { ReaderCacheCoordinator } from '../core/book/ReaderCacheCoordinator';
 import { BookCoverResolver } from '../utils/BookCoverResolver';
@@ -1656,6 +1657,13 @@ struct ReadBookPage {
    * 纸张背景也跟着透出来，封面一片发白（真机录屏）。
    */
   @State shelfTurnedBlend: boolean = false;
+  /**
+   * 透明底封面缩回书架（见 shelfCoverSeeThrough）：正文层与页底分两段淡出，落地前只剩封面图案。期间整层不铺底色，
+   * 页底只由 ReaderThemeBackground 画，才能跟着淡掉。
+   */
+  @State shelfCloseSeeThrough: boolean = false;
+  @State shelfCloseTextOpacity: number = 1;
+  @State shelfCloseBackOpacity: number = 1;
   private shelfOpenAnimating: boolean = false;
   private shelfOpenStarted: boolean = false;
   private shelfOpenStartTimer: number = -1;
@@ -4938,6 +4946,8 @@ struct ReadBookPage {
           // face detector then reports "no face" for the whole reading session. It stays hidden
           // because the opaque reader background is drawn above it (zIndex -1).
           .opacity(1)
+          // 透明底封面缩回时页底会淡掉，相机画面不能露出来；页面马上就要关了。
+          .visibility(this.shelfCloseSeeThrough ? Visibility.Hidden : Visibility.Visible)
           .borderRadius(this.eyeTurnState.showCalibration ? 20 : 0)
           .clip(true)
           .zIndex(this.eyeTurnState.showCalibration ? 3 : -1)
@@ -4974,6 +4984,7 @@ struct ReadBookPage {
       })
         .id('reader_theme_background_root')
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+        .opacity(this.shelfCloseBackOpacity)
         .hitTestBehavior(HitTestMode.None)
 
       Column() {
@@ -5080,6 +5091,7 @@ struct ReadBookPage {
       // 主题带背景画时该缝隙会露出 ReaderThemeBackground 的装饰图，因此遮罩期间强制铺不透明底色。
       .backgroundColor(this.shouldRenderPrimaryReaderContent() ? this.readerContentLayerColor() :
         this.getBackgroundColor())
+      .opacity(this.shelfCloseTextOpacity)
       .hitTestBehavior(HitTestMode.Default)
       .renderGroup(this.shelfMotionRasterized)
 
@@ -5095,7 +5107,7 @@ struct ReadBookPage {
         .width('100%')
         .height('100%')
         // 单页仿真翻页时页眉同页脚一样画进卷页纹理。
-        .opacity(this.readerInitialPageReady && !this.readerInfoBarsRideCurl() ? 1 : 0)
+        .opacity(this.readerInitialPageReady && !this.readerInfoBarsRideCurl() ? this.shelfCloseTextOpacity : 0)
         .hitTestBehavior(HitTestMode.None)
       }
 
@@ -5331,7 +5343,7 @@ struct ReadBookPage {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.readerContentLayerColor())
+    .backgroundColor(this.shelfCloseSeeThrough ? Color.Transparent : this.readerContentLayerColor())
     .expandSafeArea([SafeAreaType.SYSTEM], this.getReaderSafeAreaEdges())
     .scale({ x: this.shelfOpenScaleX, y: this.shelfOpenScaleY, centerX: 0, centerY: 0 })
     .translate({ x: this.shelfOpenTranslateX, y: this.shelfOpenTranslateY })
@@ -10193,7 +10205,7 @@ struct ReadBookPage {
     .width('100%')
     .height(this.readerStatusBarSpineHeight())
     .position({ x: 0, y: 0 })
-    .opacity(this.readerInitialPageReady ? 1 : 0)
+    .opacity(this.readerInitialPageReady ? this.shelfCloseBackOpacity : 0)
     .hitTestBehavior(HitTestMode.None)
   }
 
@@ -24983,6 +24995,7 @@ ${leading}` : leading;
     .id(READER_RULER_LAYER_ID)
     .width('100%')
     .height('100%')
+    .opacity(this.shelfCloseTextOpacity)
     .hitTestBehavior(HitTestMode.None)
     .onAreaChange((_oldValue: Area, newValue: Area) => {
       const width = Number(newValue.width);
@@ -27113,6 +27126,22 @@ ${leading}` : leading;
         this.shelfCoverScaleX = 1;
         this.shelfCoverShade = 0;
       });
+      if (!shelfCoverTurned(target) && this.shelfMotionBackdrop && this.shelfOpeningCover &&
+        shelfCoverSeeThrough(this.shelfOpeningCover)) {
+        // 透明底封面：镂空处透出的正文先淡、页底后淡，露出垫着的书架图，落地时和书架上一样只剩图案。
+        this.shelfCloseSeeThrough = true;
+        this.getUIContext().animateTo({
+          duration: SHELF_SEE_THROUGH_TEXT_FADE, curve: Curve.EaseInOut, expectedFrameRateRange: SHELF_COVER_FRAME_RATE
+        }, (): void => {
+          this.shelfCloseTextOpacity = 0;
+        });
+        this.getUIContext().animateTo({
+          duration: SHELF_SEE_THROUGH_BACK_FADE, delay: SHELF_SEE_THROUGH_BACK_DELAY, curve: Curve.EaseInOut,
+          expectedFrameRateRange: SHELF_COVER_FRAME_RATE
+        }, (): void => {
+          this.shelfCloseBackOpacity = 0;
+        });
+      }
       if (shelfCoverTurned(target) && this.shelfMotionBackdrop) {
         // 落地前淡出，露出垫在后面书架图里那本侧转的书，不在最后一帧从正面跳成侧转。
         this.shelfTurnedBlend = true;

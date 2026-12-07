@@ -56,6 +56,25 @@ export function shelfCoverTurned(cover: ShelfOpeningCover | null): boolean {
   return !!cover && cover.turned === true;
 }
 
+/**
+ * 书架上没有底色、封面图又可能是透明底的（见 ShelfOpeningCover.frameless）：只有图案，没有一整块书皮，镂空处
+ * 看得见封面后面。主题封面按透明底算；其它封面要等后台解好的位图确认不带透明通道才算整块书皮。
+ */
+export function shelfCoverSeeThrough(cover: ShelfOpeningCover | null): boolean {
+  if (!cover || !cover.frameless || !cover.cover) return false;
+  return cover.themeCover || !SharedImageBitmaps.knownOpaque(cover.cover);
+}
+
+/**
+ * 透明底封面缩回书架时，镂空处先后露出的正文和页底分两段淡掉，落地前只剩封面图案、露出垫着的书架图：
+ * 正文在缩小的前半段淡出；页底要垫在合拢中的封面下面当书页，等封面基本合上（200ms 时还差约 22°）再淡。
+ * 缩回曲线前快后慢（LinearOutSlowIn 在 275ms 已走完 87%），页底不能拖到落地后才淡：带花边背景图的主题
+ * 会看见整页边框围着封面停一下再消失。淡得更早又会露出封面还没合上、底下书页已经没了。
+ */
+export const SHELF_SEE_THROUGH_TEXT_FADE: number = 250;
+export const SHELF_SEE_THROUGH_BACK_DELAY: number = 200;
+export const SHELF_SEE_THROUGH_BACK_FADE: number = 150;
+
 /** 侧转立体书开书时整页由透明变实的时长，在放大的开头。 */
 export const SHELF_TURNED_FADE_IN: number = 90;
 /** 侧转立体书关书时整页淡出的时长，在缩回的末尾。 */
@@ -239,9 +258,8 @@ export struct ReaderShelfCoverOpening {
    * 透明封面开头闪一块黑框很显眼。
    */
   bareCover(): boolean {
-    if (!this.cover.frameless || !this.cover.cover) return false;
-    return this.cover.themeCover ||
-      !(this.sharedBitmapRevision >= 0 && SharedImageBitmaps.knownOpaque(this.cover.cover));
+    // 读一下位图版本：后台解好、确认不透明后重新判断。
+    return this.sharedBitmapRevision >= 0 && shelfCoverSeeThrough(this.cover);
   }
 
   /** 用位图显示时 onComplete 不一定回报尺寸，宽高比从共用位图取。 */
