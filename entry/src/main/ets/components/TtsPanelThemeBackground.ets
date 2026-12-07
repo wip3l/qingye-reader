@@ -16,6 +16,8 @@ export struct TtsPanelThemeBackground {
   @Prop darkMode: boolean = false;
   /** 朗读面板用预解码好的插画（见 TtsPanelArtworkCache）；主题预览按原地址加载。 */
   @Prop useArtworkCache: boolean = false;
+  /** 主题编辑页的素材版本：包里的颜色不是状态变量，改色后靠它重新取样式。 */
+  @Prop revision: number = 0;
   @StorageProp('ttsPanelArtworkRevision') artworkRevision: number = 0;
 
   build() {
@@ -83,6 +85,7 @@ export struct TtsPanelThemeBackground {
   }
 
   style(): TtsPanelThemeStyle {
+    if (this.revision < 0) return TtsPanelThemeStyles.resolve('', this.darkMode);
     return TtsPanelThemeStyles.resolve(this.themeId, this.darkMode);
   }
 

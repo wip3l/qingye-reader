@@ -858,7 +858,7 @@ export struct CustomThemePreview {
   @Builder
   ttsPreview() {
     Stack() {
-      TtsPanelThemeBackground({ themeId: this.ttsThemeId, darkMode: this.previewDark })
+      TtsPanelThemeBackground({ themeId: this.ttsThemeId, darkMode: this.previewDark, revision: this.assetRevision })
       Column({ space: AppSpacing.LG }) {
         Text('正在朗读 · 山野来信')
           .fontColor(this.ttsTextColor())

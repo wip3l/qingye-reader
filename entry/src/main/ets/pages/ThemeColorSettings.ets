@@ -4568,6 +4568,8 @@ struct ThemeColorSettingsPage {
   }
 
   ttsColorValue(key: string): string {
+    // 颜色存在主题包记录里，不是状态变量：读 assetRevision，改完色值行和预览才会重新取值。
+    if (this.assetRevision < 0) return '';
     const style = TtsPanelThemeStyles.resolve(this.ttsSourceId(), this.selectedMode === 'dark');
     if (key === 'sky') return style.skyColor;
     if (key === 'surface') return style.surfaceColor;

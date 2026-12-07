@@ -503,8 +503,7 @@ export struct SettingsPage {
       Divider()
         .strokeWidth(0.5)
         .color(this.dividerColor())
-        .width('calc(100% - 60vp)')
-        .margin({ left: 60 })
+        .margin({ left: 60, right: AppSpacing.XL })
     }
     .width('100%')
     .onClick(() => {
