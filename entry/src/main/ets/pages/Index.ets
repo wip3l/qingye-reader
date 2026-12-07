@@ -46,6 +46,9 @@ import { systemBarContentColor } from '../platform/SystemInsets';
 import { ThemedDialog } from '../utils/ThemedDialog';
 import { TtsPanelArtworkCache } from '../utils/TtsPanelArtworkCache';
 import { TtsPanelThemeStyles } from '../theme/TtsPanelThemeStyles';
+import { CarHomeBoard, CarNavItem, CarNavRail, carScale } from '../components/car/CarHomeBoard';
+import { CarListenPage } from '../components/car/CarListenPage';
+import { CarScreenState } from '../utils/CarScreenState';
 
 @Entry
 @Component
@@ -191,6 +194,14 @@ struct Index {
   globalTtsCatalogReverseOrder: boolean = false;
   @State globalTtsViewportWidth: number = 360;
   @State globalTtsViewportHeight: number = 720;
+  /** 窗口在车机屏上（CarScreenState）；实验室“车机布局预览”打开时手机横屏、平板也按车机排。 */
+  @StorageProp('carScreenOnCar') carScreenOnCar: boolean = false;
+  @StorageProp('labCarLayoutPreview') labCarLayoutPreview: boolean = false;
+  /** 车机布局左侧导航选中项：'car_home' 是车机首页，其余是 homeTabIds() 里的页签。 */
+  @State carSection: string = 'car_home';
+  @State carHomeRefreshTick: number = 0;
+  /** 车机听书页盖在车机外壳上；朗读结束或离开车机布局时自动收起。 */
+  @State carListenOpen: boolean = false;
   /** 列表下滑后底栏藏起，伴生条落到底栏那一行、旁边留当前页签的圆钮；回到上方再分成两行。 */
   @State globalTtsBarMerged: boolean = false;
   /**
@@ -243,6 +254,7 @@ struct Index {
     this.openPendingShortcut();
     hilog.info(0x0000, 'testTag', 'StartupTrace Index onPageShow %{public}d', Date.now());
     this.syncHomeSystemBars();
+    if (this.carLayoutActive()) this.carHomeRefreshTick++;
     this.promptWebParseNotice();
     this.promptCrashReport();
     this.syncHomeHoldingHandTracking();
@@ -596,6 +608,7 @@ struct Index {
 
   onGlobalTtsActiveChanged(): void {
     if (!this.globalTtsActive) {
+      this.carListenOpen = false;
       this.showGlobalTtsCatalog = false;
       this.globalTtsMotionCtl.reset();
     } else {
@@ -651,6 +664,10 @@ struct Index {
       this.closeGlobalTtsPanel();
       return true;
     }
+    if (this.carListenOpen) {
+      this.closeCarListen();
+      return true;
+    }
     // “我的”页的设置搜索层开着时，返回键先收起它。
     if (this.currentIndex === this.mineTabIndex() && this.mineSearchActive) {
       this.mineSearchActive = false;
@@ -671,6 +688,11 @@ struct Index {
     if (this.currentIndex === 0 && AppStorage.get<boolean>('bookshelfSearchActive')) {
       AppStorage.setOrCreate('bookshelfSearchKeyword', '');
       AppStorage.setOrCreate('bookshelfSearchActive', false);
+      return true;
+    }
+    if (this.carLayoutActive() && this.carSection !== 'car_home') {
+      this.bookshelfMultiSelectActive = false;
+      this.selectCarSection('car_home');
       return true;
     }
     if (this.currentIndex !== 0) {
@@ -726,6 +748,10 @@ struct Index {
   onGlobalTtsPanelRequest(): void {
     if (this.globalTtsPanelRequest <= 0 || !this.globalTtsActive) return;
     this.showGlobalTtsCatalog = false;
+    if (this.carLayoutActive()) {
+      this.openCarListen();
+      return;
+    }
     if (!this.globalTtsMotion.open) this.openGlobalTtsPanel();
   }
 
@@ -977,7 +1003,9 @@ struct Index {
 
   build() {
     Stack() {
-      if (this.useFloatingTabs()) {
+      if (this.carLayoutActive()) {
+        this.carShell()
+      } else if (this.useFloatingTabs()) {
         if (this.hdsMaterialRenderBranch) {
           this.immersiveTabs()
         } else {
@@ -986,7 +1014,7 @@ struct Index {
       } else {
         this.compatTabs()
       }
-      if (this.useFloatingTabs() && !this.homeTabBarHidden()) {
+      if (!this.carLayoutActive() && this.useFloatingTabs() && !this.homeTabBarHidden()) {
         // 底色、图标都从 ThemeRuntime 现取，换主题、切深浅色时跟页签容器一样换分支整个重建。
         if (this.hdsMaterialRenderBranch) {
           this.floatingTabBar()
@@ -997,7 +1025,7 @@ struct Index {
       if (this.globalTtsActive) {
         this.globalTtsPanelLayer()
       }
-      if (this.globalTtsActive && !this.homeTabBarHidden()) {
+      if (this.globalTtsActive && !this.homeTabBarHidden() && !this.carLayoutActive()) {
         if (this.useFloatingTabs()) {
           this.globalTtsAccessory()
         } else {
@@ -1013,7 +1041,8 @@ struct Index {
         .height(1)
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
-        .bindSheet(this.globalTtsActive && this.globalTtsMotion.open && this.showGlobalTtsCatalog,
+        .bindSheet(this.globalTtsActive && (this.globalTtsMotion.open || this.carListenShown()) &&
+          this.showGlobalTtsCatalog,
           this.globalTtsCatalogOverlay(), this.ttsCatalogSheetOptions())
       if (this.stageRuntimeMounted && WebRuntimeAvailability.isAvailable()) {
         Web({ src: 'about:blank', controller: this.stageRuntimeController })
@@ -1849,6 +1878,11 @@ struct Index {
   }
 
   selectHomeTab(index: number): void {
+    if (this.carLayoutActive()) {
+      const ids = this.homeTabIds();
+      if (index >= 0 && index < ids.length) this.selectCarSection(ids[index]);
+      return;
+    }
     const from = this.homeTransitionTo >= 0 ? this.homeTransitionTo : this.currentIndex;
     if (index === from) return;
     this.prepareHomeTabSwitch(from, index);
@@ -2049,6 +2083,154 @@ struct Index {
     } else {
       this.extraTabContent()
     }
+  }
+
+  /**
+   * 车机布局：车机屏是横向宽屏，底栏换成左侧竖排导航，多出一个“首页”（CarHomeBoard，朗读/最近阅读）。
+   * 只在 Car Kit 报告窗口在车机屏上（超级桌面全屏要华为白名单）或实验室预览打开、且窗口够宽的横屏时启用；
+   * 手机比例的车机竖窗仍走手机界面。各页签内容沿用手机版组件，只换外壳。
+   */
+  carLayoutActive(): boolean {
+    // 读两个 @StorageProp 让状态变化时重新渲染；判断本身在 CarScreenState，阅读页共用。
+    if (!this.carScreenOnCar && !this.labCarLayoutPreview) return false;
+    return CarScreenState.layoutFits(this.globalTtsViewportWidth, this.globalTtsViewportHeight);
+  }
+
+  carListenShown(): boolean {
+    return this.carListenOpen && this.globalTtsActive && this.carLayoutActive();
+  }
+
+  openCarListen(): void {
+    if (!this.globalTtsActive) return;
+    animateTo({ duration: 320, curve: curves.springMotion(0.42, 0.9) }, () => {
+      this.carListenOpen = true;
+    });
+  }
+
+  closeCarListen(): void {
+    this.showGlobalTtsCatalog = false;
+    animateTo({ duration: 260, curve: Curve.EaseIn }, () => {
+      this.carListenOpen = false;
+    });
+  }
+
+  carUiScale(): number {
+    return carScale(this.globalTtsViewportWidth, this.globalTtsViewportHeight);
+  }
+
+  selectCarSection(id: string): void {
+    if (id === this.carSection) {
+      if (id === 'car_home') this.carHomeRefreshTick++;
+      return;
+    }
+    this.carSection = id;
+    if (id === 'car_home') {
+      this.carHomeRefreshTick++;
+      return;
+    }
+    const index = this.homeTabIds().indexOf(id);
+    if (index < 0) return;
+    // 车机外壳里没有 Tabs，直接改选中项；homeTabIsMounted 按它决定建哪个页签的内容。
+    if (index === this.exploreTabIndex()) this.exploreTabMounted = true;
+    this.clearHomeTabSwitch();
+    this.currentIndex = index;
+    this.syncHomeSystemBars();
+  }
+
+  carNavItems(): CarNavItem[] {
+    const items: CarNavItem[] = [this.carNavItem('car_home')];
+    this.homeTabIds().forEach((tabId: string): void => {
+      if (tabId !== 'mine') items.push(this.carNavItem(tabId));
+    });
+    return items;
+  }
+
+  carNavItem(id: string): CarNavItem {
+    const item = new CarNavItem();
+    item.id = id;
+    item.title = id === 'car_home' ? '首页' : this.homeTabTitle(id);
+    if (id === 'car_home') {
+      item.icon = $r('sys.symbol.house');
+      item.activeIcon = $r('sys.symbol.house_fill');
+    } else if (id === 'bookshelf') {
+      item.icon = $r('sys.symbol.books_vertical_fill');
+      item.activeIcon = $r('sys.symbol.books_vertical_fill');
+    } else if (id === 'explore') {
+      item.icon = $r('sys.symbol.compass');
+      item.activeIcon = $r('sys.symbol.compass');
+    } else if (id === 'mine') {
+      item.icon = $r('sys.symbol.person');
+      item.activeIcon = $r('sys.symbol.person');
+    } else if (id === HomeTabBarSettingsStore.EXTRA_LISTEN) {
+      item.icon = $r('sys.symbol.headphones');
+      item.activeIcon = $r('sys.symbol.headphones');
+    } else {
+      item.icon = $r('sys.symbol.clock');
+      item.activeIcon = $r('sys.symbol.clock');
+    }
+    return item;
+  }
+
+  carActiveSection(): string {
+    if (this.carSection === 'car_home') return 'car_home';
+    return this.homeTabIds().indexOf(this.carSection) >= 0 ? this.carSection : 'car_home';
+  }
+
+  @Builder
+  carShell() {
+    Stack() {
+      this.carShellBody()
+      if (this.carListenShown()) {
+        CarListenPage({
+          uiScale: this.carUiScale(),
+          topInset: this.statusBarHeight,
+          bottomInset: this.navBarHeight,
+          onClose: () => this.closeCarListen(),
+          onOpenCatalog: () => this.openGlobalTtsCatalog()
+        })
+          .transition(TransitionEffect.move(TransitionEdge.BOTTOM).combine(TransitionEffect.OPACITY))
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  carShellBody() {
+    Row() {
+      CarNavRail({
+        items: this.carNavItems(),
+        bottomItem: this.carNavItem('mine'),
+        activeId: this.carActiveSection(),
+        uiScale: this.carUiScale(),
+        topInset: this.statusBarHeight,
+        bottomInset: this.navBarHeight,
+        onSelect: (id: string) => this.selectCarSection(id)
+      })
+      Stack() {
+        if (this.carActiveSection() === 'car_home') {
+          CarHomeBoard({
+            viewWidth: this.globalTtsViewportWidth,
+            viewHeight: this.globalTtsViewportHeight,
+            topInset: this.statusBarHeight,
+            bottomInset: this.navBarHeight,
+            uiScale: this.carUiScale(),
+            refreshTick: this.carHomeRefreshTick,
+            onOpenPlayer: () => this.openCarListen()
+          })
+        } else {
+          this.homeTabBody(this.carActiveSection())
+        }
+      }
+      .layoutWeight(1)
+      .height('100%')
+      .align(Alignment.TopStart)
+      .clip(true)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(ThemeRuntime.pageColor(this.appDarkMode))
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 
   @Builder

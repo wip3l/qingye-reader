@@ -39,6 +39,9 @@
         "name": "ohos.permission.VIBRATE"
       },
       {
+        "name": "ohos.permission.ACCESS_CAR_DISTRIBUTED_ENGINE"
+      },
+      {
         "name": "ohos.permission.ACCESS_BIOMETRIC"
       },
       {

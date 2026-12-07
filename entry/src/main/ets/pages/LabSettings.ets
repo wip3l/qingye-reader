@@ -11,9 +11,10 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
 import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
+import { CarScreenState } from '../utils/CarScreenState';
 
 /**
- * 我的 › 实验室：显示（墨水屏灰阶）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
+ * 我的 › 实验室：显示（墨水屏灰阶、车机布局预览）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
  * 网页解析的开关在“我的 › 在线阅读”。
  */
 @Entry
@@ -27,6 +28,8 @@ struct LabSettingsPage {
   @State savingImageConcurrency: boolean = false;
   @StorageProp('labWindowGrayscale') windowGrayscale: boolean = false;
   @State savingGrayscale: boolean = false;
+  @StorageProp('labCarLayoutPreview') carLayoutPreview: boolean = false;
+  @State savingCarPreview: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('lanReaderEnabled') lanReaderEnabled: boolean = false;
@@ -72,8 +75,14 @@ struct LabSettingsPage {
         title: '墨水屏灰阶',
         description: '整个应用（含图片和弹窗）转为灰阶，日间与夜间都生效',
         isOn: this.windowGrayscale,
-        showDivider: false,
         onChange: (value: boolean) => { this.saveGrayscale(value); }
+      })
+      SettingSwitchRow({
+        title: '车机布局预览',
+        description: '横屏且窗口够宽时（平板、手机横屏）首页换成车机大屏的样子；在车机上全屏时会自动使用',
+        isOn: this.carLayoutPreview,
+        showDivider: false,
+        onChange: (value: boolean) => { this.saveCarPreview(value); }
       })
     }
     .width('calc(100% - 24vp)')
@@ -188,6 +197,18 @@ struct LabSettingsPage {
         '当前设备不支持灰阶显示' : '灰阶设置失败，请重试');
     } finally {
       this.savingGrayscale = false;
+    }
+  }
+
+  private async saveCarPreview(value: boolean): Promise<void> {
+    if (this.savingCarPreview || value === this.carLayoutPreview) return;
+    this.savingCarPreview = true;
+    try {
+      await CarScreenState.savePreview(this.getUIContext().getHostContext()!, value);
+    } catch (_) {
+      HdsFeedback.showToast('车机布局预览设置保存失败，请重试');
+    } finally {
+      this.savingCarPreview = false;
     }
   }
 

@@ -231,6 +231,9 @@ import { ReaderTocPanel, ReaderTocPanelController, ReaderTocRefreshOutcome } fro
 import { ReaderFloatingMaterialBar, ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
 import { ReaderQuickActionButton } from '../components/reader/ReaderQuickActionButton';
 import { ReaderChromeMotion } from '../components/reader/ReaderChromeMotion';
+import { CarReaderChrome } from '../components/car/CarReaderChrome';
+import { CarScreenState } from '../utils/CarScreenState';
+import { carScale } from '../components/car/CarHomeBoard';
 import { ReaderContinuousDataSource, ReaderScrollItem, ReaderScrollSegment } from '../core/reader/ReaderDataSources';
 import { ReaderComicImageItem, ReaderComicRetryRegistry, ReaderComicView } from '../components/reader/ReaderComicView';
 import { ReaderComicPagedController, ReaderComicPagedView } from '../components/reader/ReaderComicPagedView';
@@ -1395,6 +1398,9 @@ struct ReadBookPage {
   @StorageLink('readerPageTurnAnimationSplit') @Watch('onReaderPageTurnAnimationChanged') readerPageTurnAnimationSplit: boolean = false;
   @StorageLink('readerLandscapePageTurnAnimationType') @Watch('onReaderPageTurnAnimationChanged') readerLandscapePageTurnAnimationType: number = ReaderSettingsStore.PAGE_TURN_ANIMATION_SLIDE;
   @StorageLink('readerLandscapeDoublePage') @Watch('onReaderLandscapeDoublePageChanged') readerLandscapeDoublePage: boolean = false;
+  /** 车机布局（在车机屏上或实验室预览、且横屏够宽）：固定双页，菜单换成大按钮的 CarReaderChrome。 */
+  @StorageProp('carScreenOnCar') @Watch('onReaderCarLayoutChanged') carScreenOnCar: boolean = false;
+  @StorageProp('labCarLayoutPreview') @Watch('onReaderCarLayoutChanged') labCarLayoutPreview: boolean = false;
   @StorageLink('readerScreenOrientation') @Watch('onReaderScreenOrientationChanged') readerScreenOrientation: string =
     ReaderSettingsStore.SCREEN_ORIENTATION_SYSTEM;
   @StorageLink('readerTapZoneActions') readerTapZoneActions: string = '3,3,2,3,1,2,2,2,2';
@@ -1795,6 +1801,8 @@ struct ReadBookPage {
       this.loadReaderTextRuling();
       if (this.bookUrl) {
         await this.loadBook();
+        // 车机首页“继续收听”：书载好后从上次的位置直接开始朗读。
+        if (params?.['startTts'] === 'true') this.startTtsWhenReady(0);
         this.loadBookmarks().catch((error: Error) => {
           console.warn('读取书签失败:', error);
         });
@@ -5142,11 +5150,16 @@ struct ReadBookPage {
         this.settingsDismissLayer()
       }
 
-      if (this.showMenu) {
+      if (this.showMenu && !this.readerCarLayoutActive()) {
         this.readerFloatingTopMenu()
       }
 
-      if (this.showMenu && !this.showToc && !this.showSettings && this.chapters.length > 0) {
+      if (this.showMenu && this.readerCarLayoutActive()) {
+        this.readerCarChrome()
+      }
+
+      if (this.showMenu && !this.showToc && !this.showSettings && this.chapters.length > 0 &&
+        !this.readerCarLayoutActive()) {
         if (this.shouldShowReaderSessionQuickActions()) {
           if (this.readerUseTtsQuickAction && !this.isReaderComicModeActive()) {
             this.readerTtsQuickActionButton()
@@ -5158,7 +5171,7 @@ struct ReadBookPage {
       }
 
       if (this.showMenu && !this.showToc && !this.showSettings && this.chapters.length > 0 &&
-        this.readerUseBrightnessQuickAction && !this.showLayoutElementSettings &&
+        !this.readerCarLayoutActive() && this.readerUseBrightnessQuickAction && !this.showLayoutElementSettings &&
         !this.showReaderActionMenu && !this.showReaderSourceCard && this.readerBrightnessControlHeight() >= 132) {
         this.readerBrightnessQuickControl()
       }
@@ -5174,7 +5187,7 @@ struct ReadBookPage {
         }
       }
 
-      if (this.readerBottomChromeMode()) {
+      if (this.readerBottomChromeMode() && !(this.readerBottomChromeMode() === 'menu' && this.readerCarLayoutActive())) {
         this.readerBottomChrome()
       }
 
@@ -5188,9 +5201,9 @@ struct ReadBookPage {
 
       if (this.shouldShowReaderAutoScrollCapsule()) {
         this.readerAutoScrollCapsule()
-      } else if (this.readerUseTtsQuickAction && this.shouldShowTtsMiniPlayer()) {
+      } else if (this.readerUseTtsQuickAction && this.shouldShowTtsMiniPlayer() && !this.readerCarLayoutActive()) {
         this.ttsMiniPlayer()
-      } else if (this.readerUseTtsQuickAction && this.shouldShowGlobalTtsMiniPlayer()) {
+      } else if (this.readerUseTtsQuickAction && this.shouldShowGlobalTtsMiniPlayer() && !this.readerCarLayoutActive()) {
         this.globalTtsMiniPlayer()
       }
 
@@ -8452,6 +8465,18 @@ struct ReadBookPage {
     .transition(ReaderChromeMotion.bottom(this.readerBottomMenuOverlayHeight()))
   }
 
+  /** 等正文排好（最多约 15 秒）再打开朗读面板开读；中途离开阅读页就不再开。 */
+  startTtsWhenReady(attempt: number): void {
+    if (!this.readerEntryAlive || attempt > 75) return;
+    if (this.isLoading) {
+      setTimeout((): void => this.startTtsWhenReady(attempt + 1), 200);
+      return;
+    }
+    this.openTtsQuickPlayer().catch((error: Error): void => {
+      console.warn('[ReadBook] 打开后开始朗读失败:', error);
+    });
+  }
+
   async openTtsQuickPlayer(): Promise<void> {
     if (this.isReaderComicModeActive()) return;
     // 胶囊和朗读按钮都在菜单里：从它们点开时菜单不收，胶囊留在原处淡出、藏在面板下面，
@@ -10172,8 +10197,78 @@ struct ReadBookPage {
     .hitTestBehavior(HitTestMode.None)
   }
 
+  /**
+   * 车机布局：车机外壳的判断（CarScreenState.layoutFits）按正文区宽高来算。读两个 @StorageProp 是为了
+   * 车机连接/预览开关变化时重新渲染。
+   */
+  readerCarLayoutActive(): boolean {
+    if (!this.carScreenOnCar && !this.labCarLayoutPreview) return false;
+    return CarScreenState.layoutFits(this.pageViewWidth, this.pageViewHeight);
+  }
+
+  /** 双页开关：用户设置的横屏双页，或车机布局（车机上固定双页）。 */
+  readerWantsDoublePage(): boolean {
+    return this.readerLandscapeDoublePage || this.readerCarLayoutActive();
+  }
+
+  /**
+   * 车机连接或预览开关变了：用户本来没开双页、窗口又够车机布局的宽度时，双页状态跟着变，
+   * 按双页开关切换的路子重排。转屏、改窗口大小时的重排本来就按 isLandscapeDoublePageActive 走。
+   */
+  onReaderCarLayoutChanged(): void {
+    if (this.readerLandscapeDoublePage || !this.book || this.isLoading || !this.readerViewportFitsSpread()) return;
+    if (this.pageViewWidth < 900 || this.pageViewWidth <= this.pageViewHeight * 1.2) return;
+    this.onReaderLandscapeDoublePageChanged();
+  }
+
+  @Builder
+  readerCarChrome() {
+    CarReaderChrome({
+      uiScale: carScale(this.pageViewWidth, this.pageViewHeight),
+      topInset: this.statusBarSafeHeight,
+      bottomInset: Math.max(0, this.navBarHeight),
+      showBottom: !this.showToc && !this.showSettings && this.chapters.length > 0,
+      dark: this.isReaderThemeDark(),
+      iconColor: this.readerControlIconColor(),
+      accent: this.accentColor(),
+      bookName: this.book?.name || '',
+      subtitle: this.readerCarSubtitle(),
+      bookmarked: this.isCurrentPageBookmarked(),
+      dayNightIcon: this.readerDayNightIcon(),
+      dayNightLabel: this.readerCarDayNightLabel(),
+      canPrevious: this.currentChapterIndex > 0,
+      canNext: this.currentChapterIndex < this.chapters.length - 1,
+      ttsAvailable: !this.isReaderComicModeActive(),
+      onBack: () => { this.exitReaderPage(); },
+      onBookmark: () => { this.toggleCurrentPageBookmark(); },
+      onSettings: () => this.openSettingsPanel(),
+      onPrevious: () => { this.jumpToAdjacentChapterFromMenu(-1); },
+      onNext: () => { this.jumpToAdjacentChapterFromMenu(1); },
+      onToc: () => this.openTocPanel(),
+      onTts: () => { this.openTtsQuickPlayer(); },
+      onTypography: () => this.openTypographySettingsPanel(),
+      onDayNight: () => this.toggleReaderDayNightMode()
+    })
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
+      .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.Friction }))
+  }
+
+  readerCarSubtitle(): string {
+    const chapter = this.chapters.length > 0 ? this.getChapterTitle() : '';
+    const percent = `全书 ${this.getMenuPercentDisplay().toFixed(1)}%`;
+    return chapter ? `${chapter} · ${percent}` : percent;
+  }
+
+  readerCarDayNightLabel(): string {
+    const mode = AppThemeModeStore.normalizeMode(this.appThemeMode);
+    const dark = mode === 'dark' || (mode === 'system' && this.appDarkMode);
+    return dark ? '日间' : '夜间';
+  }
+
   isLandscapeDoublePageActive(): boolean {
-    return this.readerLandscapeDoublePage &&
+    return this.readerWantsDoublePage() &&
       this.readerViewportFitsSpread() &&
       !this.isReaderContinuousScrollSurfaceActive();
   }
@@ -13305,7 +13400,7 @@ struct ReadBookPage {
   }
 
   getReaderPageColumnWidth(forPageMetrics: boolean = false): number {
-    const doublePage = forPageMetrics ? this.readerLandscapeDoublePage && this.readerViewportFitsSpread() :
+    const doublePage = forPageMetrics ? this.readerWantsDoublePage() && this.readerViewportFitsSpread() :
       this.isLandscapeDoublePageActive();
     if (!doublePage) return Math.max(1, this.pageViewWidth);
     // The divider participates in Row layout. Measuring each leaf as exactly half of the spread makes

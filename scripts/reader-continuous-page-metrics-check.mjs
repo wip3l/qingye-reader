@@ -36,7 +36,7 @@ const names = ['cancelReaderContinuousMetricsTimers', 'refreshReaderContinuousPa
   'scheduleReaderContinuousPositionUpdate', 'updateReaderContinuousDisplayPosition',
   'readerContinuousV2ChapterEndVisible', 'readerContinuousV2FirstVisibleSourceOffset',
   'getReaderInfoBarContext', 'fillPagedReaderInfoProgress', 'applyReaderFrontPageToInfoBar', 'getProgressText', 'ttsQuickProgress',
-  'getReaderPageColumnWidth', 'readerViewportFitsSpread'];
+  'getReaderPageColumnWidth', 'readerViewportFitsSpread', 'readerWantsDoublePage', 'readerCarLayoutActive'];
 vm.runInContext(stripTypeScriptTypes(
   ['core/reader/ReaderFontWeight.ts', 'core/reader/ReaderTitleSplit.ts',
     'core/reader/ReaderDialogueMatcher.ts', 'core/reader/ReaderRegexRuleHits.ts',
