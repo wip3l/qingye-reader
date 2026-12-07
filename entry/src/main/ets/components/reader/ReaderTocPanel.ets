@@ -38,6 +38,29 @@ const TOC_QUICK_JUMP_INPUT_KEY = 'tocQuickJumpChapterInput';
 /**
  * 页面操作面板内部状态的入口。书签的长按菜单画在整页上，由页面持有，它通过这里回到面板里执行动作。
  */
+/** 目录行的数据源：visibleChapters 每次整份换新后整表通知，LazyForEach 只建露出来的行。 */
+class TocChapterDataSource implements IDataSource {
+  private chapters: BookChapter[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number { return this.chapters.length; }
+  getData(index: number): BookChapter { return this.chapters[index]; }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) this.listeners.splice(index, 1);
+  }
+
+  replace(chapters: BookChapter[]): void {
+    this.chapters = chapters.slice();
+    for (const listener of this.listeners) listener.onDataReloaded();
+  }
+}
+
 export class ReaderTocPanelController {
   showTocTab: () => void = (): void => {
   };
@@ -127,7 +150,9 @@ export struct ReaderTocPanel {
     (_annotation: BookAnnotation): Promise<boolean> => Promise.resolve(false);
 
   @State private tab: number = 0;
-  @State private visibleChapters: BookChapter[] = [];
+  // 搜索“章”这类词会一次匹配整本目录，往下滑也只追加不回收：行要按需建，见 chapterDataSource。
+  @State @Watch('onVisibleChaptersChanged') private visibleChapters: BookChapter[] = [];
+  private chapterDataSource: TocChapterDataSource = new TocChapterDataSource();
   @State private windowStart: number = 0;
   @State private quickJumpArmed: boolean = false;
   @State private quickJumpInputVisible: boolean = false;
@@ -137,7 +162,7 @@ export struct ReaderTocPanel {
   @State private searchChapterIndexes: number[] = [];
   @State private searchLoading: boolean = false;
   @State private searchResultActive: boolean = false;
-  @State private orderRevision: number = 0;
+  @State @Watch('onVisibleChaptersChanged') private orderRevision: number = 0;
   @State private databaseChapterCount: number = 0;
   @State private listViewportHeight: number = 0;
   @State private firstVisibleGlobalIndex: number = 0;
@@ -319,6 +344,10 @@ export struct ReaderTocPanel {
     this.collapsedVolumes = collapsed;
     this.ensureDisplayOrder();
     TocVolumeFold.remember(this.foldMemoryKey(), this.collapsedVolumes);
+  }
+
+  private onVisibleChaptersChanged(): void {
+    this.chapterDataSource.replace(this.visibleChapters);
   }
 
   /** 这一行上方要画卷头时返回卷首位置，否则 -1。 */
@@ -1497,7 +1526,7 @@ export struct ReaderTocPanel {
         }
         // ForEach 会复用同一章节的节点；筛选后旧回调里的 localIndex 不再对应新列表。
         // 行内容、选中态和跳转始终使用章节自身的索引。
-        ForEach(this.visibleChapters, (chapter: BookChapter) => {
+        LazyForEach(this.chapterDataSource, (chapter: BookChapter) => {
           ListItem() {
             Column() {
             if (this.volumeHeadOf(chapter) >= 0) {
@@ -1583,6 +1612,7 @@ export struct ReaderTocPanel {
         }, (chapter: BookChapter) =>
           `${this.orderRevision}_${chapter.index}_${chapter.url || chapter.title}`)
       }
+      .cachedCount(8)
       .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
       .height('100%')

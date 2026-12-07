@@ -196,8 +196,9 @@ class PreviewStyleHarness {
   ${['titleSinglePage', 'onPreviewPageChanged', 'infoContext', 'emphasisContext', 'fontFamily',
     'spanStyle', 'rangesOutsideTitle', 'effectiveHorizontalMargin', 'config'].map(name => method(name, previewSource)).join('\n')}
 }
+class ReaderRegexSliceMemo { specs = []; text = ''; titleKey = ''; slices = []; }
 class ActualStyleHarness extends ReaderHarness {
-  rules = []; readerRegexFontEnabled = true; readerRegexFontSize = 20;
+  rules = []; readerRegexFontEnabled = true; readerRegexFontSize = 20; regexSliceMemos = [];
   readerTitleFontSize = 25; readerTitleFontWeight = 700; readerTitleStyleRaw = '';
   paperDark = false;
   columnWidth = 360;
@@ -213,7 +214,7 @@ class ActualStyleHarness extends ReaderHarness {
   getBackgroundColor() { return '#FFF8E8'; }
   getTextColor() { return '#332211'; }
   toMeasurePx(n) { return n * 2; } toMeasureFontPx(n) { return n * 2.4; }
-  ${['getRegexMatchSpecs', 'getRegexTextSlices', 'getRegexRuleBySlice', 'getRegexSliceFontSize',
+  ${['getRegexMatchSpecs', 'getRegexTextSlices', 'computeRegexTextSlices', 'getRegexRuleBySlice', 'getRegexSliceFontSize',
     'getRegexSliceFontFamily', 'buildReaderV2RegexStyles'].map(name => method(name, readerSource)).join('\n')}
 }
 globalThis.styleAPI = { PreviewStyleHarness, ActualStyleHarness, ReaderRegexFontCodec,

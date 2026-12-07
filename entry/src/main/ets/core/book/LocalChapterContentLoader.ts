@@ -29,9 +29,24 @@ export class LocalChapterContentLoader {
   /** 解析过的样式表（只留背景图规则），键里带文件大小和修改时间，书重新解压后不会读到旧的。 */
   private static stylesheetCache: Map<string, EpubCssBackgroundRule[]> = new Map<string, EpubCssBackgroundRule[]>();
 
+  /**
+   * 阅读页要的章节由后台线程转换（见 LocalChapterConvertTask 里的登记）：刚导入、后台补齐还没轮到的章节，
+   * 在主线程转换要整章解析 HTML、逐张图片同步查文件。这里是 .ts，不能直接导入 .ets 的线程池任务。
+   */
+  static foregroundConverter: ((extractRoot: string, variable: string, resourceUrl: string) => Promise<string>) |
+    null = null;
+
   static async load(book: Book, chapter: BookChapter): Promise<string> {
     if (book.getVariable('localFormat') === 'pdf') return '';
     if (book.origin !== 'local' || book.type !== 2) return '';
+    const converter = LocalChapterContentLoader.foregroundConverter;
+    if (converter) {
+      try {
+        return await converter(book.getVariable('localExtractRoot'), chapter.variable, chapter.resourceUrl);
+      } catch (error) {
+        console.warn('[LocalChapterContentLoader] background convert failed, converting here:', error);
+      }
+    }
     return await LocalChapterContentLoader.loadSegments(book.getVariable('localExtractRoot'), chapter.variable,
       chapter.resourceUrl);
   }

@@ -7,7 +7,12 @@ import { stripTypeScriptTypes } from 'node:module';
 
 const file = new URL('../entry/src/main/ets/components/reader/ReaderTocPanel.ets', import.meta.url);
 const source = fs.readFileSync(file, 'utf8');
-const rowSource = source.slice(source.indexOf('ForEach(this.visibleChapters'), source.indexOf('  @Builder\n  virtualScrollbar'));
+// 目录行由 LazyForEach 从 chapterDataSource 取，数据源内容始终与 visibleChapters 一致。
+const rowStart = source.indexOf('LazyForEach(this.chapterDataSource');
+assert.notEqual(rowStart, -1, 'chapter rows use LazyForEach over chapterDataSource');
+const rowSource = source.slice(rowStart, source.indexOf('  @Builder\n  virtualScrollbar'));
+const dataSourceSync = /onVisibleChaptersChanged\(\): void \{[\s\S]*?this\.chapterDataSource\.replace\(this\.visibleChapters\)/;
+assert.match(source, dataSourceSync, 'visibleChapters changes reload the row data source');
 function method(name) {
   const start = new RegExp(`^  private (?:async )?${name}\\(`, 'm').exec(source)?.index;
   assert.notEqual(start, undefined, name);

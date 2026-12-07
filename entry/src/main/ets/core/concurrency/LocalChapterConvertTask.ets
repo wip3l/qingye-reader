@@ -32,11 +32,26 @@ async function convertLocalChaptersInTask(extractRoot: string, variables: string
 }
 
 export class LocalChapterConvertTask {
-  /** 低优先级执行，不和阅读页的排版、图片解码抢线程；线程池出故障时抛出，由调用方决定是否放弃。 */
-  static async convert(extractRoot: string, variables: string[], resourceUrls: string[]): Promise<LocalChapterConvertResult> {
+  /**
+   * 默认低优先级执行，不和阅读页的排版、图片解码抢线程；线程池出故障时抛出，由调用方决定是否放弃。
+   * 阅读页正等着的章节用高优先级（见 convertForReader）。
+   */
+  static async convert(extractRoot: string, variables: string[], resourceUrls: string[],
+    priority: taskpool.Priority = taskpool.Priority.LOW): Promise<LocalChapterConvertResult> {
     const task = new taskpool.Task(convertLocalChaptersInTask, extractRoot, variables, resourceUrls);
-    const value = await taskpool.execute(task, taskpool.Priority.LOW);
+    const value = await taskpool.execute(task, priority);
     if (typeof value !== 'string' || !value) throw new Error('本地书正文转换没有结果');
     return JSON.parse(value) as Object as LocalChapterConvertResult;
   }
+
+  /** 阅读页打开或预读的一章：后台线程高优先级转换，主线程只等结果。 */
+  static async convertForReader(extractRoot: string, variable: string, resourceUrl: string): Promise<string> {
+    const result = await LocalChapterConvertTask.convert(extractRoot, [variable], [resourceUrl],
+      taskpool.Priority.HIGH);
+    return result.contents.length > 0 ? (result.contents[0] || '') : '';
+  }
 }
+
+// 模块加载时登记给 LocalChapterContentLoader.load（它在 .ts 里，不能反过来导入这里）。
+LocalChapterContentLoader.foregroundConverter = (extractRoot: string, variable: string,
+  resourceUrl: string): Promise<string> => LocalChapterConvertTask.convertForReader(extractRoot, variable, resourceUrl);

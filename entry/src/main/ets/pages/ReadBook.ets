@@ -413,6 +413,23 @@ interface TtsFloatingPositionRequest {
   sourceOffset: number;
 }
 
+/** getRegexTextSlices 的一条记忆。 */
+class ReaderRegexSliceMemo {
+  specs: ReaderRuleMatchSpec[] = [];
+  text: string = '';
+  titleKey: string = '';
+  slices: ReadTextSlice[] = [];
+}
+
+/** buildPagedSourceText 的一条记忆：同一章正文、同样的设置得到同一份分页文本。 */
+class ReaderPagedSourceMemo {
+  chapterIndex: number = -1;
+  content: string = '';
+  signature: string = '';
+  indentMatcher: ReaderParagraphIndentMatcher | null = null;
+  source: string = '';
+}
+
 class ReaderAnnotationChapterRanges {
   source: string = '';
   version: number = -1;
@@ -1044,6 +1061,10 @@ struct ReadBookPage {
   private contentPageEnds: number[] = [];
   private pagedContentText: string = '';
   private readerPaginationCache: Map<string, ReaderPaginationResult> = new Map();
+  /** 见 buildPagedSourceText / readerContentHash。 */
+  private pagedSourceMemos: ReaderPagedSourceMemo[] = [];
+  private regexSliceMemos: ReaderRegexSliceMemo[] = [];
+  private readerContentHashes: Map<string, number> = new Map<string, number>();
   private readerV2PageSetCache: Map<string, ReaderV2PageSet> = new Map<string, ReaderV2PageSet>();
   private readerV2DocumentCache: Map<string, ReaderV2Document> = new Map<string, ReaderV2Document>();
   private readerContinuousV2Layouts: Map<string, ReaderV2PageLayout> = new Map<string, ReaderV2PageLayout>();
@@ -9652,7 +9673,7 @@ struct ReadBookPage {
   }
 
   readerPreparedContentKey(content: string, chapterIndex: number): string {
-    return ReaderPreparedContentCache.key(this.bookUrl, chapterIndex, content, this.hashText(content),
+    return ReaderPreparedContentCache.key(this.bookUrl, chapterIndex, content, this.readerContentHash(content),
       this.readerReplaceRules.length, this.readerReplaceRulesUpdateTime,
       this.isReaderTextConvertActive() ? ReaderTextConvert.T2S : '');
   }
@@ -19907,12 +19928,57 @@ struct ReadBookPage {
     return this.buildPagedSourceText(this.currentChapterIndex, this.content || '');
   }
 
+  /**
+   * 整章哈希：预处理缓存键每次都要算。跨章前后（翻页手势、忙碌检查轮询、预排版）同一章正文会被反复求键，
+   * 按正文记住最近几章。
+   */
+  readerContentHash(content: string): number {
+    const cached = this.readerContentHashes.get(content);
+    if (cached !== undefined) return cached;
+    const hash = this.hashText(content);
+    if (this.readerContentHashes.size >= 6) {
+      const oldest = this.readerContentHashes.keys().next().value as string | undefined;
+      if (oldest !== undefined) this.readerContentHashes.delete(oldest);
+    }
+    this.readerContentHashes.set(content, hash);
+    return hash;
+  }
+
+  /**
+   * 分页用的整章文本。规整、合并断段、缩进各要把整章过一遍，跨章前后同一章会被求好多次（忙碌检查每
+   * 120ms 轮询一次上一章是否排好）；正文与影响结果的设置都没变时沿用上次的结果。
+   */
   buildPagedSourceText(chapterIndex: number, content: string): string {
     const title = this.getChapterTitle(chapterIndex).trim();
+    const commentsEnabled = this.readerParagraphCommentsEnabledForPagination();
+    const indentMatcher = this.readerRegexIndentMatcher();
+    const signature = `${title}${commentsEnabled}${this.readerRemovesDuplicateTitle()}` +
+      `${this.readerMergesBrokenParagraphs()}${this.readerParagraphIndent}` +
+      `${this.readerRemovesChapterTitle()}${this.readerVolumeTitle(chapterIndex)}`;
+    const body = content || '';
+    for (const memo of this.pagedSourceMemos) {
+      if (memo.chapterIndex === chapterIndex && memo.signature === signature &&
+        memo.indentMatcher === indentMatcher && memo.content === body) {
+        return memo.source;
+      }
+    }
+    const source = this.composePagedSourceText(chapterIndex, body, title, commentsEnabled);
+    const memo = new ReaderPagedSourceMemo();
+    memo.chapterIndex = chapterIndex;
+    memo.content = body;
+    memo.signature = signature;
+    memo.indentMatcher = indentMatcher;
+    memo.source = source;
+    this.pagedSourceMemos = [memo].concat(this.pagedSourceMemos.filter((item: ReaderPagedSourceMemo): boolean =>
+      item.chapterIndex !== chapterIndex)).slice(0, 4);
+    return source;
+  }
+
+  composePagedSourceText(chapterIndex: number, content: string, title: string, commentsEnabled: boolean): string {
     // Paragraph comments change both measured line width and paragraph grouping. Build pagination from the
     // effective source state: when the source switch is explicitly off, remove only comment actions while
     // retaining images, videos and unrelated source-provided actions.
-    const effectiveContent = this.readerParagraphCommentsEnabledForPagination() ?
+    const effectiveContent = commentsEnabled ?
       (content || '') : this.stripReaderParagraphCommentActions(content || '');
     const leadingAction = ReaderActionMarker.findFirst(effectiveContent);
     const titleAction = leadingAction && leadingAction.start === 0 && leadingAction.data.title === '章评' ?
@@ -22869,8 +22935,26 @@ ${leading}` : leading;
   getRegexTextSlices(text: string, titleRanges: number[][] = []): ReadTextSlice[] {
     const displayText = text || '';
     if (this.getEffectiveRegexRules().length === 0) return [];
+    // 整章逐条规则跑正则（智能对话逐字扫）都在主线程；同一章会因预排版、跨章、重进而被排好几次，
+    // 规则与正文、标题位置都没变时结果相同，记住最近几章。
+    const specs = this.getRegexMatchSpecs();
+    const titleKey = titleRanges.map((range: number[]): string => `${range[0]}-${range[1]}`).join(',');
+    for (const memo of this.regexSliceMemos) {
+      if (memo.specs === specs && memo.titleKey === titleKey && memo.text === displayText) return memo.slices.slice();
+    }
+    const slices = this.computeRegexTextSlices(specs, displayText, titleRanges);
+    const memo = new ReaderRegexSliceMemo();
+    memo.specs = specs;
+    memo.text = displayText;
+    memo.titleKey = titleKey;
+    memo.slices = slices;
+    this.regexSliceMemos = [memo].concat(this.regexSliceMemos).slice(0, 4);
+    return slices.slice();
+  }
+
+  computeRegexTextSlices(specs: ReaderRuleMatchSpec[], displayText: string, titleRanges: number[][]): ReadTextSlice[] {
     try {
-      return ReaderRegexRuleHits.collect(this.getRegexMatchSpecs(), displayText, titleRanges)
+      return ReaderRegexRuleHits.collect(specs, displayText, titleRanges)
         .map((hit: ReaderRuleHit): ReadTextSlice => {
           return {
             text: displayText.substring(hit.start, hit.end),
