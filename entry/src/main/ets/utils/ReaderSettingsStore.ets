@@ -11,6 +11,7 @@ import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
 import { HexColor } from './HexColor';
 import { ReaderInfoBarConfig } from '../core/reader/ReaderInfoBarModel';
 import { ReaderPageTurnAnimation } from '../core/reader/ReaderPageTurnAnimation';
+import { ReaderMenuSlot } from '../core/reader/ReaderMenuSlot';
 
 export class ReaderSettings {
   fontSize: number = 20;
@@ -65,6 +66,8 @@ export class ReaderSettings {
   useAutoScrollQuickAction: boolean = true;
   useChapterQuickJump: boolean = true;
   useBrightnessQuickAction: boolean = true;
+  /** 底栏第四个按钮的动作（ReaderMenuSlot 的 id），默认日夜切换。 */
+  menuSlotAction: string = 'daynight';
   quickJumpMode: string = 'chapter';
   quickBookmarkEnabled: boolean = true;
   /** 滚动阅读时短按正文按“点击区域动作”翻一屏；关闭时短按只呼出菜单。 */
@@ -174,6 +177,7 @@ export class ReaderSettingsStore {
   static readonly KEY_USE_AUTO_SCROLL_QUICK_ACTION: string = 'readerUseAutoScrollQuickAction';
   static readonly KEY_USE_CHAPTER_QUICK_JUMP: string = 'readerUseChapterQuickJump';
   static readonly KEY_USE_BRIGHTNESS_QUICK_ACTION: string = 'readerUseBrightnessQuickAction';
+  static readonly KEY_MENU_SLOT_ACTION: string = 'readerMenuSlotAction';
   static readonly KEY_QUICK_JUMP_MODE: string = 'readerQuickJumpMode';
   static readonly KEY_QUICK_BOOKMARK_ENABLED: string = 'readerQuickBookmarkEnabled';
   static readonly KEY_SCROLL_TAP_TURN: string = 'readerScrollTapTurn';
@@ -527,6 +531,8 @@ export class ReaderSettingsStore {
       store, ReaderSettingsStore.KEY_QUICK_JUMP_MODE, 'chapter'));
     settings.useBrightnessQuickAction = await ReaderSettingsStore.getBoolean(
       store, ReaderSettingsStore.KEY_USE_BRIGHTNESS_QUICK_ACTION, true);
+    settings.menuSlotAction = ReaderMenuSlot.normalize(await ReaderSettingsStore.getString(
+      store, ReaderSettingsStore.KEY_MENU_SLOT_ACTION, ReaderMenuSlot.DEFAULT));
     settings.quickBookmarkEnabled = await ReaderSettingsStore.getBoolean(
       store,
       ReaderSettingsStore.KEY_QUICK_BOOKMARK_ENABLED,
@@ -939,6 +945,17 @@ export class ReaderSettingsStore {
     await store.flush();
   }
 
+  static async saveMenuSlotAction(context: Context, action: string): Promise<void> {
+    const settings = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
+    settings.menuSlotAction = ReaderMenuSlot.normalize(action);
+    ReaderSettingsStore.cachedSettings = ReaderSettingsStore.clone(settings);
+    AppStorage.setOrCreate(ReaderSettingsStore.KEY_MENU_SLOT_ACTION, settings.menuSlotAction);
+    const store = await preferences.getPreferences(context, ReaderSettingsStore.STORE_NAME);
+    await store.put(ReaderSettingsStore.KEY_MENU_SLOT_ACTION, settings.menuSlotAction);
+    await ReaderSettingsStore.persistActiveThemeProfile(store, settings);
+    await store.flush();
+  }
+
   static async saveNightImageMode(context: Context, mode: string): Promise<void> {
     const settings = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
     settings.nightImageMode = ReaderNightImage.normalize(mode);
@@ -1293,6 +1310,7 @@ export class ReaderSettingsStore {
     await ReaderSettingsStore.savePreloadChapterCount(context, settings.preloadChapterCount);
     await ReaderSettingsStore.saveAiProcessingIndicatorEnabled(context, settings.aiProcessingIndicatorEnabled);
     await ReaderSettingsStore.saveQuickBookmarkEnabled(context, settings.quickBookmarkEnabled);
+    await ReaderSettingsStore.saveMenuSlotAction(context, settings.menuSlotAction);
     await ReaderSettingsStore.saveScrollTapTurn(context, settings.scrollTapTurn);
     await ReaderSettingsStore.saveFrontPageEnabled(context, settings.frontPageEnabled);
     await ReaderSettingsStore.saveChapterEndCardEnabled(context, settings.chapterEndCardEnabled);
@@ -1353,6 +1371,7 @@ export class ReaderSettingsStore {
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_USE_AUTO_SCROLL_QUICK_ACTION, normalized.useAutoScrollQuickAction);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_USE_CHAPTER_QUICK_JUMP, normalized.useChapterQuickJump);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_USE_BRIGHTNESS_QUICK_ACTION, normalized.useBrightnessQuickAction);
+    AppStorage.setOrCreate(ReaderSettingsStore.KEY_MENU_SLOT_ACTION, normalized.menuSlotAction);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_QUICK_JUMP_MODE, normalized.quickJumpMode);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_QUICK_BOOKMARK_ENABLED, normalized.quickBookmarkEnabled);
     AppStorage.setOrCreate(ReaderSettingsStore.KEY_SCROLL_TAP_TURN, normalized.scrollTapTurn);
@@ -1572,6 +1591,7 @@ export class ReaderSettingsStore {
     target.useAutoScrollQuickAction = source.useAutoScrollQuickAction;
     target.useChapterQuickJump = source.useChapterQuickJump;
     target.useBrightnessQuickAction = source.useBrightnessQuickAction;
+    target.menuSlotAction = source.menuSlotAction;
     target.quickBookmarkEnabled = source.quickBookmarkEnabled;
     target.scrollTapTurn = source.scrollTapTurn;
     target.frontPageEnabled = source.frontPageEnabled;
@@ -2180,6 +2200,8 @@ export class ReaderSettingsStore {
     settings.quickJumpMode = ReaderQuickJumpModel.normalizeMode(source.quickJumpMode);
     settings.useBrightnessQuickAction = typeof source.useBrightnessQuickAction === 'boolean' ? source.useBrightnessQuickAction :
       (AppStorage.get<boolean>(ReaderSettingsStore.KEY_USE_BRIGHTNESS_QUICK_ACTION) ?? true);
+    settings.menuSlotAction = ReaderMenuSlot.normalize(typeof source.menuSlotAction === 'string' ? source.menuSlotAction :
+      AppStorage.get<string>(ReaderSettingsStore.KEY_MENU_SLOT_ACTION));
     settings.quickBookmarkEnabled = typeof source.quickBookmarkEnabled === 'boolean' ? source.quickBookmarkEnabled :
       (AppStorage.get<boolean>(ReaderSettingsStore.KEY_QUICK_BOOKMARK_ENABLED) ?? true);
     settings.scrollTapTurn = typeof source.scrollTapTurn === 'boolean' ? source.scrollTapTurn :
@@ -2344,6 +2366,7 @@ export class ReaderSettingsStore {
     settings.useAutoScrollQuickAction = AppStorage.get<boolean>(ReaderSettingsStore.KEY_USE_AUTO_SCROLL_QUICK_ACTION) ?? true;
     settings.useChapterQuickJump = AppStorage.get<boolean>(ReaderSettingsStore.KEY_USE_CHAPTER_QUICK_JUMP) ?? true;
     settings.useBrightnessQuickAction = AppStorage.get<boolean>(ReaderSettingsStore.KEY_USE_BRIGHTNESS_QUICK_ACTION) ?? true;
+    settings.menuSlotAction = ReaderMenuSlot.normalize(AppStorage.get<string>(ReaderSettingsStore.KEY_MENU_SLOT_ACTION));
     settings.quickJumpMode = ReaderQuickJumpModel.normalizeMode(
       AppStorage.get<string>(ReaderSettingsStore.KEY_QUICK_JUMP_MODE) || 'chapter');
     settings.quickBookmarkEnabled = AppStorage.get<boolean>(ReaderSettingsStore.KEY_QUICK_BOOKMARK_ENABLED) ?? true;

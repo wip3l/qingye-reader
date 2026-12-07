@@ -66,6 +66,8 @@ export struct ReaderTocPanel {
   /** 目录倒序在阅读页一次会话内保持。 */
   @Link reverseOrder: boolean;
   @Prop currentChapterIndex: number = 0;
+  /** 打开时先显示的页签：0 目录、1 书签、2 笔记（底栏第四格的书签、笔记按钮用）。 */
+  initialTab: number = 0;
   @Prop dark: boolean = false;
   @Prop textColor: string = '#202124';
   @Prop subTextColor: string = '#80868B';
@@ -193,6 +195,11 @@ export struct ReaderTocPanel {
     this.scrollToCurrentChapter(false);
     this.onLoadBookmarks();
     if (this.useDatabaseCount) this.loadDatabaseChapterCount();
+    if (this.initialTab === 1) {
+      this.tab = 1;
+    } else if (this.initialTab === 2) {
+      this.selectNoteTab();
+    }
   }
 
   aboutToDisappear(): void {

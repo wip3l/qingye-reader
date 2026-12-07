@@ -105,6 +105,8 @@ export struct ReaderComicModeSettingsPanel {
   /** 翻页震感按阅读类型存；这里的开关只改漫画一类。 */
   @StorageProp('readerPageTurnHapticsScope') pageTurnHapticsScope: number = 0;
   @Prop tapZoneSummary: string = '';
+  /** 底栏第四个按钮现在是什么（ReaderMenuSlot 的名字）。 */
+  @Prop menuSlotName: string = '';
   @Prop orientationOptions: SelectOption[] = [];
   @Prop orientationSelected: number = 0;
   @Prop colors: ReaderComicPanelColors = new ReaderComicPanelColors();
@@ -115,6 +117,7 @@ export struct ReaderComicModeSettingsPanel {
   onOrientationSplitChange: (checked: boolean) => void = () => {};
   onTapTurnChange: (checked: boolean) => void = () => {};
   onConfigureTapZones: () => void = () => {};
+  onConfigureMenuSlot: () => void = () => {};
   onVolumeTurnChange: (checked: boolean) => void = () => {};
   onSmartKeyTurnChange: (checked: boolean) => void = () => {};
   onOrientationChange: (index: number) => void = () => {};
@@ -286,6 +289,17 @@ export struct ReaderComicModeSettingsPanel {
           onAction: (): void => this.onConfigureTapZones()
         })
       }
+
+      ReaderSettingActionRow({
+        title: '底栏第四个按钮',
+        description: `现在是“${this.menuSlotName}”，漫画里用不了时显示为日夜切换`,
+        actionText: '更换',
+        textColor: this.colors.textColor,
+        subTextColor: this.colors.subTextColor,
+        buttonColor: this.colors.buttonColor,
+        buttonTextColor: this.colors.buttonTextColor,
+        onAction: (): void => this.onConfigureMenuSlot()
+      })
 
       ReaderSettingSwitchRow({
         title: '音量键翻页',

@@ -228,6 +228,8 @@ import { ReaderTxtTocRuleDialogContent } from '../components/reader/ReaderTxtToc
 import { TxtTocRules } from '../core/book/TxtTocRules';
 import { TxtTocRuleStore } from '../utils/TxtTocRuleStore';
 import { ReaderLayoutElementSettingsPanel } from '../components/reader/ReaderLayoutElementSettingsPanel';
+import { ReaderMenuSlotPicker, readerMenuSlotBaseIcon } from '../components/reader/ReaderMenuSlotPicker';
+import { ReaderMenuSlot } from '../core/reader/ReaderMenuSlot';
 import { ReaderTocPanel, ReaderTocPanelController, ReaderTocRefreshOutcome } from '../components/reader/ReaderTocPanel';
 import { ReaderFloatingMaterialBar, ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
 import { ReaderQuickActionButton } from '../components/reader/ReaderQuickActionButton';
@@ -561,6 +563,9 @@ struct ReadBookPage {
     (status: motion.HoldingHandStatus): void => this.onReaderHoldingHandChanged(status);
   @State showReaderActionMenu: boolean = false;
   @State @Watch('syncLayoutElementSettingsDialog') showLayoutElementSettings: boolean = false;
+  /** 底栏第四个按钮的选择面板（系统对话框）。 */
+  @State @Watch('syncMenuSlotPickerDialog') showMenuSlotPicker: boolean = false;
+  private menuSlotPickerDialogSession: SystemDialogSession = new SystemDialogSession();
   private txtCharsetDialogSession: SystemDialogSession = new SystemDialogSession();
   private changeSourceDialogSession: SystemDialogSession = new SystemDialogSession();
   private readerCacheDialogSession: SystemDialogSession = new SystemDialogSession();
@@ -1185,6 +1190,13 @@ struct ReadBookPage {
   @State pageTurnAnimating: boolean = false;
   // 阅读尺：设置从 AppStorage 订阅；位置是“这一页的第几行”（翻页阅读）或“屏幕上的哪个高度”（滚动阅读）。
   @StorageProp('readerRulerOn') readerRulerOn: boolean = false;
+  @StorageProp('readerEyeCareOn') readerEyeCareOn: boolean = false;
+  /** 底栏第四个按钮的动作（ReaderMenuSlot），默认日夜切换。 */
+  @StorageLink('readerMenuSlotAction') readerMenuSlotAction: string = ReaderMenuSlot.DEFAULT;
+  /** 第四格的护眼长按临时唤出侧边亮度条（强度在亮度条上调），关菜单后复原。 */
+  @State readerBrightnessPeek: boolean = false;
+  /** 下次打开目录面板时先显示的页签：0 目录、1 书签、2 笔记。 */
+  @State readerTocInitialTab: number = 0;
   @StorageProp('readerRulerStyle') readerRulerStyle: string = ReaderReadingRulerSteps.STYLE_MASK;
   @StorageProp('readerRulerLines') readerRulerLines: number = ReaderReadingRulerSteps.DEFAULT_LINES;
   @StorageProp('readerRulerStrength') readerRulerStrength: number = ReaderReadingRulerSteps.DEFAULT_STRENGTH;
@@ -1996,6 +2008,10 @@ struct ReadBookPage {
     }
     if (this.showLayoutElementSettings) {
       this.showLayoutElementSettings = false;
+      return true;
+    }
+    if (this.showMenuSlotPicker) {
+      this.showMenuSlotPicker = false;
       return true;
     }
     if (this.showBookmarkActionMenu) {
@@ -4769,6 +4785,7 @@ struct ReadBookPage {
       smartKeyTurnPage: ReaderInputScopes.includes(this.readerSmartKeyTurnScope, ReaderInputKind.COMIC),
       smartKeyTurnSupported: this.readerSmartKeyTurnSupported,
       tapZoneSummary: this.tapZoneSummaryText(),
+      menuSlotName: ReaderMenuSlot.label(this.readerMenuSlotAction),
       orientationOptions: this.screenOrientationOptions(),
       orientationSelected: this.screenOrientationSelectedIndex(),
       colors: this.readerComicPanelColors(),
@@ -4808,6 +4825,7 @@ struct ReadBookPage {
         });
       },
       onConfigureTapZones: (): void => this.presentTapZoneSettings(),
+      onConfigureMenuSlot: (): void => this.openMenuSlotPicker(),
       onVolumeTurnChange: (checked: boolean): void => this.setReaderVolumeTurnPage(checked),
       onSmartKeyTurnChange: (checked: boolean): void => this.setReaderSmartKeyTurnPage(checked),
       onOrientationChange: (index: number): void => this.setReaderScreenOrientationByIndex(index),
@@ -5183,7 +5201,8 @@ struct ReadBookPage {
       }
 
       if (this.showMenu && !this.showToc && !this.showSettings && this.chapters.length > 0 &&
-        !this.readerCarLayoutActive() && this.readerUseBrightnessQuickAction && !this.showLayoutElementSettings &&
+        !this.readerCarLayoutActive() && (this.readerUseBrightnessQuickAction || this.readerBrightnessPeek) &&
+        !this.showLayoutElementSettings &&
         !this.showReaderActionMenu && !this.showReaderSourceCard && this.readerBrightnessControlHeight() >= 132) {
         this.readerBrightnessQuickControl()
       }
@@ -5819,11 +5838,11 @@ struct ReadBookPage {
       }, (index: number) => `${index}`)
 
       Stack() {
-        this.readerHdsDayNightMenuItem()
+        this.readerHdsSlotMenuItem()
       }
       .layoutWeight(1)
       .height(48)
-      .accessibilityText('切换日间或夜间模式，长按跟随系统')
+      .accessibilityText(this.readerMenuSlotAccessibilityText())
     }
     .width('100%')
     .height(48)
@@ -5856,10 +5875,10 @@ struct ReadBookPage {
         Column()
       }
       .height(56)
-      .tabBar(this.readerHdsDayNightMenuItem())
+      .tabBar(this.readerHdsSlotMenuItem())
     }
     .key(`reader_hds_action_bar_${this.isReaderComicModeActive() ? 'comic' : 'text'}_${this.themeRevision}_` +
-      `${this.isReaderThemeDark() ? 'dark' : 'light'}`)
+      `${this.isReaderThemeDark() ? 'dark' : 'light'}_${this.readerMenuSlotStateKey()}`)
     .barBackgroundColor(this.readerFloatingBarTintColor())
     .barMode(BarMode.Fixed)
     .barHeight(48)
@@ -5920,16 +5939,24 @@ struct ReadBookPage {
   }
 
   @Builder
-  readerHdsDayNightMenuItem() {
-    Stack() {
-      this.readerHdsMenuItem(this.readerDayNightIcon(), false)
+  readerHdsSlotMenuItem() {
+    // 图标与高亮在这里直接读状态：按值传给 readerHdsMenuItem 的参数在朗读、加书签等状态变化后不会刷新。
+    Stack({ alignContent: Alignment.Center }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(this.readerMenuSlotIcon())
+          .fontSize(24)
+          .fontColor([this.readerMenuSlotHighlighted() ? this.accentColor() : this.readerControlIconColor()])
+      }
+      .width(32)
+      .height(32)
     }
     .width('100%')
     .height(48)
-    .onClick((event: ClickEvent) => this.handleReaderDayNightClick(event.windowX, event.windowY))
+    .translate({ y: ImmersiveMaterialRuntime.supportsHds() ? 0 : -2 })
+    .onClick((event: ClickEvent) => this.handleReaderMenuSlotClick(event.windowX, event.windowY))
     .gesture(
       LongPressGesture({ duration: 600, repeat: false })
-        .onAction((event: GestureEvent) => this.handleReaderDayNightLongPress(
+        .onAction((event: GestureEvent) => this.handleReaderMenuSlotLongPress(
           firstGestureFinger(event)?.globalX ?? -1, firstGestureFinger(event)?.globalY ?? -1))
     )
   }
@@ -5948,7 +5975,7 @@ struct ReadBookPage {
       return;
     }
     if (index === 3) {
-      // 日夜项由其自身的点击/长按手势处理，避免 HdsTabs 再次触发导致双重切换。
+      // 第四格（默认日夜）由其自身的点击/长按手势处理，避免 HdsTabs 再次触发导致执行两次。
       return;
     }
     if (fromToc) {
@@ -6005,17 +6032,250 @@ struct ReadBookPage {
     this.applyReaderThemeMode('system', originX, originY);
   }
 
-  handleReaderDayNightClick(originX: number = -1, originY: number = -1): void {
+  // ---------------------------------------------------------------- 底栏第四个按钮
+
+  /** 这本书现在实际用的第四格动作：选的动作在当前书里用不了（漫画里的朗读、本地书的缓存等）时临时显示为日夜切换。 */
+  readerMenuSlotEffectiveAction(): string {
+    const action = ReaderMenuSlot.normalize(this.readerMenuSlotAction);
+    return this.readerMenuSlotAvailable(action) ? action : ReaderMenuSlot.DAY_NIGHT;
+  }
+
+  readerMenuSlotAvailable(action: string): boolean {
+    switch (action) {
+      case ReaderMenuSlot.TTS:
+      case ReaderMenuSlot.RULER:
+      case ReaderMenuSlot.COMMENTS:
+      case ReaderMenuSlot.BOOKMARK:
+      case ReaderMenuSlot.NOTES:
+      case ReaderMenuSlot.TEXT_CONVERT:
+        return !this.isReaderComicModeActive();
+      case ReaderMenuSlot.SEARCH:
+        return this.canUseReaderContentSearch();
+      case ReaderMenuSlot.CACHE:
+      case ReaderMenuSlot.CHANGE_SOURCE:
+        return !!this.book && !LocalBookService.isLocalBook(this.book);
+      default:
+        return true;
+    }
+  }
+
+  /** 第四格图标：按状态换（日夜、已加书签实心、朗读中暂停）。 */
+  readerMenuSlotIcon(): Resource {
+    const action = this.readerMenuSlotEffectiveAction();
+    if (action === ReaderMenuSlot.DAY_NIGHT) return this.readerDayNightIcon();
+    if (action === ReaderMenuSlot.BOOKMARK) {
+      return this.isCurrentPageBookmarked() ? $r('sys.symbol.bookmark_fill') : $r('sys.symbol.bookmark');
+    }
+    if (action === ReaderMenuSlot.TTS && this.isTtsSpeaking && !this.isTtsPaused) return $r('sys.symbol.pause');
+    return readerMenuSlotBaseIcon(action);
+  }
+
+  /** 开关类动作开着时图标用强调色。 */
+  readerMenuSlotHighlighted(): boolean {
+    switch (this.readerMenuSlotEffectiveAction()) {
+      case ReaderMenuSlot.EYE_CARE: return this.readerEyeCareOn;
+      case ReaderMenuSlot.RULER: return this.readerRulerOn;
+      case ReaderMenuSlot.COMMENTS: return ReaderCommentCardSettings.bubbles(this.readerCommentCard);
+      case ReaderMenuSlot.AUTO_SCROLL: return this.readerAutoScrollActive;
+      case ReaderMenuSlot.TEXT_CONVERT: return this.readerTextConvert;
+      case ReaderMenuSlot.ORIENTATION:
+        return ReaderSettingsStore.normalizeScreenOrientation(this.readerScreenOrientation) !==
+          ReaderSettingsStore.SCREEN_ORIENTATION_SYSTEM;
+      default: return false;
+    }
+  }
+
+  /** 第四格当前外观的摘要：HdsTabs 的标签栏只在 key 变化时重建，状态变了要靠它刷新图标。 */
+  readerMenuSlotStateKey(): string {
+    const action = this.readerMenuSlotEffectiveAction();
+    let state = '';
+    if (action === ReaderMenuSlot.DAY_NIGHT) state = AppThemeModeStore.normalizeMode(this.appThemeMode);
+    else if (action === ReaderMenuSlot.BOOKMARK) state = this.isCurrentPageBookmarked() ? 'on' : 'off';
+    else if (action === ReaderMenuSlot.TTS) state = this.isTtsSpeaking && !this.isTtsPaused ? 'on' : 'off';
+    return `${action}_${state}_${this.readerMenuSlotHighlighted() ? 1 : 0}`;
+  }
+
+  readerMenuSlotAccessibilityText(): string {
+    const action = this.readerMenuSlotEffectiveAction();
+    if (action === ReaderMenuSlot.DAY_NIGHT) return '切换日间或夜间模式，长按跟随系统';
+    const item = ReaderMenuSlot.item(action);
+    return item.hold ? `${item.name}，长按${item.hold}` : item.name;
+  }
+
+  handleReaderMenuSlotClick(originX: number = -1, originY: number = -1): void {
     if (this.readerDayNightLongPressHandled) {
       this.readerDayNightLongPressHandled = false;
       return;
     }
-    this.toggleReaderDayNightMode(originX, originY);
+    this.runReaderMenuSlotTap(this.readerMenuSlotEffectiveAction(), originX, originY);
   }
 
-  handleReaderDayNightLongPress(originX: number = -1, originY: number = -1): void {
+  handleReaderMenuSlotLongPress(originX: number = -1, originY: number = -1): void {
     this.readerDayNightLongPressHandled = true;
-    this.setReaderAutoMode(originX, originY);
+    const action = this.readerMenuSlotEffectiveAction();
+    switch (action) {
+      case ReaderMenuSlot.DAY_NIGHT:
+        this.setReaderAutoMode(originX, originY);
+        return;
+      case ReaderMenuSlot.EYE_CARE:
+        if (!ReaderEyeCare.isOn()) ReaderEyeCare.setOn(true);
+        this.readerBrightnessPeek = true;
+        HdsFeedback.showToast('在侧边亮度条上长按护眼按钮调强度');
+        return;
+      case ReaderMenuSlot.ORIENTATION:
+        this.setReaderScreenOrientationByIndex(0);
+        HdsFeedback.showToast('屏幕方向跟随系统');
+        return;
+      case ReaderMenuSlot.TTS:
+        this.openTtsSettingsPanel();
+        return;
+      case ReaderMenuSlot.AUTO_SCROLL:
+        this.openReaderAutoScrollSpeedFromSlot().catch((error: Error) => {
+          console.warn('第四格打开自动滚动调速失败:', error);
+        });
+        return;
+      case ReaderMenuSlot.RULER:
+        this.openSettingsPanel();
+        this.readerQuickSettingsPage = 0;
+        return;
+      case ReaderMenuSlot.COMMENTS:
+        this.openTypographySettingsPanel();
+        this.readerTypographySettingsPage = 0;
+        return;
+      case ReaderMenuSlot.BOOKMARK:
+        this.openReaderTocPanelTab(1);
+        return;
+      default:
+        // 没有第二件事的按钮长按也照点按执行。
+        this.runReaderMenuSlotTap(action, originX, originY);
+    }
+  }
+
+  runReaderMenuSlotTap(action: string, originX: number, originY: number): void {
+    switch (action) {
+      case ReaderMenuSlot.EYE_CARE: {
+        const on = !ReaderEyeCare.isOn();
+        ReaderEyeCare.setOn(on);
+        HdsFeedback.showToast(on ? '已打开护眼滤层，长按调强度' : '已关闭护眼滤层');
+        return;
+      }
+      case ReaderMenuSlot.ORIENTATION:
+        this.toggleReaderOrientationFromSlot();
+        return;
+      case ReaderMenuSlot.TTS:
+        this.toggleTtsReading();
+        return;
+      case ReaderMenuSlot.AUTO_SCROLL:
+        if (this.readerAutoScrollActive) {
+          this.hideReaderPanels();
+          this.showReaderAutoScrollSpeed = true;
+        } else {
+          this.startReaderAutoScroll();
+        }
+        return;
+      case ReaderMenuSlot.RULER: {
+        const on = !this.readerRulerOn;
+        ReaderReadingRuler.setOn(on);
+        this.readingRulerClearQueue();
+        if (on) this.readingRulerScheduleMeasure(160);
+        HdsFeedback.showToast(on ? '已显示阅读尺' : '已隐藏阅读尺');
+        return;
+      }
+      case ReaderMenuSlot.COMMENTS: {
+        const current = this.readerCommentCard;
+        const show = !ReaderCommentCardSettings.bubbles(current);
+        const next = ReaderCommentCardSettings.encode(ReaderCommentCardSettings.style(current),
+          ReaderCommentCardSettings.maxPerPage(current), ReaderCommentCardSettings.lines(current), show,
+          ReaderCommentCardSettings.chapter(current));
+        ReaderCommentCardSettings.save(getContext(this), next).catch((error: Error) => {
+          console.warn('保存段评显示设置失败:', error);
+        });
+        HdsFeedback.showToast(show ? '已显示段评气泡' : '已隐藏段评气泡');
+        return;
+      }
+      case ReaderMenuSlot.BOOKMARK:
+        this.toggleCurrentPageBookmark();
+        return;
+      case ReaderMenuSlot.SEARCH:
+        this.openReaderContentSearch();
+        return;
+      case ReaderMenuSlot.NOTES:
+        this.openReaderTocPanelTab(2);
+        return;
+      case ReaderMenuSlot.TEXT_CONVERT: {
+        const enabled = !this.readerTextConvert;
+        this.setReaderTextConvert(enabled).catch((error: Error) => {
+          console.warn('切换繁→简失败:', error);
+        });
+        HdsFeedback.showToast(enabled ? '本书正文转为简体' : '本书正文显示原文');
+        return;
+      }
+      case ReaderMenuSlot.CACHE:
+        this.openReaderCacheDialog();
+        return;
+      case ReaderMenuSlot.CHANGE_SOURCE:
+        this.openChangeSourceDialog();
+        return;
+      default:
+        this.toggleReaderDayNightMode(originX, originY);
+    }
+  }
+
+  /** 竖屏、横屏互相切换；跟随系统时按现在的阅读区宽高判断当前方向。 */
+  toggleReaderOrientationFromSlot(): void {
+    const current = ReaderSettingsStore.normalizeScreenOrientation(this.readerScreenOrientation);
+    const landscapeNow = current === ReaderSettingsStore.SCREEN_ORIENTATION_LANDSCAPE ||
+      (current === ReaderSettingsStore.SCREEN_ORIENTATION_SYSTEM && this.pageViewWidth > this.pageViewHeight);
+    const next = landscapeNow ? ReaderSettingsStore.SCREEN_ORIENTATION_PORTRAIT :
+      ReaderSettingsStore.SCREEN_ORIENTATION_LANDSCAPE;
+    this.setReaderScreenOrientationByIndex(this.screenOrientationValues().indexOf(next));
+    HdsFeedback.showToast(landscapeNow ? '已切换为竖屏，长按跟随系统' : '已切换为横屏，长按跟随系统');
+  }
+
+  async openReaderAutoScrollSpeedFromSlot(): Promise<void> {
+    if (!this.readerAutoScrollActive) {
+      await this.startReaderAutoScroll();
+      if (!this.readerAutoScrollActive) return;
+    }
+    this.hideReaderPanels();
+    this.showReaderAutoScrollSpeed = true;
+  }
+
+  openMenuSlotPicker(): void {
+    this.showReaderActionMenu = false;
+    this.showMenuSlotPicker = true;
+  }
+
+  @Builder
+  readerMenuSlotPickerDialog() {
+    ReaderMenuSlotPicker({
+      dark: this.appDarkMode,
+      textColor: ThemeRuntime.primaryTextColor(this.appDarkMode),
+      subTextColor: ThemeRuntime.subTextColor(this.appDarkMode),
+      accentColor: this.accentColor(),
+      onSelect: (id: string): void => {
+        ReaderSettingsStore.saveMenuSlotAction(getContext(this), id).catch((error: Error) => {
+          console.warn('保存底栏第四个按钮失败:', error);
+          HdsFeedback.showToast('保存失败，请稍后重试');
+        });
+      },
+      onClose: (): void => {
+        this.showMenuSlotPicker = false;
+      }
+    })
+  }
+
+  syncMenuSlotPickerDialog(): void {
+    this.menuSlotPickerDialogSession.sync(this.getUIContext(), this.showMenuSlotPicker, (): void => {
+      this.readerMenuSlotPickerDialog();
+    }, {
+      autoCancel: true,
+      maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+      warnTag: '显示底栏第四个按钮选择失败:',
+      onDismiss: (): void => {
+        this.showMenuSlotPicker = false;
+      }
+    });
   }
 
   /** originX/originY 是点按位置（vp，相对窗口），揭开动画从这里扩开；没有时从底栏右侧开始。 */
@@ -6144,7 +6404,7 @@ struct ReadBookPage {
       this.readerFloatingIconMenuItem(this.readerMenuActionIcon(2), false, () => {
         this.openReaderSettingsTab(this.readerMenuActionSettingsTab(2));
       })
-      this.readerFloatingDayNightMenuItem()
+      this.readerFloatingSlotMenuItem()
     }
     .width('100%')
     .height(56)
@@ -6182,11 +6442,24 @@ struct ReadBookPage {
   }
 
   @Builder
-  readerFloatingDayNightMenuItem() {
+  readerFloatingSlotMenuItem() {
     Row() {
-      // 点击交给图标项本身：它自带 onClick，外层再挂 onClick 收不到点击（内层先接走），按钮就点不动。
-      this.readerFloatingIconMenuItem(this.readerDayNightIcon(), false, () => this.handleReaderDayNightClick(
-        this.readerDayNightTouchX, this.readerDayNightTouchY))
+      // 图标与高亮直接读状态（按值传参不刷新）；点击挂在图标项本身，外层再挂 onClick 收不到点击。
+      Column() {
+        Stack({ alignContent: Alignment.Center }) {
+          SymbolGlyph(this.readerMenuSlotIcon())
+            .fontSize(24)
+            .fontColor([this.readerMenuSlotHighlighted() ? this.accentColor() : this.readerControlIconColor()])
+        }
+        .width(32)
+        .height(32)
+      }
+      .layoutWeight(1)
+      .height(56)
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .borderRadius(28)
+      .onClick(() => this.handleReaderMenuSlotClick(this.readerDayNightTouchX, this.readerDayNightTouchY))
     }
     .layoutWeight(1)
     .height(56)
@@ -6198,9 +6471,10 @@ struct ReadBookPage {
     })
     .gesture(
       LongPressGesture({ duration: 600, repeat: false })
-        .onAction((event: GestureEvent) => this.handleReaderDayNightLongPress(
+        .onAction((event: GestureEvent) => this.handleReaderMenuSlotLongPress(
           firstGestureFinger(event)?.globalX ?? -1, firstGestureFinger(event)?.globalY ?? -1))
     )
+    .accessibilityText(this.readerMenuSlotAccessibilityText())
   }
 
   @Builder
@@ -6219,6 +6493,7 @@ struct ReadBookPage {
         bookmarks: $bookmarks,
         reverseOrder: $tocReverseOrder,
         currentChapterIndex: this.currentChapterIndex,
+        initialTab: this.readerTocInitialTab,
         dark: this.isReaderThemeDark(),
         textColor: this.readerPanelTextColor(),
         subTextColor: this.readerPanelSubTextColor(),
@@ -6289,7 +6564,7 @@ struct ReadBookPage {
             this.showToc = false;
             this.openTypographySettingsPanel();
           })
-          this.readerFloatingDayNightMenuItem()
+          this.readerFloatingSlotMenuItem()
         }
         .width(this.readerFloatingBarWidth())
         .height(56)
@@ -6310,6 +6585,14 @@ struct ReadBookPage {
   readerActionMenu() {
     Scroll() {
       Column() {
+        // 第四格换成别的按钮后，日夜切换放在这里第一项。
+        if (this.readerMenuSlotEffectiveAction() !== ReaderMenuSlot.DAY_NIGHT) {
+          this.readerActionMenuItem(
+            this.appDarkMode ? $r('sys.symbol.sun_max') : $r('sys.symbol.moon'),
+            this.appDarkMode ? '日间模式' : '夜间模式',
+            () => this.toggleReaderDayNightMode()
+          )
+        }
         if (this.readerSourceNeedsLogin() || this.readerCanRetry() || !this.isReaderComicModeActive()) {
           this.readerActionMenuItem(
             $r('sys.symbol.bookmark'),
@@ -12162,6 +12445,7 @@ struct ReadBookPage {
     this.readerUseAutoScrollQuickAction = settings.useAutoScrollQuickAction;
     this.readerUseChapterQuickJump = settings.useChapterQuickJump;
     this.readerUseBrightnessQuickAction = settings.useBrightnessQuickAction;
+    this.readerMenuSlotAction = ReaderMenuSlot.normalize(settings.menuSlotAction);
     this.readerQuickJumpMode = ReaderQuickJumpModel.normalizeMode(settings.quickJumpMode);
     this.readerQuickBookmarkEnabled = settings.quickBookmarkEnabled;
     this.readerScrollTapTurn = settings.scrollTapTurn;
@@ -12249,6 +12533,16 @@ struct ReadBookPage {
 
   // The panel is created each time it opens and positions itself on the current chapter.
   openTocPanel(): void {
+    this.readerTocInitialTab = 0;
+    this.showToc = true;
+    this.showMenu = false;
+  }
+
+  /** 打开目录面板并先显示书签（1）或笔记（2）页签。 */
+  openReaderTocPanelTab(tab: number): void {
+    this.showReaderActionMenu = false;
+    this.showSettings = false;
+    this.readerTocInitialTab = tab;
     this.showToc = true;
     this.showMenu = false;
   }
@@ -14001,6 +14295,7 @@ struct ReadBookPage {
     if (!this.showMenu) {
       this.clearReaderJumpUndo();
       this.showReaderSourceCard = false;
+      this.readerBrightnessPeek = false;
     }
     this.armReaderSourceNoticeTimeout();
     // 菜单开着时朗读胶囊收起，“停留 3 秒后”也不计时；关上菜单后重新计时。
@@ -16955,6 +17250,19 @@ struct ReadBookPage {
 
   @Builder
   readerControlSettingsPage() {
+    ReaderSettingGroup({ title: '菜单', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
+      ReaderSettingActionRow({
+        title: '底栏第四个按钮',
+        description: `现在是“${ReaderMenuSlot.label(this.readerMenuSlotAction)}”，点按执行、长按做第二件事`,
+        actionText: '更换',
+        textColor: this.readerPanelTextColor(),
+        subTextColor: this.readerPanelSubTextColor(),
+        buttonColor: this.buttonColor(),
+        buttonTextColor: ThemeRuntime.onAccentColor(),
+        onAction: (): void => this.openMenuSlotPicker()
+      })
+    }
+
     ReaderSettingGroup({ title: '按键翻页', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
       this.readerSwitchSettingItem('音量键翻页', '音量上/下键翻到上一页/下一页，只改小说', this.readerVolumeTurnActive(),
         (checked: boolean) => {
@@ -22803,6 +23111,7 @@ ${leading}` : leading;
     this.showReaderCacheDialog = false;
     this.showReaderChapterCacheDialog = false;
     this.showLayoutElementSettings = false;
+    this.showMenuSlotPicker = false;
     if (!this.txtCharsetApplying) this.showTxtCharsetDialog = false;
     if (!this.txtTocRuleApplying) this.showTxtTocRuleDialog = false;
     this.showMenu = false;

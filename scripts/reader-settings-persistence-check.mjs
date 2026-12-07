@@ -42,6 +42,7 @@ function harness() {
     compile(read('core/reader/ReaderInfoBarModel.ts')) + '\n' +
     compile(read('core/reader/ReaderQuickJumpModel.ts')) + '\n' +
     compile(read('core/reader/ReaderNightImage.ts')) + '\n' +
+    compile(read('core/reader/ReaderMenuSlot.ts')) + '\n' +
     compile(read('core/reader/ReaderPageTurnAnimation.ts')) + '\n' +
     compile(read('core/reader/ReaderTitleSplit.ts')) + '\n' +
     compile(read('core/reader/ReaderDialogueMatcher.ts')) + '\n' +
@@ -228,6 +229,23 @@ const tests = {
     delete saved.useBrightnessQuickAction;
     h.settings.applyToStorage(saved);
     assert.equal(h.values.get('readerUseBrightnessQuickAction'), true);
+  },
+  async 'menu fourth slot defaults to day/night, persists and rejects unknown actions'() {
+    const h = harness();
+    assert.equal((await h.settings.load({})).menuSlotAction, 'daynight');
+    await h.settings.saveMenuSlotAction({}, 'tts');
+    assert.equal(h.values.get('readerMenuSlotAction'), 'tts');
+    assert.equal((await h.settings.reload({})).menuSlotAction, 'tts');
+    await h.settings.saveLayoutElementSettings({}, false, true);
+    assert.equal((await h.settings.reload({})).menuSlotAction, 'tts', 'other saves keep the slot');
+    const saved = await h.settings.load({});
+    saved.menuSlotAction = 'no-such-action';
+    await h.settings.saveAll({}, saved);
+    assert.equal((await h.settings.reload({})).menuSlotAction, 'daynight');
+    delete saved.menuSlotAction;
+    h.values.set('readerMenuSlotAction', 'bookmark');
+    h.settings.applyToStorage(saved);
+    assert.equal(h.values.get('readerMenuSlotAction'), 'bookmark');
   },
   async 'long press selection defaults on and persists through reload, saveAll and legacy profiles'() {
     const h = harness();
