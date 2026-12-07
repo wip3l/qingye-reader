@@ -44,11 +44,9 @@ export interface ShelfParchmentCoverArgs {
 /** 题签上竖排书名每格的高度（与书架原来的“书名签”一致）。 */
 const SLIP_STEP: number = 11;
 
+/** 书脊书名字号（素印、烫金、皮标同一套）：按书脊宽（平放按书厚）取，两侧留出边，一条书脊放得下六七个字。 */
 function spineFont(args: ShelfSpineTitleArgs): number {
-  if (args.style === ShelfParchment.STYLE_LABEL) {
-    return args.lying ? Math.max(9.5, Math.min(11.5, args.height * 0.4)) : Math.max(9.5, Math.min(12, args.width * 0.38));
-  }
-  return args.lying ? Math.max(10, Math.min(13, args.height * 0.46)) : Math.max(10, Math.min(14, args.width * 0.44));
+  return args.lying ? Math.max(9.5, Math.min(11.5, args.height * 0.4)) : Math.max(9.5, Math.min(12, args.width * 0.38));
 }
 
 /** 竖排：每格一个字，放不下的最后一格换成竖省略号。 */
