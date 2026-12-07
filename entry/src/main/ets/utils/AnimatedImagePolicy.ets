@@ -12,6 +12,13 @@ class AnimatedImageEntry {
   still: string = '';
 }
 
+class AnimatedImageStat {
+  size: number = 0;
+  stamp: string = '';
+  missing: boolean = false;
+  checkedAt: number = 0;
+}
+
 /**
  * 书架封面、主题封面和首页背景图里的 GIF / 动态 WebP。
  *
@@ -31,7 +38,10 @@ export class AnimatedImagePolicy {
   /** 静图最长边，够书架封面和 1080 宽的首页背景用。 */
   private static readonly STILL_MAX_EDGE: number = 1440;
 
+  private static readonly STAT_TTL_MS: number = 3000;
+  private static readonly STAT_CACHE_LIMIT: number = 1024;
   private static entries: Map<string, AnimatedImageEntry> = new Map();
+  private static stats: Map<string, AnimatedImageStat> = new Map();
   // 静图地址 → 原动图地址：按原图查东西（比如主题素材的显示区域）时用。
   private static stillOrigins: Map<string, string> = new Map();
   private static probing: Set<string> = new Set();
@@ -71,16 +81,12 @@ export class AnimatedImagePolicy {
   static display(context: Context, src: string): string {
     const path = AnimatedImagePolicy.localPath(src);
     if (!path) return src;
-    let stat: fs.Stat;
-    try {
-      stat = fs.statSync(path);
-    } catch (_) {
-      return src;
-    }
+    const stat = AnimatedImagePolicy.statOf(path);
+    if (!stat) return src;
     const enabled = AnimatedImagePolicy.enabled();
     // 开着播放时，小文件不管是不是动图都原样显示，不用探测。
     if (enabled && stat.size <= AnimatedImagePolicy.MAX_PLAY_BYTES) return src;
-    const stamp = `${stat.size}:${stat.mtime}`;
+    const stamp = stat.stamp;
     const entry = AnimatedImagePolicy.entries.get(path);
     if (entry && entry.stamp === stamp) {
       if (!entry.animated || !entry.still) return src;
@@ -95,6 +101,29 @@ export class AnimatedImagePolicy {
     }
     AnimatedImagePolicy.probe(context, path, stamp);
     return src;
+  }
+
+  /**
+   * 文件大小与修改时间，短时间内同一路径只 stat 一次。display 在书架每个封面的构建里要调好几次，
+   * 滑动时一行新格子就是几十次同步 statSync，都落在主线程。文件被替换后最多 STAT_TTL_MS 内认旧值，
+   * 只影响动图静帧的判断，过期后自动更正。
+   */
+  private static statOf(path: string): AnimatedImageStat | null {
+    const now = Date.now();
+    const cached = AnimatedImagePolicy.stats.get(path);
+    if (cached && now - cached.checkedAt < AnimatedImagePolicy.STAT_TTL_MS) return cached.missing ? null : cached;
+    const result = new AnimatedImageStat();
+    result.checkedAt = now;
+    try {
+      const stat = fs.statSync(path);
+      result.size = stat.size;
+      result.stamp = `${stat.size}:${stat.mtime}`;
+    } catch (_) {
+      result.missing = true;
+    }
+    if (AnimatedImagePolicy.stats.size >= AnimatedImagePolicy.STAT_CACHE_LIMIT) AnimatedImagePolicy.stats.clear();
+    AnimatedImagePolicy.stats.set(path, result);
+    return result.missing ? null : result;
   }
 
   /** display 换成静图时，静图对应的原地址；不是换出来的静图原样返回。 */

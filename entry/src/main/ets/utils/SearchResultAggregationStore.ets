@@ -16,6 +16,7 @@ export class SearchResultAggregationStore {
   private static readonly MAX_SNAPSHOTS: number = 12;
   private static serial: number = 0;
   private static snapshots: Map<string, SearchResultGroupSnapshot> = new Map();
+  private static keyMemo: Map<string, string> = new Map<string, string>();
   private static order: string[] = [];
   /** 最近一次聚合里每组繁体书名的条数（简繁同搜开着时才统计），结果卡片写“含繁体 N 个”。 */
   private static traditionalCounts: Map<string, number> = new Map();
@@ -88,7 +89,24 @@ export class SearchResultAggregationStore {
     return SearchResultAggregationStore.snapshots.get(token) || null;
   }
 
+  /**
+   * 搜索中每回来一批结果就要对全部结果求两遍键（到达记录 + 聚合），书名规整是三道正则加简繁折叠；
+   * 同样的书名、作者、类型与简繁状态结果相同，记住它。
+   */
   static keyOf(book: SearchBook): string {
+    const category = BookTypeSupport.mediaCategoryOf(book);
+    const scriptReady = SearchChineseScriptRuntime.ready() ? '1' : '0';
+    const memoKey = `${scriptReady}${category}${book.name || ''}${book.author || ''}` +
+      `${book.origin || ''}${book.bookUrl || ''}`;
+    const known = SearchResultAggregationStore.keyMemo.get(memoKey);
+    if (known !== undefined) return known;
+    const key = SearchResultAggregationStore.computeKey(book, category);
+    if (SearchResultAggregationStore.keyMemo.size >= 4096) SearchResultAggregationStore.keyMemo.clear();
+    SearchResultAggregationStore.keyMemo.set(memoKey, key);
+    return key;
+  }
+
+  private static computeKey(book: SearchBook, category: string): string {
     const title = SearchResultAggregationStore.normalizeTitle(book.name);
     // A novel, its comic and its audiobook share a title but are different things to open, so
     // they never fold into one group.
@@ -98,7 +116,7 @@ export class SearchResultAggregationStore {
       const script = SearchChineseScriptRuntime.ready();
       const author = ChangeSourceAuthorMatch.normalize(book.author || '',
         script ? (text: string): string => script.fold(text) : null);
-      return `title:${BookTypeSupport.mediaCategoryOf(book)}:${title}|author:${author}`;
+      return `title:${category}:${title}|author:${author}`;
     }
     return `item:${book.origin || ''}::${book.bookUrl || ''}`;
   }

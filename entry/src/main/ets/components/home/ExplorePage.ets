@@ -97,6 +97,9 @@ export struct ExplorePage {
   @Prop navBarHeight: number = 0;
   @Prop @Watch('onActiveChanged') isActive: boolean = false;
   @State entries: ExploreEntry[] = [];
+  private pageKeysCache: string[] = [];
+  private pageKeysEntries: ExploreEntry[] | null = null;
+  private pageKeysSignature: string = '';
   @State sourceOptions: ExploreSourceOption[] = [];
   private exploreSourceDataSource: ExploreSourceOptionDataSource = new ExploreSourceOptionDataSource();
   @StorageLink('bookSourceGroupOrder') @Watch('onSourceGroupOrderChanged') sourceGroupOrderRaw: string = '';
@@ -1401,9 +1404,19 @@ export struct ExplorePage {
     })
   }
 
+  /**
+   * 各分类页的键。键生成器每项调一次、滑动每帧经 isCurrentExplorePage 调好几次，每次都整份筛选加逐项
+   * JSON.stringify 会变成平方级；按分类数组和筛选条件记住，分类数组总是整份换新。
+   */
   explorePageKeys(): string[] {
-    return this.getActiveEntries().map((entry: ExploreEntry, index: number): string =>
+    const entries = this.entries;
+    const signature = `${this.selectedSourceUrl}\n${this.selectedPlatform}\n${this.entryGroupMode}\n${entries.length}`;
+    if (this.pageKeysEntries === entries && this.pageKeysSignature === signature) return this.pageKeysCache;
+    this.pageKeysCache = this.getActiveEntries().map((entry: ExploreEntry, index: number): string =>
       JSON.stringify([entry.sourceUrl, this.selectedPlatform, entry.title, entry.url, index]));
+    this.pageKeysEntries = entries;
+    this.pageKeysSignature = signature;
+    return this.pageKeysCache;
   }
 
   isCurrentExplorePage(key: string): boolean {

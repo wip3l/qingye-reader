@@ -130,7 +130,7 @@ let cancelledExploreLoads = 0;
 Object.assign(explore, {
   coordinator: { cancelPending: () => cancelledExploreLoads++ },
   getUIContext: () => ({ animateTo: (_options, update) => update() }),
-  selectedPlatform: '频道', selectedSourceUrl: 'source-a', selectedIndex: 0, isLoading: false,
+  selectedPlatform: '频道', selectedSourceUrl: 'source-a', selectedIndex: 0, isLoading: false, entries: [],
   books: [{ name: '第一类的书' }], explorePages: new Map(), exploreLoadVersion: 0, exploreMetadataQueued: new Set(),
   exploreMetadataUnavailable: new Set(), shelfBookKeys: [], explorePage: 3, hasMoreExploreBooks: false,
   exploreContentLoadedAt: Date.now(), loadCount: 0, syncExploreShelfStatus() {},

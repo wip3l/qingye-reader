@@ -96,6 +96,15 @@ class BookSourceListDataSource implements IDataSource {
     return this.sources.map((source: BookSource) => source.bookSourceUrl);
   }
 
+  /** 这些书源的内容变了（对象已原地改过）：只让对应的行重取键、重画，不整表重载。 */
+  changed(urls: Map<string, number>): void {
+    if (urls.size === 0) return;
+    for (let index = 0; index < this.sources.length; index++) {
+      if (!urls.has(this.sources[index].bookSourceUrl)) continue;
+      for (const listener of this.listeners) listener.onDataChange(index);
+    }
+  }
+
   /** 删除这些书源，逐条走 onDataDelete 让 List 播补位动画；数量多时退回整表重载。 */
   remove(urls: Set<string>): void {
     if (urls.size > 50) {
@@ -175,6 +184,11 @@ struct BookSourcePage {
   @State deleteParticleBursts: DeleteParticleBurst[] = [];
   private sourceDeleteInFlight: boolean = false;
   private sourceListDataSource: BookSourceListDataSource = new BookSourceListDataSource();
+  /** 列表行的登录状态，见 listSourceLoggedIn。 */
+  private sourceLoginStatusCache: Map<string, boolean> = new Map<string, boolean>();
+  private sourceSearchTimer: number = -1;
+  private bottomSourceUrlSet: Set<string> = new Set<string>();
+  private bottomSourceUrlSetOf: string[] | null = null;
   @State sourceListViewportHeight: number = 0;
   @State sourceFirstVisibleIndex: number = 0;
   @State sourceVisibleItemCount: number = 1;
@@ -370,6 +384,10 @@ struct BookSourcePage {
   }
 
   aboutToDisappear(): void {
+    if (this.sourceSearchTimer >= 0) {
+      clearTimeout(this.sourceSearchTimer);
+      this.sourceSearchTimer = -1;
+    }
     this.stopSourceSelectionAutoScroll();
     this.finishWebImport('', '网页取数已取消');
     if (!this.loginRuntimeAwaitingBrowser) {
@@ -443,6 +461,7 @@ struct BookSourcePage {
     try {
       const db = AppDatabase.getInstance();
       await db.initWithContext(getContext(this));
+      this.sourceLoginStatusCache.clear();
       this.allSources = await db.getBookSourceSummaries();
       this.sourceAddedTimes = await db.getBookSourceAddedTimes();
       this.bottomSourceUrls = await db.getBottomBookSourceUrls();
@@ -495,7 +514,7 @@ struct BookSourcePage {
                   .padding({ left: AppSpacing.MD, right: AppSpacing.LG })
                   .onChange((value: string) => {
                     this.searchText = value;
-                    this.searchSources();
+                    this.scheduleSourceSearch();
                   })
               }
                 .height(40)
@@ -1815,6 +1834,7 @@ struct BookSourcePage {
             this.sourceLoginItems = [];
             this.actionSourceUrl = '';
             this.actionSourceDetail = null;
+            this.invalidateSourceLoginStatus();
           })
 
         if (this.sourceLoginSupportsConfirmAction(this.actionSourceDetail)) {
@@ -1890,8 +1910,8 @@ struct BookSourcePage {
         this.sourceMetadataText(this.sourceValidationStatusLabel(source.validationStatus),
           this.sourceValidationStatusColor(source.validationStatus))
         if (this.sourceNeedsLogin(source)) {
-          this.sourceMetadataText(this.sourceLoggedIn(source) ? '已登录' : '待登录',
-            this.sourceLoggedIn(source) ? this.subTextColor() : ThemeRuntime.dangerColor(this.appDarkMode))
+          this.sourceMetadataText(this.listSourceLoggedIn(source) ? '已登录' : '待登录',
+            this.listSourceLoggedIn(source) ? this.subTextColor() : ThemeRuntime.dangerColor(this.appDarkMode))
         }
         // 默认启用状态不再反复占位，关闭的能力仍明确显示。
         if (!source.enabled) {
@@ -3413,7 +3433,20 @@ struct BookSourcePage {
   }
 
   searchSources(): void {
+    if (this.sourceSearchTimer >= 0) {
+      clearTimeout(this.sourceSearchTimer);
+      this.sourceSearchTimer = -1;
+    }
     this.applySourceFilters();
+  }
+
+  /** 输入时停顿一下再筛：几千个书源每敲一个字都整份筛选、排序、重建可见行，连续输入会一卡一卡。 */
+  scheduleSourceSearch(): void {
+    if (this.sourceSearchTimer >= 0) clearTimeout(this.sourceSearchTimer);
+    this.sourceSearchTimer = setTimeout((): void => {
+      this.sourceSearchTimer = -1;
+      this.applySourceFilters();
+    }, 180);
   }
 
   rememberSourceSelectionArea(sourceUrl: string, area: Area): void {
@@ -3970,7 +4003,14 @@ struct BookSourcePage {
   }
 
   isSourceAtBottom(source: BookSource): boolean {
-    return !source.isPinned && this.bottomSourceUrls.includes(source.bookSourceUrl);
+    if (source.isPinned) return false;
+    // 排序比较时每次比较要问好几回，按数组建一次 Set；置底名单总是整份换新，不原地改。
+    const urls = this.bottomSourceUrls;
+    if (this.bottomSourceUrlSetOf !== urls || this.bottomSourceUrlSet.size !== urls.length) {
+      this.bottomSourceUrlSet = new Set<string>(urls);
+      this.bottomSourceUrlSetOf = urls;
+    }
+    return this.bottomSourceUrlSet.has(source.bookSourceUrl);
   }
 
   applySourceFilters(): void {
@@ -4170,6 +4210,25 @@ struct BookSourcePage {
       }
     }
     return false;
+  }
+
+  /**
+   * 列表行用的登录状态：sourceLoggedIn 要解析登录地址（可能执行书源脚本）并同步读好几次 Cookie，
+   * 键函数和行内容每画一行要调三次，滑动和搜索时会掉帧。按书源记住，重读书源或登录弹窗关闭时作废。
+   */
+  listSourceLoggedIn(source: BookSource): boolean {
+    const key = `${source.bookSourceUrl}\n${source.loginHeader || ''}`;
+    const known = this.sourceLoginStatusCache.get(key);
+    if (known !== undefined) return known;
+    const loggedIn = this.sourceLoggedIn(source);
+    this.sourceLoginStatusCache.set(key, loggedIn);
+    return loggedIn;
+  }
+
+  /** 登录状态可能变了：作废列表行的登录状态并让可见行重画。 */
+  invalidateSourceLoginStatus(): void {
+    this.sourceLoginStatusCache.clear();
+    this.sourceListDataSource.replace(this.visibleSources, true);
   }
 
   hasLoginCookie(cookie: string): boolean {
@@ -4647,6 +4706,7 @@ struct BookSourcePage {
     AppStorage.setOrCreate('pendingVerificationUrl', '');
     AppStorage.setOrCreate('pendingVerificationTitle', '');
     AppStorage.setOrCreate('verificationCompletedAt', Date.now());
+    this.invalidateSourceLoginStatus();
   }
 
   updateSourceLoginInput(index: number, value: string): void {
@@ -5576,7 +5636,7 @@ struct BookSourcePage {
   }
 
   sourceListItemKey(source: BookSource): string {
-    const loginStatus = this.sourceNeedsLogin(source) ? (this.sourceLoggedIn(source) ? 'logged' : 'unlogged') : 'none';
+    const loginStatus = this.sourceNeedsLogin(source) ? (this.listSourceLoggedIn(source) ? 'logged' : 'unlogged') : 'none';
     const positionStatus = `${source.isPinned ? 'pinned' : 'normal'}_${this.isSourceAtBottom(source) ? 'bottom' : 'middle'}`;
     return `${source.bookSourceUrl}_${source.sourceFormat}_${source.bookSourceGroup || ''}_${source.enabled ? '1' : '0'}_${source.enabledExplore ? '1' : '0'}_${source.isLocked ? 'locked' : 'unlocked'}_${source.validationStatus}_${source.bookSourceName || ''}_${loginStatus}_${positionStatus}_${this.selectionMode ? 'select' : 'normal'}`;
   }
@@ -6436,7 +6496,8 @@ struct BookSourcePage {
       if (status !== undefined) item.validationStatus = status;
       return item;
     });
-    this.sourceListDataSource.replace(this.visibleSources, true);
+    // 校验中每 300ms 刷一次：顺序没变，只重画状态变了的行；整表重载会让可见行和缓存行全部重建。
+    this.sourceListDataSource.changed(statusByUrl);
   }
 
   checkSummaryText(): string {
