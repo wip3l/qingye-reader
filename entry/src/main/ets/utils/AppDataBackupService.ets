@@ -278,6 +278,7 @@ export class AppDataBackupService {
     'search_explore_settings',
     'search_source_forms',
     'shelf_backdrop',
+    'shelf_case_arrange',
     'shelf_cover_slots',
     'smart_grip_settings',
     'startup_cover_texts',

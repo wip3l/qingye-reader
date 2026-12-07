@@ -28,6 +28,7 @@ import { ShelfBackdropStore } from '../utils/ShelfBackdropStore';
 import { DialogStyle } from '../theme/DialogStyle';
 import { ThemedDialog } from '../utils/ThemedDialog';
 import { ShelfParchment } from '../utils/ShelfParchment';
+import { ShelfCaseArrangeStore } from '../utils/ShelfCaseArrangeStore';
 import { SHELF_FOLDER_STYLES, ShelfFolderLooks } from '../utils/ShelfFolderLook';
 import { shelfSpineSurface, shelfSpineTitle } from '../components/home/ShelfCaseSpineArt';
 
@@ -71,6 +72,10 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseTitleSlip') bookshelfBookcaseTitleSlip: boolean = true;
   @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
+  @StorageLink('bookshelfBookcaseTidy') bookshelfBookcaseTidy: boolean = false;
+  @StorageLink('bookshelfBookcaseSlack') bookshelfBookcaseSlack: string = 'some';
+  @StorageLink('bookshelfBookcaseEnds') bookshelfBookcaseEnds: boolean = true;
+  @StorageLink('bookshelfBookcaseEndStyle') bookshelfBookcaseEndStyle: string = 'board';
   @StorageLink('bookshelfBookcaseFolderStyle') bookshelfBookcaseFolderStyle: string = 'filebox';
   @StorageLink('bookshelfBookcaseFolderThemeImage') bookshelfBookcaseFolderThemeImage: boolean = true;
   @StorageLink('bookshelfBookcaseTitleStyle') bookshelfBookcaseTitleStyle: string = 'slip';
@@ -268,6 +273,52 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
+      this.itemDivider()
+      this.selectItem('书的摆放', '错落时有竖有斜、偶尔平放一摞；整齐时都竖放。长按一本书可以单独设',
+        [{ value: '错落' }, { value: '整齐' }], this.bookshelfBookcaseTidy ? 1 : 0,
+        (index: number) => {
+          this.bookshelfBookcaseTidy = index === 1;
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
+      this.selectItem('每层留白', '每层不放满，末尾留出一截空；手动排序时照你摆的放，不受这一项影响',
+        [{ value: '铺满' }, { value: '少量' }, { value: '宽松' }],
+        BookshelfDisplaySettingsStore.normalizeBookcaseSlack(this.bookshelfBookcaseSlack) === 'full' ? 0 :
+          (BookshelfDisplaySettingsStore.normalizeBookcaseSlack(this.bookshelfBookcaseSlack) === 'loose' ? 2 : 1),
+        (index: number) => {
+          this.bookshelfBookcaseSlack = index === 0 ? 'full' : (index === 2 ? 'loose' : 'some');
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '没放满的层放书挡',
+        description: '空出来的那一截立一个书挡，最后一本书可以斜靠在上面',
+        isOn: this.bookshelfBookcaseEnds,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseEnds = value;
+          this.onDisplaySettingChanged();
+        }
+      })
+      if (this.bookshelfBookcaseEnds) {
+        this.itemDivider()
+        this.selectItem('书挡样式', '同材板挡和搁板同一个颜色；拉丝金属最细；磨砂亚克力染一点主题色',
+          [{ value: '同材板挡' }, { value: '拉丝金属' }, { value: '磨砂亚克力' }],
+          BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(this.bookshelfBookcaseEndStyle) === 'metal' ? 1 :
+            (BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(this.bookshelfBookcaseEndStyle) === 'acrylic' ? 2 : 0),
+          (index: number) => {
+            this.bookshelfBookcaseEndStyle = index === 1 ? 'metal' : (index === 2 ? 'acrylic' : 'board');
+            this.onDisplaySettingChanged();
+          })
+      }
+      this.itemDivider()
+      SettingRow({ title: '恢复默认摆放', description: '清掉手动排的顺序、每层放了什么，以及每本书单独设的摆放' }) {
+        Text('恢复')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .padding({ left: AppSpacing.LG, top: AppSpacing.SM, bottom: AppSpacing.SM })
+          .onClick(() => this.resetBookcaseArrange())
+      }
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
@@ -640,6 +691,10 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
       this.bookshelfBookcaseHints = settings.bookcaseHints;
+      this.bookshelfBookcaseTidy = settings.bookcaseTidy;
+      this.bookshelfBookcaseSlack = settings.bookcaseSlack;
+      this.bookshelfBookcaseEnds = settings.bookcaseEnds;
+      this.bookshelfBookcaseEndStyle = settings.bookcaseEndStyle;
       this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
       this.bookshelfBookcaseFolderThemeImage = settings.bookcaseFolderThemeImage;
       this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
@@ -825,6 +880,26 @@ struct BookshelfSettingsPage {
     }
   }
 
+  /** 书柜“恢复默认摆放”：确认后清掉手动排的顺序、每页的各层和每本书的摆放。 */
+  async resetBookcaseArrange(): Promise<void> {
+    await ShelfCaseArrangeStore.load(getContext(this));
+    if (!ShelfCaseArrangeStore.isCustomized()) {
+      HdsFeedback.showToast('书柜还是默认摆放');
+      return;
+    }
+    const result = await ThemedDialog.showDialog(this.getUIContext(), {
+      title: '恢复默认摆放？',
+      message: '手动排的顺序、每层放了什么，以及每本书单独设的竖放、斜靠、平放都会清掉，书柜回到按排序自动摆。',
+      buttons: [
+        { text: '取消', color: ThemeRuntime.subTextColor(this.appDarkMode) },
+        { text: '恢复', color: ThemeRuntime.accentColor(this.appDarkMode) }
+      ]
+    });
+    if (result.index !== 1) return;
+    ShelfCaseArrangeStore.reset(getContext(this));
+    HdsFeedback.showToast('已恢复默认摆放');
+  }
+
   onDisplaySettingChanged(): void {
     AppStorage.setOrCreate('shelfUpdateTime', Date.now());
     const settings = BookshelfDisplaySettingsStore.fromStorage();
@@ -848,6 +923,10 @@ struct BookshelfSettingsPage {
     settings.bookcaseTitleSlip = this.bookshelfBookcaseTitleSlip;
     settings.bookcaseDecor = this.bookshelfBookcaseDecor;
     settings.bookcaseHints = this.bookshelfBookcaseHints;
+    settings.bookcaseTidy = this.bookshelfBookcaseTidy;
+    settings.bookcaseSlack = this.bookshelfBookcaseSlack;
+    settings.bookcaseEnds = this.bookshelfBookcaseEnds;
+    settings.bookcaseEndStyle = this.bookshelfBookcaseEndStyle;
     settings.bookcaseFolderStyle = this.bookshelfBookcaseFolderStyle;
     settings.bookcaseFolderThemeImage = this.bookshelfBookcaseFolderThemeImage;
     settings.bookcaseTitleStyle = this.bookshelfBookcaseTitleStyle;
