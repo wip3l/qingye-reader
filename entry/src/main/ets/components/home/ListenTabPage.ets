@@ -15,10 +15,19 @@ import { HeaderBackdrop } from '../common/HeaderBackdrop';
 import { HomeThemeBackdrop } from './HomeThemeBackdrop';
 import { BookCover } from '../book/BookCover';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
+import { RecentTtsEntry, RecentTtsStore } from '../../utils/RecentTtsStore';
+import { LocalBookService } from '../../core/book/LocalBookService';
 
 class ListenBookItem {
   book: Book = new Book();
   offline: boolean = false;
+}
+
+/** “最近朗读”里的一本小说：书架里的书 + 上次朗读用的音色和时间。 */
+class ListenTtsItem {
+  book: Book = new Book();
+  voice: string = '';
+  time: number = 0;
 }
 
 class ListenEntry {
@@ -27,10 +36,12 @@ class ListenEntry {
   url: string = '';
 }
 
-/** 首页第四个页签“听”：正在播放、有声书架和朗读相关设置入口。 */
+/** 首页第四个页签“听”：正在播放、有声书架、最近朗读的小说和朗读相关设置入口。 */
 @Component
 export struct ListenTabPage {
   static readonly SHELF_COVER_SIZE: number = 104;
+  /** 最近朗读用竖版封面，和有声书的方形封面同高，一眼分得出是哪一类。 */
+  static readonly NOVEL_COVER_WIDTH: number = 78;
   static readonly HERO_COVER_WIDTH: number = 96;
   static readonly HERO_COVER_HEIGHT: number = 128;
   static readonly TIMER_MINUTES: number[] = [15, 30, 60, 90];
@@ -40,6 +51,7 @@ export struct ListenTabPage {
   @State headerCollapse: number = 0;
   @State headerBackdropReveal: number = 0;
   @State audioBooks: ListenBookItem[] = [];
+  @State ttsBooks: ListenTtsItem[] = [];
   @State loaded: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
@@ -64,6 +76,10 @@ export struct ListenTabPage {
   /** 有声书来自网页解析，开关关闭时不显示有声书相关的入口和文案。 */
   @StorageProp('webParseEnabled') webParseEnabled: boolean = false;
   @StorageProp('shelfUpdateTime') @Watch('onShelfUpdated') shelfUpdateTime: number = 0;
+  /** RecentTtsStore.REVISION_KEY：开始朗读另一本书、从最近朗读移除时加一。 */
+  @StorageProp('recentTtsRevision') @Watch('onShelfUpdated') recentTtsRevision: number = 0;
+  /** 播放结束（会话清掉）时重读一遍，刚朗读的书马上出现在大卡和“最近朗读”里。 */
+  @StorageProp('globalTtsActive') @Watch('onShelfUpdated') ttsActiveForReload: boolean = false;
   private scroller: Scroller = new Scroller();
   private alive: boolean = false;
   private loadVersion: number = 0;
@@ -110,10 +126,13 @@ export struct ListenTabPage {
     const version = ++this.loadVersion;
     try {
       await appDb.init(getContext(this));
-      const books = (await appDb.getAllBooks())
+      const allBooks = await appDb.getAllBooks();
+      const books = allBooks
         .filter((book: Book): boolean => BookTypeSupport.isAudio(book) && WebParseSettingsStore.visibleBook(book.origin))
         .sort((a: Book, b: Book): number => (b.durChapterTime || 0) - (a.durChapterTime || 0));
+      const ttsItems = await this.loadTtsBooks(allBooks);
       if (!this.alive || version !== this.loadVersion) return;
+      this.ttsBooks = ttsItems;
       const items = books.map((book: Book): ListenBookItem => {
         const item = new ListenBookItem();
         item.book = book;
@@ -144,6 +163,31 @@ export struct ListenTabPage {
     }
   }
 
+  /** 最近朗读：记录里的书要还在书架上，不是有声书，网页解析关闭时隐藏来自网页解析的书。 */
+  async loadTtsBooks(allBooks: Book[]): Promise<ListenTtsItem[]> {
+    let entries: RecentTtsEntry[] = [];
+    try {
+      entries = await RecentTtsStore.list(getContext(this));
+    } catch (error) {
+      console.warn('读取最近朗读失败:', error);
+    }
+    const byUrl = new Map<string, Book>();
+    allBooks.forEach((book: Book): void => {
+      byUrl.set(book.bookUrl, book);
+    });
+    const items: ListenTtsItem[] = [];
+    for (const entry of entries) {
+      const book = byUrl.get(entry.bookUrl);
+      if (!book || BookTypeSupport.isAudio(book) || !WebParseSettingsStore.visibleBook(book.origin)) continue;
+      const item = new ListenTtsItem();
+      item.book = book;
+      item.voice = entry.voice;
+      item.time = entry.time;
+      items.push(item);
+    }
+    return items;
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       HomeThemeBackdrop({ visibleHeight: this.statusBarHeight + 330, strength: 0.85 })
@@ -154,7 +198,7 @@ export struct ListenTabPage {
             .width('100%')
             .height(56 + this.statusBarHeight)
 
-          if (this.ttsActive || this.audioBooks.length > 0) {
+          if (this.ttsActive || this.audioBooks.length > 0 || this.ttsBooks.length > 0) {
             this.heroCard()
           } else if (this.loaded) {
             this.emptyCard()
@@ -180,6 +224,34 @@ export struct ListenTabPage {
                   this.audioBookCell(item)
                 }
               }, (item: ListenBookItem) => `${item.book.bookUrl}|${item.offline}|${item.book.durChapterIndex}`)
+            }
+            .listDirection(Axis.Horizontal)
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring)
+            .width('100%')
+            .height(ListenTabPage.SHELF_COVER_SIZE + 62)
+          }
+
+          if (this.ttsBooks.length > 0) {
+            Row() {
+              Text('最近朗读')
+                .fontSize(AppFontSize.TITLE)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.primaryTextColor())
+                .layoutWeight(1)
+              Text(`${this.ttsBooks.length} 本`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+            }
+            .width('100%')
+            .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
+
+            List({ space: AppSpacing.MD }) {
+              ForEach(this.ttsBooks, (item: ListenTtsItem) => {
+                ListItem() {
+                  this.novelCell(item)
+                }
+              }, (item: ListenTtsItem) => `${item.book.bookUrl}|${item.book.durChapterIndex}|${item.book.totalChapterNum}`)
             }
             .listDirection(Axis.Horizontal)
             .scrollBar(BarState.Off)
@@ -356,7 +428,7 @@ export struct ListenTabPage {
           SymbolGlyph($r('sys.symbol.play_fill'))
             .fontSize(18)
             .fontColor(['#2A2420'])
-          Text('继续收听')
+          Text(this.heroIsTts() ? '继续朗读' : '继续收听')
             .fontSize(AppFontSize.BODY)
             .fontWeight(FontWeight.Medium)
             .fontColor('#2A2420')
@@ -535,7 +607,7 @@ export struct ListenTabPage {
   @Builder
   audioBookCell(item: ListenBookItem) {
     Column({ space: AppSpacing.XS }) {
-      Stack({ alignContent: Alignment.TopEnd }) {
+      Stack({ alignContent: Alignment.BottomStart }) {
         BookCover({
           bookUrl: item.book.bookUrl,
           origin: item.book.origin,
@@ -548,19 +620,17 @@ export struct ListenTabPage {
           decodeWidth: 240,
           decodeHeight: 320
         })
+        // 和书架的“离线标识”同一个词、同一种样式（BookshelfCoverBadges）：是状态，不是下载按钮。
         if (item.offline) {
-          Row() {
-            SymbolGlyph($r('sys.symbol.arrow_down'))
-              .fontSize(12)
-              .fontColor(['#FFFFFF'])
-          }
-          .width(20)
-          .height(20)
-          .borderRadius(10)
-          .justifyContent(FlexAlign.Center)
-          .backgroundColor('#80000000')
-          .margin(6)
-          .accessibilityText('已下载')
+          Text('离线')
+            .fontSize('9vp')
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .padding({ left: 3, right: 3, top: 2, bottom: 2 })
+            .backgroundColor('#2E8B57')
+            .borderRadius(3)
+            .margin(6)
+            .accessibilityText('有离线音频')
         }
       }
       .width(ListenTabPage.SHELF_COVER_SIZE)
@@ -592,6 +662,87 @@ export struct ListenTabPage {
     .onClick(() => this.openAudioBook(item.book))
   }
 
+  /** 最近朗读的一本：竖版封面右下角带小喇叭；点一下进阅读页并接着朗读，长按有“只打开”和“移除”。 */
+  @Builder
+  novelCell(item: ListenTtsItem) {
+    Column({ space: AppSpacing.XS }) {
+      Stack({ alignContent: Alignment.BottomEnd }) {
+        BookCover({
+          bookUrl: item.book.bookUrl,
+          origin: item.book.origin,
+          coverUrl: item.book.coverUrl,
+          customCoverUrl: item.book.customCoverUrl,
+          name: item.book.name,
+          author: item.book.author,
+          placeholderColor: this.accentColor(),
+          cornerRadius: 8,
+          decodeWidth: 180,
+          decodeHeight: 240
+        })
+        Row() {
+          SymbolGlyph($r('sys.symbol.speaker_wave_2'))
+            .fontSize(12)
+            .fontColor([this.accentColor()])
+        }
+        .width(22)
+        .height(22)
+        .borderRadius(11)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(this.cardColor())
+        .opacity(0.94)
+        .shadow({ radius: 3, color: '#33000000', offsetY: 1 })
+        .margin(5)
+      }
+      .width(ListenTabPage.NOVEL_COVER_WIDTH)
+      .height(ListenTabPage.SHELF_COVER_SIZE)
+      .borderRadius(8)
+      .clip(true)
+
+      Text(item.book.name)
+        .fontSize(AppFontSize.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primaryTextColor())
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+      Progress({ value: this.novelProgressPercent(item.book), total: 100, type: ProgressType.Linear })
+        .width('100%')
+        .height(3)
+        .color(this.accentColor())
+        .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .style({ strokeWidth: 3, strokeRadius: 1.5 })
+      Text(this.novelProgressText(item.book))
+        .fontSize(AppFontSize.MICRO)
+        .fontColor(this.subTextColor())
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+    }
+    .width(ListenTabPage.NOVEL_COVER_WIDTH)
+    .accessibilityText(`${item.book.name}，点按接着朗读`)
+    .onClick(() => this.openTtsBook(item.book, true))
+    .bindContextMenu(this.novelMenu(item), ResponseType.LongPress,
+      ImmersiveMaterialRuntime.contextMenuOptions(this.immersiveLightLevel, this.accentColor(), () => {}))
+  }
+
+  @Builder
+  novelMenu(item: ListenTtsItem) {
+    Column({ space: AppSpacing.XXS }) {
+      PopupMenuAction($r('sys.symbol.book'), '打开阅读（不朗读）', this.primaryTextColor(), () => {
+        ContextMenu.close();
+        this.openTtsBook(item.book, false);
+      })
+      PopupMenuAction($r('sys.symbol.xmark'), '从最近朗读移除', this.primaryTextColor(), () => {
+        ContextMenu.close();
+        RecentTtsStore.remove(getContext(this), item.book.bookUrl).catch((error: Error): void => {
+          console.warn('移除最近朗读失败:', error);
+        });
+      })
+    }
+    .width(220)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
   @Builder
   entryTile(entry: ListenEntry) {
     Column({ space: AppSpacing.SM }) {
@@ -614,9 +765,18 @@ export struct ListenTabPage {
     })
   }
 
-  /** 没在播时用最近听的有声书。 */
+  /** 没在播时：最近听的有声书和最近朗读的小说，哪个更近用哪个。 */
   heroBook(): Book | undefined {
-    return !this.ttsActive && this.audioBooks.length > 0 ? this.audioBooks[0].book : undefined;
+    if (this.ttsActive) return undefined;
+    if (this.heroIsTts()) return this.ttsBooks[0].book;
+    return this.audioBooks.length > 0 ? this.audioBooks[0].book : undefined;
+  }
+
+  /** 没在播、且最近一次是朗读小说（朗读时间晚于最近那本有声书的收听时间）。 */
+  heroIsTts(): boolean {
+    if (this.ttsActive || this.ttsBooks.length === 0) return false;
+    if (this.audioBooks.length === 0) return true;
+    return this.ttsBooks[0].time >= (this.audioBooks[0].book.durChapterTime || 0);
   }
 
   heroBookUrl(): string {
@@ -653,7 +813,11 @@ export struct ListenTabPage {
   }
 
   heroBadge(): string {
-    if (!this.ttsActive) return '上次收听';
+    if (!this.ttsActive) {
+      if (!this.heroIsTts()) return '上次收听';
+      const voice = this.ttsBooks[0].voice;
+      return voice ? `上次朗读 · ${voice}` : '上次朗读';
+    }
     const state = this.ttsPaused ? '已暂停' :
       (this.ttsMode === 'audio' ? '收听中' : (this.ttsMode === 'video' ? '听视频中' : '朗读中'));
     return this.ttsMode !== 'audio' && this.ttsMode !== 'video' && this.ttsVoiceCode ? `${state} · ${this.ttsVoiceCode}` : state;
@@ -675,7 +839,9 @@ export struct ListenTabPage {
       return;
     }
     const book = this.heroBook();
-    if (book) this.openAudioBook(book);
+    if (!book) return;
+    if (this.heroIsTts()) this.openTtsBook(book, true);
+    else this.openAudioBook(book);
   }
 
   speedLabel(): string {
@@ -700,6 +866,35 @@ export struct ListenTabPage {
     if (!book.durChapterTime) return '未开始';
     if (book.totalChapterNum > 0) return `${Math.min(book.durChapterIndex + 1, book.totalChapterNum)}/${book.totalChapterNum} 集`;
     return this.chapterTitle(book) || '已收听';
+  }
+
+  novelProgressPercent(book: Book): number {
+    if (book.totalChapterNum <= 0) return 0;
+    return Math.max(0, Math.min(100, (book.durChapterIndex + 1) * 100 / book.totalChapterNum));
+  }
+
+  novelProgressText(book: Book): string {
+    if (book.totalChapterNum > 0) return `${Math.min(book.durChapterIndex + 1, book.totalChapterNum)}/${book.totalChapterNum} 章`;
+    return this.chapterTitle(book) || '已朗读';
+  }
+
+  /**
+   * 打开最近朗读的书。朗读跟着阅读页走，所以要进阅读页：载好后从上次的位置直接开始朗读（startTts，和车机“继续收听”
+   * 同一条路），返回听页朗读不停。PDF、文件排版的 EPUB 没有朗读，只是打开。
+   */
+  openTtsBook(book: Book, startTts: boolean): void {
+    let url = 'pages/ReadBook';
+    const params: Record<string, string> = { 'bookUrl': book.bookUrl, 'formatChecked': 'true' };
+    if (LocalBookService.isPdfBook(book)) {
+      url = 'pages/PdfReadBook';
+    } else if (LocalBookService.usesEpubOriginalLayout(book)) {
+      url = 'pages/EpubOriginalReadBook';
+    } else if (startTts) {
+      params['startTts'] = 'true';
+    }
+    router.pushUrl({ url: url, params: params }).catch((error: Error) => {
+      console.error('打开朗读的书失败:', error);
+    });
   }
 
   openAudioBook(book: Book): void {

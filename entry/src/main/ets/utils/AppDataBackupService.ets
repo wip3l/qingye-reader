@@ -292,7 +292,8 @@ export class AppDataBackupService {
 
   /** 随“阅读进度”一项导出的 Preferences 文件。 */
   private static readonly PROGRESS_STORES: string[] = [
-    'mixed_video_progress'
+    'mixed_video_progress',
+    'recent_tts_books'
   ];
 
   /** 单独处理或有意不进备份的 Preferences 文件。 */

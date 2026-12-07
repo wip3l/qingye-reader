@@ -1,4 +1,5 @@
 import { firstGestureFinger } from '../utils/GestureFingers';
+import { RecentTtsStore } from '../utils/RecentTtsStore';
 import { ReaderQuickJumpModel } from '../core/reader/ReaderQuickJumpModel';
 import { HomeRoute } from '../utils/HomeRoute';
 import { ReaderBrightnessControl } from '../components/reader/ReaderBrightnessControl';
@@ -1011,6 +1012,8 @@ struct ReadBookPage {
    * 但不再带着翻页、不把页面拉回；底部显示“回到朗读处 | 从本页听”胶囊。读到用户这一页或用户翻回来即收起。
    */
   @State ttsViewDetached: boolean = false;
+  /** 上次记进“最近朗读”的书、章、音色；朗读状态刷新很频繁，只有这三样变了才再记。 */
+  private ttsRecentRecordedKey: string = '';
   /** “停留 3 秒后”的计时，胶囊据此画外圈；每次重新计时换一个值，0 表示没在计时。 */
   @State ttsDetachCountdownKey: number = 0;
   private ttsDetachCountdownSerial: number = 0;
@@ -18289,7 +18292,19 @@ struct ReadBookPage {
     );
   }
 
+  /** 听页“最近朗读”：开始朗读、换章、换音色时记一笔（暂停中不记）。 */
+  recordRecentTts(): void {
+    if (this.isTtsPaused || !this.bookUrl) return;
+    const chapterIndex = this.ttsCrossChapterIndex >= 0 ? this.ttsCrossChapterIndex : this.currentChapterIndex;
+    const voice = AppStorage.get<string>('globalTtsVoiceCode') || '';
+    const key = `${this.bookUrl}|${chapterIndex}|${voice}`;
+    if (key === this.ttsRecentRecordedKey) return;
+    this.ttsRecentRecordedKey = key;
+    RecentTtsStore.record(getContext(this), this.bookUrl, voice);
+  }
+
   updateTtsFloatingSession(): void {
+    this.recordRecentTts();
     if (this.ttsCrossChapterIndex >= 0) {
       // 跨章时正文、句子都属于另一章：只更新标题与暂停状态，面板里的文字留在最后一次同步的样子。
       ReaderTtsFloatingSession.update(this.ttsFloatingSessionOwnerId, this.book?.name || '正在朗读',
