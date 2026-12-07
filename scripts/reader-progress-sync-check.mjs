@@ -61,7 +61,7 @@ function fixture(current = 0) {
     layoutReady: true, readerContinuousV2Request() { return { state: { ready: this.layoutReady } }; },
     isMirroringActiveTtsForCurrentBook: () => false, ttsReader: { isSpeaking: () => false },
     comicImageActions: () => ({ onChapterBecameCurrent: noop }), pauseReaderAutoScroll: noop,
-    normalizeReaderSpreadPageIndex: i => i, clampChapterIndex: i => i, getChapterTitle: i => `chapter-${i}`, readerBodyChapterNamesActive: () => false,
+    normalizeReaderSpreadPageIndex: i => i, clampChapterIndex: i => i, getChapterTitle: i => `chapter-${i}`,
     isReaderComicModeActive: () => false, isLandscapeDoublePageActive: () => false,
     hasPagedReaderArea: () => true, currentReaderPaginationResult: () => ({ complete: true }),
     buildReaderPaginationCacheKey: () => 'current-layout', readerKnownPageCountKey: '', readerKnownPageCount: 0,

@@ -282,7 +282,6 @@ import {
   ReaderV2HighlightRect
 } from '../core/reader/ReaderPageModels';
 import { ReaderTextNormalizer } from '../core/reader/ReaderTextNormalizer';
-import { ReaderBodyChapterHeading, ReaderBodyChapterNames } from '../core/reader/ReaderBodyChapterNames';
 import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from '../core/reader/ReaderParagraphIndent';
 import { ReaderHorizontalMargin } from '../core/reader/ReaderHorizontalMargin';
 import { ReaderImageSizeResolver } from '../core/reader/ReaderImageSizeResolver';
@@ -687,12 +686,6 @@ struct ReadBookPage {
   @State readerComicTextConvert: boolean = false;
   /** 本书正文繁→简（书籍变量 readerTextConvert），漫画模式下不生效。 */
   @State readerTextConvert: boolean = false;
-  /** 本书开了“按正文章名显示”（书籍变量 readerBodyChapterNames）。 */
-  @State readerBodyChapterNames: boolean = false;
-  /** 各章排版正文里的章节名行，排版正文变了才重算；页眉页脚和标题样式从这里取。 */
-  private readerBodyChapterHeadings: Map<number, ReaderBodyChapterHeading[]> =
-    new Map<number, ReaderBodyChapterHeading[]>();
-  private readerBodyChapterSources: Map<number, string> = new Map<number, string>();
   /** 简繁字典加载完成后递增：章节标题等同步显示处据此重算。 */
   @State readerTextConvertRevision: number = 0;
   /** 开书检测到繁体、本书又没选过时显示的询问卡片。 */
@@ -2581,7 +2574,6 @@ struct ReadBookPage {
       this.chapters = engine.chapters;
       this.initializeReaderComicMode();
       await this.initializeReaderTextConvert();
-      this.initializeReaderBodyChapterNames();
       // 书封扉页的封面：没读过的书一打开就停在扉页，稍等一下封面（多半已在书架缓存里），免得先闪首字色块。
       this.readerFrontCoverPath = '';
       this.readerFrontFramePath = '';
@@ -6685,17 +6677,6 @@ struct ReadBookPage {
             () => this.openTxtTocRuleDialog()
           )
         }
-        if (this.canUseReaderBodyChapterNames()) {
-          this.readerActionMenuItem(
-            $r('sys.symbol.ruler'),
-            `正文章名 · ${this.readerBodyChapterNames ? '开' : '关'}`,
-            () => {
-              this.setReaderBodyChapterNames(!this.readerBodyChapterNames).catch((error: Error) => {
-                console.warn('切换按正文章名显示失败:', error);
-              });
-            }
-          )
-        }
         this.readerActionMenuItem(
           this.isReaderComicModeActive() ? $r('sys.symbol.book') : $r('sys.symbol.rectangle_3_group'),
           this.isReaderComicModeActive() ? '切换为普通阅读' : '切换为漫画阅读',
@@ -10259,9 +10240,7 @@ struct ReadBookPage {
     context.author = this.book?.author || '';
     context.chapterCount = this.chapters.length;
     context.chapterIndex = this.clampChapterIndex(this.currentChapterIndex);
-    context.chapterTitle = this.readerBodyChapterNamesActive() ?
-      this.readerBodyChapterNameAt(context.chapterIndex, this.readerBodyChapterNameOffset()) :
-      this.getChapterTitle(context.chapterIndex);
+    context.chapterTitle = this.getChapterTitle(context.chapterIndex);
     context.pageIndex = this.currentPageIndex;
     context.pageCount = this.isReaderComicModeActive() ? this.readerComicTotalPageCount() : this.contentPages.length;
     context.doublePage = this.isLandscapeDoublePageActive();
@@ -10380,12 +10359,6 @@ struct ReadBookPage {
     context.chapterProgressRatio = -1;
     const source = this.pageTurnIncomingDocumentSource;
     const pagination = source ? this.getCachedReaderPagination(chapterIndex, source) : null;
-    if (this.readerBodyChapterNamesActive()) {
-      const contentPage = pageIndex - frontShift;
-      const incomingEnd = pagination && contentPage >= 0 && contentPage < pagination.ends.length ?
-        Math.max(0, pagination.ends[contentPage] - 1) : 0;
-      context.chapterTitle = this.readerBodyChapterNameAt(chapterIndex, incomingEnd);
-    }
     context.pageCount = ReaderFrontPageText.contentPageCount(pagination ? pagination.pages.length : 0, frontShift);
     context.pageCountPending = !pagination || pagination.complete !== true;
     context.frontPage = pageIndex < frontShift;
@@ -19892,18 +19865,7 @@ struct ReadBookPage {
   }
 
   buildPagedSourceText(chapterIndex: number, content: string): string {
-    const source = this.composePagedSourceText(chapterIndex, content);
-    if (this.readerBodyChapterNamesActive() && this.readerBodyChapterSources.get(chapterIndex) !== source) {
-      this.readerBodyChapterSources.set(chapterIndex, source);
-      this.readerBodyChapterHeadings.set(chapterIndex, ReaderBodyChapterNames.find(source));
-    }
-    return source;
-  }
-
-  composePagedSourceText(chapterIndex: number, content: string): string {
     const title = this.getChapterTitle(chapterIndex).trim();
-    // 按正文章名显示：书源章名不排、也不拿它去剥正文开头的重复标题，正文自己的章名行留着当标题。
-    const bodyChapterNames = this.readerBodyChapterNamesActive();
     // Paragraph comments change both measured line width and paragraph grouping. Build pagination from the
     // effective source state: when the source switch is explicitly off, remove only comment actions while
     // retaining images, videos and unrelated source-provided actions.
@@ -19916,11 +19878,10 @@ struct ReadBookPage {
       effectiveContent.substring(leadingAction.end).replace(/^\s+/, '') :
       effectiveContent;
     const normalizedBody = ReaderTextNormalizer.normalizeChapterBody(contentBody,
-      !bodyChapterNames && this.readerRemovesDuplicateTitle() ? title : '');
+      this.readerRemovesDuplicateTitle() ? title : '');
     const sourceBody = this.readerMergesBrokenParagraphs() ?
       ReaderTextNormalizer.mergeBrokenParagraphs(normalizedBody) : normalizedBody;
-    const indentedBody = this.buildIndentedChapterBody(sourceBody);
-    const body = bodyChapterNames ? ReaderBodyChapterNames.unindentHeadings(indentedBody) : indentedBody;
+    const body = this.buildIndentedChapterBody(sourceBody);
     if (LocalBookService.hasEpubImageMarkers(body) &&
       !LocalBookService.stripEpubImageMarkers(body).trim()) {
       return body;
@@ -19928,8 +19889,8 @@ struct ReadBookPage {
     if (!title) {
       return body;
     }
-    if (this.readerRemovesChapterTitle() || bodyChapterNames) {
-      // 替换净化里的内置“移除标题”或按正文章名显示：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
+    if (this.readerRemovesChapterTitle()) {
+      // 替换净化里的内置“移除标题”：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
       const leading = titleAction ? `${titleAction}
 
 ${body}` : body;
@@ -19960,103 +19921,13 @@ ${leading}` : leading;
     return ReaderReplaceRuleStore.mergesBrokenParagraphs(this.readerReplaceRules, this.book);
   }
 
-  /** 网络文字书才有“按正文章名显示”；本地 TXT 用目录规则，EPUB 等有自己的章节。 */
-  canUseReaderBodyChapterNames(): boolean {
-    return !!this.book && !LocalBookService.isLocalBook(this.book) && !this.isReaderComicModeActive();
-  }
-
-  readerBodyChapterNamesActive(): boolean {
-    return this.readerBodyChapterNames && this.canUseReaderBodyChapterNames();
-  }
-
-  initializeReaderBodyChapterNames(): void {
-    this.readerBodyChapterHeadings.clear();
-    this.readerBodyChapterSources.clear();
-    this.readerBodyChapterNames = !!this.book && !LocalBookService.isLocalBook(this.book) &&
-      ReaderBodyChapterNames.enabled(this.book.getVariable(ReaderBodyChapterNames.VARIABLE) || '');
-  }
-
-  /** 页眉页脚取章名用的位置：翻页时取本页最后一个字，这一页里出现了新章名就显示新章名。 */
-  readerBodyChapterNameOffset(): number {
-    if (this.isReaderNovelContinuousScrollModeActive()) {
-      const anchor = this.readerContinuousAnchor;
-      return anchor && anchor.chapterIndex === this.currentChapterIndex ? anchor.offset : 0;
-    }
-    const ends = this.contentPageEnds;
-    if (ends.length === 0) return 0;
-    const page = Math.max(0, Math.min(this.currentPageIndex - this.readerFrontPageCount(this.currentChapterIndex),
-      ends.length - 1));
-    return Math.max(0, ends[page] - 1);
-  }
-
-  /**
-   * offset 处所在的正文章名。本章这个位置之前还没出现章名（开头是上一章的后半段）时，往前找最近排过的章的最后一个
-   * 章名；前面几章都没排过就按本章第一个章名推上一章；都不行才用书源章名。
-   */
-  readerBodyChapterNameAt(chapterIndex: number, offset: number): string {
-    const headings = this.readerBodyChapterHeadings.get(chapterIndex) || [];
-    const name = ReaderBodyChapterNames.nameAt(headings, offset);
-    if (name) return name;
-    for (let index = chapterIndex - 1; index >= 0 && index >= chapterIndex - 5; index--) {
-      const previous = this.readerBodyChapterHeadings.get(index);
-      if (!previous) break;
-      if (previous.length > 0) return previous[previous.length - 1].text;
-    }
-    const guessed = headings.length > 0 ? ReaderBodyChapterNames.previousName(headings[0].text) : '';
-    return guessed || this.getChapterTitle(chapterIndex);
-  }
-
-  async setReaderBodyChapterNames(enabled: boolean): Promise<void> {
-    if (!this.book || !this.canUseReaderBodyChapterNames()) return;
-    this.book.putVariable(ReaderBodyChapterNames.VARIABLE, enabled ? '1' : '');
-    AppDatabase.getInstance().updateBook(this.book, false).catch((error: Error) => {
-      console.warn('保存按正文章名显示设置失败:', error);
-    });
-    if (enabled === this.readerBodyChapterNames) return;
-    const previousSource = this.pagedContentText;
-    const previousOffset = previousSource ? this.getReaderStableReflowOffset() : -1;
-    this.readerBodyChapterNames = enabled;
-    this.readerBodyChapterHeadings.clear();
-    this.readerBodyChapterSources.clear();
-    this.readerPaginationCache.clear();
-    ReaderPreparedContentCache.forgetBook(this.bookUrl);
-    this.adjacentPaginationPreloadSerial++;
-    this.pageTurnPreviewKey = '';
-    this.pageTurnPreviewLoadingKey = '';
-    if (this.chapters.length === 0) return;
-    const chapterIndex = this.currentChapterIndex;
-    const raw = this.readerEngine().getCachedContent(chapterIndex);
-    if (!raw) return;
-    const processed = await this.prepareReaderContentRules(raw, chapterIndex);
-    if (chapterIndex !== this.currentChapterIndex) return;
-    // 开关只让章首多或少一行标题、章名行换了缩进，按阅读位置后面的一小段文字在新正文里找回原处。
-    const nextSource = this.buildPagedSourceText(chapterIndex, processed);
-    const readingOffset = previousOffset >= 0 ?
-      ReaderBodyChapterNames.mapOffsetBySnippet(previousSource, previousOffset, nextSource) : 0;
-    this.readerTypographyRestoreOffset = readingOffset;
-    this.invalidateReaderTypographyLayout();
-    this.content = processed;
-    this.refreshReaderTextRender();
-    this.paginateContent(processed, chapterIndex);
-    if (this.hasPagedReaderArea() && this.pagedContentText) {
-      this.currentPageIndex = this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(readingOffset));
-      this.syncCurrentPageText();
-      this.forceCurrentReaderPageRender();
-      this.refreshCurrentReaderV2RetainedPages(true);
-    }
-    this.preloadNextChapterPaginationLater();
-    this.preloadPreviousChapterPaginationLater();
-    this.saveReadingProgress();
-  }
-
   readerRemovesChapterTitle(): boolean {
     return ReaderReplaceRuleStore.removesChapterTitle(this.readerReplaceRules, this.book);
   }
 
   /** 排版时认作章节标题的文字；章首不排章节名时为空，免得正文首段恰好以章节名开头被当成标题。 */
   readerLayoutChapterTitle(chapterIndex: number): string {
-    return this.readerRemovesChapterTitle() || this.readerBodyChapterNamesActive() ? '' :
-      this.getChapterTitle(chapterIndex);
+    return this.readerRemovesChapterTitle() ? '' : this.getChapterTitle(chapterIndex);
   }
 
   buildIndentedChapterBody(text: string): string {
@@ -23151,10 +23022,6 @@ ${leading}` : leading;
     }
     const volumeTitle = this.readerVolumeTitle(chapterIndex);
     const volumeHints = volumeTitle ? [new ReaderV2HeadingHint(1, volumeTitle)] : [];
-    if (this.readerBodyChapterNamesActive()) {
-      return volumeHints.concat((this.readerBodyChapterHeadings.get(chapterIndex) || [])
-        .map((heading: ReaderBodyChapterHeading): ReaderV2HeadingHint => new ReaderV2HeadingHint(1, heading.text)));
-    }
     if (this.book.origin !== LocalBookService.ORIGIN || this.book.type !== LocalBookService.TYPE_EPUB) {
       return volumeHints;
     }
