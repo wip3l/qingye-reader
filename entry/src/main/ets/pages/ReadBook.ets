@@ -11713,6 +11713,20 @@ struct ReadBookPage {
     return this.contentPageEnds[this.contentPageEnds.length - 1];
   }
 
+  /**
+   * 上次存的章内偏移是否落在眼前这页（双页时是这一对页）里。只看已排好的本章页面；滚动模式存过精确锚点时
+   * 恢复是逐像素的，偏移变了就是滚过，不算同一页。
+   */
+  savedOffsetOnShownPage(chapterIndex: number, pageIndex: number, savedOffset: number, continuous: boolean): boolean {
+    if (!this.book || savedOffset < 0 || chapterIndex !== this.currentChapterIndex) return false;
+    if (this.readerPagedBoundaryPlaceholder || pageIndex < 0 || pageIndex >= this.contentPageStarts.length) return false;
+    if (continuous && ReaderScrollAnchor.decode(this.book.getVariable(ReaderScrollAnchor.VARIABLE_KEY),
+      chapterIndex, savedOffset)) return false;
+    const lastPage = this.isLandscapeDoublePageActive() && !continuous ?
+      Math.min(pageIndex + 1, this.contentPageStarts.length - 1) : pageIndex;
+    return savedOffset >= this.getPageStartOffset(pageIndex) && savedOffset < this.getPageEndOffset(lastPage);
+  }
+
   findPageIndexByOffset(offset: number): number {
     if (this.contentPageStarts.length === 0) {
       return Math.max(0, Math.min(this.currentPageIndex, Math.max(0, this.contentPages.length - 1)));
@@ -14938,6 +14952,7 @@ struct ReadBookPage {
     }
     const clippedFirstLine = continuous && this.readerContinuousAnchor?.chapterIndex === chapterIndex &&
       this.readerContinuousAnchor.viewportOffsetVp < 0;
+    const shownPageIndex = pageIndex;
     // 存的页码与页数都不算书封扉页：扉页和第一章第一页都存成 0。
     const frontShift = continuous ? 0 : this.readerFrontPageCount(chapterIndex);
     pageIndex = ReaderFrontPageText.contentPageIndex(pageIndex, frontShift);
@@ -14954,8 +14969,12 @@ struct ReadBookPage {
     // 关书缩回时封面已不在原处。也不算一次需要同步的进度变化。
     const savedOffset = this.book.getVariable(READER_PROGRESS_OFFSET_CHAPTER_KEY) === `${chapterIndex}` ?
       Number(this.book.getVariable(READER_PROGRESS_OFFSET_KEY) || '-1') : -1;
+    // 开书恢复进度停在“包含上次位置的那一页”的页首：上次存的不是页首（朗读停在页中、文件排版或别的设备读的、
+    // 换过字号屏幕）时偏移对不上，但人还在看同一页，也不算翻页。后台朗读按句子存，照旧逐句比。
+    const savedOnShownPage = !backgroundTts && characterOffset !== savedOffset &&
+      this.savedOffsetOnShownPage(chapterIndex, shownPageIndex, savedOffset, continuous);
     const positionChanged = !Book.hasStartedReading(this.book) || this.book.durChapterIndex !== chapterIndex ||
-      (characterOffset >= 0 && savedOffset >= 0 ? characterOffset !== savedOffset :
+      (characterOffset >= 0 && savedOffset >= 0 ? characterOffset !== savedOffset && !savedOnShownPage :
         this.book.durChapterPos !== pageIndex);
     this.book.durChapterIndex = chapterIndex;
     this.book.durChapterPos = pageIndex;

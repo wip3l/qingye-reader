@@ -552,7 +552,15 @@ struct PdfReadBookPage {
       if (!latest || timestamp < latest.durChapterTime && latest.hasStartedReading()) return;
       // 书架“最近阅读”排序和置顶优先按 lastReadTime，和普通阅读页一样只在页码变了时刷新，
       // 打开看一眼就关的书不挪位，关书缩回时封面还在原处。
-      const pageChanged = !latest.hasStartedReading() || latest.durChapterIndex !== page;
+      const started = latest.hasStartedReading();
+      const pageChanged = !started ? page > 0 : latest.durChapterIndex !== page;
+      // 和普通阅读页一样：没读过的书停在第一页就关，只记显示设置，不标成读过（标了之后书架按导入时间排，会挪位）。
+      if (!started && !pageChanged) {
+        for (const key of Object.keys(overrides)) latest.putVariable(key, overrides[key]);
+        await appDb.updateBookReadingProgress(bookUrl, latest.durChapterTitle, latest.durChapterIndex,
+          latest.durChapterPos, latest.durChapterTime, latest.variable, false);
+        return;
+      }
       const readTime = pageChanged || !latest.durChapterTime ? timestamp : latest.durChapterTime;
       latest.putVariable('readStarted', '1');
       if (pageChanged) latest.putVariable('lastReadTime', `${readTime}`);

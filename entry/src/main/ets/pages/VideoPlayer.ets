@@ -225,6 +225,9 @@ struct VideoPlayerPage {
   private errorRetries: number = 0;
   private errorRetryTimerId: number = -1;
   private lastSavedSec: number = -1;
+  /** 上次刷新阅读时间时的集数与秒数：没换集、没播动（打开就退、加载失败）就不刷新，书架“最近阅读”不挪位。 */
+  private progressStampIndex: number = -1;
+  private progressStampPos: number = -1;
   private playerPageVisible: boolean = false;
   private keepScreenOnApplied: boolean = false;
   private keepScreenOnSerial: number = 0;
@@ -430,6 +433,8 @@ struct VideoPlayerPage {
       await engine.openBook(stored);
       if (serial !== this.loadSerial) return;
       this.book = engine.book && engine.book.bookUrl === stored.bookUrl ? engine.book : stored;
+      this.progressStampIndex = this.book.durChapterIndex;
+      this.progressStampPos = this.book.durChapterPos;
       this.chapters = engine.chapters.slice();
       this.episodeCount = this.chapters.length;
       this.episodeData.replace(this.chapters.map((chapter: BookChapter): string => chapter.title || ''));
@@ -957,7 +962,12 @@ struct VideoPlayerPage {
       return;
     }
     if (reliable) book.durChapterPos = second;
-    book.durChapterTime = Date.now();
+    if (book.durChapterIndex !== this.progressStampIndex || book.durChapterPos !== this.progressStampPos ||
+      !book.durChapterTime) {
+      this.progressStampIndex = book.durChapterIndex;
+      this.progressStampPos = book.durChapterPos;
+      book.durChapterTime = Date.now();
+    }
     AppDatabase.getInstance().updateBook(book, false).catch((error: Error): void => {
       console.warn('[VideoPlayer] save progress failed:', error.message);
     });

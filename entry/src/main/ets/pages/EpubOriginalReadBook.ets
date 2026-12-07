@@ -500,6 +500,13 @@ struct EpubOriginalReadBookPage {
   private documents: Map<string, string> = new Map<string, string>();
   private nativeTexts: Map<number, string> = new Map<number, string>();
   private spot: EpubOriginalSpot = new EpubOriginalSpot();
+  /**
+   * 开书落定时网页报回的位置（章节 + 首个可见字片段）。恢复进度时网页停在片段所在页的页首，换算出的章内偏移
+   * 常和上次存的差几个字；只拿“和存的不一样”判断翻没翻页，打开看一眼就关的书也会刷新阅读时间、挪进继续阅读。
+   * 用户摸过页面、按键翻页或换章之前，每次报回都当作开书位置（图片载完重排会再报一次）。
+   */
+  private openedPositionKey: string = '';
+  private navigatedSinceOpen: boolean = false;
   /** 点书内链接跳走后的“返回原处”胶囊：只记第一次跳走前的章节与位置，翻满 3 页或点 × 收起。 */
   @State linkReturnVisible: boolean = false;
   @State linkReturnTurns: number = 0;
@@ -1064,6 +1071,7 @@ struct EpubOriginalReadBookPage {
   }
 
   private turnByKey(direction: number): void {
+    this.navigatedSinceOpen = true;
     this.refreshScreenTimeout();
     if (this.paged) {
       this.turnController.turn(this.screenDirection(direction > 0 ? 1 : -1));
@@ -2116,6 +2124,8 @@ struct EpubOriginalReadBookPage {
    */
   private showChapter(index: number, target: EpubOriginalTarget, transition: string): void {
     if (index < 0 || index >= this.chapters.length) return;
+    // 同一章重载（改字体、换尺寸）不算翻页。
+    if (index !== this.chapterIndex) this.navigatedSinceOpen = true;
     this.showNotePopup = false;
     if (this.preloadTimer >= 0) {
       clearTimeout(this.preloadTimer);
@@ -3205,6 +3215,7 @@ struct EpubOriginalReadBookPage {
       this.spot = spot;
       this.pageIndex = slot.pageIndex;
       this.pageCount = slot.pageCount;
+      if (!this.navigatedSinceOpen) this.openedPositionKey = this.positionKey(this.chapterIndex, spot);
       this.countLinkReturnTurn();
       this.scheduleSave();
       this.schedulePrewarm();
@@ -3578,6 +3589,10 @@ struct EpubOriginalReadBookPage {
     }).catch((error: Error): void => { console.warn('[EpubOriginal] progress sync failed:', error); });
   }
 
+  private positionKey(chapter: number, spot: EpubOriginalSpot): string {
+    return `${chapter}\n${spot.snippet}`;
+  }
+
   /** 保存进度，同时写好普通阅读器的章内偏移：切回普通阅读器或在别的设备上打开都停在同一处。 */
   // 翻页后的保存很频繁，书架页还挂在阅读页下面：每次都发 shelfUpdateTime 会让它整页重读数据库、重建卡片，
   // 正好落在下一次翻页动画里（真机上一次 20–30ms 的主线程卡顿）。和普通阅读页一样，进度照常写库，
@@ -3601,9 +3616,12 @@ struct EpubOriginalReadBookPage {
     const timestamp = Date.now();
     const notify = notifyShelf || this.closing;
     const bookUrl = this.bookUrl;
+    // 还没收到过位置报回时没有可比的开书位置，当作没动。
+    const movedSinceOpen = !!this.openedPositionKey && this.positionKey(index, spot) !== this.openedPositionKey;
     const task = this.saveTask.catch((): void => {}).then(async (): Promise<void> => {
       const latest = await appDb.getBook(bookUrl);
       if (!latest || timestamp < latest.durChapterTime && latest.hasStartedReading()) return;
+      const started = latest.hasStartedReading();
       const offset = spot.snippet ? EpubOriginalPosition.offsetFor(await this.nativeText(index), spot) : 0;
       const saved = new EpubOriginalSavedPosition();
       saved.chapter = index;
@@ -3612,8 +3630,19 @@ struct EpubOriginalReadBookPage {
       saved.fraction = spot.fraction;
       // 书架“最近阅读”排序和置顶优先按 lastReadTime（只更新 durChapterTime 的话，之前在普通阅读器读过的书会停在老位置）。
       // 和普通阅读页一样只在位置变了时刷新：打开看一眼就关的书不挪位，关书缩回时封面还在原处。
-      const positionChanged = !latest.hasStartedReading() || latest.durChapterIndex !== index ||
-        latest.getVariable(NATIVE_OFFSET_CHAPTER_KEY) !== `${index}` || latest.getVariable(NATIVE_OFFSET_KEY) !== `${offset}`;
+      // 还要比开书落定的位置：恢复进度换算出的偏移和存的差几个字不算翻页（见 openedPositionKey）。
+      const positionChanged = movedSinceOpen && (!started || latest.durChapterIndex !== index ||
+        latest.getVariable(NATIVE_OFFSET_CHAPTER_KEY) !== `${index}` || latest.getVariable(NATIVE_OFFSET_KEY) !== `${offset}`);
+      // 没读过的书打开就关：只记版式设置，不标成读过（标了之后书架按导入时间排，会从末尾挪上来）。
+      if (!started && !positionChanged) {
+        latest.putVariable(ZOOM_KEY, zoom === 100 ? '' : `${zoom}`);
+        latest.putVariable(SCROLL_KEY, paged ? '' : '1');
+        latest.putVariable(READER_FONT_KEY, fontChoice);
+        latest.putVariable(READER_FONT_SCOPE_KEY, fontScope);
+        await appDb.updateBookReadingProgress(bookUrl, latest.durChapterTitle, latest.durChapterIndex,
+          latest.durChapterPos, latest.durChapterTime, latest.variable, false);
+        return;
+      }
       const readTime = positionChanged || !latest.durChapterTime ? timestamp : latest.durChapterTime;
       latest.putVariable('readStarted', '1');
       if (positionChanged) latest.putVariable('lastReadTime', `${readTime}`);
@@ -4839,6 +4868,7 @@ struct EpubOriginalReadBookPage {
       .id(PAGE_SURFACE_ID)
       // 触摸照常交给网页（点按、链接、长按选字），这里只把横向拖动转给翻页层跟手。
       .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Down && this.ready) this.navigatedSinceOpen = true;
         if (this.paged && this.ready && !this.menuVisible) this.turnController.touch(event);
       })
 
