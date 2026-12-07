@@ -26,6 +26,7 @@ export class ReaderMenuSlot {
   static readonly SEARCH: string = 'search';
   static readonly NOTES: string = 'notes';
   static readonly TEXT_CONVERT: string = 'convert';
+  static readonly REPLACE_RULES: string = 'replace';
   static readonly CACHE: string = 'cache';
   static readonly CHANGE_SOURCE: string = 'source';
 
@@ -53,6 +54,8 @@ export class ReaderMenuSlot {
     { id: ReaderMenuSlot.NOTES, name: '笔记', group: '工具', tap: '打开本书的划线与笔记', hold: '', limit: '漫画里用不了' },
     { id: ReaderMenuSlot.TEXT_CONVERT, name: '繁简转换', group: '工具', tap: '本书正文在原文与简体之间切换', hold: '',
       limit: '漫画里用不了' },
+    { id: ReaderMenuSlot.REPLACE_RULES, name: '替换净化', group: '工具', tap: '打开本书的替换净化规则，可预览本章效果',
+      hold: '', limit: '' },
     { id: ReaderMenuSlot.CACHE, name: '缓存', group: '书源', tap: '打开缓存选项', hold: '', limit: '本地书用不了' },
     { id: ReaderMenuSlot.CHANGE_SOURCE, name: '换源', group: '书源', tap: '打开换源', hold: '', limit: '本地书用不了' }
   ];

@@ -20,6 +20,7 @@ export function readerMenuSlotBaseIcon(id: string): Resource {
     case ReaderMenuSlot.TEXT_CONVERT: return $r('sys.symbol.character');
     case ReaderMenuSlot.CACHE: return $r('sys.symbol.download');
     case ReaderMenuSlot.CHANGE_SOURCE: return $r('sys.symbol.arrow_left_arrow_right');
+    case ReaderMenuSlot.REPLACE_RULES: return $r('sys.symbol.clean');
     default: return $r('sys.symbol.sun_max');
   }
 }
