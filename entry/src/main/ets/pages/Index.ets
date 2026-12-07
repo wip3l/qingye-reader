@@ -53,6 +53,10 @@ import { CarFootprintPage } from '../components/car/CarFootprintPage';
 import { CarMinePage } from '../components/car/CarMinePage';
 import { CarScreenState } from '../utils/CarScreenState';
 
+/** 见 Index.webHostsMounted：进程里首页第一次出现时等这么久再挂隐藏的网页宿主，之后重建首页直接挂。 */
+const INDEX_WEB_HOSTS_DELAY_MS: number = 600;
+let indexWebHostsReady: boolean = false;
+
 @Entry
 @Component
 struct Index {
@@ -108,6 +112,11 @@ struct Index {
   static readonly SEARCH_LAYER_FADE_DURATION: number = 200;
   private stageRuntimeController: webview.WebviewController = new webview.WebviewController();
   @State stageRuntimeMounted: boolean = true;
+  /**
+   * 三个隐藏的网页运行环境（书源脚本、网页取数、音频解析）首帧后再挂：进程里第一个 Web 组件要在主线程
+   * 初始化网页引擎，放在首帧里会拖慢冷启动出书架。用到它们的地方本来就会等宿主就绪（几秒上限）。
+   */
+  @State webHostsMounted: boolean = indexWebHostsReady;
   private stageRuntimeResetScheduled: boolean = false;
   private stageRuntimeDisappearing: boolean = false;
   private stageRuntimeAttachRetryId: number = -1;
@@ -230,6 +239,12 @@ struct Index {
 
   aboutToAppear() {
     this.shortcutRoutingActive = true;
+    if (!this.webHostsMounted) {
+      setTimeout((): void => {
+        indexWebHostsReady = true;
+        this.webHostsMounted = true;
+      }, INDEX_WEB_HOSTS_DELAY_MS);
+    }
     this.stageRuntimeDisappearing = false;
     this.scheduleStageRuntimeAttachFallback(0);
     BookSourceStageWebRuntime.get().setResetHandler((): void => this.resetStageRuntimeHost(),
@@ -247,6 +262,9 @@ struct Index {
       this.openHomeSearchLayer();
     }
   }
+
+  /** 上次给首页设系统栏时的深浅色（1 深 0 浅），-1 表示要重设；见 finishHomeTabSwitch。 */
+  private homeBarsSyncedDark: number = -1;
 
   onPageShow(): void {
     // 书架重新可见：之后新建的封面恢复同步解码（关书落地时卡片重建不闪空图）。
@@ -334,6 +352,8 @@ struct Index {
   }
 
   onPageHide(): void {
+    // 被别的页面盖住后系统栏可能被改过，回来后切页签要照常重设。
+    this.homeBarsSyncedDark = -1;
     this.shortcutRoutingActive = false;
     this.homeHiddenByRoute = Number(router.getLength()) > 1;
     // 被阅读页、设置页盖住时书架封面改后台解码，见 ShelfCoverDecode。
@@ -1048,7 +1068,7 @@ struct Index {
         .bindSheet(this.globalTtsActive && (this.globalTtsMotion.open || this.carListenShown()) &&
           this.showGlobalTtsCatalog,
           this.globalTtsCatalogOverlay(), this.ttsCatalogSheetOptions())
-      if (this.stageRuntimeMounted && WebRuntimeAvailability.isAvailable()) {
+      if (this.webHostsMounted && this.stageRuntimeMounted && WebRuntimeAvailability.isAvailable()) {
         Web({ src: 'about:blank', controller: this.stageRuntimeController })
           .width(1)
           // 隐藏的脚本运行环境，不参与焦点；安卓上 Web 拿到焦点会吞掉返回键。
@@ -1068,9 +1088,11 @@ struct Index {
             BookSourceStageWebRuntime.get().setReady(true, this.stageRuntimeController);
           })
       }
-      WebBookFetchRuntimeHost()
-      // 书架后台下载有声书时，网页规则的音频地址要靠它解析；听书页打开时用听书页自己的。
-      BookSourceAudioWebRuntimeHost()
+      if (this.webHostsMounted) {
+        WebBookFetchRuntimeHost()
+        // 书架后台下载有声书时，网页规则的音频地址要靠它解析；听书页打开时用听书页自己的。
+        BookSourceAudioWebRuntimeHost()
+      }
       if (this.shelfReturnBackdropShown && this.shelfReturnBackdrop) {
         Image(this.shelfReturnBackdrop)
           .width('100%')
@@ -1871,7 +1893,8 @@ struct Index {
     // 快速连点时，前一次原生动画的结束通知不能覆盖最后一次选择。
     if (this.homeTransitionTo >= 0 && index !== this.homeTransitionTo) return;
     this.currentIndex = index;
-    this.syncHomeSystemBars();
+    // 页签自己不改系统栏：首页一直显示着、配色没变时，切页签不再重设一遍窗口（好几次跨进程调用）。
+    if (this.homeBarsSyncedDark !== (this.appDarkMode ? 1 : 0)) this.syncHomeSystemBars();
     if (this.homeTransitionTimer >= 0) clearTimeout(this.homeTransitionTimer);
     const remaining = Math.max(0, Index.TAB_SWITCH_DURATION - (Date.now() - this.homeTransitionStartedAt));
     this.homeTransitionTimer = setTimeout((): void => {
@@ -2413,7 +2436,9 @@ struct Index {
   }
 
   syncHomeSystemBars(): void {
+    const dark = this.appDarkMode ? 1 : 0;
     window.getLastWindow(getContext(this)).then((mainWindow: window.Window) => {
+      this.homeBarsSyncedDark = dark;
       const bg = ThemeRuntime.pageColor(this.appDarkMode);
       mainWindow.setWindowBackgroundColor(bg);
       mainWindow.setWindowLayoutFullScreen(true);

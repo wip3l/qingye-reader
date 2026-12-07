@@ -1138,9 +1138,15 @@ struct SettingsPage {
     }
   }
 
-  // 只为预览和列表注册，不改应用字体：全局字体由 registerSelectedReaderFont / selectCustomFont 决定。
+  // 只为预览注册，不改应用字体：全局字体由 registerSelectedReaderFont / selectCustomFont 决定。
+  // 只登记正在用的那款：每款字体登记都要在主线程同步加载进排版引擎（几十毫秒，且常驻内存），
+  // 下拉列表只显示名字；正文、标题预览用到别的字体时由 resolvePreviewCustomFontFamily 按需登记。
   registerCustomFonts(): void {
     for (const item of this.customFonts) {
+      if (!this.readerFontFilePath || (item.filePath !== this.readerFontFilePath &&
+        item.familyName !== this.readerFontFamily)) {
+        continue;
+      }
       this.registerCustomFont(item, false);
     }
     if (this.readerFontFamily && this.readerFontFilePath &&

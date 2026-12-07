@@ -948,12 +948,14 @@ export class AppThemeSettingsStore {
     return normalized;
   }
 
+  // getPreferences 返回时整份数据已在内存里，用 getSync 直接取：启动时 load 连着读三十多项，
+  // 每次 await store.get 都要绕一趟事件循环，冷启动时主线程排着别的启动任务，一来一回拖慢首帧。
   private static async getString(
     store: preferences.Preferences,
     key: string,
     fallback: string
   ): Promise<string> {
-    const value = await store.get(key, fallback);
+    const value = store.getSync(key, fallback);
     return typeof value === 'string' ? value : fallback;
   }
 
@@ -962,7 +964,7 @@ export class AppThemeSettingsStore {
     key: string,
     fallback: boolean
   ): Promise<boolean> {
-    const value = await store.get(key, fallback);
+    const value = store.getSync(key, fallback);
     return typeof value === 'boolean' ? value : fallback;
   }
 
