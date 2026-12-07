@@ -275,10 +275,10 @@ export struct CarListenPage {
   @Builder
   controls() {
     Row() {
-      this.roundButton($r('sys.symbol.backward_end_fill'), this.isVideo() ? '上一集' : '上一章', 31,
-        this.ttsCanPrevious, () => ReaderTtsFloatingSession.previous())
+      this.roundButton($r('sys.symbol.backward_end_fill'), () => this.isVideo() ? '上一集' : '上一章', 31,
+        () => this.ttsCanPrevious, () => ReaderTtsFloatingSession.previous())
       if (this.isAudio()) {
-        this.roundButton($r('sys.symbol.gobackward_15'), '后退 15 秒', 35, this.ttsAudioDurationMs > 0,
+        this.roundButton($r('sys.symbol.gobackward_15'), () => '后退 15 秒', 35, () => this.ttsAudioDurationMs > 0,
           () => ReaderTtsFloatingSession.seekAudioBy(-AudioSkipRange.SEEK_STEP_MS))
       } else {
         this.sentenceButton(-1)
@@ -297,13 +297,13 @@ export struct CarListenPage {
       .accessibilityText(this.ttsPaused ? '播放' : '暂停')
       .onClick(() => ReaderTtsFloatingSession.toggle())
       if (this.isAudio()) {
-        this.roundButton($r('sys.symbol.goforward_15'), '前进 15 秒', 35, this.ttsAudioDurationMs > 0,
+        this.roundButton($r('sys.symbol.goforward_15'), () => '前进 15 秒', 35, () => this.ttsAudioDurationMs > 0,
           () => ReaderTtsFloatingSession.seekAudioBy(AudioSkipRange.SEEK_STEP_MS))
       } else {
         this.sentenceButton(1)
       }
-      this.roundButton($r('sys.symbol.forward_end_fill'), this.isVideo() ? '下一集' : '下一章', 31,
-        this.ttsCanNext, () => ReaderTtsFloatingSession.next())
+      this.roundButton($r('sys.symbol.forward_end_fill'), () => this.isVideo() ? '下一集' : '下一章', 31,
+        () => this.ttsCanNext, () => ReaderTtsFloatingSession.next())
     }
     .width('100%')
     .padding({ left: 8 * this.uiScale, right: 8 * this.uiScale })
@@ -312,7 +312,8 @@ export struct CarListenPage {
   }
 
   @Builder
-  roundButton(icon: Resource, label: string, iconSize: number, enabled: boolean, action: () => void) {
+  roundButton(icon: Resource, label: () => string, iconSize: number, enabled: () => boolean,
+    action: () => void) {
     Stack() {
       SymbolGlyph(icon)
         .fontSize(iconSize * this.uiScale)
@@ -323,10 +324,10 @@ export struct CarListenPage {
     .borderRadius(40 * this.uiScale)
     .backgroundColor(this.glassColor())
     .shadow({ radius: 17 * this.uiScale, color: '#26283446', offsetY: 8 * this.uiScale })
-    .opacity(enabled ? 1 : 0.4)
-    .enabled(enabled)
+    .opacity(enabled() ? 1 : 0.4)
+    .enabled(enabled())
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-    .accessibilityText(label)
+    .accessibilityText(label())
     .onClick(action)
   }
 

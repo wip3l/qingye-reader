@@ -48,6 +48,9 @@ import { TtsPanelArtworkCache } from '../utils/TtsPanelArtworkCache';
 import { TtsPanelThemeStyles } from '../theme/TtsPanelThemeStyles';
 import { CarHomeBoard, CarNavItem, CarNavRail, carScale } from '../components/car/CarHomeBoard';
 import { CarListenPage } from '../components/car/CarListenPage';
+import { CarExplorePage } from '../components/car/CarExplorePage';
+import { CarFootprintPage } from '../components/car/CarFootprintPage';
+import { CarMinePage } from '../components/car/CarMinePage';
 import { CarScreenState } from '../utils/CarScreenState';
 
 @Entry
@@ -679,7 +682,8 @@ struct Index {
       return true;
     }
     // 发现页“榜单总览”点进了某个榜单时，返回键先回到总览。
-    if (this.currentIndex === this.exploreTabIndex() && AppStorage.get<boolean>('exploreOverviewDrillActive') &&
+    if (this.currentIndex === this.exploreTabIndex() && !this.carLayoutActive() &&
+      AppStorage.get<boolean>('exploreOverviewDrillActive') &&
       AppStorage.get<string>('exploreResultLayout') === 'overview') {
       AppStorage.setOrCreate('exploreOverviewDrillActive', false);
       return true;
@@ -2120,7 +2124,8 @@ struct Index {
 
   selectCarSection(id: string): void {
     if (id === this.carSection) {
-      if (id === 'car_home') this.carHomeRefreshTick++;
+      // 再点一下当前项：首页、足迹重读数据，发现页刚验证过网页时重取当前分类。
+      this.carHomeRefreshTick++;
       return;
     }
     this.carSection = id;
@@ -2195,6 +2200,33 @@ struct Index {
     .height('100%')
   }
 
+  /** 车机布局的发现：车机版发现内容，搜索层和手机版一样盖在上面。 */
+  @Builder
+  carExploreContent() {
+    Stack() {
+      CarExplorePage({
+        uiScale: this.carUiScale(),
+        topInset: this.statusBarHeight,
+        bottomInset: this.navBarHeight,
+        refreshTick: this.carHomeRefreshTick
+      })
+      if (this.searchLayerMounted) {
+        SearchPage({
+          statusBarHeight: this.statusBarHeight,
+          navBarHeight: this.navBarHeight,
+          isActive: this.homeSearchLayerActive(),
+          onHeaderCollapseChange: (progress: number) => this.onSearchHeaderCollapseChange(progress)
+        })
+          .opacity(this.homeSearchActive ? 1 : 0)
+          .animation({ duration: Index.SEARCH_LAYER_FADE_DURATION, curve: Curve.FastOutSlowIn })
+          .hitTestBehavior(this.homeSearchActive ? HitTestMode.Default : HitTestMode.None)
+          .visibility(this.homeSearchActive || this.searchLayerFading ? Visibility.Visible : Visibility.Hidden)
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
   @Builder
   carShellBody() {
     Row() {
@@ -2217,6 +2249,21 @@ struct Index {
             uiScale: this.carUiScale(),
             refreshTick: this.carHomeRefreshTick,
             onOpenPlayer: () => this.openCarListen()
+          })
+        } else if (this.carActiveSection() === 'explore') {
+          this.carExploreContent()
+        } else if (this.carActiveSection() === HomeTabBarSettingsStore.EXTRA_FOOTPRINT) {
+          CarFootprintPage({
+            uiScale: this.carUiScale(),
+            topInset: this.statusBarHeight,
+            bottomInset: this.navBarHeight,
+            refreshTick: this.carHomeRefreshTick
+          })
+        } else if (this.carActiveSection() === 'mine') {
+          CarMinePage({
+            uiScale: this.carUiScale(),
+            topInset: this.statusBarHeight,
+            bottomInset: this.navBarHeight
           })
         } else {
           this.homeTabBody(this.carActiveSection())

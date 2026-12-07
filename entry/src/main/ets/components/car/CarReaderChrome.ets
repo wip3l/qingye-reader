@@ -61,7 +61,7 @@ export struct CarReaderChrome {
   @Builder
   topBar() {
     Row({ space: 11 * this.uiScale }) {
-      this.iconButton($r('sys.symbol.chevron_left'), '返回', () => this.onBack())
+      this.iconButton(() => $r('sys.symbol.chevron_left'), () => '返回', () => this.onBack())
       Column({ space: 3 * this.uiScale }) {
         Text(this.bookName)
           .fontSize(20 * this.uiScale)
@@ -78,9 +78,9 @@ export struct CarReaderChrome {
       }
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
-      this.iconButton(this.bookmarked ? $r('sys.symbol.bookmark_fill') : $r('sys.symbol.bookmark'),
-        this.bookmarked ? '删除书签' : '添加书签', () => this.onBookmark(), this.bookmarked)
-      this.iconButton($r('sys.symbol.gearshape'), '阅读设置', () => this.onSettings())
+      this.iconButton(() => this.bookmarked ? $r('sys.symbol.bookmark_fill') : $r('sys.symbol.bookmark'),
+        () => this.bookmarked ? '删除书签' : '添加书签', () => this.onBookmark(), () => this.bookmarked)
+      this.iconButton(() => $r('sys.symbol.gearshape'), () => '阅读设置', () => this.onSettings())
     }
     .width('100%')
     .height(75 * this.uiScale)
@@ -94,8 +94,8 @@ export struct CarReaderChrome {
   @Builder
   bottomBar() {
     Row() {
-      this.textButton($r('sys.symbol.chevron_left'), '上一章', this.canPrevious, () => this.onPrevious())
-      this.textButton($r('sys.symbol.list_bullet'), '目录', true, () => this.onToc())
+      this.textButton(() => $r('sys.symbol.chevron_left'), () => '上一章', () => this.canPrevious, () => this.onPrevious())
+      this.textButton(() => $r('sys.symbol.list_bullet'), () => '目录', () => true, () => this.onToc())
       Row({ space: 9 * this.uiScale }) {
         SymbolGlyph($r('sys.symbol.headphones'))
           .fontSize(27 * this.uiScale)
@@ -116,9 +116,9 @@ export struct CarReaderChrome {
       .clickEffect({ level: ClickEffectLevel.MIDDLE, scale: 0.95 })
       .accessibilityText('朗读')
       .onClick(() => this.onTts())
-      this.textButton($r('sys.symbol.textformat'), '字号', true, () => this.onTypography())
-      this.textButton(this.dayNightIcon, this.dayNightLabel, true, () => this.onDayNight())
-      this.textButton($r('sys.symbol.chevron_right'), '下一章', this.canNext, () => this.onNext())
+      this.textButton(() => $r('sys.symbol.textformat'), () => '字号', () => true, () => this.onTypography())
+      this.textButton(() => this.dayNightIcon, () => this.dayNightLabel, () => true, () => this.onDayNight())
+      this.textButton(() => $r('sys.symbol.chevron_right'), () => '下一章', () => this.canNext, () => this.onNext())
     }
     .width(827 * this.uiScale)
     .constraintSize({ maxWidth: '96%' })
@@ -131,28 +131,29 @@ export struct CarReaderChrome {
     .shadow({ radius: 32 * this.uiScale, color: this.dark ? '#59000000' : '#33283446', offsetY: 16 * this.uiScale })
   }
 
+  /** 图标、文字、可用与高亮都传取值函数：按值传进 @Builder 的参数不会随状态刷新。 */
   @Builder
-  iconButton(icon: Resource, label: string, action: () => void, active: boolean = false) {
+  iconButton(icon: () => Resource, label: () => string, action: () => void, active: () => boolean = () => false) {
     Stack() {
-      SymbolGlyph(icon)
+      SymbolGlyph(icon())
         .fontSize(27 * this.uiScale)
-        .fontColor([active ? this.accent : this.iconColor])
+        .fontColor([active() ? this.accent : this.iconColor])
     }
     .width(59 * this.uiScale)
     .height(59 * this.uiScale)
     .borderRadius(30 * this.uiScale)
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-    .accessibilityText(label)
+    .accessibilityText(label())
     .onClick(action)
   }
 
   @Builder
-  textButton(icon: Resource, label: string, enabled: boolean, action: () => void) {
+  textButton(icon: () => Resource, label: () => string, enabled: () => boolean, action: () => void) {
     Column({ space: 6 * this.uiScale }) {
-      SymbolGlyph(icon)
+      SymbolGlyph(icon())
         .fontSize(27 * this.uiScale)
         .fontColor([this.iconColor])
-      Text(label)
+      Text(label())
         .fontSize(15 * this.uiScale)
         .fontColor(this.iconColor)
         .maxLines(1)
@@ -162,10 +163,10 @@ export struct CarReaderChrome {
     .padding({ left: 6 * this.uiScale, right: 6 * this.uiScale })
     .justifyContent(FlexAlign.Center)
     .borderRadius(20 * this.uiScale)
-    .opacity(enabled ? 1 : 0.35)
-    .enabled(enabled)
+    .opacity(enabled() ? 1 : 0.35)
+    .enabled(enabled())
     .clickEffect({ level: ClickEffectLevel.LIGHT, scale: 0.92 })
-    .accessibilityText(label)
+    .accessibilityText(label())
     .onClick(action)
   }
 
