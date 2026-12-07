@@ -7844,6 +7844,61 @@ export struct BookshelfPage {
    * 调用方直接拿原图去贴。封面地址是从 file:// 地址里截出来的，文件名里的中文、空格还是百分号转义的，
    * 3D 引擎认这种写法，文件接口不认（真机实测报找不到文件），拷之前先还原。
    */
+  /** 书架上正显示的主题封面是应用资源（内置主题包）时返回它，否则为空。 */
+  shelfCase3dResourceCover(book: Book): Resource | null {
+    if (!this.shouldUseThemeBookCoverFor(book)) return null;
+    const source = this.themeCoverShown(book);
+    if (!source || typeof source === 'string') return null;
+    const resource = source as Resource;
+    return typeof resource.id === 'number' ? resource : null;
+  }
+
+  /**
+   * 把应用资源里的封面图写成缓存文件给 3D 书贴：3D 引擎只认文件路径。同一张资源沿用上一份文件；
+   * 换了图就用一个没用过的文件名（3D 引擎按地址缓存贴图），删掉上一份。读不出来返回空串。
+   */
+  async shelfCaseResourceTexture(resource: Resource): Promise<string> {
+    const key = `resource:${resource.bundleName}:${resource.moduleName}:${resource.id}:${JSON.stringify(resource.params || [])}`;
+    if (key === this.shelfCaseCoverSource && this.shelfCaseCoverFile) return this.shelfCaseCoverFile;
+    let file: fs.File | undefined = undefined;
+    try {
+      const context = getContext(this);
+      const params: Object[] = resource.params ? resource.params as Object[] : [];
+      const rawName: string = params.length > 0 && typeof params[0] === 'string' ? params[0] as string : '';
+      // 30000 是 $rawfile，其余按媒体资源读。
+      const bytes: Uint8Array = resource.type === 30000 && rawName ?
+        await context.resourceManager.getRawFileContent(rawName) :
+        await context.resourceManager.getMediaContent(resource);
+      if (!bytes || bytes.length === 0) return '';
+      const path = `${context.cacheDir}/shelf_case_cover_${Date.now()}_${++this.shelfCaseSpineShot}` +
+        BookshelfPage.imageSuffixOf(bytes);
+      file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.TRUNC | fs.OpenMode.WRITE_ONLY);
+      await fs.write(file.fd, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      const previous = this.shelfCaseCoverFile;
+      this.shelfCaseCoverSource = key;
+      this.shelfCaseCoverFile = path;
+      if (previous) {
+        fs.unlink(previous).catch((): void => {});
+      }
+      return path;
+    } catch (error) {
+      console.warn('写出主题封面失败:', error);
+      return '';
+    } finally {
+      if (file) fs.close(file).catch((): void => {});
+    }
+  }
+
+  /** 按文件头认图片格式，给缓存文件起扩展名（3D 引擎按扩展名挑解码器）。 */
+  static imageSuffixOf(bytes: Uint8Array): string {
+    if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) return '.png';
+    if (bytes.length >= 3 && bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) return '.jpg';
+    if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return '.webp';
+    if (bytes.length >= 3 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return '.gif';
+    return '.png';
+  }
+
   async shelfCaseCoverTexture(source: string): Promise<string> {
     if (source === this.shelfCaseCoverSource && this.shelfCaseCoverFile) return this.shelfCaseCoverFile;
     try {
@@ -7960,7 +8015,10 @@ export struct BookshelfPage {
     };
     // 羊皮纸：3D 书的封面贴图是现画的羊皮纸封面截图（开书、关书时阅读页放大缩回的也是这张），不用原封面文件。
     const parchment = this.shelfCaseParchment() && width > 0 && height > 0;
-    const path = width > 0 && height > 0 ? (parchment ? 'parchment' : this.shelfCase3dCoverPath(book)) : '';
+    // 内置主题的封面是应用资源，没有文件路径：先拷成缓存文件再贴（见 shelfCaseResourceTexture）。
+    const resourceCover = width > 0 && height > 0 && !parchment ? this.shelfCase3dResourceCover(book) : null;
+    const path = width > 0 && height > 0 ?
+      (parchment ? 'parchment' : (resourceCover ? 'resource' : this.shelfCase3dCoverPath(book))) : '';
     // 书脊现在在页面里的位置：3D 画面要对着它摆。量不到（已滚出去等）就用平面画法。
     const spot = path ? this.measureTileGroupRect(this.shelfCoverElementId(book,
       this.shelfCoverScope(this.shelfPageKey(), false))) : undefined;
@@ -7977,11 +8035,12 @@ export struct BookshelfPage {
     // 场景马上换成这本书的贴图，原来记的那本不能再接关书了。
     this.shelfCase3dBook = '';
     let coverCopy = '';
-    const coverStep: Promise<string> = parchment ? this.shelfCaseParchmentTexture(book) : this.shelfCaseCoverTexture(path);
+    const coverStep: Promise<string> = parchment ? this.shelfCaseParchmentTexture(book) :
+      (resourceCover ? this.shelfCaseResourceTexture(resourceCover) : this.shelfCaseCoverTexture(path));
     coverStep.then((copied: string): Promise<string> => {
       coverCopy = copied;
       return this.shelfCaseSpineTexture(book);
-    }).then((spinePath: string): Promise<boolean> => parchment && !coverCopy ? Promise.resolve(false) :
+    }).then((spinePath: string): Promise<boolean> => (parchment || resourceCover) && !coverCopy ? Promise.resolve(false) :
       this.shelfCase3d.prepare(coverCopy || path, spinePath, thick, lying, boxHeight / unit))
       .then((ready: boolean): void => {
         if (serial !== this.shelfCasePullSerial) return;

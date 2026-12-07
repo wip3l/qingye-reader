@@ -36,6 +36,11 @@ export class ShelfBook3dStage {
    * 取小一点，主要靠灯光分出封面亮、书脊暗、书顶更亮。
    */
   static readonly GLOW: number = 0.4;
+  /**
+   * 封面受灯光照的那部分再打个折：自发光、正对着的主光和环境光叠起来，封面比原图亮三到五成，浅色封面冲成一片白
+   * （真机实测米色底顶到纯白）。打折后正对着光时大约是原图亮度，侧过去照样变暗。
+   */
+  static readonly COVER_LIT: number = 0.6;
 
   scene: Scene | null = null;
   private factory: SceneResourceFactory | null = null;
@@ -184,7 +189,8 @@ export class ShelfBook3dStage {
     const eased = f * f * (3 - 2 * f);
     const glow = ShelfBook3dStage.GLOW + (1 - ShelfBook3dStage.GLOW) * eased;
     this.coverMaterial.emissive.factor = { x: glow, y: glow, z: glow, w: 1 };
-    this.coverMaterial.baseColor.factor = { x: 1 - eased, y: 1 - eased, z: 1 - eased, w: 1 };
+    const lit = (1 - eased) * ShelfBook3dStage.COVER_LIT;
+    this.coverMaterial.baseColor.factor = { x: lit, y: lit, z: lit, w: 1 };
   }
 
   /**
