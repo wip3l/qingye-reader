@@ -26,6 +26,7 @@ import { FileHashTask } from '../concurrency/FileHashTask';
 import { TxtTocRuleStore } from '../../utils/TxtTocRuleStore';
 import { ReadBookEngine } from './ReadBookEngine';
 import { copyFile, saveDocuments, selectDocuments } from '../../platform/Files';
+import { opdsIdentityHref } from '../../opds/OpdsModels';
 
 
 export class LocalBookExportResult {
@@ -676,7 +677,19 @@ export class LocalBookService {
   }
 
   static opdsBookUrl(serverId: string, acquisitionUrl: string): string {
-    return `${LocalBookService.opdsBookUrlPrefix(serverId)}${LocalBookService.hashText(acquisitionUrl)}`;
+    return `${LocalBookService.opdsBookUrlPrefix(serverId)}${LocalBookService.hashText(opdsIdentityHref(acquisitionUrl))}`;
+  }
+
+  /**
+   * 判断一本 OPDS 书是否已在书架时要查的全部书架地址：现行的在前；
+   * 获取链接在算身份时被归一化过的，再带上按原链接算的旧地址（归一化之前下载的书存的是它）。
+   */
+  static opdsBookUrlCandidates(serverId: string, acquisitionUrl: string): string[] {
+    const urls: string[] = [LocalBookService.opdsBookUrl(serverId, acquisitionUrl)];
+    if (opdsIdentityHref(acquisitionUrl) !== acquisitionUrl) {
+      urls.push(`${LocalBookService.opdsBookUrlPrefix(serverId)}${LocalBookService.hashText(acquisitionUrl)}`);
+    }
+    return urls;
   }
 
   /** 某个 OPDS 书库下所有书的 bookUrl 共同前缀。 */

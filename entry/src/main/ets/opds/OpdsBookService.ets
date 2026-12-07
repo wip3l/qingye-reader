@@ -32,10 +32,22 @@ export class OpdsBookService {
     return LocalBookService.isSupportedFormat(format);
   }
 
+  /** 这条获取链接对应的书可能存在书架上的全部地址，见 LocalBookService.opdsBookUrlCandidates。 */
+  static bookIdentityUrls(serverId: string, acquisitionUrl: string): string[] {
+    return LocalBookService.opdsBookUrlCandidates(serverId, acquisitionUrl);
+  }
+
+  /** 这条获取链接对应的、已在书架上的书；没有时返回 null。 */
+  static async importedBook(serverId: string, acquisitionUrl: string): Promise<Book | null> {
+    for (const identity of OpdsBookService.bookIdentityUrls(serverId, acquisitionUrl)) {
+      const book = await appDb.getBook(identity);
+      if (book) return book;
+    }
+    return null;
+  }
+
   static async isAlreadyImported(serverId: string, acquisitionUrl: string): Promise<boolean> {
-    const identity = OpdsBookService.bookIdentityUrl(serverId, acquisitionUrl);
-    const book = await appDb.getBook(identity);
-    return !!book;
+    return !!(await OpdsBookService.importedBook(serverId, acquisitionUrl));
   }
 
   static async downloadAndImport(context: Context, server: OpdsServerConfig, password: string,

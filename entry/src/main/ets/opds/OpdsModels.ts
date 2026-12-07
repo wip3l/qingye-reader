@@ -14,17 +14,57 @@ export const OPDS_SEARCH_DESCRIPTION_TYPE: string = 'application/opensearchdescr
 
 export function opdsFormatOfType(type: string): string {
   const value = (type || '').split(';')[0].trim().toLowerCase();
-  if (value === 'application/epub+zip') return 'epub';
+  // KEPUB 是加了 Kobo 标记的 EPUB，按 EPUB 读。
+  if (value === 'application/epub+zip' || value === 'application/kepub+zip') return 'epub';
   if (value === 'text/plain') return 'txt';
   if (value === 'application/pdf') return 'pdf';
   if (value === 'application/x-mobipocket-ebook') return 'mobi';
-  if (value === 'application/vnd.amazon.mobi8-ebook' || value === 'application/azw3') return 'azw3';
+  // application/vnd.amazon.ebook：BookOrbit 对 AZW 和 AZW3 都用这个类型，两者走同一套解析。
+  if (value === 'application/vnd.amazon.mobi8-ebook' || value === 'application/azw3' ||
+    value === 'application/vnd.amazon.ebook') return 'azw3';
   if (value === 'application/x-fictionbook+xml' || value === 'application/x-fictionbook' ||
     value === 'text/fb2+xml') return 'fb2';
   if (value === 'application/fb2+zip' || value === 'application/x-zip-compressed-fb2') return 'fbz';
   if (value === 'application/x-cbz' || value === 'application/vnd.comicbook+zip') return 'cbz';
   if (value === 'application/x-cbr' || value === 'application/vnd.comicbook-rar') return 'cbr';
   return '';
+}
+
+// 书库入口的候选地址：用户填的地址本身，再依次是尾斜杠的另一种写法、补 /opds、
+// 补 /api/v1/opds（BookOrbit 的目录在这里，它的 /opds 回的是网页）。
+export function opdsCatalogCandidates(url: string): string[] {
+  const value = (url || '').trim();
+  const candidates: string[] = [value];
+  if (!/^https?:\/\//i.test(value) || value.indexOf('?') >= 0 || value.indexOf('#') >= 0) return candidates;
+  const trimmed = value.replace(/\/+$/, '');
+  const add = (candidate: string): void => {
+    if (candidates.indexOf(candidate) < 0) candidates.push(candidate);
+  };
+  // 站点根地址带不带斜杠是同一个资源，不必重复请求。
+  if (!/^https?:\/\/[^/]+$/i.test(trimmed)) add(value.endsWith('/') ? trimmed : `${trimmed}/`);
+  if (!/\/opds$/i.test(trimmed)) {
+    add(`${trimmed}/opds/`);
+    add(`${trimmed}/opds`);
+    add(`${trimmed}/api/v1/opds`);
+  } else if (!/\/api\/v\d+\/opds$/i.test(trimmed)) {
+    add(`${trimmed.substring(0, trimmed.length - '/opds'.length)}/api/v1/opds`);
+  }
+  return candidates;
+}
+
+// 算书籍身份用的获取链接。BookOrbit 的 EPUB 下载链接带 selection 参数，里面含文件内容版本，
+// 服务器改写文件后就变，照原样算身份会把同一本书当成新书，所以去掉；下载仍用原链接。
+// 只认它的下载路径（/opds/<书号>/download），其他书库的链接原样返回。
+export function opdsIdentityHref(href: string): string {
+  const value = href || '';
+  const queryAt = value.indexOf('?');
+  if (queryAt < 0 || !/\/opds\/\d+\/download$/i.test(value.substring(0, queryAt))) return value;
+  const fragmentAt = value.indexOf('#', queryAt);
+  const queryEnd = fragmentAt < 0 ? value.length : fragmentAt;
+  const parts = value.substring(queryAt + 1, queryEnd).split('&');
+  const kept = parts.filter((part: string): boolean => !!part && !/^selection=/i.test(part));
+  if (kept.length === parts.length) return value;
+  return value.substring(0, queryAt) + (kept.length > 0 ? `?${kept.join('&')}` : '') + value.substring(queryEnd);
 }
 
 export class OpdsLink {

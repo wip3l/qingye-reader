@@ -8,7 +8,8 @@ import {
   OpdsFeed,
   OpdsLink,
   OpdsSearchTemplate,
-  OpdsServerConfig
+  OpdsServerConfig,
+  opdsCatalogCandidates
 } from './OpdsModels';
 import { OpdsXmlParser } from './OpdsXmlParser';
 import { OpdsError } from './OpdsError';
@@ -69,10 +70,12 @@ export class OpdsClient {
     }
   }
 
-  // 书库入口：按用户填的地址连不上时，依次换尾斜杠写法、补 /opds 再试，返回实际可用的地址。
+  // 书库入口：按用户填的地址连不上时，依次换尾斜杠写法、补 /opds、补 /api/v1/opds 再试，返回实际可用的地址。
   async fetchCatalog(url: string): Promise<OpdsCatalogRoot> {
     const candidates = OpdsClient.catalogCandidates(url);
     let first: Error | null = null;
+    // 补出来的地址要求登录：目录就在那里，只是账号不对。报这个错，而不是第一个地址的“不是 OPDS 目录”。
+    let needsLogin: Error | null = null;
     let budget = candidates.length;
     for (let index = 0; index < candidates.length && index < budget; index++) {
       try {
@@ -82,9 +85,13 @@ export class OpdsClient {
         if (!first) {
           first = error as Error;
           budget = 1 + OpdsClient.extraAddressBudget(error as Object, candidates.length - 1);
+        } else if (error instanceof OpdsError && error.code === 'auth') {
+          needsLogin = error;
+          break;
         }
       }
     }
+    if (needsLogin) throw needsLogin as Error;
     const viaKavita = await this.fetchKavitaCatalog(url, first as Error);
     if (viaKavita) return viaKavita;
     throw first as Error;
@@ -158,20 +165,7 @@ export class OpdsClient {
   }
 
   static catalogCandidates(url: string): string[] {
-    const value = (url || '').trim();
-    const candidates: string[] = [value];
-    if (!/^https?:\/\//i.test(value) || value.indexOf('?') >= 0 || value.indexOf('#') >= 0) return candidates;
-    const trimmed = value.replace(/\/+$/, '');
-    const add = (candidate: string): void => {
-      if (candidates.indexOf(candidate) < 0) candidates.push(candidate);
-    };
-    // 站点根地址带不带斜杠是同一个资源，不必重复请求。
-    if (!/^https?:\/\/[^/]+$/i.test(trimmed)) add(value.endsWith('/') ? trimmed : `${trimmed}/`);
-    if (!/\/opds$/i.test(trimmed)) {
-      add(`${trimmed}/opds/`);
-      add(`${trimmed}/opds`);
-    }
-    return candidates;
+    return opdsCatalogCandidates(url);
   }
 
   async fetchEntry(url: string): Promise<OpdsEntry> {
@@ -389,6 +383,12 @@ export class OpdsClient {
       return await this.httpClient.execute(request);
     });
     if (response.statusCode === 401 || response.statusCode === 403) {
+      // BookOrbit 的 OPDS 账号是在它的设置里单独建的，和网页登录的账号不通用。
+      if (/bookorbit/i.test(this.headerValue(response.headers, 'www-authenticate'))) {
+        throw new OpdsError('auth', this.server.username ?
+          '用户名或密码错误。BookOrbit 要用它设置里「OPDS」一栏单独创建的账号，不是网页登录的账号' :
+          '书库需要登录，请在书库设置里填写 BookOrbit 设置里「OPDS」一栏创建的账号和密码');
+      }
       throw new OpdsError('auth', this.server.username ? '用户名或密码错误' : '书库需要登录，请在书库设置里填写账号和密码');
     }
     if (response.statusCode === 404) {

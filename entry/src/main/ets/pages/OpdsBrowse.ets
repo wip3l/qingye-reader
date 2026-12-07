@@ -1538,8 +1538,7 @@ struct OpdsBrowsePage {
     this.detailImportedBook = null;
     if (best) {
       try {
-        const identity = OpdsBookService.bookIdentityUrl(this.server.id, best.link.href);
-        this.detailImportedBook = await appDb.getBook(identity);
+        this.detailImportedBook = await OpdsBookService.importedBook(this.server.id, best.link.href);
       } catch (_) {
         this.detailImportedBook = null;
       }
@@ -1869,7 +1868,8 @@ struct OpdsBrowsePage {
   isOnShelf(entry: OpdsEntry): boolean {
     if (this.shelfRevision < 0 || this.shelfUrls.size === 0) return false;
     return entry.acquisitionLinks().some((link: OpdsLink): boolean =>
-      this.shelfUrls.has(OpdsBookService.bookIdentityUrl(this.server.id, link.href)));
+      OpdsBookService.bookIdentityUrls(this.server.id, link.href).some((url: string): boolean =>
+        this.shelfUrls.has(url)));
   }
 
   syncBars(): void {

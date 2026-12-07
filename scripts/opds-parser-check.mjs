@@ -13,6 +13,8 @@ const moduleDir = path.join(root, 'entry', 'src', 'main', 'ets', 'opds');
 const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'opds-parser-check-'));
 let OpdsXmlParser;
 let opdsFormatOfType;
+let opdsCatalogCandidates;
+let opdsIdentityHref;
 try {
   for (const name of ['OpdsXmlParser.ts', 'OpdsModels.ts']) {
     let text = fs.readFileSync(path.join(moduleDir, name), 'utf8');
@@ -28,7 +30,10 @@ try {
   const parserUrl = pathToFileURL(path.join(stagingDir, 'OpdsXmlParser.ts')).href;
   const modelsUrl = pathToFileURL(path.join(stagingDir, 'OpdsModels.ts')).href;
   OpdsXmlParser = (await import(parserUrl)).OpdsXmlParser;
-  opdsFormatOfType = (await import(modelsUrl)).opdsFormatOfType;
+  const models = await import(modelsUrl);
+  opdsFormatOfType = models.opdsFormatOfType;
+  opdsCatalogCandidates = models.opdsCatalogCandidates;
+  opdsIdentityHref = models.opdsIdentityHref;
 } finally {
   fs.rmSync(stagingDir, { recursive: true, force: true });
 }
@@ -307,6 +312,61 @@ function main() {
   assertEquals(emptyFeed.totalResults, -1, 'inline: 缺 totalResults 时为 -1');
   assertEquals(emptyFeed.itemsPerPage, -1, 'inline: 缺 itemsPerPage 时为 -1');
   assertTrue(emptyFeed.isNavigationFeed(), 'inline: 空 feed 按导航 feed 处理');
+
+  // ---- BookOrbit：目录在 /api/v1/opds，链接是站点根相对路径，EPUB 下载链接带 selection ----
+  const orbitFeed = OpdsXmlParser.parseFeed(
+    '<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">' +
+    '<link rel="search" href="/api/v1/opds/search.opds" type="application/opensearchdescription+xml"/>' +
+    '<link rel="search" href="/api/v1/opds/catalog?q={searchTerms}" type="application/atom+xml" title="Search"/>' +
+    '<link rel="next" href="/api/v1/opds/catalog?page=2" ' +
+    'type="application/atom+xml;profile=opds-catalog;kind=acquisition"/>' +
+    '<opensearch:totalResults>120</opensearch:totalResults>' +
+    '<entry><title>一本书</title>' +
+    '<link rel="http://opds-spec.org/image" href="/api/v1/opds/7/cover?t=1.abc" type="image/jpeg"/>' +
+    '<link rel="http://opds-spec.org/acquisition" href="/api/v1/opds/7/download?fileId=11&amp;selection=AAA.bbb" ' +
+    'type="application/epub+zip" title="EPUB"/>' +
+    '<link rel="http://opds-spec.org/acquisition" href="/api/v1/opds/7/download?fileId=12" ' +
+    'type="application/vnd.amazon.ebook" title="AZW3"/>' +
+    '<link rel="http://opds-spec.org/acquisition" href="/api/v1/opds/7/download?fileId=13" ' +
+    'type="application/kepub+zip" title="KEPUB"/>' +
+    '<link rel="http://opds-spec.org/acquisition" href="/api/v1/opds/7/download?fileId=14" ' +
+    'type="audio/mp4" title="M4B"/>' +
+    '</entry></feed>', 'https://books.example.com/api/v1/opds/catalog');
+  const orbitLinks = orbitFeed.entries[0].acquisitionLinks();
+  assertEquals(orbitLinks.map((link) => opdsFormatOfType(link.type)), ['epub', 'azw3', 'epub', ''],
+    'bookorbit: EPUB、AZW3、KEPUB 可识别，音频不识别');
+  assertEquals(orbitLinks[0].href, 'https://books.example.com/api/v1/opds/7/download?fileId=11&selection=AAA.bbb',
+    'bookorbit: 下载链接保留 selection');
+  assertEquals(orbitFeed.nextLink().href, 'https://books.example.com/api/v1/opds/catalog?page=2',
+    'bookorbit: 下一页链接');
+  assertEquals(orbitFeed.totalResults, 120, 'bookorbit: totalResults');
+  assertEquals(orbitFeed.entries[0].artworkImage(), 'https://books.example.com/api/v1/opds/7/cover?t=1.abc',
+    'bookorbit: 封面地址带令牌');
+
+  // ---- 书库入口候选地址 ----
+  assertEquals(opdsCatalogCandidates('https://books.example.com'),
+    ['https://books.example.com', 'https://books.example.com/opds/', 'https://books.example.com/opds',
+      'https://books.example.com/api/v1/opds'], 'candidates: 站点根地址');
+  assertEquals(opdsCatalogCandidates('https://books.example.com/opds'),
+    ['https://books.example.com/opds', 'https://books.example.com/opds/', 'https://books.example.com/api/v1/opds'],
+    'candidates: 填了 /opds 时补 /api/v1/opds');
+  assertEquals(opdsCatalogCandidates('https://books.example.com/api/v1/opds'),
+    ['https://books.example.com/api/v1/opds', 'https://books.example.com/api/v1/opds/'],
+    'candidates: 已是 /api/v1/opds 时不再补');
+  assertEquals(opdsCatalogCandidates('https://books.example.com/opds?x=1'),
+    ['https://books.example.com/opds?x=1'], 'candidates: 带查询串的地址只试原样');
+
+  // ---- 书籍身份用的获取链接 ----
+  assertEquals(opdsIdentityHref('https://b.example/api/v1/opds/7/download?fileId=11&selection=AAA.bbb'),
+    'https://b.example/api/v1/opds/7/download?fileId=11', 'identity: 去掉 selection');
+  assertEquals(opdsIdentityHref('https://b.example/api/v1/opds/7/download?fileId=11&variant=original&selection=A'),
+    'https://b.example/api/v1/opds/7/download?fileId=11&variant=original', 'identity: 保留 variant');
+  assertEquals(opdsIdentityHref('https://b.example/api/v1/opds/7/download?selection=A'),
+    'https://b.example/api/v1/opds/7/download', 'identity: 只有 selection 时连问号一起去掉');
+  assertEquals(opdsIdentityHref('https://b.example/api/v1/opds/7/download?fileId=12'),
+    'https://b.example/api/v1/opds/7/download?fileId=12', 'identity: 没有 selection 时原样');
+  assertEquals(opdsIdentityHref('https://c.example/get/epub/5/lib?selection=A'),
+    'https://c.example/get/epub/5/lib?selection=A', 'identity: 其他书库的链接原样');
 }
 
 try {
