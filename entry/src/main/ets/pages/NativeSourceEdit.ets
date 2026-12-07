@@ -1,4 +1,5 @@
 import { router } from '@kit.ArkUI';
+import { KeyboardAvoidMode } from '@ohos.arkui.UIContext';
 import { BookSource, NativeSourceService, NativeSourceSpec } from '@legado/sourceengine';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { syncSystemBars } from '../utils/SystemBars';
@@ -68,9 +69,12 @@ struct NativeSourceEditPage {
   private warnedText: string = '';
   @State isSaving: boolean = false;
   private existing: BookSource | null = null;
+  private keyboardAvoidModeConfigured: boolean = false;
+  private previousKeyboardAvoidMode: KeyboardAvoidMode = KeyboardAvoidMode.OFFSET;
 
   aboutToAppear(): void {
     syncSystemBars(getContext(this), this.appDarkMode, ThemeRuntime.pageColor(this.appDarkMode));
+    this.configureKeyboardAvoidanceMode();
     const params = router.getParams() as NativeSourceEditParams;
     this.bookSourceUrl = params && params.bookSourceUrl ? params.bookSourceUrl : '';
     if (this.bookSourceUrl) {
@@ -78,6 +82,45 @@ struct NativeSourceEditPage {
     } else {
       this.definitionText = NATIVE_SOURCE_TEMPLATE;
     }
+  }
+
+  onPageShow(): void {
+    this.configureKeyboardAvoidanceMode();
+  }
+
+  onPageHide(): void {
+    this.restoreKeyboardAvoidanceMode();
+  }
+
+  aboutToDisappear(): void {
+    this.restoreKeyboardAvoidanceMode();
+  }
+
+  /**
+   * 默认的 OFFSET 只把整页往上推，编辑框高度不变，下半截一直压在输入法下面、滑不到底。
+   * 改成 RESIZE 让页面缩到输入法上方，编辑框随之变矮，内容能滚到最后一行；离开页面时还原。
+   */
+  private configureKeyboardAvoidanceMode(): void {
+    try {
+      const uiContext = this.getUIContext();
+      if (!this.keyboardAvoidModeConfigured) {
+        this.previousKeyboardAvoidMode = uiContext.getKeyboardAvoidMode();
+        this.keyboardAvoidModeConfigured = true;
+      }
+      uiContext.setKeyboardAvoidMode(KeyboardAvoidMode.RESIZE);
+    } catch (error) {
+      console.warn('设置原生书源编辑页键盘避让模式失败:', error);
+    }
+  }
+
+  private restoreKeyboardAvoidanceMode(): void {
+    if (!this.keyboardAvoidModeConfigured) return;
+    try {
+      this.getUIContext().setKeyboardAvoidMode(this.previousKeyboardAvoidMode);
+    } catch (error) {
+      console.warn('恢复键盘避让模式失败:', error);
+    }
+    this.keyboardAvoidModeConfigured = false;
   }
 
   async loadSource(): Promise<void> {
