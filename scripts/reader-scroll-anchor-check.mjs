@@ -53,6 +53,8 @@ function fixture() {
     paragraphY: 0, imageSource: '', paragraph: { getLineCount: () => paragraphs.length,
       getLineMetrics: i => { assert.equal(typeof i, 'number'); return paragraphs[i]; } } }] };
   Object.assign(r, {
+    // 存档位置仍在眼前这页时不算翻页；这里的场景都翻过页或用精确锚点，按没在眼前处理。
+    savedOffsetOnShownPage: () => false,
     book, chapters: [{ title: 'chapter', url: 'chapter-0' }, { title: 'next', url: 'chapter-1' }],
     readerPageVisible: true, readerInitialPageReady: true, readerProgressRestoreConfirmed: true,
     readerComicScrollRestoring: false, pendingRestorePageIndex: -1, readerTypographyRestoreOffset: -1,
