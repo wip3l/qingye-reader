@@ -123,12 +123,14 @@ assert.equal(storedTime(), 900);
 sqlite.close();
 
 const Backup = compile(`class AppDataBackupService { ${method('utils/AppDataBackupService.ets', 'hydrateBook')} }; AppDataBackupService`,
-  { Book: class { replaceVariable(value) { this.variable = value; } } });
+  { Book: class { replaceVariable(value) { this.variable = value; } },
+    ReaderReplaceBookState: { withLegacyState: config => config } });
 Backup.replaceRoot = value => value;
 assert.equal(Backup.hydrateBook({ confirmedChapterUpdateTime: 123 }, '', '').confirmedChapterUpdateTime, 123);
 assert.equal(Backup.hydrateBook({ latestChapterTime: 999 }, '', '').confirmedChapterUpdateTime, 0);
 const Sync = compile(`class CloudSyncCoordinator { ${method('account/CloudSyncCoordinator.ets', 'restoreBook')} }; CloudSyncCoordinator`,
   { Book: class {}, BookIdentity: { keyOfBook: () => 'book' },
+    ReaderReplaceBookState: { withLegacyState: config => config },
     BookTypeSupport: { CATEGORY_VIDEO: 'video', isVideo: () => false } });
 let restored = { confirmedChapterUpdateTime: 500, bookUrl: 'book' };
 const syncDb = { getBook: async () => restored, restoreBook: async book => { restored = book; } };

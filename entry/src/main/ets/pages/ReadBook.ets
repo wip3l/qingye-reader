@@ -97,6 +97,7 @@ import { PlaybackSpeed } from '../utils/PlaybackSpeed';
 import { ReaderProgressCheckpoint } from '../utils/ReaderProgressCheckpoint';
 import { ReaderSettings, ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { ReaderReplaceRule, ReaderReplaceRuleStore } from '../utils/ReaderReplaceRuleStore';
+import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 import { ReaderThemeHelper, ReaderThemeItem } from '../utils/ReaderThemeHelper';
 import { ReaderThemeRenderCache } from '../utils/ReaderThemeRenderCache';
 import { ReaderCustomThemeData, ReaderCustomThemeHelper, ReaderCustomThemeScheme } from '../utils/ReaderCustomThemeHelper';
@@ -537,8 +538,10 @@ struct ReadBookPage {
   private quickJumpPausedSpeechChapter: number = -1;
   @State content: string = '';
   @State readerReplaceRules: ReaderReplaceRule[] = [];
-  /** 载入规则时的替换净化生效范围（书籍类型），用来发现只改了范围的情况。 */
+  /** 载入规则时的替换净化生效范围（书籍类型 + 本书开关），用来发现只改了范围或开关的情况。 */
   private readerReplaceKindsKey: string = '';
+  /** 本书替换净化开关（ReaderReplaceBookState），第四格高亮与设置面板开关跟着它刷新。 */
+  @State readerReplaceBookOn: boolean = false;
   @State isLoading: boolean = true;
   @State @Watch('onReaderShowMenuChange') showMenu: boolean = false;
   @State readerDayNightLongPressHandled: boolean = false;
@@ -1792,7 +1795,7 @@ struct ReadBookPage {
         })
       ]);
       this.readerReplaceRules = initialReplaceRules;
-      this.readerReplaceKindsKey = ReaderReplaceRuleStore.getBookKinds().join(',');
+      this.readerReplaceKindsKey = this.readerReplaceScopeKey();
       ReaderOpenTrace.mark(this.bookUrl, 'reader-settings-ready', `replaceRules=${initialReplaceRules.length}`);
       // 开书只读朗读设置。音色列表要枚举系统音色、拉云端目录，还会加载整个朗读引擎，留到打开朗读面板、
       // 设置面板或开始朗读时再取。
@@ -1882,8 +1885,11 @@ struct ReadBookPage {
     this.returningFromReaderReplaceRules = false;
     if (!this.readerEntryInitializing && !returningFromBackground) {
       if (returningFromReplaceRules) {
-        // 规则页只会改变替换净化配置，返回时仅重载规则并重排一次。
-        this.reloadReaderReplaceRules(true).catch((error: Error) => {
+        // 规则页只会改变替换净化配置，返回时仅重载规则并重排一次；在规则页拨过本书开关时一并存进书里。
+        const bookOn = AppStorage.get<boolean>('readerReplacePreviewBookOn');
+        const reload = typeof bookOn === 'boolean' && bookOn !== this.readerReplaceBookOn ?
+          this.setReaderReplaceBookEnabled(bookOn) : this.reloadReaderReplaceRules(true);
+        reload.catch((error: Error) => {
           console.warn('恢复替换净化规则失败:', error);
         });
       } else {
@@ -2556,6 +2562,7 @@ struct ReadBookPage {
       this.book = engine.book || this.book;
       this.chapters = engine.chapters;
       this.initializeReaderComicMode();
+      this.syncReaderReplaceBookState();
       await this.initializeReaderTextConvert();
       // 书封扉页的封面：没读过的书一打开就停在扉页，稍等一下封面（多半已在书架缓存里），免得先闪首字色块。
       this.readerFrontCoverPath = '';
@@ -6021,6 +6028,7 @@ struct ReadBookPage {
       case ReaderMenuSlot.BOOKMARK:
       case ReaderMenuSlot.NOTES:
       case ReaderMenuSlot.TEXT_CONVERT:
+      case ReaderMenuSlot.REPLACE_RULES:
         return !this.isReaderComicModeActive();
       case ReaderMenuSlot.SEARCH:
         return this.canUseReaderContentSearch();
@@ -6051,6 +6059,7 @@ struct ReadBookPage {
       case ReaderMenuSlot.COMMENTS: return ReaderCommentCardSettings.bubbles(this.readerCommentCard);
       case ReaderMenuSlot.AUTO_SCROLL: return this.readerAutoScrollActive;
       case ReaderMenuSlot.TEXT_CONVERT: return this.readerTextConvert;
+      case ReaderMenuSlot.REPLACE_RULES: return this.readerReplaceBookOn;
       case ReaderMenuSlot.ORIENTATION:
         return ReaderSettingsStore.normalizeScreenOrientation(this.readerScreenOrientation) !==
           ReaderSettingsStore.SCREEN_ORIENTATION_SYSTEM;
@@ -6118,6 +6127,9 @@ struct ReadBookPage {
       case ReaderMenuSlot.BOOKMARK:
         this.openReaderTocPanelTab(1);
         return;
+      case ReaderMenuSlot.REPLACE_RULES:
+        this.openCurrentReaderReplaceRules();
+        return;
       default:
         // 没有第二件事的按钮长按也照点按执行。
         this.runReaderMenuSlotTap(action, originX, originY);
@@ -6184,7 +6196,7 @@ struct ReadBookPage {
         return;
       }
       case ReaderMenuSlot.REPLACE_RULES:
-        this.openCurrentReaderReplaceRules();
+        this.toggleReaderReplaceBookFromSlot();
         return;
       case ReaderMenuSlot.CACHE:
         this.openReaderCacheDialog();
@@ -6978,6 +6990,11 @@ struct ReadBookPage {
     AppStorage.setOrCreate('readerReplacePreviewBookOriginName', this.book?.originName || '');
     AppStorage.setOrCreate('readerReplacePreviewBookOrigin', this.book?.origin || '');
     AppStorage.setOrCreate('readerReplacePreviewBookUrl', this.book?.bookUrl || this.bookUrl);
+    // 书籍类型判定（ReaderReplaceBookKind.of）要看 type 和本地格式。
+    AppStorage.setOrCreate('readerReplacePreviewBookType', this.book?.type ?? 0);
+    AppStorage.setOrCreate('readerReplacePreviewBookFormat', this.book?.getVariable('localFormat') || '');
+    // 规则页顶部的本书开关：规则页只改这个值，返回阅读页时由这里存进书里（规则页手上没有完整的书）。
+    AppStorage.setOrCreate('readerReplacePreviewBookOn', this.readerReplaceBookOn);
   }
 
   openReaderReplaceRuleWithSelection(selectedText: string): void {
@@ -9694,14 +9711,17 @@ struct ReadBookPage {
     });
   }
 
-  async reloadReaderReplaceRules(repaginate: boolean): Promise<void> {
+  /**
+   * previousMerge：调用前已经改了本书开关时，改之前智能分段开没开（开关一改，按当前书再算就分不出前后了）。
+   */
+  async reloadReaderReplaceRules(repaginate: boolean, previousMerge?: boolean): Promise<void> {
     const nextRules = await ReaderReplaceRuleStore.load(getContext(this), true);
-    // 生效范围（按书籍类型）改了也要重排：规则没变，但这本书可能从执行变成不执行。
-    const kindsKey = ReaderReplaceRuleStore.getBookKinds().join(',');
+    // 生效范围（按书籍类型）或本书开关改了也要重排：规则没变，但这本书可能从执行变成不执行。
+    const kindsKey = this.readerReplaceScopeKey();
     const rulesChanged = JSON.stringify(nextRules) !== JSON.stringify(this.readerReplaceRules) ||
       kindsKey !== this.readerReplaceKindsKey;
     const paragraphMergeChanged = ReaderReplaceRuleStore.mergesBrokenParagraphs(nextRules, this.book) !==
-      this.readerMergesBrokenParagraphs();
+      (previousMerge ?? this.readerMergesBrokenParagraphs());
     // 智能分段只增删换行和缩进：记下当前页首在旧正文里的位置，重排后按非空白字符换算回去，免得按页码恢复跳页。
     const previousSource = paragraphMergeChanged ? this.pagedContentText : '';
     const previousOffset = paragraphMergeChanged && previousSource ? this.getReaderStableReflowOffset() : -1;
@@ -9746,6 +9766,41 @@ struct ReadBookPage {
     this.preloadNextChapterPaginationLater();
     this.preloadPreviousChapterPaginationLater();
     this.saveReadingProgress();
+  }
+
+  /** 规则变化检测键：生效的书籍类型，加上本书开关。 */
+  readerReplaceScopeKey(): string {
+    return `${ReaderReplaceRuleStore.getBookKinds().join(',')}|${ReaderReplaceRuleStore.bookEnabled(this.book) ? 1 : 0}`;
+  }
+
+  /** 开书后读本书的替换净化开关。 */
+  syncReaderReplaceBookState(): void {
+    this.readerReplaceBookOn = ReaderReplaceBookState.isOn(this.book);
+    this.readerReplaceKindsKey = this.readerReplaceScopeKey();
+  }
+
+  /** 开关本书的替换净化：存到书里（跟着备份与云同步），当前章立即按新状态重排。 */
+  async setReaderReplaceBookEnabled(on: boolean): Promise<void> {
+    if (!this.book) return;
+    if (ReaderReplaceBookState.isOn(this.book) === on) {
+      this.readerReplaceBookOn = on;
+      return;
+    }
+    const previousMerge = this.readerMergesBrokenParagraphs();
+    ReaderReplaceBookState.set(this.book, on);
+    this.readerReplaceBookOn = on;
+    AppDatabase.getInstance().updateBook(this.book).catch((error: Error) => {
+      console.warn('保存本书替换净化开关失败:', error);
+    });
+    await this.reloadReaderReplaceRules(true, previousMerge);
+  }
+
+  toggleReaderReplaceBookFromSlot(): void {
+    const on = !this.readerReplaceBookOn;
+    this.setReaderReplaceBookEnabled(on).catch((error: Error) => {
+      console.warn('切换本书替换净化失败:', error);
+    });
+    HdsFeedback.showToast(on ? '本书已开启替换净化' : '本书已关闭替换净化');
   }
 
   isReaderTextConvertActive(): boolean {
@@ -17300,6 +17355,21 @@ struct ReadBookPage {
   @Builder
   readerContentSettingsPage() {
     ReaderSettingGroup({ title: '正文处理', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
+      if (!this.isReaderComicModeActive()) {
+        // 直接建组件：第四格也能开关，按值 @Builder 传进去的开关状态不会跟着变。
+        ReaderSettingSwitchRow({
+          title: '本书替换净化',
+          description: this.readerReplaceBookOn ? '开着：本书执行替换规则' : '关着：本书显示原文，内置处理也不执行',
+          checked: this.readerReplaceBookOn,
+          textColor: this.readerPanelTextColor(),
+          subTextColor: this.readerPanelSubTextColor(),
+          onChange: (checked: boolean): void => {
+            this.setReaderReplaceBookEnabled(checked).catch((error: Error) => {
+              console.warn('切换本书替换净化失败:', error);
+            });
+          }
+        })
+      }
       this.readerReplaceRulesEntryItem()
 
       if (!this.isReaderComicModeActive()) {
@@ -17387,10 +17457,10 @@ struct ReadBookPage {
   readerReplaceRulesEntryItem() {
     Row() {
       Column() {
-        Text('替换净化')
+        Text(this.isReaderComicModeActive() ? '替换净化' : '替换规则')
           .fontSize(AppFontSize.BODY_LARGE)
           .fontColor(this.readerPanelTextColor())
-        Text('正文与章节标题的替换规则')
+        Text('正文与章节标题的替换规则，可预览本章效果')
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.readerPanelSubTextColor())
           .margin({ top: AppSpacing.XS })

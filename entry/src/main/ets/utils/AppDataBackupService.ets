@@ -9,6 +9,7 @@ import { ReadWorkIdentity } from '../core/stats/ReadStatsSummary';
 import { statfs } from '@kit.CoreFileKit';
 import { AppDatabase, ReadStatsBackupRecord } from '../model/data/AppDatabase';
 import { Book, BookGroup, Bookmark, BookSource, BookListRule, SearchRule, ExploreRule, BookInfoRule, TocRule, ContentRule, HttpTTS, ReadConfig, SearchKeyword } from '@legado/sourceengine';
+import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { BackupCrypto } from './BackupCrypto';
 import { BookSourceGroupStore } from './BookSourceGroupStore';
@@ -1417,6 +1418,8 @@ export class AppDataBackupService {
     if (readConfig && typeof readConfig === 'object' && !Array.isArray(readConfig)) {
       book.readConfig = AppDataBackupService.convertAndroidReadConfig(readConfig as Record<string, Object>);
     }
+    // 从 Android 阅读导入的是已有的书：按它原来的替换开关记下本书状态（缺省为开），不当新书默认关闭。
+    book.readConfig = ReaderReplaceBookState.withLegacyState(book.readConfig);
     book.syncTime = AppDataBackupService.numberValue(raw['syncTime'], 0);
     return book;
   }
@@ -1646,6 +1649,8 @@ export class AppDataBackupService {
     if (raw.readConfig) {
       book.readConfig = JSON.parse(JSON.stringify(raw.readConfig)) as ReadConfig;
     }
+    // 旧版备份里的书没有本书替换净化状态，都是当时在执行替换净化的已有书。
+    book.readConfig = ReaderReplaceBookState.withLegacyState(book.readConfig);
     book.syncTime = raw.syncTime || 0;
     return book;
   }

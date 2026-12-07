@@ -52,7 +52,8 @@ function harness() {
     NewBookGroup: { addedToast: name => name ? `已加入书架 · ${name}` : '已加入书架' }
   });
   vm.runInContext([
-    'model/data/Book.ts', 'core/book/BookTypeSupport.ts', 'utils/SearchExplorePendingBook.ets',
+    'model/data/Book.ts', 'core/reader/ReaderReplaceBookState.ts', 'core/book/BookTypeSupport.ts',
+    'utils/SearchExplorePendingBook.ets',
     'model/data/AppDatabase.ts', 'core/book/ReadBookEngine.ts'
   ].map(file => compile(readEtsModule(file))).join('\n') + compile(`
     globalThis.api = { Book, BookTypeSupport, SearchExplorePendingBook, appDb, ReadBookEngine };
@@ -79,8 +80,10 @@ function harness() {
   db.initWithContext = async () => {};
   db.getBook = async url => {
     const row = rows.get(url);
+    // 同 AppDatabase.readBook：readConfig 列存的是 JSON 原文，读出时解析。
     return row ? Object.assign(new Book(), row, {
-      pendingAddToShelf: row.pendingAddToShelf === 1, isPrivate: row.isPrivate === 1
+      pendingAddToShelf: row.pendingAddToShelf === 1, isPrivate: row.isPrivate === 1,
+      readConfig: row.readConfig ? JSON.parse(row.readConfig) : null
     }) : null;
   };
   db.getBookSource = async () => ({ bookSourceUrl: 'https://source.test', bookSourceName: 'fixture' });

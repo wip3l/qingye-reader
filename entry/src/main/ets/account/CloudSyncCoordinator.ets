@@ -38,6 +38,7 @@ import { BookMarkService } from '../core/mark/BookMarkService';
 import { ReadWorkMergeStore } from '../utils/ReadWorkMergeStore';
 import { ReadWorkMergeState, ReadWorkMergeSync } from '../core/stats/ReadWorkMergeSync';
 import { Book, BookGroup, BookInfoRule, BookTypeSupport, BookListRule, BookSource, Bookmark, ContentRule, ExploreRule, ReadConfig, SearchRule, TocRule } from '@legado/sourceengine';
+import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { jsonbSafeJson } from '../utils/JsonbSafeText';
 import { ReaderPreferencesSync, ReaderPreferencesSyncPayload } from './ReaderPreferencesSync';
@@ -1859,7 +1860,8 @@ export class CloudSyncCoordinator {
     book.canUpdate = payload.canUpdate !== false;
     book.order = Math.floor(Number(payload.order) || 0);
     book.originOrder = Math.floor(Number(payload.originOrder) || 0);
-    book.readConfig = payload.readConfig || null;
+    // 旧版客户端传来的书没有本书替换净化状态，按它的 useReplaceRule 补上，不当新书默认关闭。
+    book.readConfig = ReaderReplaceBookState.withLegacyState(payload.readConfig || null);
     book.pendingAddToShelf = false;
     book.shelfModifiedTime = Math.max(
       existing?.shelfModifiedTime || 0,

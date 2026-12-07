@@ -78,6 +78,7 @@ jobs:
       # 这些检查会导入 entry 下的 TypeScript 模块，需要 Node 的类型擦除能力。
       - run: node --experimental-strip-types scripts/java-regex-compat-check.mjs
       - run: node --experimental-strip-types scripts/replace-rule-import-check.mjs
+      - run: node --experimental-strip-types scripts/replace-book-state-check.mjs
       - run: node --experimental-strip-types scripts/opds-parser-check.mjs
       - run: node --experimental-strip-types scripts/opds-kavita-check.mjs
       - run: node --experimental-strip-types scripts/epub-converter-check.mjs

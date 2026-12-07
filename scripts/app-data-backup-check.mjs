@@ -179,7 +179,8 @@ function harness(t, nestedTarget = false) {
   });
   const statsEntry = readEtsModule('model/data/AppDatabase.ts').match(/export class ReadStatsEntry \{[\s\S]*?\n\}/)[0];
   const workIdentity = readEtsModule('core/stats/ReadStatsSummary.ts').match(/export class ReadWorkIdentity \{[\s\S]*?\n\}/)[0];
-  vm.runInContext(compile(readEtsModule('model/data/Book.ts')) + '\n' + compile(statsEntry) + '\n' +
+  vm.runInContext(compile(readEtsModule('model/data/Book.ts')) + '\n' +
+    compile(readEtsModule('core/reader/ReaderReplaceBookState.ts')) + '\n' + compile(statsEntry) + '\n' +
     compile(workIdentity) + '\n' +
     compile(readEtsModule('core/mimo/MimoPolicy.ts')) + '\n' +
     compile(readEtsModule('core/mimo/MimoVoicePolicy.ts').replace(/^export \{.*$/gm, '')) + '\n' +

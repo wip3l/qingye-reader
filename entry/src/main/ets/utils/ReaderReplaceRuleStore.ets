@@ -2,6 +2,7 @@ import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { Book, JavaRegexCompat, ImportedReplaceRule } from '@legado/sourceengine';
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
+import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 
 export class ReaderReplaceRule {
   id: number = 0;
@@ -193,11 +194,22 @@ export class ReaderReplaceRuleStore {
     return ReaderReplaceRuleStore.bookKinds.includes(ReaderReplaceBookKind.of(book));
   }
 
+  /** 这本书自己的替换净化开关（见 ReaderReplaceBookState）；关着时用户规则和内置规则都不执行。 */
+  static bookEnabled(book: Book | null): boolean {
+    return ReaderReplaceBookState.isOn(book);
+  }
+
+  /** 用户规则能不能用在这本书上：本书开着，且类型在生效范围里（类型勾选是总闸）。 */
+  static userRulesAllowed(book: Book | null): boolean {
+    return ReaderReplaceRuleStore.bookEnabled(book) && ReaderReplaceRuleStore.bookKindAllowed(book);
+  }
+
   /**
-   * 阅读页用：本书实际要执行的规则。类型不在范围内时只留内置规则，正文就不进预处理；
-   * 换了范围后返回的列表跟着变，阅读页据此判断要不要重排。
+   * 阅读页用：本书实际要执行的规则。本书关着时一条不留；类型不在范围内时只留内置规则，正文就不进预处理；
+   * 换了开关或范围后返回的列表跟着变，阅读页据此判断要不要重排。
    */
   static rulesForBook(rules: ReaderReplaceRule[], book: Book | null): ReaderReplaceRule[] {
+    if (!ReaderReplaceRuleStore.bookEnabled(book)) return [];
     return ReaderReplaceRuleStore.bookKindAllowed(book) ? rules :
       rules.filter((rule: ReaderReplaceRule) => ReaderReplaceRuleStore.isBuiltin(rule));
   }
@@ -214,14 +226,14 @@ export class ReaderReplaceRuleStore {
 
   /** 本书是否启用了内置“移除标题”（同样受特定范围、排除范围限制）。 */
   static removesChapterTitle(rules: ReaderReplaceRule[], book: Book | null): boolean {
-    return rules.some((rule: ReaderReplaceRule): boolean =>
+    return ReaderReplaceRuleStore.bookEnabled(book) && rules.some((rule: ReaderReplaceRule): boolean =>
       rule.builtin === ReaderReplaceRuleStore.BUILTIN_REMOVE_TITLE && rule.enabled !== false &&
         ReaderReplaceRuleStore.matchesBookScope(rule, book));
   }
 
   /** 本书是否启用了内置“移除重复标题”（同样受特定范围、排除范围限制）。 */
   static removesDuplicateTitle(rules: ReaderReplaceRule[], book: Book | null): boolean {
-    return rules.some((rule: ReaderReplaceRule): boolean =>
+    return ReaderReplaceRuleStore.bookEnabled(book) && rules.some((rule: ReaderReplaceRule): boolean =>
       rule.builtin === ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE && rule.enabled !== false &&
         ReaderReplaceRuleStore.matchesBookScope(rule, book));
   }
@@ -233,7 +245,7 @@ export class ReaderReplaceRuleStore {
   static mergesBrokenParagraphs(rules: ReaderReplaceRule[], book: Book | null): boolean {
     const kind = ReaderReplaceBookKind.of(book);
     if (kind !== ReaderReplaceBookKind.ONLINE && kind !== ReaderReplaceBookKind.TXT) return false;
-    return rules.some((rule: ReaderReplaceRule): boolean =>
+    return ReaderReplaceRuleStore.bookEnabled(book) && rules.some((rule: ReaderReplaceRule): boolean =>
       rule.builtin === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH && rule.enabled !== false &&
         ReaderReplaceRuleStore.matchesBookScope(rule, book));
   }
@@ -330,16 +342,16 @@ export class ReaderReplaceRuleStore {
     return result;
   }
 
-  /** 标题规则缓存按书区分的键：范围词原文，加上书籍类型当前在不在生效范围（改范围后自然换键）。 */
+  /** 标题规则缓存按书区分的键：范围词原文，加上本书开关与类型范围合起来能不能用（改开关或范围后自然换键）。 */
   private static planKey(book: Book | null): string {
     return `${ReaderReplaceRuleStore.bookScopeText(book)}\n` +
-      `${ReaderReplaceRuleStore.bookKindAllowed(book) ? 'on' : 'off'}`;
+      `${ReaderReplaceRuleStore.userRulesAllowed(book) ? 'on' : 'off'}`;
   }
 
   /** 这本书适用的标题规则：从整理好的规则里按书籍范围挑，顺序不变。 */
   private static buildTitlePlan(rules: ReaderReplaceRule[], book: Book | null): ReaderTitleReplaceStep[] {
-    // 标题规则都是用户规则（内置规则没有匹配内容），类型不在范围内就一条不用。
-    if (!ReaderReplaceRuleStore.bookKindAllowed(book)) {
+    // 标题规则都是用户规则（内置规则没有匹配内容），本书关着或类型不在范围内就一条不用。
+    if (!ReaderReplaceRuleStore.userRulesAllowed(book)) {
       return [];
     }
     const steps = ReaderReplaceRuleStore.titleStepsFor(rules);
@@ -429,6 +441,12 @@ export class ReaderReplaceRuleStore {
       result.label = '已禁用';
       return result;
     }
+    if (!ReaderReplaceRuleStore.bookEnabled(book)) {
+      result.scopeMatched = false;
+      result.state = 'outOfScope';
+      result.label = '本书已关闭替换净化';
+      return result;
+    }
     if (rule.builtin) {
       result.scopeMatched = ReaderReplaceRuleStore.matchesBookScope(rule, book);
       result.state = result.scopeMatched ? 'builtin' : 'outOfScope';
@@ -511,7 +529,7 @@ export class ReaderReplaceRuleStore {
     book: Book | null,
     title: boolean
   ): string {
-    if (!text || rules.length === 0 || !ReaderReplaceRuleStore.bookKindAllowed(book)) {
+    if (!text || rules.length === 0 || !ReaderReplaceRuleStore.userRulesAllowed(book)) {
       return text;
     }
     let result = text;

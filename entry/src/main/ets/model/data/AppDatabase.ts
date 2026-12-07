@@ -14,6 +14,7 @@ import { BookAnnotation, BookAnnotationStyles } from '../reader/BookAnnotation';
 import { BookMark, BookMarkRules } from '../book/BookMark';
 import { SourceGroupName } from '../../utils/SourceGroupName';
 import { BookIdentity } from '../../utils/BookIdentity';
+import { ReaderReplaceBookState } from '../../core/reader/ReaderReplaceBookState';
 import { BookReadStatsRecord } from '../../core/stats/BookReadStats';
 import { TicketStatsRow } from '../../core/ticket/ReadingTicket';
 import { ReadStatsPendingUpload, ReadStatsSyncPayload, ReadStatsSyncChange,
@@ -198,7 +199,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   cacheDatabaseName(): string { return this.openedDatabaseName; }
   cacheDatabaseDirectory(): string { return this.databaseDirectory; }
   private readonly DATABASE_NAME = 'legado.db';
-  private readonly SCHEMA_VERSION = 29;
+  private readonly SCHEMA_VERSION = 30;
 
   private constructor() {}
 
@@ -525,6 +526,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       if (schemaVersion < 25) {
         await this.backfillBookSourceAddedTime();
       }
+      if (schemaVersion < 30) {
+        await this.migrateBookReplaceState();
+      }
       await this.setSchemaVersion(this.SCHEMA_VERSION);
     }
     await this.createIndexes();
@@ -781,6 +785,35 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     }
   }
 
+  /**
+   * 每本书的替换净化开关（ReaderReplaceBookState）：升级前已有的书都在执行替换净化，补记成开；原来关了的（Android 导入
+   * useReplaceRule=false）记成关。只改 readConfig 列，不动同步时间，不触发上传。
+   */
+  private async migrateBookReplaceState(): Promise<void> {
+    if (!this.store) return;
+    const updates: string[][] = [];
+    const resultSet = await this.store.querySql('SELECT bookUrl, readConfig FROM books');
+    try {
+      while (resultSet.goToNextRow()) {
+        const bookUrl = this.getStringColumn(resultSet, 'bookUrl');
+        if (!bookUrl) continue;
+        const next = ReaderReplaceBookState.migrateRaw(this.getStringColumn(resultSet, 'readConfig', ''));
+        if (next) updates.push([bookUrl, next]);
+      }
+    } finally {
+      resultSet.close();
+    }
+    for (const update of updates) {
+      try {
+        const predicates = new relationalStore.RdbPredicates('books');
+        predicates.equalTo('bookUrl', update[0]);
+        await this.store.update({ readConfig: update[1] }, predicates);
+      } catch (e) {
+        console.warn('补记书籍替换净化开关失败:', e);
+      }
+    }
+  }
+
   private async migrateBookLifecycleMetadata(): Promise<void> {
     if (!this.store) return;
     const legacyKey = 'searchExplorePendingAddToShelf';
@@ -878,6 +911,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   async insertBook(book: Book, reason: string = 'insert_book'): Promise<void> {
     if (!this.store) return;
+    ReaderReplaceBookState.ensureStored(book);
     // The catalog can be cached before a search result becomes a durable Book.
     await this.restoreMissingChapterCounts([book], false);
     book.identityKey = BookIdentity.keyOfBook(book);
@@ -943,6 +977,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
   async updateBook(book: Book, syncRelevant: boolean = true, reason: string = 'update_book'): Promise<void> {
     if (!this.store) return;
+    ReaderReplaceBookState.ensureStored(book);
     book.identityKey = BookIdentity.keyOfBook(book);
     const bucket: relationalStore.ValuesBucket = {
       tocUrl: book.tocUrl,
@@ -1006,6 +1041,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   async commitBookSourceSwitch(oldBookUrl: string, book: Book, chapters: BookChapter[],
     insertIfMissing: boolean = false): Promise<void> {
     if (!this.store || !oldBookUrl || !book.bookUrl) return;
+    ReaderReplaceBookState.ensureStored(book);
     const missing = insertIfMissing && !await this.getBook(book.bookUrl);
     book.identityKey = BookIdentity.keyOfBook(book);
     const bookBucket: relationalStore.ValuesBucket = {

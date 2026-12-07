@@ -32,6 +32,8 @@ import { PopupMenuAction, PopupMenuHeader } from '../components/common/PopupMenu
 import { saveDocuments, selectDocuments, writeTextFile } from '../platform/Files';
 import { DialogStyle } from '../theme/DialogStyle';
 import { ThemedDialog } from '../utils/ThemedDialog';
+import { AdaptiveSwitch } from '../components/AdaptiveSwitch';
+import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 
 const REPLACE_RULE_IMPORT_FILE_LIMIT_BYTES: number = 5 * 1024 * 1024;
 const REPLACE_RULE_IMPORT_TIMEOUT_MS: number = 20000;
@@ -84,6 +86,8 @@ struct ReaderReplaceRulesPage {
   @State previewTitle: string = '';
   @State previewContent: string = '';
   private previewBook: Book | null = null;
+  /** 从阅读页进来时这本书的替换净化开关；只记在 AppStorage，返回阅读页时由阅读页存进书里。 */
+  @State previewBookOn: boolean = true;
   private ruleSelectionAreas: Map<number, number[]> = new Map<number, number[]>();
   private ruleDragVisited: Set<number> = new Set<number>();
   private ruleDragSelectValue: boolean = true;
@@ -717,6 +721,7 @@ struct ReaderReplaceRulesPage {
   managerView() {
     Column() {
       if (this.previewMode) {
+        this.previewBookSwitchCard()
         this.currentChapterPreviewCard()
       }
       TextInput({ placeholder: '搜索规则名称或匹配内容', text: this.query })
@@ -1255,6 +1260,45 @@ struct ReaderReplaceRulesPage {
     .border({ width: ThemeRuntime.glassBorderWidth(), color: ThemeRuntime.glassBorderColor(this.appDarkMode) })
   }
 
+  setPreviewBookOn(on: boolean): void {
+    if (!this.previewBook || this.previewBookOn === on) return;
+    this.previewBookOn = on;
+    ReaderReplaceBookState.set(this.previewBook, on);
+    AppStorage.setOrCreate('readerReplacePreviewBookOn', on);
+    // 卡片上的生效检查与本章预览按新开关重算。
+    this.rules = this.rules.slice();
+  }
+
+  @Builder
+  previewBookSwitchCard() {
+    Row({ space: AppSpacing.MD }) {
+      Column({ space: AppSpacing.XXS }) {
+        Text('本书替换净化')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+        Text(this.previewBookOn ? '开着：本书执行下面的规则' : '关着：本书显示原文，内置处理也不执行')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .maxLines(2)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      AdaptiveSwitch({
+        isOn: this.previewBookOn,
+        accessibilityLabel: '本书替换净化',
+        onChange: (on: boolean): void => this.setPreviewBookOn(on)
+      })
+    }
+    .width('calc(100% - 32vp)')
+    .constraintSize({ minHeight: 64 })
+    .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.MD })
+    .margin({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG })
+    .borderRadius(ThemeRuntime.cardRadius())
+    .backgroundColor(this.cardColor())
+    .border({ width: ThemeRuntime.glassBorderWidth(), color: ThemeRuntime.glassBorderColor(this.appDarkMode) })
+  }
+
   loadPreviewContext(): void {
     const params = router.getParams() as Record<string, string>;
     if (!params) return;
@@ -1265,6 +1309,11 @@ struct ReaderReplaceRulesPage {
       book.originName = AppStorage.get<string>('readerReplacePreviewBookOriginName') || '';
       book.origin = AppStorage.get<string>('readerReplacePreviewBookOrigin') || '';
       book.bookUrl = AppStorage.get<string>('readerReplacePreviewBookUrl') || '';
+      book.type = AppStorage.get<number>('readerReplacePreviewBookType') ?? 0;
+      const localFormat = AppStorage.get<string>('readerReplacePreviewBookFormat') || '';
+      if (localFormat) book.putVariable('localFormat', localFormat);
+      this.previewBookOn = AppStorage.get<boolean>('readerReplacePreviewBookOn') !== false;
+      ReaderReplaceBookState.set(book, this.previewBookOn);
       this.previewBook = book;
       this.previewTitle = AppStorage.get<string>('readerReplacePreviewTitle') || '';
       this.previewContent = AppStorage.get<string>('readerReplacePreviewContent') || '';
