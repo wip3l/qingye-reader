@@ -74,6 +74,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseFolderStyle') bookshelfBookcaseFolderStyle: string = 'filebox';
   @StorageLink('bookshelfBookcaseFolderThemeImage') bookshelfBookcaseFolderThemeImage: boolean = true;
   @StorageLink('bookshelfBookcaseTitleStyle') bookshelfBookcaseTitleStyle: string = 'slip';
+  @StorageLink('bookshelfBookcaseRecordTitle') bookshelfBookcaseRecordTitle: string = 'bar';
   @StorageLink('bookshelfBookcaseParchment') bookshelfBookcaseParchment: boolean = false;
   @StorageLink('bookshelfBookcaseParchmentTone') bookshelfBookcaseParchmentTone: string = 'cover';
   @StorageProp('readerActiveFontFamily') readerActiveFontFamily: string = '';
@@ -218,6 +219,14 @@ struct BookshelfSettingsPage {
       })
       if (this.bookshelfBookcaseTitleSlip) {
         this.bookcaseTitleStylePicker()
+        this.itemDivider()
+        this.selectItem('有声书书名', '唱片封套上的书名放在哪：压在底边、竖贴在左侧（跟随上面的书名样式），或做成上沿露出的标签',
+          [{ value: '封套底条' }, { value: '侧标题签' }, { value: '顶部标签' }],
+          this.bookshelfBookcaseRecordTitle === 'slip' ? 1 : (this.bookshelfBookcaseRecordTitle === 'tab' ? 2 : 0),
+          (index: number) => {
+            this.bookshelfBookcaseRecordTitle = index === 1 ? 'slip' : (index === 2 ? 'tab' : 'bar');
+            this.onDisplaySettingChanged();
+          })
       }
       this.itemDivider()
       SettingSwitchRow({
@@ -634,6 +643,7 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
       this.bookshelfBookcaseFolderThemeImage = settings.bookcaseFolderThemeImage;
       this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
+      this.bookshelfBookcaseRecordTitle = settings.bookcaseRecordTitle;
       this.bookshelfBookcaseParchment = settings.bookcaseParchment;
       this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
@@ -841,6 +851,7 @@ struct BookshelfSettingsPage {
     settings.bookcaseFolderStyle = this.bookshelfBookcaseFolderStyle;
     settings.bookcaseFolderThemeImage = this.bookshelfBookcaseFolderThemeImage;
     settings.bookcaseTitleStyle = this.bookshelfBookcaseTitleStyle;
+    settings.bookcaseRecordTitle = this.bookshelfBookcaseRecordTitle;
     settings.bookcaseParchment = this.bookshelfBookcaseParchment;
     settings.bookcaseParchmentTone = this.bookshelfBookcaseParchmentTone;
     settings.companionThemeFolderMode = this.bookshelfCompanionThemeFolderMode;

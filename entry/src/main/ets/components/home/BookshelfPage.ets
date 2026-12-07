@@ -832,6 +832,8 @@ export struct BookshelfPage {
   private shelfDecoHintTimer: number = -1;
   @StorageLink('bookshelfBookcaseTitleStyle') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseTitleStyle: string = 'slip';
+  @StorageLink('bookshelfBookcaseRecordTitle') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseRecordTitle: string = 'bar';
   @StorageLink('bookshelfBookcaseParchment') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseParchment: boolean = false;
   @StorageLink('bookshelfBookcaseParchmentTone') @Watch('onCompanionStaggerChanged')
@@ -1226,6 +1228,7 @@ export struct BookshelfPage {
       AppStorage.setOrCreate('ambientSoundVolume', settings.ambientSoundVolume);
       AppStorage.setOrCreate('ambientSoundDuck', settings.ambientSoundDuck);
       this.bookshelfBookcaseTitleStyle = settings.bookcaseTitleStyle;
+      this.bookshelfBookcaseRecordTitle = settings.bookcaseRecordTitle;
       this.bookshelfBookcaseParchment = settings.bookcaseParchment;
       this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
@@ -7591,6 +7594,12 @@ export struct BookshelfPage {
     return this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle : '';
   }
 
+  /** 有声书（唱片封套）的书名放法：bar 封套底条、slip 侧标题签、tab 顶部标签；书脊不显示书名时为空串，唱片上也不画。 */
+  shelfCaseRecordTitle(): string {
+    return this.shelfCaseTitleStyle() ?
+      BookshelfDisplaySettingsStore.normalizeRecordTitle(this.bookshelfBookcaseRecordTitle) : '';
+  }
+
   shelfCaseParchment(): boolean {
     return this.bookshelfBookcaseParchment && this.isBookcaseLayout();
   }
@@ -8682,7 +8691,11 @@ export struct BookshelfPage {
     .hitTestBehavior(HitTestMode.None)
   }
 
-  /** 有声书：一张方封套（就是封面），右边露出半张带纹路的黑胶唱片，唱片心用这本书的颜色。 */
+  /**
+   * 有声书：一张方封套（就是封面），右边露出半张带纹路的黑胶唱片，唱片心用这本书的颜色。
+   * 书名有三种放法（见 shelfCaseRecordTitle）：底条压在封套底边并带耳机标；侧标题签借书脊书名的画法竖在封套左侧，
+   * “有声”角标让到右下；顶部标签是从封套上沿露出的一张纸签，画在封套后面。占位都不变。
+   */
   @Builder
   shelfCaseRecord(book: Book, pageKey: string) {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -8723,6 +8736,28 @@ export struct BookshelfPage {
         y: ShelfBookcaseLayout.REC_SLEEVE - ShelfBookcaseLayout.REC_DISC - 4 })
       .shadow({ radius: 7, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
 
+      if (this.shelfCaseRecordTitle() === 'tab') {
+        Row() {
+          Text(this.shelfTileBookDisplayName(book))
+            .fontSize(9)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#2A241C')
+            .fontFamily(this.shelfCaseFontFamily())
+            .letterSpacing(0.5)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .height(16)
+        .constraintSize({ maxWidth: 70 })
+        .padding({ left: 7, right: 7, bottom: 1 })
+        .position({ x: 7, y: -14 })
+        .borderRadius({ topLeft: 4, topRight: 4 })
+        .linearGradient({ angle: 180, colors: [['#F9F4E7', 0], ['#EBE2CF', 1]] })
+        .border({ width: 0.5, color: '#99503C23' })
+        .shadow({ radius: 2.5, color: '#66000000', offsetY: -0.5 })
+        .hitTestBehavior(HitTestMode.None)
+      }
+
       Stack({ alignContent: Alignment.BottomStart }) {
         this.coverView(book, ShelfBookcaseLayout.REC_SLEEVE, ShelfBookcaseLayout.REC_SLEEVE, ImageFit.Cover, false, true,
           this.shelfCoverScope(pageKey, false), 2, -1, false, true, false)
@@ -8733,21 +8768,61 @@ export struct BookshelfPage {
           .linearGradient({ angle: 100, colors: [['#3DFFFFFF', 0], ['#00FFFFFF', 0.3], ['#00000000', 0.68],
             ['#42000000', 1]] })
           .hitTestBehavior(HitTestMode.None)
-        Row({ space: 2 }) {
-          SymbolGlyph($r('sys.symbol.headphones'))
-            .fontSize(9)
-            .fontColor(['#FFFFFF'])
-          Text('有声')
-            .fontSize(9)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+        if (this.shelfCaseRecordTitle() === 'bar') {
+          Row({ space: 3 }) {
+            SymbolGlyph($r('sys.symbol.headphones'))
+              .fontSize(9)
+              .fontColor(['#FFFFFF'])
+            Text(this.shelfTileBookDisplayName(book))
+              .fontSize(9.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor('#FFFFFF')
+              .fontFamily(this.shelfCaseFontFamily())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+          .width(ShelfBookcaseLayout.REC_SLEEVE)
+          .height(21)
+          .padding({ left: 5, right: 6, top: 3 })
+          .borderRadius({ bottomLeft: 2, bottomRight: 2 })
+          .linearGradient({ angle: 180, colors: [['#0012100E', 0], ['#C712100E', 0.42], ['#D612100E', 1]] })
+          .hitTestBehavior(HitTestMode.None)
+        } else {
+          if (this.shelfCaseRecordTitle() === 'slip') {
+            // 借书脊书名的画法：当成封套左侧一条 24 宽的竖条来排。高度报得比封套高一截，题签能多排两个字，整体再往上提一点。
+            Stack({ alignContent: Alignment.TopStart }) {
+              shelfSpineTitle({
+                title: this.shelfCaseSpineTitle(book), style: this.shelfCaseTitleStyle(), width: 24, height: 108,
+                lying: false, look: this.shelfCaseLook(book), paper: false, fontFamily: this.shelfCaseFontFamily(),
+                plain: true
+              })
+            }
+            .width(24)
+            .height(108)
+            .position({ x: 6, y: -5 })
+            .hitTestBehavior(HitTestMode.None)
+          }
+          Row() {
+            Row({ space: 2 }) {
+              SymbolGlyph($r('sys.symbol.headphones'))
+                .fontSize(9)
+                .fontColor(['#FFFFFF'])
+              Text('有声')
+                .fontSize(9)
+                .fontWeight(FontWeight.Medium)
+                .fontColor('#FFFFFF')
+            }
+            .height(15)
+            .padding({ left: 5, right: 6 })
+            .borderRadius(8)
+            .backgroundColor('#B812100E')
+          }
+          .width(ShelfBookcaseLayout.REC_SLEEVE)
+          .padding({ left: 5, right: 5, bottom: 5 })
+          .justifyContent(this.shelfCaseRecordTitle() === 'slip' ? FlexAlign.End : FlexAlign.Start)
+          .hitTestBehavior(HitTestMode.None)
         }
-        .height(15)
-        .padding({ left: 5, right: 6 })
-        .margin({ left: 5, bottom: 5 })
-        .borderRadius(8)
-        .backgroundColor('#B812100E')
-        .hitTestBehavior(HitTestMode.None)
       }
       .width(ShelfBookcaseLayout.REC_SLEEVE)
       .height(ShelfBookcaseLayout.REC_SLEEVE)
@@ -12769,7 +12844,7 @@ export struct BookshelfPage {
       });
     }
     return ShelfBookcaseLayout.pack(entries, this.shelfTileViewportWidth,
-      `case_${key}_${this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle : 'n'}` +
+      `case_${key}_${this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle + this.shelfCaseRecordTitle() : 'n'}` +
         `${this.bookshelfBookcaseDecor ? 'd' : 'n'}${this.shelfCaseFolderStyle()}${this.bookshelfBookcaseFolderThemeImage ? 'i' : 'c'}${this.bookshelfBookcaseParchment ?
           `p${this.bookshelfBookcaseParchmentTone}` : ''}`,
       // 摆件只摆在书架上；文件夹页通常只有一两层书，不摆。

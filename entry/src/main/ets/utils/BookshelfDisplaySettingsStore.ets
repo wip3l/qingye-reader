@@ -54,6 +54,8 @@ export class BookshelfDisplaySettings {
   ambientSoundDuck: string = 'lower';
   // 书脊书名的样式：slip 题签（纸签上写书名）、print 素印（只有字）、gilt 烫金（金字加上下金线）、label 皮标（深色皮签压金字）。
   bookcaseTitleStyle: string = 'slip';
+  // 书柜里有声书（唱片封套）的书名放哪：bar 封套底条、slip 侧标题签（跟书脊书名样式）、tab 顶部标签。书脊不显示书名时都不画。
+  bookcaseRecordTitle: string = 'bar';
   // 羊皮纸书封：书柜里的书脊和封面换成纯色纸面，书名印在纸上。
   bookcaseParchment: boolean = false;
   // 羊皮纸的纸色：cover 取原封面主色再调淡，palette 从固定色板里按书分配。
@@ -109,6 +111,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_TITLE_SLIP: string = 'bookshelfBookcaseTitleSlip';
   private static readonly KEY_BOOKCASE_DECOR: string = 'bookshelfBookcaseDecor';
   private static readonly KEY_BOOKCASE_TITLE_STYLE: string = 'bookshelfBookcaseTitleStyle';
+  private static readonly KEY_BOOKCASE_RECORD_TITLE: string = 'bookshelfBookcaseRecordTitle';
   private static readonly KEY_BOOKCASE_DECOR_PIECES: string = 'bookshelfBookcaseDecorPieces';
   private static readonly KEY_BOOKCASE_DECOR_PLACES: string = 'bookshelfBookcaseDecorPlaces';
   private static readonly KEY_BOOKCASE_DECOR_DRAG: string = 'bookshelfBookcaseDecorDrag';
@@ -193,6 +196,8 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, true);
     settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE, 'slip'));
+    settings.bookcaseRecordTitle = BookshelfDisplaySettingsStore.normalizeRecordTitle(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_RECORD_TITLE, 'bar'));
     settings.bookcaseDecorPieces = ShelfOrnaments.normalizePieces(await BookshelfDisplaySettingsStore.getString(
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES, ShelfOrnaments.ALL));
     settings.bookcaseDecorPlaces = ShelfOrnaments.normalizePlaces(await BookshelfDisplaySettingsStore.getString(
@@ -291,6 +296,8 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE,
       BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(settings.bookcaseTitleStyle));
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_RECORD_TITLE,
+      BookshelfDisplaySettingsStore.normalizeRecordTitle(settings.bookcaseRecordTitle));
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES, settings.bookcaseDecorPieces);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PLACES, settings.bookcaseDecorPlaces);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_DRAG, settings.bookcaseDecorDrag);
@@ -383,6 +390,8 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR, settings.bookcaseDecor !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE,
       BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(settings.bookcaseTitleStyle));
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_RECORD_TITLE,
+      BookshelfDisplaySettingsStore.normalizeRecordTitle(settings.bookcaseRecordTitle));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES, settings.bookcaseDecorPieces);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PLACES, settings.bookcaseDecorPlaces);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_DRAG, settings.bookcaseDecorDrag);
@@ -452,6 +461,8 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR) ?? true;
     settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TITLE_STYLE) ?? 'slip');
+    settings.bookcaseRecordTitle = BookshelfDisplaySettingsStore.normalizeRecordTitle(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_RECORD_TITLE) ?? 'bar');
     settings.bookcaseDecorPieces = ShelfOrnaments.normalizePieces(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_DECOR_PIECES) ?? ShelfOrnaments.ALL);
     settings.bookcaseDecorPlaces = ShelfOrnaments.normalizePlaces(
@@ -538,6 +549,11 @@ export class BookshelfDisplaySettingsStore {
     return value === 'print' || value === 'gilt' || value === 'label' ? value : 'slip';
   }
 
+  /** 有声书书名的放法：bar 封套底条、slip 侧标题签、tab 顶部标签。 */
+  static normalizeRecordTitle(value: string): string {
+    return value === 'slip' || value === 'tab' ? value : 'bar';
+  }
+
   static normalizeAmbientVolume(value: number): number {
     return value >= 0 && value <= 100 ? Math.round(value) : 60;
   }
@@ -596,6 +612,7 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseTitleSlip = source.bookcaseTitleSlip !== false;
     settings.bookcaseDecor = source.bookcaseDecor !== false;
     settings.bookcaseTitleStyle = BookshelfDisplaySettingsStore.normalizeBookcaseTitleStyle(source.bookcaseTitleStyle);
+    settings.bookcaseRecordTitle = BookshelfDisplaySettingsStore.normalizeRecordTitle(source.bookcaseRecordTitle);
     settings.bookcaseDecorPieces = ShelfOrnaments.normalizePieces(source.bookcaseDecorPieces);
     settings.bookcaseDecorPlaces = ShelfOrnaments.normalizePlaces(source.bookcaseDecorPlaces);
     settings.bookcaseDecorDrag = source.bookcaseDecorDrag !== false;

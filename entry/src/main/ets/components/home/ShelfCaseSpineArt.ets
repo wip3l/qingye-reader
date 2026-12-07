@@ -16,6 +16,8 @@ export interface ShelfSpineTitleArgs {
   /** 书脊是纯色纸面（羊皮纸），否则是包着原封面图：原封面上印的字外面加一圈柔边，花封面也读得出。 */
   paper: boolean;
   fontFamily: string;
+  /** 只要书名本身：烫金样式不压上下两组金线（唱片封套上借书脊的书名画法时用）。 */
+  plain?: boolean;
 }
 
 /** 羊皮纸书脊的纸面：纸色、纸纹、圆脊明暗，bands 时上下各压两道横线（平放的书在两头）。 */
@@ -219,7 +221,7 @@ function shelfSpineSlip(args: ShelfSpineTitleArgs) {
 /** 素印与烫金：字直接印在书脊上。 */
 @Builder
 function shelfSpineInk(args: ShelfSpineTitleArgs) {
-  if (args.style === ShelfParchment.STYLE_GILT) {
+  if (args.style === ShelfParchment.STYLE_GILT && !args.plain) {
     shelfSpineBands(args.width, args.height, args.lying, ShelfParchment.GOLD_LINE, ShelfParchment.GOLD_LINE_LIGHT)
   }
   if (args.lying) {
