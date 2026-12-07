@@ -46,6 +46,8 @@ class MimoAnalysisInput {
   units: MimoUnitText[] = [];
   /** 要标说话人的句子编号；units 里其余的句子是叙述，只供判断，不标。 */
   label: number[] = [];
+  /** 跨段对白：每组是同一个人连续说的几句（中间几段可能没有引号）；label 只列每组在这一批里的第一句。 */
+  utterances?: number[][];
   context: string = '';
   after: string = '';
 }
@@ -319,6 +321,8 @@ export class MimoClient {
     });
     input.units = units.map((unit: MimoUnit): MimoUnitText => new MimoUnitText(unit.id, unit.text));
     input.label = label;
+    const utterances = MimoPolicy.utteranceGroups(units);
+    if (utterances.length > 0) input.utterances = utterances;
     input.context = context.slice(-1000);
     input.after = after.slice(0, 300);
     body.messages = [
@@ -330,6 +334,8 @@ export class MimoClient {
         '先写 assignments 再写 roles。只标注 label 里列出编号的句子，每句一次；units 里其余句子是叙述，只用来判断说话人，不标注。' +
         '判断为 narrator 的句子可以不写；emotion 为平静时可省略，confidence 不低于0.9时可省略。不改写正文。' +
         'context 是上文、after 是下文，只用来判断说话人，不标注。' +
+        'utterances 里每组是同一个人连续说的一段跨段对白（中间几段可能没有引号，前引号可能在 context 里），' +
+        '组里只标 label 列出的那句，按整组判断说话人（说话提示可能在组末之后）。' +
         '对白的说话人常在对白之后才交代（如“……”某人说），要结合 after 判断。' +
         '说话提示语用 narrator；对白按上下文判断，无法判断用 narrator 且 confidence 小于0.7。' +
         '优先复用已有角色 id，与已有角色同名的必须用它的 id；别名只有明确证据才能归并；新角色给唯一英文ID，不要以泛称合并不同人物。' +

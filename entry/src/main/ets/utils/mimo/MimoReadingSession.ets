@@ -11,6 +11,7 @@ import { HttpTtsAudio, HttpTtsReader } from '../HttpTtsReader';
 import { LocalTtsEngine } from '../localtts/LocalTtsEngine';
 import { PcmTimeStretch } from '../PcmTimeStretch';
 import { HdsFeedback } from '../HdsFeedback';
+import { ReaderDialogueMatcher, ReaderDialogueOptions } from '../../core/reader/ReaderDialogueMatcher';
 
 export interface MimoReadingOptions {
   book: string;
@@ -107,6 +108,21 @@ export class MimoReadingSession {
     if (!force && now - MimoReadingSession.lastFallbackNoticeAt < 10 * 60 * 1000) return;
     MimoReadingSession.lastFallbackNoticeAt = now;
     HdsFeedback.showToast(message);
+  }
+
+  /**
+   * 切句，再按阅读页“智能对话”的引号配对标出对白：前引号之后几段没有引号、最后一段才收引号的跨段对白，
+   * 中间几段也算对白，并且整段由同一个人读（见 MimoPolicy.markDialogue / unifyUtterances）。
+   */
+  private static units(text: string, castOn: boolean): MimoUnit[] {
+    const units = castOn ? MimoPolicy.shortenHead(MimoPolicy.split(text)) : MimoPolicy.split(text);
+    const options = new ReaderDialogueOptions();
+    options.crossParagraph = true;
+    options.crossToClose = true;
+    options.fixQuotes = true;
+    options.skipShort = false;
+    MimoPolicy.markDialogue(text, units, ReaderDialogueMatcher.ranges(text, options));
+    return units;
   }
 
   /** 整批按旁白读；把握记 0，存的人物档案不受影响。 */
@@ -379,7 +395,7 @@ export class MimoReadingSession {
   }
   private async analyze(key: string, batch: MimoUnit[], book: string, bookName: string, context: string,
     generation: number, target: MimoAnalysisTarget | undefined, chapter: string, sourceOffset: number,
-    after: string = ''): Promise<void> {
+    after: string = '', all: MimoUnit[] = []): Promise<void> {
     const cast = MimoStore.cast(book);
     const directory = this.directory('mimo_analysis');
     // 识别结果按句存（这本书的这份人物档案、这一章、这句话在章里的位置和原文）。从哪儿开始读，分批的边界就在哪儿，
@@ -534,6 +550,11 @@ export class MimoReadingSession {
       }
     }
     if (tagged > 0) console.info(`[TTS] role tags: units=${batch[0].id}-${batch[batch.length - 1].id},tagged=${tagged},overruled=${overruled}`);
+    for (const unit of batch) unit.resolved = true;
+    if (all.length > 0) {
+      const unified = MimoPolicy.unifyUtterances(all, batch.map((unit: MimoUnit): number => unit.id), latest.roles);
+      if (unified > 0) console.info(`[TTS] role utterances: units=${batch[0].id}-${batch[batch.length - 1].id},unified=${unified}`);
+    }
     // 本机数代词和称谓给人物投性别票。每句只数一次（存下的识别结果上记 voted），重读不重复计票；
     // 以前识别过、没数过的句子再读到时补数。
     try { stored = JSON.parse(fs.readTextSync(storePath)) as Record<string, MimoAssignment>; } catch (_) {}
@@ -543,7 +564,9 @@ export class MimoReadingSession {
       if (saved && saved.voted !== true) unvoted.push(position);
     }
     if (unvoted.length > 0) {
-      const hints = MimoPolicy.genderHints(unvoted.map((position: number): string => batch[position].text), latest.roles);
+      const hints = MimoPolicy.genderHints(unvoted.map((position: number): string => batch[position].text), latest.roles,
+        unvoted.map((position: number): boolean =>
+          batch[position].dialogue === true || /^\s*[“「『"]/.test(batch[position].text)));
       hints.forEach((votes: number[], id: string): void => {
         const role = latest.roles.find((item: MimoRole): boolean => item.id === id);
         if (!role) return;
@@ -581,7 +604,16 @@ export class MimoReadingSession {
     const defaultPreset = multi || cast.roles[0].manual === true ?
       MimoVoicePolicy.rolePreset(cast.roles[0]) : configuredPreset;
     const roleOf = (unit: MimoUnit, key: string): MimoRole => {
-      const corrected = multi ? cast.corrections.find((item): boolean => item.key === key) : undefined;
+      let corrected = multi ? cast.corrections.find((item): boolean => item.key === key) : undefined;
+      const utterance = unit.utterance;
+      if (multi && !corrected && cast.corrections.length > 0 && utterance !== undefined && utterance >= 0) {
+        // 跨段对白整段一个人说：纠正了其中一句，其余几句跟着改。
+        for (let k = utterance; !corrected && k < units.length && units[k].utterance === utterance; k++) {
+          if (k === unit.id) continue;
+          const other = MimoReadingSession.correctionKey(options.chapter, options.sourceOffset + units[k].start, units[k].text);
+          corrected = cast.corrections.find((item): boolean => item.key === other);
+        }
+      }
       const roleId = multi ? (corrected?.roleId || unit.roleId) : 'narrator';
       return cast.roles.find((item: MimoRole): boolean => item.id === roleId) || cast.roles[0];
     };
@@ -679,7 +711,7 @@ export class MimoReadingSession {
     }
     const key = target ? await CastVoiceStore.analysisKey() : await MimoStore.key();
     await this.readyFor(generation);
-    const units = castOn ? MimoPolicy.shortenHead(MimoPolicy.split(ahead.text)) : MimoPolicy.split(ahead.text);
+    const units = MimoReadingSession.units(ahead.text, castOn);
     if (!key || units.length === 0) { analysisDone(); return 0; }
     const settings = MimoStore.load();
     const multi = castOn || settings.multi;
@@ -695,7 +727,7 @@ export class MimoReadingSession {
       const following = ahead.text.slice(units[end - 1].end, units[end - 1].end + 300);
       try {
         await this.analyze(key, units.slice(0, end), ahead.book, options.bookName || '', context, generation, target,
-          ahead.chapter, ahead.sourceOffset, following);
+          ahead.chapter, ahead.sourceOffset, following, units);
       } finally {
         analysisDone();
       }
@@ -820,7 +852,7 @@ export class MimoReadingSession {
       const castSpeed = Math.max(0.5, Math.min(3, options.voiceSpeed || 1));
       const speak = (value: string): string => options.speakText ? options.speakText(value) : value;
       // 多角色朗读的音色都要整段合成完才出声：把开头那句切短一些，起播不用等一整句长句。
-      const units = castOn ? MimoPolicy.shortenHead(MimoPolicy.split(text)) : MimoPolicy.split(text);
+      const units = MimoReadingSession.units(text, castOn);
       let firstAudio = true;
       const pendingPlayback: Promise<void>[] = [];
       const audioDir = this.directory('mimo_audio');
@@ -843,7 +875,7 @@ export class MimoReadingSession {
           const opening: Promise<void> = start === 0 && adoptedAnalysis !== null ?
             adoptedAnalysis.catch((): void => {}) : Promise.resolve();
           const created = opening.then((): Promise<void> => this.analyze(key, batch, options.book,
-            options.bookName || '', context, generation, target, options.chapter, options.sourceOffset, following))
+            options.bookName || '', context, generation, target, options.chapter, options.sourceOffset, following, units))
             .then((): void => {
               analyzed.add(start);
               // 多角色朗读：一批识别完接着识别下一批，直到本章结束。后面的片段早早知道是谁说的，

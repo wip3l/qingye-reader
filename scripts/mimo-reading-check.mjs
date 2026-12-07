@@ -446,7 +446,11 @@ class Client {
     const data=new Uint8Array([0,0,1,0]).buffer;await receive(data);return data;
   }
 }
+const dialogueSource=fs.readFileSync(new URL('../entry/src/main/ets/core/reader/ReaderDialogueMatcher.ts',import.meta.url),'utf8');
+const { ReaderDialogueMatcher, ReaderDialogueOptions } = vm.runInNewContext(stripTypeScriptTypes(
+  dialogueSource.replaceAll('export ', '') + '\n({ReaderDialogueMatcher,ReaderDialogueOptions})'));
 const Session=vm.runInNewContext(stripTypeScriptTypes(readingSource+'\nMimoReadingSession'),{
+  ReaderDialogueMatcher,ReaderDialogueOptions,
   fs:fakeFiles,MimoStore:fakeStore,MimoClient:Client,TtsPcmAudioPlayer:Player,MimoPolicy,MimoUnit,MimoRole,MimoAssignment:policy.MimoAssignment,MimoAnalysis:policy.MimoAnalysis,
   MimoVoicePolicy:voicePolicy.MimoVoicePolicy,MIMO_AGES:voicePolicy.MIMO_AGES,MIMO_GENDERS:voicePolicy.MIMO_GENDERS,MIMO_VOICES:['白桦','苏打','茉莉','冰糖'],
   CastVoiceRef:policy.CastVoiceRef,CastVoicePolicy:castPolicy,CastVoiceStore:castStore,HttpTtsReader:FakeHttpReader,
@@ -817,5 +821,57 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   const offline=await client.listModels('k','https://api.example.test/v1');
   assert.equal(offline.models.length,0);assert.equal(offline.status,0,'network errors come back as status 0');
   assert.equal((await client.listModels('k','')).models.length,0,'no address, no request');
+}
+// 跨段对白：按阅读页智能对话的引号配对标出对白，前引号之后没有引号的段落也算，整段由一个人读。
+{
+  const mark = (text) => {
+    const units = MimoPolicy.split(text);
+    const options = new ReaderDialogueOptions();
+    options.crossParagraph = true; options.crossToClose = true; options.fixQuotes = true; options.skipShort = false;
+    MimoPolicy.markDialogue(text, units, ReaderDialogueMatcher.ranges(text, options));
+    return [...units];
+  };
+  const roles = [Object.assign(new MimoRole(), { id: 'lin', name: '林晚' }), Object.assign(new MimoRole(), { id: 'shen', name: '沈砚' })];
+  const resolve = (units, ids, assign) => {
+    for (const id of ids) { units[id].roleId = assign[id] || 'narrator'; units[id].resolved = true; }
+    return MimoPolicy.unifyUtterances(units, ids, roles);
+  };
+  // 只在第一段开引号、最后一段收引号：中间那段没有引号也是对白，三段同一个人。
+  const close = mark('林晚停下脚步，说：“我想了很久。\n　　那天晚上的事，我一直没告诉你。\n　　现在说出来，你别怪我。”\n沈砚点点头。');
+  assert.deepEqual(close.map(u => u.text), ['林晚停下脚步，说：', '“我想了很久。\n', '　　那天晚上的事，我一直没告诉你。\n',
+    '　　现在说出来，你别怪我。”\n', '沈砚点点头。']);
+  assert.deepEqual(close.map(u => u.dialogue), [false, true, true, true, false]);
+  assert.deepEqual(close.map(u => u.utterance), [-1, 1, 1, 1, -1]);
+  assert.deepEqual([...MimoPolicy.dialogueUnitIds(close, '', '')], [1], 'one label per utterance');
+  assert.deepEqual(JSON.parse(JSON.stringify(MimoPolicy.utteranceGroups(close))), [[1, 2, 3]]);
+  assert.equal(resolve(close, [0, 1, 2, 3, 4], { 1: 'lin' }), 2);
+  assert.deepEqual(close.map(u => u.roleId), ['narrator', 'lin', 'lin', 'lin', 'narrator'], 'the middle paragraph is not narration');
+  // 说话提示在整段对白之后：以原文为准，盖过模型给第一句的判断。
+  const tagged = mark('“甲乙丙。\n　　丁戊己。\n　　庚辛壬。”林晚说。');
+  assert.deepEqual(tagged.map(u => u.utterance), [0, 0, 0, -1]);
+  resolve(tagged, [0, 1, 2, 3], { 0: 'shen' });
+  assert.deepEqual(tagged.slice(0, 3).map(u => u.roleId), ['lin', 'lin', 'lin']);
+  // 每段只有前引号、最后一段才收：同一段话。各段都收了引号的是两段话，各认各的。
+  const next = mark('“甲乙丙。\n“丁戊己。\n“庚辛壬。”\n他走了。');
+  assert.deepEqual(next.map(u => u.utterance), [0, 0, 0, -1]);
+  const separate = mark('“你好啊。”\n“再见了。”');
+  assert.deepEqual(separate.map(u => u.utterance), [0, 1]);
+  assert.deepEqual([...MimoPolicy.dialogueUnitIds(separate, '', '')], [0, 1]);
+  resolve(separate, [0, 1], { 0: 'lin', 1: 'shen' });
+  assert.deepEqual(separate.map(u => u.roleId), ['lin', 'shen']);
+  // 跨批：第一句在上一批已经认出是谁，这一批的后几段跟它；没认出的整段不动。
+  const span = mark('“甲乙丙。\n　　丁戊己。\n　　庚辛壬。”\n他走了。');
+  resolve(span, [0], { 0: 'shen' });
+  resolve(span, [1, 2, 3], {});
+  assert.deepEqual(span.map(u => u.roleId), ['shen', 'shen', 'shen', 'narrator']);
+  const unknown = mark('“甲乙丙。\n　　丁戊己。”\n他走了。');
+  assert.equal(resolve(unknown, [0, 1, 2], {}), 0);
+  // 漏了收引号、配不上对的仍按带引号算对白；没标过的句子（设置页的测试请求）照旧看引号。
+  const open = mark('他喊：“快跑');
+  assert.deepEqual(open.map(u => u.dialogue), [false, true]);
+  assert.deepEqual([...MimoPolicy.dialogueUnitIds(MimoPolicy.split('小明说：“我们走吧。”'), '', '')], [1]);
+  // 对白里的“她”不给人物投性别票，跨段对白中间那段没有引号也一样。
+  assert.equal(MimoPolicy.genderHints(['　　林晚，她不会来了。'], roles).get('lin')?.[1], 1);
+  assert.equal(MimoPolicy.genderHints(['　　林晚，她不会来了。'], roles, [true]).get('lin'), undefined);
 }
 console.log('MiMo session checks passed: source focus, cached replay, failed segment retention, short-unit merging, synthesis and analysis prefetch, stale chapter cancellation, next chapter preparation, continuous chapter handoff, narrator fallback on truncation, pause after repeated thinking cuts.');

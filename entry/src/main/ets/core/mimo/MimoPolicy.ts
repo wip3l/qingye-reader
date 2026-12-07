@@ -48,6 +48,12 @@ export class MimoUnit {
   roleId: string = 'narrator';
   emotion: string = '平静';
   uncertain: boolean = false;
+  /** 对白（见 MimoPolicy.markDialogue）；没标过时按句子里有没有引号算。 */
+  dialogue?: boolean;
+  /** 同一段话（跨段对白各段是同一个人说的）第一句的 id；不是对白为 -1。 */
+  utterance?: number;
+  /** 这句已经识别过说话人（本次朗读内）。 */
+  resolved?: boolean;
 }
 
 export class MimoRoleProposal {
@@ -191,19 +197,127 @@ export class MimoPolicy {
     }
   }
 
-  private static readonly QUOTE: RegExp = /[“”「」『』"]/;
+  private static readonly QUOTE: RegExp = /[“”「」『』"＂]/;
+
+  static isDialogue(unit: MimoUnit): boolean {
+    return unit.dialogue !== undefined ? unit.dialogue : MimoPolicy.QUOTE.test(unit.text);
+  }
 
   /**
-   * 这一批里要请模型标说话人的句子：带引号的对白。不带引号的叙述直接按旁白读，模型不必为它们各写一行，
+   * 按正文的对话区间（阅读页“智能对话”的配对结果：ReaderDialogueMatcher.ranges，跨段到收引号为止）标出对白。
+   * 句子里一半以上的字落在对话里就算对白；没配上对、但带引号的也算（多半漏了收引号）。
+   * 跨段的对话——前引号之后几段没有引号、最后一段才收引号，或每段只有前引号——各段是同一个人说的，
+   * 记成同一个 utterance（这段话第一句的 id）。units 的 id 就是下标；ranges 按起点排好、互不重叠。
+   */
+  static markDialogue(text: string, units: MimoUnit[], ranges: number[][]): void {
+    const group: number[] = [];
+    for (let k = 0; k < ranges.length; k++) {
+      group.push(k > 0 && MimoPolicy.continues(text, ranges[k - 1], ranges[k]) ? group[k - 1] : k);
+    }
+    const firstUnit: Map<number, number> = new Map<number, number>();
+    let from = 0;
+    for (const unit of units) {
+      while (from < ranges.length && ranges[from][1] <= unit.start) from++;
+      let best = -1;
+      let bestLetters = 0;
+      for (let k = from; k < ranges.length && ranges[k][0] < unit.end; k++) {
+        const inside = MimoPolicy.letters(text.slice(Math.max(unit.start, ranges[k][0]), Math.min(unit.end, ranges[k][1])));
+        if (inside > bestLetters) { best = k; bestLetters = inside; }
+      }
+      if (best >= 0 && bestLetters * 2 >= MimoPolicy.letters(unit.text)) {
+        unit.dialogue = true;
+        const first = firstUnit.get(group[best]);
+        if (first === undefined) firstUnit.set(group[best], unit.id);
+        unit.utterance = first === undefined ? unit.id : first;
+      } else {
+        unit.dialogue = MimoPolicy.QUOTE.test(unit.text);
+        unit.utterance = unit.dialogue ? unit.id : -1;
+      }
+    }
+  }
+
+  /** 前一段对话没收引号就到了段末，后一段对话紧接在下一段开头（中间只有空白）：是同一段话。 */
+  private static continues(text: string, previous: number[], next: number[]): boolean {
+    if (MimoPolicy.QUOTE.test(text.charAt(previous[1] - 1))) return false;
+    return /^[ \t\r　 ]*\n\s*$/.test(text.slice(previous[1], next[0]));
+  }
+
+  /** 这一批里由两句以上组成的跨段对白，每组是句子 id；随请求发给模型。 */
+  static utteranceGroups(units: MimoUnit[]): number[][] {
+    const groups: Map<number, number[]> = new Map<number, number[]>();
+    for (const unit of units) {
+      if (unit.utterance === undefined || unit.utterance < 0) continue;
+      const group = groups.get(unit.utterance);
+      if (group) group.push(unit.id); else groups.set(unit.utterance, [unit.id]);
+    }
+    const result: number[][] = [];
+    groups.forEach((group: number[]): void => { if (group.length > 1) result.push(group); });
+    return result;
+  }
+
+  /**
+   * 这一批里要请模型标说话人的句子：对白。不是对白的叙述直接按旁白读，模型不必为它们各写一行，
    * 回复短得多，不容易超出输出上限。叙述的原文仍随请求发过去（“林晚转身说：”这类提示全靠它）。
+   * 跨段对白只标这一批里的第一句，其余几句跟它（见 unifyUtterances）。
    * 这一批和前后文里都没有引号的（不用引号写对白的书），整批照旧交给模型。
    */
   static dialogueUnitIds(units: MimoUnit[], context: string, after: string): number[] {
-    const quoted = units.filter((unit: MimoUnit): boolean => MimoPolicy.QUOTE.test(unit.text));
-    if (quoted.length === 0 && !MimoPolicy.QUOTE.test(context) && !MimoPolicy.QUOTE.test(after)) {
+    const dialogue = units.filter((unit: MimoUnit): boolean => MimoPolicy.isDialogue(unit));
+    if (dialogue.length === 0 && !MimoPolicy.QUOTE.test(context) && !MimoPolicy.QUOTE.test(after)) {
       return units.map((unit: MimoUnit): number => unit.id);
     }
-    return quoted.map((unit: MimoUnit): number => unit.id);
+    const seen: Set<number> = new Set<number>();
+    return dialogue.filter((unit: MimoUnit): boolean => {
+      const utterance = unit.utterance;
+      if (utterance === undefined || utterance < 0) return true;
+      if (seen.has(utterance)) return false;
+      seen.add(utterance);
+      return true;
+    }).map((unit: MimoUnit): number => unit.id);
+  }
+
+  /**
+   * 跨段对白整段由一个人说：同一个 utterance 的句子统一成一个说话人。先看原文写明的说话提示（这段话开头之前、
+   * 结尾之后，见 taggedSpeaker），再看第一句识别出的人物，都没有时取已识别的句子里最多的那个人；一个都没认出就不动。
+   * units 是整章的句子（下标即 id），ids 是这一批句子的 id。返回改了说话人的句数。
+   */
+  static unifyUtterances(units: MimoUnit[], ids: number[], roles: MimoRole[]): number {
+    const done: Set<number> = new Set<number>();
+    let changed = 0;
+    for (const id of ids) {
+      const utterance = units[id] ? units[id].utterance : undefined;
+      if (utterance === undefined || utterance < 0 || done.has(utterance)) continue;
+      done.add(utterance);
+      const members: MimoUnit[] = [];
+      for (let k = utterance; k < units.length && units[k].utterance === utterance; k++) members.push(units[k]);
+      if (members.length < 2) continue;
+      const lead = members[0];
+      const last = members[members.length - 1];
+      let speaker = MimoPolicy.taggedSpeaker(lead.id > 0 ? units[lead.id - 1].text : '', lead.text,
+        last.id + 1 < units.length ? units[last.id + 1].text : '', roles);
+      if (!speaker) {
+        const known = members.filter((unit: MimoUnit): boolean =>
+          unit.resolved === true && !unit.uncertain && unit.roleId !== 'narrator');
+        if (known.length === 0) continue;
+        if (known[0] === lead) {
+          speaker = lead.roleId;
+        } else {
+          const counts: Map<string, number> = new Map<string, number>();
+          let most = 0;
+          for (const unit of known) {
+            const count = (counts.get(unit.roleId) || 0) + 1;
+            counts.set(unit.roleId, count);
+            if (count > most) { most = count; speaker = unit.roleId; }
+          }
+        }
+      }
+      for (const unit of members) {
+        if (unit.roleId !== speaker || unit.uncertain) changed++;
+        unit.roleId = speaker;
+        unit.uncertain = false;
+      }
+    }
+    return changed;
   }
 
   /**
@@ -440,9 +554,9 @@ export class MimoPolicy {
    * 本机数性别线索，不问模型。一句里只出现一个人物时才数：名字紧挨的称谓（“凯里尔斯先生”“少女艾琳”），
    * 以及叙述里名字后面紧接的那个分句以“他/她”开头（“凯里尔斯推开门，他……”）。
    * 宾语位置的代词（“递给她”）和隔了几个分句的代词多半指别人，对白里的代词指谁说不准，都不算。
-   * 每句最多一票，返回 人物 id → [男, 女]。
+   * 每句最多一票，返回 人物 id → [男, 女]。dialogue 标出哪几段是对白（跨段对白中间几段没有引号），不给时看段首引号。
    */
-  static genderHints(texts: string[], roles: MimoRole[]): Map<string, number[]> {
+  static genderHints(texts: string[], roles: MimoRole[], dialogueFlags?: boolean[]): Map<string, number[]> {
     const result: Map<string, number[]> = new Map<string, number[]>();
     const names: string[][] = [];
     for (const role of roles) {
@@ -453,8 +567,9 @@ export class MimoPolicy {
       }
     }
     names.sort((a: string[], b: string[]): number => b[0].length - a[0].length);
-    for (const text of texts) {
-      const dialogue = /^\s*[“「『"]/.test(text);
+    for (let index = 0; index < texts.length; index++) {
+      const text = texts[index];
+      const dialogue = dialogueFlags && dialogueFlags[index] !== undefined ? dialogueFlags[index] : /^\s*[“「『"]/.test(text);
       for (const sentence of text.split(/[。！？!?…\n]/)) {
         if (sentence.length < 3) continue;
         const hits: number[][] = [];
