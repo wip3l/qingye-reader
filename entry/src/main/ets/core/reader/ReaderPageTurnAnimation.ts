@@ -4,7 +4,8 @@ export class ReaderPageTurnAnimation {
   static readonly SLIDE: number = 1;
   static readonly FADE: number = 3;
   static readonly STACK: number = 4;
-  static readonly SIMULATION: number = 6;
+  /** 已下线的「仿真」（2D 卷页）旧存储值：读设置时按 3D仿真处理，这个数值不要再给别的动画用。 */
+  static readonly RETIRED_SIMULATION: number = 6;
   static readonly THREE_D: number = 7;
   /** 两页贴着一起平移，接缝处有阴影、被压住的一页逐渐变淡。 */
   static readonly PUSH: number = 8;
@@ -40,46 +41,32 @@ export class ReaderPageTurnAnimation {
     return Math.max(0, Math.min(1, Math.min(edge, extent - edge) / this.REVEAL_SHADOW_SIZE));
   }
 
-  /**
-   * 「仿真」暂不在选项里提供（GPU 卷页按住拖动时还会闪，调好再放出来，改回 true 即可）。
-   * 隐藏期间已选「仿真」的设置一律按「3D仿真」显示和翻页，存储值不动。
-   */
-  static readonly SIMULATION_AVAILABLE: boolean = false;
-
-  /** 把暂不提供的翻页动画换成最接近的可选项。 */
-  static resolveAvailable(type: number): number {
+  /** 旧设置里已下线的「仿真」换成「3D仿真」，其余原样取整。 */
+  static resolveRetired(type: number): number {
     const value = Math.round(type);
-    return !this.SIMULATION_AVAILABLE && value === this.SIMULATION ? this.THREE_D : value;
+    return value === this.RETIRED_SIMULATION ? this.THREE_D : value;
   }
 
   static types(horizontal: boolean = true): number[] {
     const result = [this.NONE, this.SLIDE, this.PUSH, this.REVEAL, this.FADE, this.STACK];
-    if (horizontal) {
-      if (this.SIMULATION_AVAILABLE) result.push(this.SIMULATION);
-      result.push(this.THREE_D);
-    }
+    if (horizontal) result.push(this.THREE_D);
     return result;
   }
 
   static labels(horizontal: boolean = true): string[] {
     const result = ['无动画', '平移', '推页', '揭页', '淡入', '叠页'];
-    if (horizontal) {
-      if (this.SIMULATION_AVAILABLE) result.push('仿真');
-      result.push('3D仿真');
-    }
+    if (horizontal) result.push('3D仿真');
     return result;
   }
 
   /**
-   * 卷页动画用的页面截图/纹理比例（正文自绘纹理、文件排版与 PDF 的截图共用）。
-   * 仿真按网格三角形逐块贴图，像素数直接决定每帧填充量，0.42 在高密度屏上移动中仍清晰。
+   * 翻页动画用的页面截图/纹理比例（正文自绘纹理、文件排版与 PDF 的截图共用）。
    * 3D 仿真每帧只贴两次图，用原尺寸让起翻和翻动中的正文与静止时一样清晰；文件排版、PDF 的截图
    * 当前页多半已预截或沿用上次翻页的目标页，原尺寸只让翻动中现截的目标页多花些渲染服务回读时间
    * （文件排版实测单次截图约 17→27ms，纸色占位多停一两帧，翻动中掉帧与 0.6 无可分辨差别）。
    * 平移、推页、淡入、叠页直接显示截图本身，保持原尺寸。
    */
-  static snapshotScale(type: number): number {
-    if (type === this.SIMULATION) return 0.42;
+  static snapshotScale(_type: number): number {
     return 1;
   }
 
@@ -88,7 +75,7 @@ export class ReaderPageTurnAnimation {
   }
 
   static normalize(value: number): number {
-    const rounded = this.resolveAvailable(value);
+    const rounded = this.resolveRetired(value);
     return this.types().includes(rounded) ? rounded : this.SLIDE;
   }
 

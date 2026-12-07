@@ -6,7 +6,6 @@ import { ReaderHaptics } from '../../utils/ReaderHaptics';
 import { ReaderInputKind } from '../../utils/ReaderInputScopes';
 import { applyReaderTurnFrameRate } from '../../utils/ReaderTurnFrameRate';
 import { ReaderPageTurnAnimation } from '../../core/reader/ReaderPageTurnAnimation';
-import { ReaderPageCurlPainter } from '../ReaderPageCurlPainter';
 import { ReaderEmulationFlipPainter, ReaderEmulationFlipRegion } from '../ReaderEmulationFlipPainter';
 import { ReaderComicColorSession, ComicColorCandidate } from '@legado/aiengine';
 import { AppFontSize } from '../../theme/AppFontSize';
@@ -118,7 +117,6 @@ export struct ReaderComicPagedView {
   @State private curlReady: boolean = false;
   @State private curlDirection: number = 0;
   private curlContext: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
-  private curlPainter: ReaderPageCurlPainter = new ReaderPageCurlPainter();
   private emulationPainter: ReaderEmulationFlipPainter = new ReaderEmulationFlipPainter();
   private curlFront: image.PixelMap | null = null;
   private curlBack: image.PixelMap | null = null;
@@ -355,8 +353,7 @@ export struct ReaderComicPagedView {
   }
 
   private usesCurl(): boolean {
-    return this.animationType === ReaderPageTurnAnimation.SIMULATION ||
-      this.animationType === ReaderPageTurnAnimation.THREE_D;
+    return this.animationType === ReaderPageTurnAnimation.THREE_D;
   }
 
   private snapshotId(spread: number): string {
@@ -464,23 +461,19 @@ export struct ReaderComicPagedView {
     if (!this.canvasReady || !this.curlReady || !this.curlFront || !this.curlBack) return;
     // 绘制器接收物理翻动方向；RTL 时与阅读顺序相反，图片本身不做镜像。
     const direction = this.rightToLeft ? -this.curlDirection : this.curlDirection;
-    if (this.animationType === ReaderPageTurnAnimation.THREE_D) {
-      this.emulationPainter.draw(this.curlContext, this.curlFront, this.curlBack,
-        this.viewW(), this.viewH(), this.turnProgress(), direction, this.curlRegion,
-        this.curlDualPage, this.viewW() / 2, this.viewW() / 2, 1 / this.getUIContext().vp2px(1), this.paperColor, this.darkMode);
-      if (this.curlDualPage && this.curlStationary) {
-        // 绘制器先清空画布并画折页，再把静止半页放到纸背下面，底层其余部分显示目标页。
-        const stationaryX = direction > 0 ? 0 : this.viewW() / 2;
-        this.curlContext.save();
-        this.curlContext.globalCompositeOperation = 'destination-over';
-        this.curlContext.drawImage(this.curlStationary, stationaryX, 0, this.viewW() / 2, this.viewH());
-        this.curlContext.fillStyle = this.paperColor;
-        this.curlContext.fillRect(stationaryX, 0, this.viewW() / 2, this.viewH());
-        this.curlContext.restore();
-      }
-    } else {
-      this.curlPainter.draw(this.curlContext, this.curlFront, this.curlBack,
-        this.viewW(), this.viewH(), this.turnProgress(), direction, false, this.darkMode, 0, 0, this.paperColor);
+    this.emulationPainter.draw(this.curlContext, this.curlFront, this.curlBack,
+      this.viewW(), this.viewH(), this.turnProgress(), direction, this.curlRegion,
+      this.curlDualPage, this.viewW() / 2, this.viewW() / 2, 1 / this.getUIContext().vp2px(1), this.paperColor,
+      this.darkMode);
+    if (this.curlDualPage && this.curlStationary) {
+      // 绘制器先清空画布并画折页，再把静止半页放到纸背下面，底层其余部分显示目标页。
+      const stationaryX = direction > 0 ? 0 : this.viewW() / 2;
+      this.curlContext.save();
+      this.curlContext.globalCompositeOperation = 'destination-over';
+      this.curlContext.drawImage(this.curlStationary, stationaryX, 0, this.viewW() / 2, this.viewH());
+      this.curlContext.fillStyle = this.paperColor;
+      this.curlContext.fillRect(stationaryX, 0, this.viewW() / 2, this.viewH());
+      this.curlContext.restore();
     }
   }
 

@@ -117,7 +117,6 @@ export class ReaderSettingsStore {
   static readonly PAGE_TURN_ANIMATION_FADE: number = 3;
   static readonly PAGE_TURN_ANIMATION_STACK: number = 4;
   static readonly PAGE_TURN_ANIMATION_VERTICAL: number = 5;
-  static readonly PAGE_TURN_ANIMATION_SIMULATION: number = 6;
   static readonly PAGE_TURN_ANIMATION_3D: number = 7;
   static readonly PAGE_TURN_ANIMATION_PUSH: number = 8;
   static readonly PAGE_TURN_ANIMATION_REVEAL: number = 9;
@@ -2000,14 +1999,13 @@ export class ReaderSettingsStore {
   }
 
   private static normalizePageTurnAnimationType(type: number): number {
-    const value = ReaderPageTurnAnimation.resolveAvailable(type);
+    const value = ReaderPageTurnAnimation.resolveRetired(type);
     if (value === ReaderSettingsStore.PAGE_TURN_ANIMATION_NONE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SLIDE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
-      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return value;
     }
@@ -2016,10 +2014,9 @@ export class ReaderSettingsStore {
 
   private static normalizePageTurnAnimationForMode(mode: number, type: number): number {
     const value = ReaderSettingsStore.normalizePageTurnAnimationType(type);
-    // 仿真与 3D 仿真依赖横向页面的左右翻转，上下滑动模式下没有对应运动轨迹，统一降级为叠页。
+    // 3D 仿真依赖横向页面的左右翻转，上下滑动模式下没有对应运动轨迹，统一降级为叠页。
     if (ReaderSettingsStore.normalizePageTurnMode(mode) === 0 &&
-      (value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SIMULATION ||
-        value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D)) {
+      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK;
     }
     return value;

@@ -14,7 +14,6 @@ const sandbox = vm.createContext({ console, setTimeout, clearTimeout, setInterva
     clearRect() {} fillRect() {} save() {} restore() {}
     drawImage(...args) { stationaryDraws.push({args, operation: this.globalCompositeOperation}); }
   }, RenderingContextSettings: class {},
-  ReaderPageCurlPainter: class { draw(...args) { draws.push(['simulation', ...args]); } },
   ReaderEmulationFlipPainter: class {
     fingers = []; releases = 0; clears = 0; remaining = -1;
     draw(...args) { draws.push(['3d', ...args]); }
@@ -40,12 +39,10 @@ const logic = src.slice(start, src.indexOf('  @Builder', start))
 vm.runInContext(compile(controller) + '\n' + stripTypeScriptTypes(logic) +
   '\nglobalThis.View = ReaderComicPagedView;', sandbox);
 const A = sandbox.Animation;
-// 「仿真」暂时隐藏（SIMULATION_AVAILABLE），隐藏期间选项里只有「3D仿真」，已选的「仿真」按「3D仿真」处理。
-const curlTypes = A.SIMULATION_AVAILABLE ? [6, 7] : [7];
-const curlLabels = A.SIMULATION_AVAILABLE ? ['仿真', '3D仿真'] : ['3D仿真'];
-assert.deepEqual(Array.from(A.types()), [0, 1, 8, 9, 3, 4, ...curlTypes]);
-assert.deepEqual(Array.from(A.labels()), ['无动画', '平移', '推页', '揭页', '淡入', '叠页', ...curlLabels]);
-assert.equal(A.normalize(6), A.SIMULATION_AVAILABLE ? 6 : 7);
+assert.deepEqual(Array.from(A.types()), [0, 1, 8, 9, 3, 4, 7]);
+assert.deepEqual(Array.from(A.labels()), ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '3D仿真']);
+// 已下线的「仿真」（旧存储值 6）读出来按「3D仿真」处理。
+assert.equal(A.normalize(A.RETIRED_SIMULATION), A.THREE_D);
 assert.equal(sandbox.Settings.parse('{}').pageTurnAnimation, A.SLIDE);
 for (const type of A.types()) {
   const settings = new sandbox.Settings();
@@ -126,7 +123,7 @@ for (const type of A.types()) for (const rtl of [false, true]) for (const dual o
       v.drawCurl();
       if (v.usesCurl()) {
         const draw = draws.at(-1);
-        assert.equal(draw[0], type === A.THREE_D ? '3d' : 'simulation');
+        assert.equal(draw[0], '3d');
         const physical = rtl ? -direction : direction;
         assert.equal(draw[7], physical, 'physical curl direction');
         if (type === A.THREE_D) {
@@ -268,7 +265,7 @@ for (const type of A.types()) {
 }
 
 // Dispose while capture is pending; no late animation or retained bitmap may survive.
-for (const type of [A.SIMULATION, A.THREE_D]) {
+for (const type of [A.THREE_D]) {
   const slow = make(type), v = slow.view;
   const context = v.getUIContext();
   let resolveSnapshot;
@@ -291,7 +288,7 @@ for (const type of [A.SIMULATION, A.THREE_D]) {
   assert.deepEqual(slow.changes, []);
   v.aboutToDisappear();
 }
-const pending = make(A.SIMULATION);
+const pending = make(A.THREE_D);
 pending.view.turn(1); pending.view.aboutToDisappear(); await launched(pending.view);
 assert.equal(pending.animators.length, 0); assert.equal(pending.view.curlFront, null);
 const captureFailure = make(A.THREE_D);

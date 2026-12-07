@@ -30,7 +30,7 @@ const scope = vm.createContext({ console, setTimeout, clearTimeout, ViewPU, Stac
   ObservedPropertySimplePU: Property, SynchedPropertySimpleOneWayPU: Property,
   SynchedPropertyObjectOneWayPU: Property,
   CanvasRenderingContext2D: class {}, RenderingContextSettings: class {},
-  ReaderPageCurlPainter: class {}, ReaderEmulationFlipPainter: class { clearCorner() {} },
+  ReaderEmulationFlipPainter: class { clearCorner() {} },
   ReaderEmulationFlipRegion: { BOTTOM: 2 }, ReaderComicRetryRegistry: class {},
 });
 vm.runInContext(strip(readEtsModule('core/reader/ReaderPageTurnAnimation.ts')), scope);

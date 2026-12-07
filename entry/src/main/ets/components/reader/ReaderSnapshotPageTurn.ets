@@ -4,7 +4,6 @@ import { ReaderHaptics } from '../../utils/ReaderHaptics';
 import { ReaderInputKind } from '../../utils/ReaderInputScopes';
 import { applyReaderTurnFrameRate } from '../../utils/ReaderTurnFrameRate';
 import { ReaderPageTurnAnimation } from '../../core/reader/ReaderPageTurnAnimation';
-import { ReaderPageCurlPainter } from '../ReaderPageCurlPainter';
 import { ReaderEmulationFlipPainter, ReaderEmulationFlipRegion } from '../ReaderEmulationFlipPainter';
 
 // 推页接缝阴影的宽度（vp），以及被压住那页在完全盖住时浅纱的不透明度；与正文阅读页、漫画翻页一致。
@@ -93,7 +92,6 @@ export struct ReaderSnapshotPageTurn {
   @State @Watch('drawCurl') private turnOffset: number = 0;
   @State private turnDirection: number = 0;
   private curlContext: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
-  private curlPainter: ReaderPageCurlPainter = new ReaderPageCurlPainter();
   private emulationPainter: ReaderEmulationFlipPainter = new ReaderEmulationFlipPainter();
   private curlRegion: number = ReaderEmulationFlipRegion.BOTTOM;
   private canvasReady: boolean = false;
@@ -185,8 +183,7 @@ export struct ReaderSnapshotPageTurn {
   }
 
   private usesCurl(): boolean {
-    return this.animationType === ReaderPageTurnAnimation.SIMULATION ||
-      this.animationType === ReaderPageTurnAnimation.THREE_D;
+    return this.animationType === ReaderPageTurnAnimation.THREE_D;
   }
 
   private progress(): number {
@@ -853,24 +850,14 @@ export struct ReaderSnapshotPageTurn {
     if (this.turnSpread && this.frontLeaf && this.backLeaf) {
       // 与 ReadBook.drawReaderPageCurl 双页分支同样的参数：纹理是半页，栏宽与右页起点都是半屏。
       const leaf = this.leafWidth();
-      if (this.animationType === ReaderPageTurnAnimation.THREE_D) {
-        this.emulationPainter.draw(this.curlContext, this.frontLeaf, this.backLeaf, this.viewW(), this.viewH(),
-          this.progress(), this.turnDirection, this.curlRegion, true, leaf, leaf,
-          1 / this.getUIContext().vp2px(1), this.effectivePaper(), this.darkMode);
-      } else {
-        this.curlPainter.draw(this.curlContext, this.frontLeaf, this.backLeaf, this.viewW(), this.viewH(),
-          this.progress(), this.turnDirection, true, this.darkMode, leaf, leaf, this.effectivePaper());
-      }
+      this.emulationPainter.draw(this.curlContext, this.frontLeaf, this.backLeaf, this.viewW(), this.viewH(),
+        this.progress(), this.turnDirection, this.curlRegion, true, leaf, leaf,
+        1 / this.getUIContext().vp2px(1), this.effectivePaper(), this.darkMode);
       return;
     }
-    if (this.animationType === ReaderPageTurnAnimation.THREE_D) {
-      this.emulationPainter.draw(this.curlContext, this.frontMap, this.backMap, this.viewW(), this.viewH(),
-        this.progress(), this.turnDirection, this.curlRegion, false, this.viewW() / 2, this.viewW() / 2,
-        1 / this.getUIContext().vp2px(1), this.effectivePaper(), this.darkMode);
-    } else {
-      this.curlPainter.draw(this.curlContext, this.frontMap, this.backMap, this.viewW(), this.viewH(),
-        this.progress(), this.turnDirection, false, this.darkMode, 0, 0, this.effectivePaper());
-    }
+    this.emulationPainter.draw(this.curlContext, this.frontMap, this.backMap, this.viewW(), this.viewH(),
+      this.progress(), this.turnDirection, this.curlRegion, false, this.viewW() / 2, this.viewW() / 2,
+      1 / this.getUIContext().vp2px(1), this.effectivePaper(), this.darkMode);
   }
 
   // 两张截图（起点、目标页）的摆放。@Builder 只收一个固定的布尔参数，位置、透明度都在里面读状态：
