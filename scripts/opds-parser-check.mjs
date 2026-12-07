@@ -15,8 +15,9 @@ let OpdsXmlParser;
 let opdsFormatOfType;
 let opdsCatalogCandidates;
 let opdsIdentityHref;
+let orbit;
 try {
-  for (const name of ['OpdsXmlParser.ts', 'OpdsModels.ts']) {
+  for (const name of ['OpdsXmlParser.ts', 'OpdsModels.ts', 'BookOrbitSync.ts']) {
     let text = fs.readFileSync(path.join(moduleDir, name), 'utf8');
     if (name === 'OpdsXmlParser.ts') {
       const rewritten = text.replace(/(from\s+['"])(\.\/OpdsModels)(['"])/g, '$1$2.ts$3');
@@ -34,6 +35,7 @@ try {
   opdsFormatOfType = models.opdsFormatOfType;
   opdsCatalogCandidates = models.opdsCatalogCandidates;
   opdsIdentityHref = models.opdsIdentityHref;
+  orbit = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitSync.ts')).href);
 } finally {
   fs.rmSync(stagingDir, { recursive: true, force: true });
 }
@@ -367,6 +369,55 @@ function main() {
     'https://b.example/api/v1/opds/7/download?fileId=12', 'identity: 没有 selection 时原样');
   assertEquals(opdsIdentityHref('https://c.example/get/epub/5/lib?selection=A'),
     'https://c.example/get/epub/5/lib?selection=A', 'identity: 其他书库的链接原样');
+
+  // ---- BookOrbit：地址换算 ----
+  assertEquals(orbit.bookOrbitCatalogUrl('https://books.example.com/'),
+    'https://books.example.com/api/v1/opds', 'orbit: 站点地址补出目录地址');
+  assertEquals(orbit.bookOrbitCatalogUrl('https://books.example.com/opds'),
+    'https://books.example.com/api/v1/opds', 'orbit: 填了 /opds 也换成接口下的目录');
+  assertEquals(orbit.bookOrbitCatalogUrl('https://books.example.com/lib/api/v1/opds/'),
+    'https://books.example.com/lib/api/v1/opds', 'orbit: 已是目录地址时原样（子路径部署）');
+  assertEquals(orbit.bookOrbitSyncUrl('https://books.example.com/api/v1/opds'),
+    'https://books.example.com/api/v1/koreader', 'orbit: 目录地址换出同步地址');
+  assertEquals(orbit.bookOrbitSyncUrl('http://192.168.1.5:3000'),
+    'http://192.168.1.5:3000/api/v1/koreader', 'orbit: 站点地址换出同步地址');
+  assertEquals(orbit.bookOrbitSiteUrl('https://books.example.com/api/v1/opds'),
+    'https://books.example.com', 'orbit: 目录地址还原成站点地址');
+  assertEquals(orbit.bookOrbitSiteUrl(' https://books.example.com/ '),
+    'https://books.example.com', 'orbit: 站点地址去掉首尾空白和尾斜杠');
+  assertEquals(orbit.bookOrbitCatalogUrl(''), '', 'orbit: 空地址不补');
+
+  // ---- BookOrbit：文件指纹取样位置（KOReader partial MD5）----
+  assertEquals(orbit.bookOrbitHashOffsets(0), [], 'orbit: 空文件不取样');
+  assertEquals(orbit.bookOrbitHashOffsets(1024), [0], 'orbit: 刚好 1K 只读开头');
+  assertEquals(orbit.bookOrbitHashOffsets(5000), [0, 1024, 4096], 'orbit: 起点到文件末尾就停');
+  const fullOffsets = orbit.bookOrbitHashOffsets(4 * 1024 * 1024 * 1024);
+  assertEquals(fullOffsets.length, 12, 'orbit: 大文件取 12 段');
+  assertEquals(fullOffsets[11], 1024 * 1024 * 1024, 'orbit: 最后一段在 1G 处');
+
+  // ---- BookOrbit：全书比例与章内位置互换 ----
+  assertEquals(orbit.bookOrbitFraction(2, 0.5, 10), 0.25, 'orbit: 没有字数时各章等权');
+  assertEquals(orbit.bookOrbitFraction(1, 0.5, 3, [100, 200, 700]), 0.2, 'orbit: 有字数时按字数折算');
+  assertEquals(orbit.bookOrbitFraction(1, 0.5, 3, [100, 0, 700]), 0.5, 'orbit: 缺一章字数就退回等权');
+  assertEquals(orbit.bookOrbitFraction(9, 1, 10), 1, 'orbit: 读完是 1');
+  assertEquals(orbit.bookOrbitFraction(0, 0, 0), 0, 'orbit: 没有目录时是 0');
+  const equal = orbit.bookOrbitPosition(0.25, 10);
+  assertEquals([equal.chapterIndex, equal.chapterRatio], [2, 0.5], 'orbit: 等权时由比例找回章内位置');
+  const weighted = orbit.bookOrbitPosition(0.2, 3, [100, 200, 700]);
+  assertEquals([weighted.chapterIndex, Math.round(weighted.chapterRatio * 1000)], [1, 500],
+    'orbit: 按字数由比例找回章内位置');
+  const end = orbit.bookOrbitPosition(1, 3, [100, 200, 700]);
+  assertEquals([end.chapterIndex, end.chapterRatio], [2, 1], 'orbit: 读完落在最后一章末尾');
+  const endEqual = orbit.bookOrbitPosition(1, 4);
+  assertEquals([endEqual.chapterIndex, endEqual.chapterRatio], [3, 1], 'orbit: 等权读完落在最后一章末尾');
+  for (const fraction of [0, 0.013, 0.37, 0.5, 0.999]) {
+    const position = orbit.bookOrbitPosition(fraction, 7, [5, 900, 31, 40, 2000, 12, 300]);
+    const back = orbit.bookOrbitFraction(position.chapterIndex, position.chapterRatio, 7, [5, 900, 31, 40, 2000, 12, 300]);
+    assertTrue(Math.abs(back - fraction) < 1e-9, `orbit: 比例 ${fraction} 来回换算后变成 ${back}`);
+  }
+  assertTrue(orbit.bookOrbitIsAhead(0.62, 0.4), 'orbit: 书库明显靠后要提示');
+  assertTrue(!orbit.bookOrbitIsAhead(0.402, 0.4), 'orbit: 差不到半个百分点不提示');
+  assertTrue(!orbit.bookOrbitIsAhead(0.3, 0.4), 'orbit: 书库靠前不提示');
 }
 
 try {

@@ -252,7 +252,17 @@ export class OpdsServerConfig {
   enabled: boolean = true;
   createdAt: number = 0;
   updatedAt: number = 0;
+  /** 'opds'：通用 OPDS 书库；'bookorbit'：BookOrbit，有自己的入口、列表和表单，浏览下载仍走 OPDS。 */
+  kind: string = 'opds';
+  /** BookOrbit：是否同步阅读进度。 */
+  syncEnabled: boolean = false;
+  /** BookOrbit：同步账号；留空表示沿用书库的账号和密码。 */
+  syncUsername: string = '';
+  /** BookOrbit：上次同步成功的时间。 */
+  lastSyncAt: number = 0;
 }
+
+export const OPDS_KIND_BOOKORBIT: string = 'bookorbit';
 
 export class OpdsFeedCacheEntry {
   feed: OpdsFeed = new OpdsFeed();

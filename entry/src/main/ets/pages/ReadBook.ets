@@ -195,6 +195,9 @@ import { ReaderTtsCapsule } from '../components/reader/ReaderTtsControls';
 import { TtsPanelMotionController, TtsPanelMotionState } from '../components/tts/TtsPanelMotion';
 import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule';
 import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
+import { ReaderRemoteProgressCapsule } from '../components/reader/ReaderRemoteProgressCapsule';
+import { BookOrbitProgressSync } from '../opds/BookOrbitProgressSync';
+import { bookOrbitFraction, bookOrbitPosition } from '../opds/BookOrbitSync';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
 import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
@@ -753,6 +756,13 @@ struct ReadBookPage {
   @State readerSearchBarVisible: boolean = false;
   @State readerSearchReturnChapter: number = -1;
   @State readerSearchPaintVersion: number = 0;
+  /** BookOrbit 书库里的进度比本机靠后时，页脚上方的提示胶囊；同步的取舍规则在 BookOrbitProgressSync。 */
+  @State bookOrbitCapsuleVisible: boolean = false;
+  @State bookOrbitCapsuleTitle: string = '';
+  @State bookOrbitCapsuleDetail: string = '';
+  private bookOrbitSync: BookOrbitProgressSync | null = null;
+  private bookOrbitSyncBookUrl: string = '';
+  private bookOrbitCapsuleTimer: number = -1;
   /** 点书内链接跳走后的“返回原处”胶囊：只记第一次跳走前的位置，翻满 3 页或点 × 收起。 */
   @State readerLinkReturnVisible: boolean = false;
   @State readerLinkReturnTurns: number = 0;
@@ -2042,6 +2052,7 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    this.closeBookOrbitCapsule(false);
     this.ttsMotionCtl.dispose();
     this.clearTtsPanelPrebuildTimer();
     KnockShare.detach(this.ttsFloatingSessionOwnerId);
@@ -2237,6 +2248,8 @@ struct ReadBookPage {
     // Capture the authoritative visible page before pausing background workers. Clearing the retained V2
     // document here made canSaveReadingProgress() reject the checkpoint, then forced a full repagination on
     // foreground. Apart from losing progress, the freshly rebuilt page surface visibly jumped on the next turn.
+    // 合书那条路径自己会推（见 readerExitProgressSaved 处），这里只管切到后台、盖上别的页面。
+    if (!this.readerExitProgressSaved) this.finishBookOrbitSync();
     this.flushReadingProgressCheckpoint().catch((error: Error) => {
       console.warn('阅读页退到后台时保存进度失败:', error);
     });
@@ -5189,6 +5202,8 @@ struct ReadBookPage {
         this.readerTtsHoldCapsule()
       } else if (this.shouldShowReaderLinkReturnCapsule()) {
         this.readerLinkReturnCapsule()
+      } else if (this.shouldShowBookOrbitCapsule()) {
+        this.bookOrbitCapsule()
       }
 
       if (this.readerImageViewer) {
@@ -7384,6 +7399,113 @@ struct ReadBookPage {
       // 翻页（含手指拖动）时先藏起来：材质盖在翻动的正文上要每帧重算。只改可见性，不卸载、不重新布局。
       .visibility(this.pageSlideDirection !== 0 || this.pageTurnAnimating ? Visibility.Hidden : Visibility.Visible)
       .transition(this.ttsMiniPlayerTransition())
+  }
+
+  shouldShowBookOrbitCapsule(): boolean {
+    return this.bookOrbitCapsuleVisible && !this.showMenu && !this.showToc && !this.showSettings &&
+      this.readerInitialPageReady && !this.shouldShowReaderContentSearchCapsule() &&
+      !this.shouldShowReaderAutoScrollCapsule() && !this.isReaderComicModeActive() &&
+      !this.shouldBlockReaderInteraction();
+  }
+
+  @Builder
+  bookOrbitCapsule() {
+    ReaderRemoteProgressCapsule({
+      title: this.bookOrbitCapsuleTitle,
+      detail: this.bookOrbitCapsuleDetail,
+      darkMode: this.isReaderThemeDark(),
+      panelColor: this.readerPanelColor(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      accentColor: this.accentColor(),
+      onJump: () => {
+        this.jumpToBookOrbitProgress().catch((error: Error) => {
+          console.warn('跳到书库进度失败:', error);
+        });
+      },
+      onClose: () => { this.closeBookOrbitCapsule(true); }
+    })
+      .position({ x: 0, y: 0 })
+      // 与“返回原处”胶囊同一位置（两者不同时显示）。
+      .translate({
+        x: ((this.pageViewWidth > 0 ? this.pageViewWidth : 360) - ReaderRemoteProgressCapsule.WIDTH) / 2,
+        y: (this.pageViewHeight > 0 ? this.pageViewHeight : 720) - this.navBarHeight -
+          ReaderRemoteProgressCapsule.HEIGHT - 36
+      })
+      .visibility(this.pageSlideDirection !== 0 || this.pageTurnAnimating ? Visibility.Hidden : Visibility.Visible)
+      .transition(this.ttsMiniPlayerTransition())
+  }
+
+  /** 本机读到全书的比例（0..1），与推给书库、和书库进度比较用的是同一口径。 */
+  bookOrbitLocalFraction(): number {
+    const context = this.getReaderInfoBarContext();
+    return bookOrbitFraction(context.chapterIndex, ReaderInfoBarText.chapterPercent(context) / 100,
+      context.chapterCount, this.bookOrbitSync ? this.bookOrbitSync.weights : null);
+  }
+
+  /** 首页排好后每本书启动一次：从 BookOrbit 书库下载的书去取书库里的进度，更靠后就出提示胶囊。 */
+  async startBookOrbitSync(): Promise<void> {
+    const book = this.book;
+    if (!book || this.bookOrbitSyncBookUrl === book.bookUrl) return;
+    this.bookOrbitSyncBookUrl = book.bookUrl;
+    this.bookOrbitSync = null;
+    this.closeBookOrbitCapsule(false);
+    const session = await BookOrbitProgressSync.open(getContext(this), book);
+    if (!session || this.bookUrl !== book.bookUrl) return;
+    let weights = ChapterWordCounts.weights(book.bookUrl, this.chapters.length);
+    if (weights.length === 0) {
+      await AppDatabase.getInstance().getBookChapterCacheDateMap(book.bookUrl);
+      weights = ChapterWordCounts.weights(book.bookUrl, this.chapters.length);
+    }
+    if (this.bookUrl !== book.bookUrl || this.chapters.length === 0) return;
+    session.weights = weights;
+    this.bookOrbitSync = session;
+    const remote = await session.begin(this.bookOrbitLocalFraction());
+    if (!remote || this.bookOrbitSync !== session || this.bookUrl !== book.bookUrl) return;
+    const position = bookOrbitPosition(remote.fraction, this.chapters.length, session.weights);
+    this.bookOrbitCapsuleTitle = `书库里读到 ${Math.round(remote.fraction * 100)}%`;
+    this.bookOrbitCapsuleDetail = `约第 ${position.chapterIndex + 1} 章${remote.device ? ` · ${remote.device}` : ''}`;
+    this.bookOrbitCapsuleVisible = true;
+    // 不理会就自己收起；没处理过的提示下次开书还会出（见 BookOrbitProgressSync.finish）。
+    this.bookOrbitCapsuleTimer = setTimeout((): void => {
+      this.bookOrbitCapsuleTimer = -1;
+      this.bookOrbitCapsuleVisible = false;
+    }, 12000);
+  }
+
+  /** dismissed：用户点了 ×，表示不要书库的位置，之后照常推本机进度。 */
+  closeBookOrbitCapsule(dismissed: boolean): void {
+    if (this.bookOrbitCapsuleTimer >= 0) {
+      clearTimeout(this.bookOrbitCapsuleTimer);
+      this.bookOrbitCapsuleTimer = -1;
+    }
+    this.bookOrbitCapsuleVisible = false;
+    if (dismissed) this.bookOrbitSync?.release();
+  }
+
+  async jumpToBookOrbitProgress(): Promise<void> {
+    const session = this.bookOrbitSync;
+    const fraction = session ? session.pendingFraction() : -1;
+    this.closeBookOrbitCapsule(false);
+    if (!session || fraction < 0 || this.chapters.length === 0) return;
+    const position = bookOrbitPosition(fraction, this.chapters.length, session.weights);
+    // 定位失败时 performReaderQuickJump 自己会提示并留在原处。
+    const jumped = await this.performReaderQuickJump(position.chapterIndex, -1, -1, false, false,
+      (source: string): number =>
+        Math.max(0, Math.min(source.length - 1, Math.floor(position.chapterRatio * source.length))));
+    if (jumped) session.release();
+  }
+
+  /** 合书或退到后台：把本机位置交给同步会话。位置现在就取，请求可以晚一点发（让开合书动画）。 */
+  finishBookOrbitSync(delayMs: number = 0): void {
+    const session = this.bookOrbitSync;
+    if (!session || !this.readerInitialPageReady || this.chapters.length === 0) return;
+    const fraction = this.bookOrbitLocalFraction();
+    const send = (): void => {
+      session.finish(fraction).catch((): void => {});
+    };
+    if (delayMs > 0) setTimeout(send, delayMs);
+    else send();
   }
 
   shouldShowTtsHoldCapsule(): boolean {
@@ -15279,6 +15401,11 @@ struct ReadBookPage {
 
   /** 落到存档页：补上等待期间的那次翻页。等这一帧画出存档页、书架翻开动画也走完再翻。 */
   onReaderInitialPageReadyChanged(): void {
+    if (this.readerInitialPageReady) {
+      this.startBookOrbitSync().catch((error: Error) => {
+        console.warn('启动书库进度同步失败:', error);
+      });
+    }
     if (!this.readerInitialPageReady || this.readerRestorePendingTurn === 0 ||
       this.readerRestorePendingTurnTimer >= 0) return;
     const bookUrl = this.bookUrl;
@@ -26919,6 +27046,7 @@ ${leading}` : leading;
     this.clearReaderPagedProgressSaveTimer();
     this.hideReaderPanels();
     if (this.openedFromShortcut) {
+      this.finishBookOrbitSync();
       this.readerExitProgressSaved = true;
       this.saveReadingProgress(true).then(() => {
         return CloudSyncCoordinator.syncAutomatically(
@@ -26967,6 +27095,7 @@ ${leading}` : leading;
       // close and the return transition; the shelf motion deadline already covers both.
       const syncContext = getContext(this);
       const syncDelay = Math.max(0, (AppStorage.get<number>(SHELF_BOOK_MOTION_UNTIL_KEY) || 0) - Date.now());
+      this.finishBookOrbitSync(syncDelay);
       setTimeout((): void => {
         CloudSyncCoordinator.syncAutomatically(syncContext, CloudSyncCoordinator.TRIGGER_CHANGE)
           .catch((error: Error) => {

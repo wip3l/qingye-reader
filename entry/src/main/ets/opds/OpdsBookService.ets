@@ -3,7 +3,8 @@ import fs from '@ohos.file.fs';
 import { appDb } from '../model/data/AppDatabase';
 import { Book } from '@legado/sourceengine';
 import { LocalBookService } from '../core/book/LocalBookService';
-import { OpdsLink, OpdsServerConfig, opdsFormatOfType } from './OpdsModels';
+import { OpdsLink, OpdsServerConfig, OPDS_KIND_BOOKORBIT, opdsFormatOfType } from './OpdsModels';
+import { BookOrbitProgressSync } from './BookOrbitProgressSync';
 import { OpdsClient, OpdsDownloadHandle } from './OpdsClient';
 import { OpdsError } from './OpdsError';
 
@@ -69,8 +70,10 @@ export class OpdsBookService {
       await handle.promise;
       const stat = await fs.stat(tempPath);
       const totalSize = Math.max(0, stat.size);
+      // 进度同步按原文件的指纹认书，趁文件还是下载下来的样子先算好。
+      const documentHash = server.kind === OPDS_KIND_BOOKORBIT ? BookOrbitProgressSync.documentHash(tempPath) : '';
       return await LocalBookService.importOpdsBook(context, tempPath, server.id, bookName, format,
-        link.href, totalSize);
+        link.href, totalSize, documentHash);
     } finally {
       OpdsBookService.removeTree(tempRoot);
     }

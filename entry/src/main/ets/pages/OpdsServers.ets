@@ -3,7 +3,9 @@ import deviceInfo from '@ohos.deviceInfo';
 import { HdsListItem, HdsSwipeActionOptions } from '../platform/Hds';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { syncSystemBars } from '../utils/SystemBars';
-import { OpdsServerConfig } from '../opds/OpdsModels';
+import { OpdsServerConfig, OPDS_KIND_BOOKORBIT } from '../opds/OpdsModels';
+import { bookOrbitCatalogUrl, bookOrbitSiteUrl } from '../opds/BookOrbitSync';
+import { BookOrbitSyncClient } from '../opds/BookOrbitSyncClient';
 import { OpdsSettingsStore } from '../opds/OpdsSettingsStore';
 import { OpdsSecretStore } from '../opds/OpdsSecretStore';
 import { OpdsClient } from '../opds/OpdsClient';
@@ -58,15 +60,30 @@ struct OpdsServersPage {
   @State draftUsername: string = '';
   @State draftPassword: string = '';
   @State draftRememberPassword: boolean = true;
+  /** 这一页管哪类书库：路由参数 kind=bookorbit 时是 BookOrbit 的列表和表单，否则是通用 OPDS。 */
+  @State kind: string = 'opds';
+  @State draftSyncEnabled: boolean = true;
+  /** 同步账号是否单独填写；否则沿用书库账号。 */
+  @State draftSyncSeparate: boolean = false;
+  @State draftSyncUsername: string = '';
+  @State draftSyncPassword: string = '';
   private editorDialogSession: SystemDialogSession = new SystemDialogSession();
 
   aboutToAppear(): void {
+    const params = router.getParams() as Record<string, Object> | undefined;
+    if (params && params['kind'] === OPDS_KIND_BOOKORBIT) this.kind = OPDS_KIND_BOOKORBIT;
     this.syncBars();
     this.loadServers();
   }
 
   onPageShow(): void {
     this.syncBars();
+    // 读完书回来，卡片上的“上次同步”要跟着变。
+    if (this.isOrbit() && !this.busy) this.loadServers();
+  }
+
+  isOrbit(): boolean {
+    return this.kind === OPDS_KIND_BOOKORBIT;
   }
 
   onBackPress(): boolean {
@@ -79,7 +96,7 @@ struct OpdsServersPage {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      PageScaffold({ title: 'OPDS 书库', scrollable: false, externalCollapse: this.headerCollapse, content: () => {
+      PageScaffold({ title: this.isOrbit() ? 'BookOrbit' : 'OPDS 书库', scrollable: false, externalCollapse: this.headerCollapse, content: () => {
         this.pageContent()
       } })
 
@@ -155,7 +172,7 @@ struct OpdsServersPage {
     .width(52)
     .height(52)
     .margin({ right: AppSpacing.XXL, bottom: this.navBarHeight + 22 })
-    .accessibilityText('添加 OPDS 书库')
+    .accessibilityText(this.isOrbit() ? '添加 BookOrbit 书库' : '添加 OPDS 书库')
     .onClick(() => {
       this.openAddDialog();
     })
@@ -206,7 +223,9 @@ struct OpdsServersPage {
           }, (server: OpdsServerConfig) => server.id)
 
           ListItem() {
-            Text('仅支持下载 EPUB / TXT / MOBI / AZW3 / FB2 格式')
+            Text(this.isOrbit() ?
+              '点开浏览并下载图书，长按可以编辑或删除\n可下载 EPUB / TXT / MOBI / AZW3 / FB2 / PDF / CBZ' :
+              '仅支持下载 EPUB / TXT / MOBI / AZW3 / FB2 格式')
               .fontSize(AppFontSize.CAPTION)
               .fontColor(this.subTextColor())
               .width('100%')
@@ -243,7 +262,7 @@ struct OpdsServersPage {
   @Builder
   serverRow(server: OpdsServerConfig) {
     Row({ space: AppSpacing.LG }) {
-      SymbolGlyph($r('sys.symbol.bookshelf'))
+      SymbolGlyph(this.isOrbit() ? $r('sys.symbol.star_planet') : $r('sys.symbol.bookshelf'))
         .fontSize(26)
         .fontColor([this.accentColor()])
       Column({ space: AppSpacing.XS }) {
@@ -252,22 +271,38 @@ struct OpdsServersPage {
           .fontColor(this.primaryTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(OpdsKavita.maskedUrl(server.baseUrl))
+        Text(this.isOrbit() ? bookOrbitSiteUrl(server.baseUrl) : OpdsKavita.maskedUrl(server.baseUrl))
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Row({ space: AppSpacing.MD }) {
-          if (server.authType === 'basic' && server.username) {
-            Text(`账号：${server.username}`)
+        if (this.isOrbit()) {
+          Row({ space: AppSpacing.XS }) {
+            if (server.syncEnabled) {
+              SymbolGlyph($r('sys.symbol.icloud'))
+                .fontSize(13)
+                .fontColor([this.accentColor()])
+            }
+            Text(this.orbitSyncText(server))
               .fontSize(AppFontSize.CAPTION)
-              .fontColor(this.subTextColor())
+              .fontColor(server.syncEnabled ? this.accentColor() : this.subTextColor())
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
-          Text(server.enabled ? '已启用' : '已停用')
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(server.enabled ? this.subTextColor() : ThemeRuntime.dangerColor(this.appDarkMode))
+        }
+        if (!this.isOrbit()) {
+          Row({ space: AppSpacing.MD }) {
+            if (server.authType === 'basic' && server.username) {
+              Text(`账号：${server.username}`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            Text(server.enabled ? '已启用' : '已停用')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(server.enabled ? this.subTextColor() : ThemeRuntime.dangerColor(this.appDarkMode))
+          }
         }
       }
       .layoutWeight(1)
@@ -362,10 +397,10 @@ struct OpdsServersPage {
   @Builder
   emptyGuide() {
     Column({ space: AppSpacing.LG }) {
-      SymbolGlyph($r('sys.symbol.bookshelf'))
+      SymbolGlyph(this.isOrbit() ? $r('sys.symbol.star_planet') : $r('sys.symbol.bookshelf'))
         .fontSize(42)
         .fontColor([this.accentColor()])
-      Text('点击右下角添加 Calibre、Komga、Kavita 等 OPDS 书库')
+      Text(this.isOrbit() ? '点击右下角添加 BookOrbit 书库' : '点击右下角添加 Calibre、Komga、Kavita 等 OPDS 书库')
         .fontSize(AppFontSize.BODY)
         .fontColor(this.subTextColor())
         .textAlign(TextAlign.Center)
@@ -523,12 +558,204 @@ struct OpdsServersPage {
     .padding(AppSpacing.XXL)
   }
 
+  @Builder
+  orbitField(label: string, text: string, placeholder: string, password: boolean, change: (value: string) => void) {
+    TextInput({ text: text, placeholder: placeholder })
+      .type(password ? InputType.Password : InputType.Normal)
+      .height(44)
+      .backgroundColor(DialogStyle.rowFill(this.appDarkMode))
+      .fontColor(this.primaryTextColor())
+      .placeholderColor(this.subTextColor())
+      .accessibilityText(label)
+      .onChange(change)
+  }
+
+  @Builder
+  orbitEditorDialogContent() {
+    Column({ space: AppSpacing.LG }) {
+      Text(this.editingServerId ? '编辑 BookOrbit 书库' : '添加 BookOrbit 书库')
+        .fontSize(AppFontSize.SUBTITLE)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.primaryTextColor())
+        .width('100%')
+      // 字段区包一层滚动：弹窗高度受限（如输入法弹出）时底部字段仍可达
+      Scroll() {
+        Column({ space: AppSpacing.LG }) {
+          Column({ space: AppSpacing.SM }) {
+            Text('名称').fontSize(AppFontSize.BODY).fontColor(this.subTextColor()).width('100%')
+            this.orbitField('名称', this.draftName, '例如：家里的书库', false, (value: string) => {
+              this.draftName = value;
+            })
+          }
+          .width('100%')
+          Column({ space: AppSpacing.SM }) {
+            Text('站点地址').fontSize(AppFontSize.BODY).fontColor(this.subTextColor()).width('100%')
+            this.orbitField('站点地址', this.draftBaseUrl, 'https://books.example.com', false, (value: string) => {
+              this.draftBaseUrl = value;
+            })
+          }
+          .width('100%')
+          Divider().color(ThemeRuntime.dividerColor(this.appDarkMode))
+          Column({ space: AppSpacing.MD }) {
+            Column({ space: AppSpacing.XXS }) {
+              Text('账号')
+                .fontSize(AppFontSize.BODY)
+                .fontColor(this.primaryTextColor())
+              Text('在 BookOrbit 的设置 › OPDS 里创建，不是网页登录的账号')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+            Row({ space: AppSpacing.MD }) {
+              Column() {
+                this.orbitField('账号', this.draftUsername, '账号', false, (value: string) => {
+                  this.draftUsername = value;
+                })
+              }
+              .layoutWeight(1)
+              Column() {
+                this.orbitField('密码', this.draftPassword, '密码', true, (value: string) => {
+                  this.draftPassword = value;
+                })
+              }
+              .layoutWeight(1)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          Divider().color(ThemeRuntime.dividerColor(this.appDarkMode))
+          Row({ space: AppSpacing.MD }) {
+            Column({ space: AppSpacing.XXS }) {
+              Text('同步阅读进度')
+                .fontSize(AppFontSize.BODY)
+                .fontColor(this.primaryTextColor())
+              Text('要先在 BookOrbit 的设置 › KOReader 里建好同步账号')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+            AdaptiveSwitch({
+              isOn: this.draftSyncEnabled,
+              onChange: (value: boolean) => {
+                this.draftSyncEnabled = value;
+              }
+            })
+          }
+          .width('100%')
+          if (this.draftSyncEnabled && !this.draftSyncSeparate) {
+            Row({ space: AppSpacing.MD }) {
+              SymbolGlyph($r('sys.symbol.icloud'))
+                .fontSize(18)
+                .fontColor([this.accentColor()])
+              Text('用上面的账号登录同步')
+                .fontSize(AppFontSize.BODY)
+                .fontColor(this.primaryTextColor())
+                .layoutWeight(1)
+              Text('单独填写')
+                .fontSize(AppFontSize.BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentColor())
+                .height(44)
+                .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .onClick(() => {
+                  this.draftSyncSeparate = true;
+                })
+            }
+            .width('100%')
+            .padding({ left: AppSpacing.LG, right: AppSpacing.XS })
+            .borderRadius(ThemeRuntime.mediumRadius())
+            .backgroundColor(`#1A${this.accentColor().substring(1)}`)
+          }
+          if (this.draftSyncEnabled && this.draftSyncSeparate) {
+            Column({ space: AppSpacing.XS }) {
+              Row({ space: AppSpacing.MD }) {
+                Column() {
+                  this.orbitField('同步账号', this.draftSyncUsername, '同步账号', false, (value: string) => {
+                    this.draftSyncUsername = value;
+                  })
+                }
+                .layoutWeight(1)
+                Column() {
+                  this.orbitField('同步密码', this.draftSyncPassword, '同步密码', true, (value: string) => {
+                    this.draftSyncPassword = value;
+                  })
+                }
+                .layoutWeight(1)
+              }
+              .width('100%')
+              Text('改回用上面的账号')
+                .fontSize(AppFontSize.BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.accentColor())
+                .height(44)
+                .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .onClick(() => {
+                  this.draftSyncSeparate = false;
+                })
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }
+          if (this.draftSyncEnabled) {
+            Text('只同步从这个书库下载的电子书，PDF 和漫画暂不同步。进度按百分比对位，和其他阅读器之间可能差一两页。')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.subTextColor())
+              .width('100%')
+          }
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      Row({ space: AppSpacing.MD }) {
+        Button('取消')
+          .layoutWeight(1)
+          .height(42)
+          .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode))
+          .fontColor(this.primaryTextColor())
+          .onClick(() => this.closeEditorDialog())
+        Button('连接')
+          .layoutWeight(1)
+          .height(42)
+          .backgroundColor(DialogStyle.fill('primary', this.appDarkMode))
+          .fontColor(DialogStyle.text('primary', this.appDarkMode))
+          .onClick(() => this.submitOrbitDialog())
+      }
+      .width('100%')
+      .margin({ top: AppSpacing.SM })
+    }
+    .padding(AppSpacing.XXL)
+  }
+
   onSystemDialogFlagChanged(): void {
     if (!this.showServerEditorDialog) this.editorDialogSession.close(this.getUIContext());
   }
 
   async loadServers(): Promise<void> {
-    this.servers = await OpdsSettingsStore.loadServers(getContext(this));
+    const all = await OpdsSettingsStore.loadServers(getContext(this));
+    this.servers = all.filter((item: OpdsServerConfig): boolean => item.kind === this.kind);
+  }
+
+  orbitSyncText(server: OpdsServerConfig): string {
+    if (!server.syncEnabled) return '未开启进度同步';
+    return server.lastSyncAt > 0 ? `进度同步已开启 · 上次同步 ${this.syncTimeText(server.lastSyncAt)}` : '进度同步已开启';
+  }
+
+  private syncTimeText(time: number): string {
+    const date = new Date(time);
+    const now = new Date();
+    const pad = (value: number): string => (value < 10 ? `0${value}` : `${value}`);
+    const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (time >= dayStart) return `今天 ${clock}`;
+    if (time >= dayStart - 86400000) return `昨天 ${clock}`;
+    const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    return date.getFullYear() === now.getFullYear() ? `${day} ${clock}` : `${date.getFullYear()}-${day}`;
   }
 
   openServer(server: OpdsServerConfig): void {
@@ -615,6 +842,7 @@ struct OpdsServersPage {
     });
     if (confirmation.index !== 1) return;
     await OpdsSecretStore.deletePassword(getContext(this), server.id);
+    await OpdsSecretStore.deletePassword(getContext(this), OpdsSettingsStore.syncSecretId(server.id));
     await OpdsSettingsStore.deleteServer(getContext(this), server.id);
     await this.dissolveAndRemove([server.id], () => {
       this.servers = this.servers.filter((item: OpdsServerConfig): boolean => item.id !== server.id);
@@ -647,6 +875,10 @@ struct OpdsServersPage {
     this.draftUsername = '';
     this.draftPassword = '';
     this.draftRememberPassword = true;
+    this.draftSyncEnabled = true;
+    this.draftSyncSeparate = false;
+    this.draftSyncUsername = '';
+    this.draftSyncPassword = '';
     this.openEditorDialog();
   }
 
@@ -654,18 +886,24 @@ struct OpdsServersPage {
     if (this.busy) return;
     this.editingServerId = server.id;
     this.draftName = server.name;
-    this.draftBaseUrl = server.baseUrl;
+    this.draftBaseUrl = this.isOrbit() ? bookOrbitSiteUrl(server.baseUrl) : server.baseUrl;
     this.draftNeedLogin = server.authType === 'basic';
     this.draftUsername = server.username;
     this.draftRememberPassword = server.rememberPassword;
     this.draftPassword = await OpdsSecretStore.password(getContext(this), server.id);
+    this.draftSyncEnabled = server.syncEnabled;
+    this.draftSyncSeparate = !!server.syncUsername;
+    this.draftSyncUsername = server.syncUsername;
+    this.draftSyncPassword = server.syncUsername ?
+      await OpdsSecretStore.password(getContext(this), OpdsSettingsStore.syncSecretId(server.id)) : '';
     this.openEditorDialog();
   }
 
   openEditorDialog(): void {
     this.showServerEditorDialog = true;
     this.editorDialogSession.open(this.getUIContext(), (): void => {
-      this.serverEditorDialogContent();
+      if (this.isOrbit()) this.orbitEditorDialogContent();
+      else this.serverEditorDialogContent();
     }, {
       autoCancel: true,
       maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
@@ -685,6 +923,119 @@ struct OpdsServersPage {
     this.draftUsername = '';
     this.draftPassword = '';
     this.draftRememberPassword = true;
+    this.draftSyncSeparate = false;
+    this.draftSyncUsername = '';
+    this.draftSyncPassword = '';
+  }
+
+  /** BookOrbit 表单的“连接”：先连上书库（顺带校验账号），开了同步再校验同步账号，都过了才保存。 */
+  async submitOrbitDialog(): Promise<void> {
+    if (this.busy) return;
+    const site = bookOrbitSiteUrl(this.draftBaseUrl);
+    if (!/^https?:\/\//i.test(site)) {
+      HdsFeedback.showToast('站点地址必须以 http:// 或 https:// 开头');
+      return;
+    }
+    const username = this.draftUsername.trim();
+    const password = this.draftPassword;
+    if (!username || !password) {
+      HdsFeedback.showToast('请填写账号和密码');
+      return;
+    }
+    const separate = this.draftSyncEnabled && this.draftSyncSeparate;
+    const syncUsername = separate ? this.draftSyncUsername.trim() : '';
+    const syncPassword = separate ? this.draftSyncPassword : '';
+    if (separate && (!syncUsername || !syncPassword)) {
+      HdsFeedback.showToast('请填写同步账号和密码');
+      return;
+    }
+    const server = new OpdsServerConfig();
+    const existing = this.servers.find((item: OpdsServerConfig): boolean =>
+      item.id === this.editingServerId);
+    if (existing) {
+      server.id = existing.id;
+      server.createdAt = existing.createdAt;
+      server.enabled = existing.enabled;
+      server.lastSyncAt = existing.lastSyncAt;
+    }
+    server.kind = OPDS_KIND_BOOKORBIT;
+    server.name = this.draftName.trim() || 'BookOrbit';
+    server.baseUrl = bookOrbitCatalogUrl(site);
+    server.authType = 'basic';
+    server.username = username;
+    server.rememberPassword = true;
+    server.syncEnabled = this.draftSyncEnabled;
+    server.syncUsername = syncUsername;
+    this.showServerEditorDialog = false;
+    this.busy = true;
+    this.busyText = '正在连接书库...';
+    this.busyProgress = 30;
+    let failure = '';
+    let warning = '';
+    try {
+      try {
+        const catalog = await new OpdsClient(server, password).fetchCatalog(server.baseUrl);
+        server.baseUrl = catalog.url;
+      } catch (error) {
+        // 改已有的书库时连不上网（不在家、服务器没开）照样存，账号不对或地址不对才拦下。
+        if (existing && this.isOffline(error as Object)) warning = '；暂时连不上书库，账号还没校验';
+        else failure = `连接失败：${this.failureText(error as Object)}`;
+      }
+      if (!failure && !warning && server.syncEnabled) {
+        this.busyText = '正在校验同步账号...';
+        this.busyProgress = 65;
+        try {
+          await new BookOrbitSyncClient(server.baseUrl, separate ? syncUsername : username,
+            separate ? syncPassword : password).authorize();
+        } catch (error) {
+          if (existing && this.isOffline(error as Object)) {
+            warning = '；暂时连不上同步服务，同步账号还没校验';
+          } else {
+            const hint = !separate && error instanceof OpdsError && error.code === 'auth' ?
+              '。同步账号和书库账号不一样时点“单独填写”，不需要同步就关掉这一项' : '';
+            failure = `书库连上了，同步没连上：${this.failureText(error as Object)}${hint}`;
+          }
+        }
+      }
+      if (!failure) {
+        const saved = await OpdsSettingsStore.saveServer(getContext(this), server);
+        try {
+          await OpdsSecretStore.savePassword(getContext(this), saved.id, password, true);
+          await OpdsSecretStore.savePassword(getContext(this), OpdsSettingsStore.syncSecretId(saved.id),
+            syncPassword, !!syncPassword);
+        } catch (credentialError) {
+          await OpdsSecretStore.savePassword(getContext(this), saved.id, password, false);
+          await OpdsSecretStore.savePassword(getContext(this), OpdsSettingsStore.syncSecretId(saved.id),
+            syncPassword, false);
+          warning += '；系统密钥库不可用，密码仅本次会话有效';
+          console.warn('[OPDS] 凭据持久化已降级:', this.message(credentialError as Object));
+        }
+        await this.loadServers();
+        this.busyProgress = 100;
+        HdsFeedback.showToast(`书库已连接${warning}`);
+      }
+    } catch (error) {
+      failure = `保存失败：${this.message(error)}`;
+    } finally {
+      this.busy = false;
+      this.busyText = '';
+      this.busyProgress = 0;
+    }
+    if (failure) {
+      // 没保存：把表单原样再打开，改完可以接着连。
+      HdsFeedback.showToast(failure);
+      this.openEditorDialog();
+      return;
+    }
+    this.closeEditorDialog();
+  }
+
+  private failureText(error: Object): string {
+    return error instanceof OpdsError ? error.userMessage : this.message(error);
+  }
+
+  private isOffline(error: Object): boolean {
+    return error instanceof OpdsError && error.code === 'network' && error.httpStatus === 0;
   }
 
   async submitEditorDialog(): Promise<void> {

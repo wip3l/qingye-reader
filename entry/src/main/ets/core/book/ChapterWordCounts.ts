@@ -108,6 +108,22 @@ export class ChapterWordCounts {
     if (counts) counts.set(chapterIndex, count);
   }
 
+  /**
+   * 全书各章字数，按章序排；有一章还没有字数就返回空数组（按字数折算全书进度时用，缺一章就不准）。
+   * 只看进程内记录，要先读过这本书的缓存时间表（AppDatabase.getBookChapterCacheDateMap）。
+   */
+  static weights(bookUrl: string, chapterCount: number): number[] {
+    const counts = ChapterWordCounts.books.get(bookUrl);
+    if (!counts || chapterCount <= 0) return [];
+    const result: number[] = [];
+    for (let i = 0; i < chapterCount; i++) {
+      const count = counts.get(i);
+      if (count === undefined || count <= 0) return [];
+      result.push(count);
+    }
+    return result;
+  }
+
   static countOf(chapter: BookChapter, bookUrl: string): number {
     if (!chapter || chapter.cacheDate <= 0) return 0;
     const counts = ChapterWordCounts.books.get(bookUrl || chapter.bookUrl);

@@ -64,6 +64,10 @@ struct BookImportPage {
         '连接 Calibre / Komga / Kavita 等书库，浏览并下载图书', true, () => {
           router.pushUrl({ url: 'pages/OpdsServers' });
         })
+      this.menuRow($r('sys.symbol.star_planet'), 'BookOrbit',
+        '连接自建的 BookOrbit 书库，下载图书并同步阅读进度', true, () => {
+          router.pushUrl({ url: 'pages/OpdsServers', params: { kind: 'bookorbit' } });
+        })
       this.menuRow($r('sys.symbol.externaldrive'), 'WebDAV 服务',
         '浏览远程 TXT / EPUB / MOBI / AZW3 / FB2 / PDF 书库', true, () => {
           router.pushUrl({ url: 'pages/WebDav' });

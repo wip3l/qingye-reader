@@ -1,7 +1,7 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { util } from '@kit.ArkTS';
-import { OpdsServerConfig } from './OpdsModels';
+import { OpdsServerConfig, OPDS_KIND_BOOKORBIT } from './OpdsModels';
 
 export class OpdsSettingsStore {
   private static readonly STORE_NAME: string = 'opds_settings';
@@ -76,7 +76,27 @@ export class OpdsSettingsStore {
     result.enabled = source.enabled !== false;
     result.createdAt = Math.max(0, Math.floor(Number(source.createdAt) || 0));
     result.updatedAt = Math.max(0, Math.floor(Number(source.updatedAt) || 0));
+    result.kind = String(source.kind || '').trim().toLowerCase() === OPDS_KIND_BOOKORBIT ? OPDS_KIND_BOOKORBIT : 'opds';
+    result.syncEnabled = result.kind === OPDS_KIND_BOOKORBIT && source.syncEnabled === true;
+    result.syncUsername = String(source.syncUsername || '').trim();
+    result.lastSyncAt = Math.max(0, Math.floor(Number(source.lastSyncAt) || 0));
     return result;
+  }
+
+  /** 同步密码在 OpdsSecretStore 里用的键：和书库密码分开存，账号沿用书库的时不用。 */
+  static syncSecretId(serverId: string): string {
+    return serverId ? `${serverId}_sync` : '';
+  }
+
+  /** 只记同步时间，不动更新时间和“当前书库”。 */
+  static async markSynced(context: Context, serverId: string, time: number): Promise<void> {
+    const servers = await OpdsSettingsStore.loadServers(context);
+    const found = servers.find((item: OpdsServerConfig): boolean => item.id === serverId);
+    if (!found) return;
+    found.lastSyncAt = Math.max(0, Math.floor(time));
+    const store = await preferences.getPreferences(context, OpdsSettingsStore.STORE_NAME);
+    await store.put(OpdsSettingsStore.KEY_CONNECTIONS, JSON.stringify(servers));
+    await store.flush();
   }
 
   // 尾斜杠原样保留：有的服务器只认 /opds/（talebook），有的只认不带斜杠的地址（Komga），

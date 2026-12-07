@@ -698,7 +698,8 @@ export class LocalBookService {
   }
 
   static async importOpdsBook(context: Context, sourcePath: string, serverId: string,
-    name: string, format: string, acquisitionUrl: string, remoteSize: number): Promise<Book> {
+    name: string, format: string, acquisitionUrl: string, remoteSize: number,
+    documentHash: string = ''): Promise<Book> {
     if (!LocalBookService.isSupportedFormat(format)) throw new Error(LocalBookService.UNSUPPORTED_FORMAT_MESSAGE);
     const identity = LocalBookService.opdsBookUrl(serverId, acquisitionUrl);
     const storageVariables: Record<string, string> = {
@@ -707,6 +708,8 @@ export class LocalBookService {
       'opdsAcquisitionUrl': acquisitionUrl,
       'opdsDownloadedAt': `${Date.now()}`
     };
+    // 原文件的指纹，BookOrbit 进度同步靠它认书（见 BookOrbitProgressSync）。
+    if (documentHash) storageVariables['opdsDocumentHash'] = documentHash;
     return await LocalBookService.importBook(context, sourcePath, format, name, identity,
       '', '', '', 0, 0, storageVariables, 'OPDS');
   }
