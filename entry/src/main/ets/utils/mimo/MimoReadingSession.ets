@@ -139,6 +139,9 @@ export class MimoReadingSession {
   private paused: boolean = false;
   private resumeWaiters: (() => void)[] = [];
   private active: boolean = false;
+  private static readonly TRIM_EVERY_WRITES: number = 16;
+  private static trimCountdowns: Map<string, number> = new Map<string, number>();
+  private static trimming: Set<string> = new Set<string>();
   private static readonly CAST_SAMPLE_RATE: number = 24000;
   private http: HttpTtsReader | null = null;
   private castPending: Map<string, Promise<ArrayBuffer>> = new Map<string, Promise<ArrayBuffer>>();
@@ -346,14 +349,31 @@ export class MimoReadingSession {
     if (!fs.accessSync(path)) fs.mkdirSync(path, true);
     return path;
   }
+  /**
+   * 每个目录写 16 次才清理一次（首次也清），在后台异步跑：缓存满后每写一段都列目录、逐个读文件大小，
+   * 几百个文件的同步调用会让朗读中的翻页、菜单顿一下。上限因此最多被超出 16 个文件。
+   */
   private trimCache(path: string, limit: number): void {
+    const countdown = MimoReadingSession.trimCountdowns.get(path) || 0;
+    if (countdown > 0) {
+      MimoReadingSession.trimCountdowns.set(path, countdown - 1);
+      return;
+    }
+    if (MimoReadingSession.trimming.has(path)) return;
+    MimoReadingSession.trimCountdowns.set(path, MimoReadingSession.TRIM_EVERY_WRITES);
+    MimoReadingSession.trimming.add(path);
+    MimoReadingSession.trimCacheNow(path, limit).catch((): void => {}).finally((): void => {
+      MimoReadingSession.trimming.delete(path);
+    });
+  }
+  private static async trimCacheNow(path: string, limit: number): Promise<void> {
     let total = 0;
-    // Stat each file once; sorting with statSync in the comparator costs O(n log n) disk calls.
+    // Stat each file once; sorting with stat in the comparator costs O(n log n) disk calls.
     const files: MimoCacheFile[] = [];
-    for (const name of fs.listFileSync(path)) {
+    for (const name of await fs.listFile(path)) {
       if (!/^[a-f0-9]{64}\.(pcm|json)$/.test(name)) continue;
       try {
-        const stat = fs.statSync(path + '/' + name);
+        const stat = await fs.stat(path + '/' + name);
         files.push(new MimoCacheFile(path + '/' + name, stat.size, stat.mtime));
         total += stat.size;
       } catch (_) {}
@@ -362,7 +382,7 @@ export class MimoReadingSession {
     files.sort((a: MimoCacheFile, b: MimoCacheFile): number => a.mtime - b.mtime);
     for (const file of files) {
       if (total <= limit) break;
-      try { fs.unlinkSync(file.path); total -= file.size; } catch (_) {}
+      try { await fs.unlink(file.path); total -= file.size; } catch (_) {}
     }
   }
   /**
@@ -387,10 +407,18 @@ export class MimoReadingSession {
       finally { fs.closeSync(file); }
     } catch (_) { return null; }
   }
-  private writeAudio(path: string, pcm: ArrayBuffer, directory: string): void {
-    const file = fs.openSync(path + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
-    try { fs.writeSync(file.fd, pcm); } finally { fs.closeSync(file); }
-    fs.renameSync(path + '.tmp', path);
+  /** 先写 .tmp 再改名，hasAudio/readAudio 不会读到写了一半的文件。 */
+  private async writeAudio(path: string, pcm: ArrayBuffer, directory: string): Promise<void> {
+    const file = await fs.open(path + '.tmp', fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+    try {
+      let offset = 0;
+      while (offset < pcm.byteLength) {
+        const count = await fs.write(file.fd, offset === 0 ? pcm : pcm.slice(offset));
+        if (count <= 0) throw new Error('写入失败');
+        offset += count;
+      }
+    } finally { await fs.close(file); }
+    await fs.rename(path + '.tmp', path);
     this.trimCache(directory, 64 * 1024 * 1024);
   }
   private async analyze(key: string, batch: MimoUnit[], book: string, bookName: string, context: string,
@@ -793,7 +821,7 @@ export class MimoReadingSession {
       const pcm = await this.aheadClient.synthesize(key, segment.speech, segment.voice, segment.style,
         async (_pcm: ArrayBuffer): Promise<void> => {});
       if (this.live(generation) && revision === MimoStore.voiceRevision && this.audioPlausible(segment, pcm)) {
-        this.writeAudio(segment.cachePath, pcm, audioDir);
+        await this.writeAudio(segment.cachePath, pcm, audioDir);
       }
     } catch (_) {
       // 轮到这一段时照常边合成边播。
@@ -914,7 +942,7 @@ export class MimoReadingSession {
               async (_pcm: ArrayBuffer): Promise<void> => {});
             if (generation === this.generation && revision === MimoStore.voiceRevision &&
               this.audioPlausible(segment, pcm)) {
-              this.writeAudio(segment.cachePath, pcm, audioDir);
+              await this.writeAudio(segment.cachePath, pcm, audioDir);
             }
           } catch (_) {
             // The segment is requested again, streaming, when its turn comes.
@@ -1084,7 +1112,10 @@ export class MimoReadingSession {
           try {
             const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style, receive);
             await this.ready(generation);
-            if (this.audioPlausible(segment, pcm)) this.writeAudio(segment.cachePath, pcm, audioDir);
+            if (this.audioPlausible(segment, pcm)) {
+              // 写缓存失败不影响这一段已经播出去的声音。
+              await this.writeAudio(segment.cachePath, pcm, audioDir).catch((): void => {});
+            }
           } catch (error) {
             // A settings edit before the first audible buffer must not play a stale request or skip text.
             if (!focused && generation === this.generation && revision !== MimoStore.voiceRevision) continue;

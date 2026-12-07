@@ -425,7 +425,11 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
   openSync:(p,mode)=>({fd:p}),OpenMode:{CREATE:1,WRITE_ONLY:2,TRUNC:4,READ_ONLY:8},
   writeSync:(p,b)=>{files.set(p,Buffer.from(b));return files.get(p).length},closeSync:()=>{},
   readSync:(p,b)=>{new Uint8Array(b).set(files.get(p));return files.get(p).length},
-  renameSync:(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlinkSync:p=>files.delete(p)};
+  renameSync:(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlinkSync:p=>files.delete(p),
+  open:async(p,mode)=>({fd:p}),write:async(p,b)=>{files.set(p,Buffer.from(b));return files.get(p).length},close:async()=>{},
+  rename:async(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlink:async p=>{files.delete(p)},
+  listFile:async p=>[...files.keys()].filter(k=>k.startsWith(p+'/')).map(k=>k.slice(p.length+1)),
+  stat:async p=>{if(!files.has(p))throw Error('missing');return {size:files.get(p).length,mtime:0}}};
 class Player {write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
 class Client {
   stop(){clientStops++;}

@@ -61,6 +61,7 @@ import {
   CustomThemeSchemeStore
 } from '../utils/CustomThemeSchemeStore';
 import { BookIdentity } from '../utils/BookIdentity';
+import { CloudSyncHashTask } from './CloudSyncHashTask';
 import { LocalBookService } from '../core/book/LocalBookService';
 import { PlatformInfo } from '../platform/PlatformInfo';
 
@@ -266,6 +267,13 @@ export class CloudSyncRunResult {
 }
 
 export class CloudSyncCoordinator {
+  /** 见 identity()。 */
+  private static identityMemo: Map<string, string> = new Map<string, string>();
+  private static textEncoder: util.TextEncoder = new util.TextEncoder();
+  /** 见 applyChanges：应用一页远端变更期间攒着界面通知。 */
+  private static notifyBatchDepth: number = 0;
+  private static pendingSourceNotify: boolean = false;
+  private static pendingMarkNotify: boolean = false;
   static readonly TRIGGER_CHANGE: string = 'change';
   static readonly TRIGGER_FOREGROUND: string = 'foreground';
   static readonly TRIGGER_BACKGROUND: string = 'background';
@@ -900,19 +908,22 @@ export class CloudSyncCoordinator {
   private static takeOperationBatch(remaining: CloudSyncOperation[]): CloudSyncOperation[] {
     const result: CloudSyncOperation[] = [];
     let estimatedBytes = 2048;
-    const encoder = new util.TextEncoder();
-    while (remaining.length > 0 && result.length < CloudSyncCoordinator.MAX_BATCH_OPERATIONS) {
-      const operation = remaining[0];
+    const encoder = CloudSyncCoordinator.textEncoder;
+    // 先数出这一批取多少条，最后一次从头部摘掉：逐条 shift() 每次都要挪动剩下的全部操作。
+    let index = 0;
+    while (index < remaining.length && result.length < CloudSyncCoordinator.MAX_BATCH_OPERATIONS) {
+      const operation = remaining[index];
       if (!operation) break;
       const operationBytes = encoder.encodeInto(JSON.stringify(operation)).byteLength + 1;
       if (result.length > 0 &&
         estimatedBytes + operationBytes > CloudSyncCoordinator.MAX_BATCH_BYTES) {
         break;
       }
-      remaining.shift();
       result.push(operation);
       estimatedBytes += operationBytes;
+      index++;
     }
+    remaining.splice(0, index);
     return result;
   }
 
@@ -1137,12 +1148,36 @@ export class CloudSyncCoordinator {
       }
     }
 
-    result.push(...await CloudSyncCoordinator.buildPreferenceEntities(context));
+    result.push(...await CloudSyncCoordinator.buildPreferenceEntitiesUnhashed(context));
+    await CloudSyncCoordinator.fillContentHashes(result);
     return result;
+  }
+
+  /**
+   * 给 entity() 建出来的同步项补内容摘要。几千个实体的 SHA-256 放在后台线程里算；线程池出故障时
+   * 退回主线程逐个算，结果相同。
+   */
+  private static async fillContentHashes(entities: LocalSyncEntity[]): Promise<void> {
+    const pending = entities.filter((entity: LocalSyncEntity): boolean => !entity.contentHash);
+    if (pending.length === 0) return;
+    let hashes: string[] = [];
+    try {
+      hashes = await CloudSyncHashTask.digestAll(pending.map((entity: LocalSyncEntity): string => entity.payloadJson));
+    } catch (error) {
+      console.warn('后台计算同步摘要失败，改在主线程计算:', error);
+      hashes = pending.map((entity: LocalSyncEntity): string => CloudSyncCoordinator.digest(entity.payloadJson));
+    }
+    for (let i = 0; i < pending.length; i++) pending[i].contentHash = hashes[i];
   }
 
   /** 设置类同步项（阅读设置、主题、替换规则、外观等）。新装机基准和设置历史也用它取本机当前内容。 */
   private static async buildPreferenceEntities(context: Context): Promise<LocalSyncEntity[]> {
+    const result = await CloudSyncCoordinator.buildPreferenceEntitiesUnhashed(context);
+    await CloudSyncCoordinator.fillContentHashes(result);
+    return result;
+  }
+
+  private static async buildPreferenceEntitiesUnhashed(context: Context): Promise<LocalSyncEntity[]> {
     const result: LocalSyncEntity[] = [];
     const readerSettings = await ReaderSettingsStore.load(context);
     const safeReaderSettings = ReaderPreferencesSync.toPayload(readerSettings);
@@ -1450,6 +1485,26 @@ export class CloudSyncCoordinator {
       return priority !== 0 ? priority : left.sequenceId - right.sequenceId;
     });
     let applied = 0;
+    // 一页变更里每条书源、书籍标记都会发一次界面通知（发现页随之重读书源），整页应用完再各发一次。
+    CloudSyncCoordinator.notifyBatchDepth++;
+    try {
+      applied = await CloudSyncCoordinator.applyOrderedChanges(context, db, ordered, state, deviceId, settings);
+    } finally {
+      CloudSyncCoordinator.notifyBatchDepth--;
+      if (CloudSyncCoordinator.notifyBatchDepth === 0) CloudSyncCoordinator.flushBatchedNotifications();
+    }
+    return applied;
+  }
+
+  private static async applyOrderedChanges(
+    context: Context,
+    db: AppDatabase,
+    ordered: CloudSyncChange[],
+    state: CloudSyncLocalState,
+    deviceId: string,
+    settings: CloudSyncSettings
+  ): Promise<number> {
+    let applied = 0;
     for (const change of ordered) {
       if (!CloudSyncCoordinator.scopeAllows(settings, change.entityType)) {
         continue;
@@ -1543,7 +1598,7 @@ export class CloudSyncCoordinator {
         }
         await db.saveBookMark(incoming);
         entityState.localKey = incoming.workKey;
-        BookMarkService.notifyChanged();
+        CloudSyncCoordinator.notifyMarksChanged();
       }
     } else if (entityType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
       const incoming = ReadWorkMergeSync.parse(JSON.parse(raw) as Object);
@@ -1736,7 +1791,7 @@ export class CloudSyncCoordinator {
       }
       if (workKey) {
         await db.deleteBookMark(workKey);
-        BookMarkService.notifyChanged();
+        CloudSyncCoordinator.notifyMarksChanged();
       }
     } else if (entityType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
       await CloudSyncCoordinator.applyMergeDelete(context, entityId, entityState.localKey);
@@ -2138,8 +2193,31 @@ export class CloudSyncCoordinator {
   }
 
   private static notifyBookSourcesChanged(): void {
+    if (CloudSyncCoordinator.notifyBatchDepth > 0) {
+      CloudSyncCoordinator.pendingSourceNotify = true;
+      return;
+    }
     const revision = AppStorage.get<number>('bookSourceOrderRevision') || 0;
     AppStorage.setOrCreate('bookSourceOrderRevision', revision + 1);
+  }
+
+  private static notifyMarksChanged(): void {
+    if (CloudSyncCoordinator.notifyBatchDepth > 0) {
+      CloudSyncCoordinator.pendingMarkNotify = true;
+      return;
+    }
+    BookMarkService.notifyChanged();
+  }
+
+  private static flushBatchedNotifications(): void {
+    if (CloudSyncCoordinator.pendingSourceNotify) {
+      CloudSyncCoordinator.pendingSourceNotify = false;
+      CloudSyncCoordinator.notifyBookSourcesChanged();
+    }
+    if (CloudSyncCoordinator.pendingMarkNotify) {
+      CloudSyncCoordinator.pendingMarkNotify = false;
+      BookMarkService.notifyChanged();
+    }
   }
 
   private static entity(entityType: string, entityId: string, payload: Object,
@@ -2148,7 +2226,8 @@ export class CloudSyncCoordinator {
     result.entityType = entityType;
     result.entityId = entityId;
     result.payloadJson = jsonbSafeJson(JSON.stringify(payload));
-    result.contentHash = CloudSyncCoordinator.digest(result.payloadJson);
+    // 内容摘要由 fillContentHashes 一批在后台线程里补上（buildLocalEntities / buildPreferenceEntities）。
+    result.contentHash = '';
     result.localKey = localKey;
     result.label = label;
     return result;
@@ -2266,13 +2345,23 @@ export class CloudSyncCoordinator {
     }
   }
 
+  /**
+   * 实体标识是键的摘要，每次同步对每个实体都要算一遍，应用远端删除时还要对整表逐行算来找对应的那条；
+   * 键不变结果就不变，记住它。
+   */
   private static identity(prefix: string, value: string): string {
-    return `${prefix}_${CloudSyncCoordinator.digest(value)}`;
+    const memoKey = `${prefix}\u0001${value}`;
+    const known = CloudSyncCoordinator.identityMemo.get(memoKey);
+    if (known !== undefined) return known;
+    const id = `${prefix}_${CloudSyncCoordinator.digest(value)}`;
+    if (CloudSyncCoordinator.identityMemo.size >= 50000) CloudSyncCoordinator.identityMemo.clear();
+    CloudSyncCoordinator.identityMemo.set(memoKey, id);
+    return id;
   }
 
   private static digest(value: string): string {
     const md = cryptoFramework.createMd('SHA256');
-    md.updateSync({ data: new util.TextEncoder().encodeInto(value) });
+    md.updateSync({ data: CloudSyncCoordinator.textEncoder.encodeInto(value) });
     const data = md.digestSync().data;
     let result = '';
     for (const byte of data) {

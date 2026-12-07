@@ -351,9 +351,13 @@ export class AudioOfflineStore {
     let failure = '';
     let timer = -1;
     let lastMetaAt = 0;
+    // 收到的数据按顺序异步写盘（逐块 writeSync 都落在主线程上）；flushed 是已经写进文件的长度，
+    // 断点续传记的是它，收到但还没写完的不算。
+    let writeChain: Promise<void> = Promise.resolve();
+    let flushed = 0;
     const current: AudioPartialMeta = meta;
     const saveMeta = (): void => {
-      current.bytes = offset;
+      current.bytes = flushed;
       current.updatedAt = Date.now();
       AudioOfflineStore.writeMeta(metaPath, current);
     };
@@ -372,12 +376,16 @@ export class AudioOfflineStore {
         };
         const complete = (): void => {
           if (!ended || !accepted || failure) return;
-          if (playlistText) {
-            result.playlist = playlistText;
-            resolve();
-          } else if (offset < AudioOfflineStore.MIN_AUDIO_BYTES) fail('音频地址返回的内容过小，不是有效音频');
-          else if (expectedEnd > 0 && offset !== expectedEnd) fail('音频下载不完整');
-          else resolve();
+          // 等排着的写盘做完再判断与收尾。
+          writeChain.then((): void => {
+            if (failure) return;
+            if (playlistText) {
+              result.playlist = playlistText;
+              resolve();
+            } else if (offset < AudioOfflineStore.MIN_AUDIO_BYTES) fail('音频地址返回的内容过小，不是有效音频');
+            else if (expectedEnd > 0 && offset !== expectedEnd) fail('音频下载不完整');
+            else resolve();
+          });
         };
         client.on('headersReceive', (value: Object): void => {
           const map = (value || {}) as Record<string, Object>;
@@ -400,6 +408,7 @@ export class AudioOfflineStore {
           }
           current.etag = etag;
           current.lastModified = lastModified;
+          flushed = offset;
           decided = true;
           if (/^(?:text\/html|application\/(?:json|xml))/.test(contentType)) fail('音频地址返回的不是音频');
           else if (expectedEnd > offset) {
@@ -426,16 +435,23 @@ export class AudioOfflineStore {
             playlistText += AudioOfflineStore.decodeText(chunk);
             return;
           }
-          if (!decided) offset = 0;
-          try {
+          if (!decided) {
+            offset = 0;
+            flushed = 0;
+          }
+          const at = offset;
+          const data = chunk.slice(0);
+          offset += data.byteLength;
+          writeChain = writeChain.then(async (): Promise<void> => {
+            if (failure) return;
             let written = 0;
-            while (written < chunk.byteLength) {
-              const count = fs.writeSync(output.fd, chunk.slice(written), { offset: offset + written });
+            while (written < data.byteLength) {
+              const count = await fs.write(output.fd, data.slice(written), { offset: at + written });
               if (count <= 0) throw new Error('write failed');
               written += count;
             }
-            offset += chunk.byteLength;
-          } catch (_) { fail(AudioOfflineStore.STORAGE_FAILURE); return; }
+            flushed = at + data.byteLength;
+          }).catch((): void => fail(AudioOfflineStore.STORAGE_FAILURE));
           task.onProgress?.(offset, expectedEnd);
           if (Date.now() - lastMetaAt > 2000) {
             lastMetaAt = Date.now();
@@ -473,8 +489,9 @@ export class AudioOfflineStore {
     } finally {
       if (timer >= 0) clearInterval(timer);
       try { client.off('headersReceive'); client.off('dataReceive'); client.off('dataEnd'); client.destroy(); } catch (_) {}
+      await writeChain.catch((): void => {});
       try { await fs.close(output); } catch (_) {}
-      if (failure && offset > 0 && !result.playlist) saveMeta();
+      if (failure && flushed > 0 && !result.playlist) saveMeta();
       if (failure === '音频地址返回的不是音频' || failure.startsWith('音频地址返回的内容过小')) {
         AudioOfflineStore.dropPartial(base);
       }

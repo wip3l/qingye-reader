@@ -69,6 +69,7 @@ export class HttpTtsReader {
   static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 60000;
   private static readonly CACHE_DIR_NAME: string = 'http_tts';
   private static readonly MAX_CACHE_FILES: number = 600;
+  private static readonly PRUNE_EVERY_WRITES: number = 32;
   // A hung upstream (half-open DNS, stalled TLS, a rate limiter that never answers) used to block
   // one sentence for five minutes. The read timeout is what the "timeout" URL option raises for
   // slow synthesizers; the connect timeout never exceeds its default.
@@ -83,6 +84,9 @@ export class HttpTtsReader {
   private currentClients: http.HttpRequest[] = [];
   private loginPromptedAt: Record<string, number> = {};
   private protectedCachePaths: Map<string, number> = new Map<string, number>();
+  /** 再写几段缓存后清理一次：缓存满后每段都列目录、逐个读修改时间，朗读时主线程会顿一下。 */
+  private pruneCountdown: number = 0;
+  private pruning: boolean = false;
   // 播放中途改的倍速，0 表示没改过（按各段合成时的倍速放）；stop() 清零。
   private liveSpeed: number = 0;
   // 正在播的是不是由播放器变速的音频：只有这时中途改倍速才要通知播放器。
@@ -368,10 +372,10 @@ export class HttpTtsReader {
         throw new Error('非 PCM 音频需要应用缓存目录');
       }
       this.assertGeneration(generation);
-      this.writeCacheFile(cachePath, buffer);
-      // listFileSync order is not an age order. Exclude the freshly written file so
+      await this.writeCacheFile(cachePath, buffer);
+      // Listing order is not an age order. Exclude the freshly written file so
       // pruning cannot delete the same file that is about to be returned.
-      this.pruneCache(cachePath);
+      this.schedulePruneCache(cachePath);
       return this.audioFromFile(cachePath, contentType, speed);
     } finally {
       this.currentClients = this.currentClients.filter((item: http.HttpRequest) => item !== client);
@@ -957,29 +961,48 @@ export class HttpTtsReader {
     return audio;
   }
 
-  private writeCacheFile(path: string, buffer: ArrayBuffer): void {
-    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+  private async writeCacheFile(path: string, buffer: ArrayBuffer): Promise<void> {
+    const file = await fs.open(path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
     try {
-      fs.writeSync(file.fd, buffer);
+      let offset = 0;
+      while (offset < buffer.byteLength) {
+        const count = await fs.write(file.fd, offset === 0 ? buffer : buffer.slice(offset));
+        if (count <= 0) throw new Error('写入失败');
+        offset += count;
+      }
     } finally {
-      fs.closeSync(file);
+      await fs.close(file);
     }
   }
 
-  private pruneCache(excludedPath: string = ''): void {
+  /** 每 32 段清理一次（首段也清一次），缓存最多超出上限 32 个文件；清理在后台跑，不挡这一段播放。 */
+  private schedulePruneCache(excludedPath: string): void {
+    if (this.pruneCountdown > 0) {
+      this.pruneCountdown--;
+      return;
+    }
+    if (this.pruning) return;
+    this.pruneCountdown = HttpTtsReader.PRUNE_EVERY_WRITES;
+    this.pruning = true;
+    this.pruneCache(excludedPath).catch((): void => {}).finally((): void => {
+      this.pruning = false;
+    });
+  }
+
+  private async pruneCache(excludedPath: string = ''): Promise<void> {
     const dir = this.cacheDir();
     if (!dir) return;
     try {
-      const listed = fs.listFileSync(dir).filter((name: string) => !!name);
+      const listed = (await fs.listFile(dir)).filter((name: string) => !!name);
       if (listed.length <= HttpTtsReader.MAX_CACHE_FILES) return;
-      const files = this.oldestFirst(dir, listed);
+      const files = await this.oldestFirst(dir, listed);
       const removeCount = files.length - HttpTtsReader.MAX_CACHE_FILES;
       let removed = 0;
       for (let i = 0; i < files.length && removed < removeCount; i++) {
         const filePath = `${dir}/${files[i]}`;
         if (filePath === excludedPath || (this.protectedCachePaths.get(filePath) || 0) > 0) continue;
         try {
-          fs.unlinkSync(filePath);
+          await fs.unlink(filePath);
           removed++;
         } catch (_) {
         }
@@ -989,11 +1012,11 @@ export class HttpTtsReader {
   }
 
   /** Cache files of a directory, least recently written first, so pruning removes the stalest audio. */
-  private oldestFirst(dir: string, names: string[]): string[] {
+  private async oldestFirst(dir: string, names: string[]): Promise<string[]> {
     const times = new Map<string, number>();
     for (const name of names) {
       try {
-        times.set(name, fs.statSync(`${dir}/${name}`).mtime);
+        times.set(name, (await fs.stat(`${dir}/${name}`)).mtime);
       } catch (_) {
         times.set(name, 0);
       }

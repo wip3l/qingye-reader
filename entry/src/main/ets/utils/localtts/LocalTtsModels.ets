@@ -753,6 +753,9 @@ export class LocalTtsModels {
     let failure = '';
     let timer = -1;
     let completed = false;
+    // 模型文件几十到几百 MB：逐块同步写盘、同步累计哈希都在主线程上，下载时界面会一顿一顿。
+    // 改为按到达顺序排队异步写入与累计哈希，收尾前等队列做完。
+    let writeChain: Promise<void> = Promise.resolve();
     try {
       await new Promise<void>((resolve, reject): void => {
         let ended = false;
@@ -765,26 +768,30 @@ export class LocalTtsModels {
         };
         const complete = (): void => {
           if (!ended || !accepted || failure) return;
-          if (received !== file.downloadBytes()) fail('音色文件下载不完整，请重试');
-          else resolve();
+          writeChain.then((): void => {
+            if (failure) return;
+            if (received !== file.downloadBytes()) fail('音色文件下载不完整，请重试');
+            else resolve();
+          });
         };
         client.on('dataReceive', (chunk: ArrayBuffer): void => {
           if (failure) return;
           if (LocalTtsModels.downloadCancelled) { fail('已取消下载'); return; }
           if (received + chunk.byteLength > file.downloadBytes()) { fail('音色文件大小异常'); return; }
-          try {
+          const data = chunk.slice(0);
+          received += data.byteLength;
+          const receivedNow = received;
+          writeChain = writeChain.then(async (): Promise<void> => {
+            if (failure) return;
             let offset = 0;
-            while (offset < chunk.byteLength) {
-              const count = fs.writeSync(output.fd, chunk.slice(offset));
+            while (offset < data.byteLength) {
+              const count = await fs.write(output.fd, data.slice(offset));
               if (count <= 0) throw new Error('写入失败');
               offset += count;
             }
-            digest.updateSync({ data: new Uint8Array(chunk) });
-            received += chunk.byteLength;
-            progress(received);
-          } catch (_) {
-            fail('无法保存音色文件，请检查存储空间后重试');
-          }
+            await digest.update({ data: new Uint8Array(data) });
+            progress(receivedNow);
+          }).catch((): void => fail('无法保存音色文件，请检查存储空间后重试'));
         });
         client.on('dataEnd', (): void => { ended = true; complete(); });
         const deadline = Date.now() + 20 * 60 * 1000;
@@ -806,6 +813,7 @@ export class LocalTtsModels {
     } finally {
       if (timer >= 0) clearInterval(timer);
       try { client.off('dataReceive'); client.off('dataEnd'); client.destroy(); } catch (_) {}
+      await writeChain.catch((): void => {});
       await fs.close(output);
       if (completed) {
         await fs.rename(temp, path);
