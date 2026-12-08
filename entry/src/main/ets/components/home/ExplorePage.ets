@@ -100,6 +100,10 @@ export struct ExplorePage {
   private pageKeysCache: string[] = [];
   private pageKeysEntries: ExploreEntry[] | null = null;
   private pageKeysSignature: string = '';
+  /** getActiveEntries 的结果与它对应的分类列表、筛选条件。 */
+  private activeEntriesCache: ExploreEntry[] = [];
+  private activeEntriesOf: ExploreEntry[] | null = null;
+  private activeEntriesSignature: string = '';
   @State sourceOptions: ExploreSourceOption[] = [];
   private exploreSourceDataSource: ExploreSourceOptionDataSource = new ExploreSourceOptionDataSource();
   @StorageLink('bookSourceGroupOrder') @Watch('onSourceGroupOrderChanged') sourceGroupOrderRaw: string = '';
@@ -2335,7 +2339,22 @@ export struct ExplorePage {
     });
   }
 
+  /**
+   * 当前书源、当前模式下的分类。侧栏、总览每画一行都按下标取标题，几百行时每行都整份过滤一遍，
+   * 第一次进发现要卡一百多毫秒；分类列表与筛选条件没变时复用上次的结果。
+   * 每次都先读这几个状态变量，界面绑定的依赖照常登记。调用方不得修改返回的数组。
+   */
   getActiveEntries(): ExploreEntry[] {
+    const entries = this.entries;
+    const signature = `${this.selectedSourceUrl}\n${this.selectedPlatform}\n${this.entryGroupMode}\n${entries.length}`;
+    if (this.activeEntriesOf === entries && this.activeEntriesSignature === signature) return this.activeEntriesCache;
+    this.activeEntriesCache = this.computeActiveEntries();
+    this.activeEntriesOf = entries;
+    this.activeEntriesSignature = signature;
+    return this.activeEntriesCache;
+  }
+
+  computeActiveEntries(): ExploreEntry[] {
     const sourceEntries = !this.selectedSourceUrl ? this.entries :
       this.entries.filter(entry => entry.sourceUrl === this.selectedSourceUrl);
     if (!this.selectedPlatform) return sourceEntries;

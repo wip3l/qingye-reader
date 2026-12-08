@@ -30,7 +30,7 @@ function methods(code, names) {
   });
   return vm.runInContext(stripTypeScriptTypes(`({${bodies.join(',')}})`), context);
 }
-const names = ['loadEntries', 'getActiveEntries', 'exploreCategoryEntries', 'getEntryGroupNames',
+const names = ['loadEntries', 'getActiveEntries', 'computeActiveEntries', 'exploreCategoryEntries', 'getEntryGroupNames',
   'entryGroupKey', 'explorePlatformLabel', 'normalizeSelectedPlatform', 'restoreExploreCategory',
   'selectExploreCategory', 'getSelectedSourcePlatforms', 'getSelectedSourceUrl', 'getSelectedSourceOption',
   'currentExploreEntryKey', 'switchExplorePlatform', 'explorePageKeys'];
