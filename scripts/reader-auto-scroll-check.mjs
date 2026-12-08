@@ -29,7 +29,9 @@ const names = ['startReaderAutoScroll', 'toggleReaderAutoScroll', 'pauseReaderAu
   'clampTtsMiniPlayerPositionX', 'clampTtsMiniPlayerPositionY',
   'readerAutoScrollSessionOffset', 'setReaderAutoScrollMode', 'resetReaderBlinds', 'publishReaderBlindsColumn',
   'handleReaderBlindsTap', 'runReaderTapLayerAction', 'commitReaderTapAction', 'advanceReaderBlinds',
-  'startReaderAutoScrollTicker', 'stopReaderAutoScrollTicker', 'ensureReaderAutoScrollSync'];
+  'startReaderAutoScrollTicker', 'stopReaderAutoScrollTicker', 'ensureReaderAutoScrollSync',
+  'isReaderAutoScrollTapPause', 'showReaderAutoScrollTapHintOnce', 'handleReaderAutoScrollPauseTap',
+  'flashReaderAutoScrollTap', 'hideReaderAutoScrollTapFlash'];
 let now = 1000;
 let id = 0;
 const timers = new Map();
@@ -42,6 +44,8 @@ function vsync(targetMs) {
 }
 let storedSpeed = 20;
 let storedMode = 'scroll';
+let storedTapHint = 0;
+const toasts = [];
 const sandbox = vm.createContext({
   console, Date: { now: () => now },
   // 自动滚动时让缓存任务两章之间多歇一会儿；这里只记开关。
@@ -66,13 +70,14 @@ const sandbox = vm.createContext({
   ReaderAutoScrollCapsule: { WIDTH: 184, HEIGHT: 46 },
   ReaderTtsCapsule: { WIDTH: 184, HEIGHT: 46 },
   ReaderComicMode: { WEBTOON: 'webtoon', isPaged: mode => ['ltr', 'rtl'].includes(mode) },
-  HdsFeedback: { showToast() {} },
+  HdsFeedback: { showToast(message) { toasts.push(message); } },
   ReaderTtsFloatingSession: { pause: async () => {}, isOwner: () => false },
   preferences: { getPreferences: async () => ({
-    get: async key => key === 'mode' ? storedMode : storedSpeed,
+    get: async key => key === 'mode' ? storedMode : key === 'tapHintShown' ? storedTapHint : storedSpeed,
     put: async (key, value) => {
       await Promise.resolve();
       if (key === 'mode') { storedMode = value; return; }
+      if (key === 'tapHintShown') { storedTapHint = value; return; }
       storedSpeed = value; persisted.push(value);
     },
     flush: async () => {},
@@ -114,6 +119,9 @@ function fixture() {
     readerAutoScrollWaitingSince: 0, readerAutoScrollTimer: -1, readerAutoScrollClock: new Clock(),
     readerAutoScrollSync: null, readerAutoScrollSyncStarted: false,
     readerAutoScrollTapTimer: -1, readerAutoScrollTapAt: 0,
+    // 下面已有的手势用例按老用户的“单击菜单”写；单击暂停另有用例。
+    readerAutoScrollTapMode: 'menu', readerAutoScrollTapHintChecked: false, readerAutoScrollTapWasPaused: false,
+    readerAutoScrollTapX: NaN, readerAutoScrollTapY: NaN, readerAutoScrollTapFlash: 0, readerAutoScrollTapFlashTimer: -1,
     readerAutoScrollDragHold: false, readerAutoScrollSettleSince: 0, readerAutoScrollSettleLastY: NaN,
     readerAutoScrollSettleStill: 0,
     readerBlinds: { ensureColumns() {}, columns: [] }, readerBlindsSurfaces: new Map(),
@@ -307,6 +315,50 @@ p.stopReaderAutoScroll(false);
 p = fixture(); tap(p); now += 210; touch(p, 0); now += 105; touch(p, 2);
 assert.equal(p.readerAutoScrollPaused, true, 'double-tap gap excludes the second press duration');
 assert.equal(p.shortTaps, 0, 'second press must cancel the pending menu before its deadline');
+
+// 单击暂停（新用户默认）：单击立即暂停/继续，双击撤回第一击、恢复原来的滚动状态并呼出菜单。
+const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
+p = fixture(); p.readerAutoScrollTapMode = 'pause';
+tap(p);
+assert.equal(p.readerAutoScrollPaused, true, 'pause mode: a single tap pauses at once');
+assert.equal(p.readerAutoScrollTapFlash, 1, 'pause mode: the pause mark flashes');
+assert.equal(p.shortTaps, 0, 'pause mode: a single tap never opens the menu');
+now += 100; tap(p); await settle();
+assert.equal(p.readerAutoScrollPaused, false, 'pause mode: double tap undoes the first tap and keeps scrolling');
+assert.equal(p.showMenu, true, 'pause mode: double tap opens the menu');
+assert.equal(p.readerAutoScrollTapFlash, 0, 'pause mode: double tap hides the flash');
+p.stopReaderAutoScroll(false);
+
+p = fixture(); p.readerAutoScrollTapMode = 'pause'; p.readerAutoScrollPaused = true;
+tap(p); await settle();
+assert.equal(p.readerAutoScrollPaused, false, 'pause mode: a single tap resumes paused scroll');
+assert.equal(p.readerAutoScrollTapFlash, 2, 'pause mode: the play mark flashes');
+now += 100; tap(p); await settle();
+assert.equal(p.readerAutoScrollPaused, true, 'pause mode: double tap from paused stays paused');
+assert.equal(p.showMenu, true, 'pause mode: double tap from paused opens the menu');
+p.stopReaderAutoScroll(false);
+
+p = fixture(); p.readerAutoScrollTapMode = 'pause';
+tap(p); now += 301; fireTimer(p.readerAutoScrollTapTimer); tap(p); await settle();
+assert.equal(p.readerAutoScrollPaused, false, 'pause mode: two taps outside the window pause then resume');
+assert.notEqual(p.showMenu, true, 'pause mode: separate single taps never open the menu');
+fireTimer(p.readerAutoScrollTapFlashTimer);
+assert.equal(p.readerAutoScrollTapFlash, 0, 'pause mode: the flash fades out by itself');
+p.stopReaderAutoScroll(false);
+
+// 第一次以单击暂停开始自动滚动时提示一次手势；单击菜单模式和以后都不再提示。
+toasts.length = 0; storedTapHint = 0;
+p = fixture(); p.readerAutoScrollTapMode = 'pause'; p.readerAutoScrollPaused = true;
+await p.startReaderAutoScroll(); await settle(); await Store.writes;
+assert.deepEqual(toasts, ['单击正文暂停 / 继续 · 双击呼出菜单'], 'first pause-mode start shows the gesture hint');
+assert.equal(storedTapHint, 1, 'the hint is remembered');
+p.stopReaderAutoScroll(false);
+p = fixture(); p.readerAutoScrollTapMode = 'pause'; p.readerAutoScrollPaused = true;
+await p.startReaderAutoScroll(); await settle();
+p = fixture(); p.readerAutoScrollPaused = true; storedTapHint = 0;
+await p.startReaderAutoScroll(); await settle();
+assert.equal(toasts.length, 1, 'no hint again, and none in tap-for-menu mode');
+storedTapHint = 0; toasts.length = 0;
 
 p = fixture(); tap(p); now += 301; fireTimer(p.readerAutoScrollTapTimer);
 assert.equal(p.shortTaps, 1, 'single tap still opens reader controls');
@@ -517,8 +569,9 @@ gestures.handleLongPress({}); gestures.handlePanStart();
 gestures.handlePinchStart({ pinchCenterX: 0, pinchCenterY: 0 });
 assert.equal(pauses, 2, 'long press and pinch pause');
 assert.deepEqual(holds, [true], 'zoomed pan holds instead of pausing');
-assert.match(comicView, /interactionLayer\(this.doubleTapZoom \|\| this.autoScrollActive\)/,
-  'auto-scroll double tap remains enabled when zoom preference is off');
+// 自动滚动中：单击菜单模式不论缩放偏好都挂双击（双击暂停/继续）；单击暂停模式不挂，单击才能即时响应。
+assert.match(comicView, /interactionLayer\(this\.autoScrollActive \? !this\.autoScrollTapPause : this\.doubleTapZoom\)/,
+  'auto-scroll double tap follows the tap mode, and the zoom preference only applies outside auto-scroll');
 // Blinds mode: paged layout stays as it is, scroll readers temporarily get pages, taps wait for a double tap.
 assert.equal(await Store.loadMode({}), 'scroll', 'mode defaults to smooth scrolling');
 function blindsFixture(turnMode) {
