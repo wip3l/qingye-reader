@@ -100,6 +100,9 @@ export struct ReaderAutoScrollSpeedPanel {
   @Prop blindsAvailable: boolean = true;
   /** 百叶窗叶片效果：flip / fade / wipe。 */
   @Prop blindsEffect: string = 'flip';
+  /** 点按正文的方式：pause 单击暂停、双击菜单；menu 单击菜单、双击暂停。 */
+  @Prop tapMode: string = 'pause';
+  onTapMode: (tapMode: string) => void = (_tapMode: string): void => {};
   onSpeed: (speed: number) => void = (_speed: number): void => {};
   onMode: (mode: string) => void = (_mode: string): void => {};
   onBlindsEffect: (effect: string) => void = (_effect: string): void => {};
@@ -146,6 +149,22 @@ export struct ReaderAutoScrollSpeedPanel {
     .backgroundColor(this.blindsEffect === effect ? this.accentSurfaceColor : Color.Transparent)
     .accessibilityText(`${label}${this.blindsEffect === effect ? '，已选中' : ''}`)
     .onClick(() => this.onBlindsEffect(effect))
+  }
+
+  @Builder
+  tapOption(tapMode: string, title: string, sub: string) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 2 }) {
+        Text(title).fontSize(14)
+          .fontWeight(this.tapMode === tapMode ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.tapMode === tapMode ? this.accentColor : this.textColor).maxLines(1)
+        Text(sub).fontSize(11).fontColor(this.subTextColor).maxLines(1)
+      }.justifyContent(FlexAlign.Center)
+    }
+    .layoutWeight(1).height(50).borderRadius(13).padding(0)
+    .backgroundColor(this.tapMode === tapMode ? this.accentSurfaceColor : Color.Transparent)
+    .accessibilityText(`${title}，${sub}${this.tapMode === tapMode ? '，已选中' : ''}`)
+    .onClick(() => this.onTapMode(tapMode))
   }
 
   modeHint(): string {
@@ -230,6 +249,17 @@ export struct ReaderAutoScrollSpeedPanel {
           }, (speed: number): string => `${speed}`)
         }.width('100%')
 
+        Column({ space: 6 }) {
+          Text('点按正文').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.textColor)
+          Row({ space: 4 }) {
+            this.tapOption('pause', '单击暂停', '双击呼出菜单')
+            this.tapOption('menu', '单击呼出菜单', '双击暂停')
+          }
+          .width('100%').padding(3).borderRadius(16).backgroundColor(this.controlColor)
+          Text(this.tapMode === 'menu' ? '单击要稍等片刻确认不是双击，菜单会慢一拍' : '单击立即暂停或继续；双击呼出菜单，滚动状态不变')
+            .fontSize(12).fontColor(this.subTextColor).maxLines(2)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+
         Row({ space: 12 }) {
           Button({ type: ButtonType.Capsule }) {
             Text('结束').fontSize(14).fontColor(this.accentColor)
@@ -242,7 +272,7 @@ export struct ReaderAutoScrollSpeedPanel {
           }
           .layoutWeight(1).height(44).backgroundColor(this.accentColor).onClick(() => this.onToggle())
         }.width('100%')
-        Text(this.comic ? '双击正文暂停 / 继续 · 速度自动记住' : '双击正文暂停 / 继续 · 方式和速度自动记住')
+        Text(this.comic ? '速度和点按方式自动记住' : '方式、速度和点按方式自动记住')
           .fontSize(12).fontColor(this.subTextColor)
       }.width('100%').padding({ left: 24, right: 24, top: 8, bottom: 24 })
     }.width('100%').height('100%').scrollBar(BarState.Off)

@@ -206,7 +206,8 @@ import { ReaderAutoScrollCapsule, ReaderAutoScrollSpeedPanel } from '../componen
 import { ReaderAutoScrollClock } from '../core/reader/ReaderAutoScrollClock';
 import { ReaderSmoothMotion } from '../core/reader/ReaderSmoothMotion';
 import {
-  READER_AUTO_SCROLL_MODE_BLINDS, READER_AUTO_SCROLL_MODE_SCROLL, ReaderAutoScrollSettingsStore
+  READER_AUTO_SCROLL_MODE_BLINDS, READER_AUTO_SCROLL_MODE_SCROLL, READER_AUTO_SCROLL_TAP_PAUSE,
+  ReaderAutoScrollSettingsStore
 } from '../utils/ReaderAutoScrollSettingsStore';
 import { ReaderBlindsSpread } from '../core/reader/ReaderBlindsMotion';
 import {
@@ -759,6 +760,10 @@ struct ReadBookPage {
   @State readerAutoScrollBlindsSession: boolean = false;
   /** 百叶窗的叶片效果（READER_BLINDS_EFFECT_*），跟方式一起记住。 */
   @State readerAutoScrollBlindsEffect: string = READER_BLINDS_EFFECT_FLIP;
+  /** 自动滚动中点按正文的方式（READER_AUTO_SCROLL_TAP_*），默认单击暂停。 */
+  @State readerAutoScrollTapMode: string = READER_AUTO_SCROLL_TAP_PAUSE;
+  /** 单击暂停/继续后正中闪一下的图标：0 不显示，1 暂停，2 继续。 */
+  @State readerAutoScrollTapFlash: number = 0;
   /** 百叶窗画布对应的正文渲染版本；与 pageRenderVersion 不一致（刚翻页、重排）时先露出普通正文。 */
   @State readerBlindsRenderVersion: number = -1;
   // 正文查找：半模态里的关键字与结果、跳到结果后页底的胶囊，以及当前那一处的高亮（章内源文本位置）。
@@ -829,6 +834,10 @@ struct ReadBookPage {
   private readerAutoScrollTapAt: number = 0;
   private readerAutoScrollTapX: number = 0;
   private readerAutoScrollTapY: number = 0;
+  /** 单击暂停模式下第一击之前是否已暂停：双击时撤回第一击，回到这个状态再呼出菜单。 */
+  private readerAutoScrollTapWasPaused: boolean = false;
+  private readerAutoScrollTapFlashTimer: number = -1;
+  private readerAutoScrollTapHintChecked: boolean = false;
   /** 自动滚动进行中手指拖着正文：暂不推进，松手后从拖到的位置接着滚，不算暂停。 */
   private readerAutoScrollDragHold: boolean = false;
   /** 松手后等惯性停稳再接着滚；记下松手时刻、上一帧位置和连续未动的帧数。 */
@@ -3477,6 +3486,7 @@ struct ReadBookPage {
         trimMode: this.readerComicSettings.trim,
         doubleTapZoom: this.readerComicSettings.doubleTapZoom,
         autoScrollActive: this.readerAutoScrollActive,
+        autoScrollTapPause: this.isReaderAutoScrollTapPause(),
         onAutoScrollToggle: (): void => this.toggleReaderAutoScroll(),
         onManualInteraction: (): void => this.pauseReaderAutoScroll('已暂停'),
         onDragHold: (holding: boolean): void => {
@@ -3746,7 +3756,16 @@ struct ReadBookPage {
     if (Date.now() < this.readerComicSuppressClickUntil || this.showMenu || this.showToc || this.showSettings) {
       return;
     }
-    if (this.readerAutoScrollActive || !this.readerComicSettings.tapTurn) {
+    if (this.readerAutoScrollActive && this.isReaderAutoScrollTapPause()) {
+      // 交互层此时不挂系统双击手势，单击即时到达；双击由这里按点击间隔判定。
+      this.handleReaderAutoScrollPauseTap(x, y, Date.now(), 380, () => {
+        if (this.showToc || this.showSettings) return;
+        this.updateReaderMenuAnchorByPoint(x);
+        this.showMenu = true;
+      });
+      return;
+    }
+    if (!this.readerAutoScrollActive && !this.readerComicSettings.tapTurn) {
       this.updateReaderMenuAnchorByPoint(x);
       this.showMenu = true;
       return;
@@ -3757,6 +3776,8 @@ struct ReadBookPage {
     const actions = this.readerTapZoneActionsList();
     // 点击区域里一个“菜单”都没有时保留中间区域呼出菜单，否则漫画页再也打不开菜单。
     const action = zone === 4 && !actions.includes(1) ? 1 : actions[zone];
+    // 自动滚动（单击菜单模式）只认设为“菜单”的格子，翻屏和“无动作”的格子都不响应。
+    if (this.readerAutoScrollActive && action !== 1) return;
     if (action === 1) {
       this.updateReaderMenuAnchorByPoint(x);
       this.showMenu = true;
@@ -5229,6 +5250,10 @@ struct ReadBookPage {
 
       if (this.shouldShowReaderSourceSettingsPill()) {
         this.readerSourceSettingsPill()
+      }
+
+      if (this.readerAutoScrollTapFlash > 0 && this.readerAutoScrollActive) {
+        this.readerAutoScrollTapFlashLayer()
       }
 
       if (this.shouldShowReaderAutoScrollCapsule()) {
@@ -7968,6 +7993,8 @@ struct ReadBookPage {
       mode: this.readerAutoScrollMode,
       blindsAvailable: !this.isReaderComicModeActive(),
       blindsEffect: this.readerAutoScrollBlindsEffect,
+      tapMode: this.readerAutoScrollTapMode,
+      onTapMode: (tapMode: string) => this.setReaderAutoScrollTapMode(tapMode),
       onSpeed: (speed: number) => this.setReaderAutoScrollSpeed(speed),
       onMode: (mode: string) => this.setReaderAutoScrollMode(mode),
       onBlindsEffect: (effect: string) => this.setReaderAutoScrollBlindsEffect(effect),
@@ -7979,8 +8006,8 @@ struct ReadBookPage {
 
   readerAutoScrollSheetOptions(): SheetOptions {
     return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
-      height: this.isReaderComicModeActive() ? 410 :
-        (this.readerAutoScrollMode === READER_AUTO_SCROLL_MODE_BLINDS ? 530 : 486),
+      height: this.isReaderComicModeActive() ? 520 :
+        (this.readerAutoScrollMode === READER_AUTO_SCROLL_MODE_BLINDS ? 640 : 596),
       dragBar: true,
       showClose: false,
       onDisappear: (): void => { this.showReaderAutoScrollSpeed = false; }
@@ -8002,6 +8029,7 @@ struct ReadBookPage {
           this.readerAutoScrollSpeed = await ReaderAutoScrollSettingsStore.load(getContext(this));
           this.readerAutoScrollMode = await ReaderAutoScrollSettingsStore.loadMode(getContext(this));
           this.readerAutoScrollBlindsEffect = await ReaderAutoScrollSettingsStore.loadBlindsEffect(getContext(this));
+          this.readerAutoScrollTapMode = await ReaderAutoScrollSettingsStore.loadTapMode(getContext(this));
           this.readerAutoScrollSettingsLoaded = true;
         } catch (error) {
           console.warn('读取自动滚动速度失败:', error);
@@ -8056,6 +8084,7 @@ struct ReadBookPage {
       this.readerAutoScrollClock.reset();
       this.startReaderAutoScrollTicker();
       this.applyReaderScreenTimeout();
+      this.showReaderAutoScrollTapHintOnce();
     } catch (error) {
       this.pauseReaderAutoScroll('启动失败，已暂停');
       HdsFeedback.showToast('自动滚动启动失败，请重试');
@@ -8068,6 +8097,106 @@ struct ReadBookPage {
   toggleReaderAutoScroll(): void {
     if (this.readerAutoScrollActive && !this.readerAutoScrollPaused) this.pauseReaderAutoScroll('已暂停');
     else this.startReaderAutoScroll();
+  }
+
+  setReaderAutoScrollTapMode(tapMode: string): void {
+    const next = ReaderAutoScrollSettingsStore.normalizeTapMode(tapMode);
+    if (next === this.readerAutoScrollTapMode) return;
+    this.cancelReaderAutoScrollTap();
+    this.readerAutoScrollTapMode = next;
+    ReaderAutoScrollSettingsStore.saveTapMode(getContext(this), next).catch((error: Error) => {
+      console.warn('保存自动滚动点按方式失败:', error);
+    });
+  }
+
+  isReaderAutoScrollTapPause(): boolean {
+    return this.readerAutoScrollTapMode === READER_AUTO_SCROLL_TAP_PAUSE;
+  }
+
+  /** 单击暂停是新默认手势：第一次开始自动滚动时提示一次，之后不再打扰。 */
+  showReaderAutoScrollTapHintOnce(): void {
+    if (this.readerAutoScrollTapHintChecked || !this.isReaderAutoScrollTapPause()) return;
+    this.readerAutoScrollTapHintChecked = true;
+    const context = getContext(this);
+    ReaderAutoScrollSettingsStore.loadTapHintShown(context).then((shown: boolean) => {
+      if (shown || !this.readerPageVisible || !this.readerAutoScrollActive) return;
+      HdsFeedback.showToast('单击正文暂停 / 继续 · 双击呼出菜单');
+      return ReaderAutoScrollSettingsStore.markTapHintShown(context);
+    }).catch((error: Error) => {
+      console.warn('读取自动滚动手势提示状态失败:', error);
+    });
+  }
+
+  /**
+   * 单击暂停模式下点正文：第一击立即暂停/继续；双击窗口内在附近再点一下，撤回第一击、回到原来的滚动状态，
+   * 再呼出菜单。x/y 传 NaN 表示不比较位置。pressAt 是本次按下（或点击）的时刻。
+   */
+  handleReaderAutoScrollPauseTap(x: number, y: number, pressAt: number, windowMs: number,
+    openMenu: () => void): void {
+    const doubleTap = this.readerAutoScrollTapTimer >= 0 && pressAt - this.readerAutoScrollTapAt <= windowMs &&
+      (!Number.isFinite(x) || Math.abs(x - this.readerAutoScrollTapX) <= 32) &&
+      (!Number.isFinite(y) || Math.abs(y - this.readerAutoScrollTapY) <= 32);
+    const wasPaused = this.readerAutoScrollTapWasPaused;
+    this.cancelReaderAutoScrollTap();
+    if (doubleTap) {
+      this.hideReaderAutoScrollTapFlash();
+      if (wasPaused) {
+        this.pauseReaderAutoScroll('已暂停');
+        openMenu();
+      } else if (this.readerAutoScrollPaused) {
+        // 继续要异步启动；启动时会收起面板，等它完成再呼出菜单。
+        this.startReaderAutoScroll().then(() => {
+          if (this.readerPageVisible && this.readerAutoScrollActive) openMenu();
+        });
+      } else {
+        openMenu();
+      }
+      return;
+    }
+    const pausing = this.readerAutoScrollActive && !this.readerAutoScrollPaused;
+    // 先切换再记下这一击：暂停会清掉双击窗口。
+    this.toggleReaderAutoScroll();
+    this.flashReaderAutoScrollTap(pausing ? 1 : 2);
+    this.readerAutoScrollTapWasPaused = !pausing;
+    this.readerAutoScrollTapAt = Date.now();
+    this.readerAutoScrollTapX = x;
+    this.readerAutoScrollTapY = y;
+    this.readerAutoScrollTapTimer = setTimeout(() => {
+      this.readerAutoScrollTapTimer = -1;
+      this.readerAutoScrollTapAt = 0;
+    }, windowMs);
+  }
+
+  flashReaderAutoScrollTap(kind: number): void {
+    if (this.readerAutoScrollTapFlashTimer >= 0) clearTimeout(this.readerAutoScrollTapFlashTimer);
+    this.readerAutoScrollTapFlash = kind;
+    this.readerAutoScrollTapFlashTimer = setTimeout(() => {
+      this.readerAutoScrollTapFlashTimer = -1;
+      this.readerAutoScrollTapFlash = 0;
+    }, 520);
+  }
+
+  hideReaderAutoScrollTapFlash(): void {
+    if (this.readerAutoScrollTapFlashTimer >= 0) clearTimeout(this.readerAutoScrollTapFlashTimer);
+    this.readerAutoScrollTapFlashTimer = -1;
+    this.readerAutoScrollTapFlash = 0;
+  }
+
+  @Builder
+  readerAutoScrollTapFlashLayer() {
+    Stack({ alignContent: Alignment.Center }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(this.readerAutoScrollTapFlash === 1 ? $r('sys.symbol.pause') : $r('sys.symbol.play'))
+          .fontSize(30).fontColor([Color.White])
+      }
+      .width(76).height(76).borderRadius(38)
+      .backgroundColor('#6B221E18')
+      .backgroundBlurStyle(BlurStyle.Thin)
+    }
+    .position({ x: 0, y: 0 }).width('100%').height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .transition(TransitionEffect.OPACITY.animation({ duration: 220, curve: Curve.Friction })
+      .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 })))
   }
 
   /** 拖动正文时按住自动滚动：位置交给手指，松手后从新位置继续（见 releaseReaderAutoScrollDragHold）。 */
@@ -8484,9 +8613,18 @@ struct ReadBookPage {
     }
   }
 
-  /** 百叶窗进行中的点按：等一个双击窗口，双击暂停/继续，单击照原来的点击区域动作（呼出菜单或翻页）。 */
+  /**
+   * 百叶窗进行中的点按。单击暂停模式：单击立即暂停/继续，双击呼出菜单。
+   * 单击菜单模式：等一个双击窗口，双击暂停/继续，单击照原来的点击区域动作（呼出菜单或翻页）。
+   */
   handleReaderBlindsTap(action: number): void {
     const now = Date.now();
+    if (this.isReaderAutoScrollTapPause()) {
+      this.handleReaderAutoScrollPauseTap(Number.NaN, Number.NaN, now, 300, () => {
+        if (!this.showToc && !this.showSettings) this.showMenu = true;
+      });
+      return;
+    }
     if (this.readerAutoScrollTapTimer >= 0 && now - this.readerAutoScrollTapAt <= 300) {
       this.cancelReaderAutoScrollTap();
       this.toggleReaderAutoScroll();
@@ -22154,8 +22292,14 @@ ${leading}` : leading;
       this.handleContinuousReaderShortTap(globalX, globalY);
       return;
     }
-    const now = Date.now();
     // 双击间隔按上一击抬起到本次按下计算，不能把第二击的按住时间算进间隔。
+    if (this.isReaderAutoScrollTapPause()) {
+      this.handleReaderAutoScrollPauseTap(globalX, globalY, this.readerContinuousSelectionDownAt, 300, () => {
+        if (!this.showToc && !this.showSettings) this.showMenu = true;
+      });
+      return;
+    }
+    const now = Date.now();
     const doubleTap = this.readerAutoScrollTapTimer >= 0 &&
       this.readerContinuousSelectionDownAt - this.readerAutoScrollTapAt <= 300 &&
       Math.abs(globalX - this.readerAutoScrollTapX) <= 32 && Math.abs(globalY - this.readerAutoScrollTapY) <= 32;
@@ -22204,12 +22348,13 @@ ${leading}` : leading;
 
   /**
    * 滚动阅读短按正文对应的动作（0 无、1 菜单、2 下一屏、3 上一屏）。
-   * 只有打开“点击翻屏”（或开着阅读尺）才按九宫格走；自动滚动和朗读中保持点击呼出菜单，免得和它们自己的滚动抢位置。
+   * 只有打开“点击翻屏”（或开着阅读尺）才按九宫格走；朗读中保持点击呼出菜单，免得和它自己的滚动抢位置。
+   * 自动滚动（单击菜单模式）只认九宫格里设为“菜单”的格子，翻屏和“无动作”的格子都不响应。
    */
   continuousReaderTapAction(globalX: number, globalY: number): number {
-    if (!(this.readerScrollTapTurn || this.isReadingRulerShown()) || this.readerPageTurnMode !== 3 ||
-      this.readerAutoScrollActive ||
-      this.isTtsSpeaking) {
+    const autoScroll = this.readerAutoScrollActive;
+    if (!autoScroll && (!(this.readerScrollTapTurn || this.isReadingRulerShown()) || this.readerPageTurnMode !== 3 ||
+      this.isTtsSpeaking)) {
       return 1;
     }
     const width = Math.max(1, this.pageViewWidth || this.getPageTurnWidth());
@@ -22218,7 +22363,8 @@ ${leading}` : leading;
       globalY - this.readerTapLayerGlobalY, width, height);
     const actions = this.readerTapZoneActionsList();
     // 九宫格里一个“菜单”都没有时，正中一格保底呼出菜单。
-    return zone === 4 && !actions.includes(1) ? 1 : actions[zone];
+    const action = zone === 4 && !actions.includes(1) ? 1 : actions[zone];
+    return autoScroll ? (action === 1 ? 1 : 0) : action;
   }
 
   cancelContinuousReaderSelectionTimer(): void {

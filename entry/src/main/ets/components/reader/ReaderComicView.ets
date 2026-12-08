@@ -1119,6 +1119,8 @@ export struct ReaderComicView {
   @Prop doubleTapZoom: boolean = true;
   /** 自动滚动期间双击控制暂停/继续，结束后恢复双击缩放。 */
   @Prop autoScrollActive: boolean = false;
+  /** 自动滚动按单击暂停：单击要即时到达阅读页，不挂系统双击手势（它会让单击等过双击窗口）。 */
+  @Prop autoScrollTapPause: boolean = false;
   onAutoScrollToggle: () => void = () => {};
   onManualInteraction: () => void = () => {};
   /** 自动滚动中拖动画面：true 按住不推进，false 松手后从新位置继续。未放大时由 onPanStart/onPanEnd 处理。 */
@@ -1610,7 +1612,7 @@ export struct ReaderComicView {
         .hitTestBehavior(HitTestMode.None)
 
       if (this.interactive) {
-        this.interactionLayer(this.doubleTapZoom || this.autoScrollActive)
+        this.interactionLayer(this.autoScrollActive ? !this.autoScrollTapPause : this.doubleTapZoom)
       }
     }
     .width('100%')
