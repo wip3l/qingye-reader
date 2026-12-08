@@ -460,7 +460,8 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
   rename:async(a,b)=>{files.set(b,files.get(a));files.delete(a)},unlink:async p=>{files.delete(p)},
   listFile:async p=>[...files.keys()].filter(k=>k.startsWith(p+'/')).map(k=>k.slice(p.length+1)),
   stat:async p=>{if(!files.has(p))throw Error('missing');return {size:files.get(p).length,mtime:0}}};
-class Player {write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
+let playerSpeeds=[],rendererSpeed=true,speechStyles=[];
+class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
 class Client {
   stop(){clientStops++;}
   async analyze(key,units,roles,context,onRetry,target){
@@ -470,7 +471,7 @@ class Client {
     return {roles:proposals,assignments:units.map(u=>({unitId:u.id,roleId:assignRole?assignRole(u):'narrator',emotion:'平静',confidence:1}))};
   }
   async synthesize(key,text,voice,style,receive){
-    speechVoices.push(voice);
+    speechVoices.push(voice);speechStyles.push(style);
     networkCount++;events.push('synth:'+text);
     if(networkCount===failAt)throw Error('offline');
     inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
@@ -496,6 +497,21 @@ const session=new Session();const focus=[];
 const options={book:'book',chapter:'one',sourceOffset:0,speed:1,onAudio:()=>{},onFocus:u=>focus.push(u.text)};
 await session.read('甲说：“走吧。”乙说：“好。”',options);
 assert.equal(focus.join(''),'甲说：“走吧。”乙说：“好。”');
+// 倍速交给输出流：MiMo 按 1 倍合成（风格指令不写倍速，缓存与倍速无关），朗读中改倍速就地生效、不重新合成。
+{
+  playerSpeeds.length=0;speechStyles.length=0;
+  let live=null;const spoken=session.read('他推开门走了进去。屋里一个人也没有。',{...options,speed:1.5,onFocus:()=>{if(live===null)live=session.applyLiveSpeed(2);}});
+  await spoken;
+  assert.equal(playerSpeeds[0],1.5,'the renderer plays MiMo at the chosen speed');
+  assert.ok(speechStyles.length>0&&speechStyles.every(s=>!/倍/.test(s)),'speed is not written into the style prompt');
+  assert.equal(live,true);assert.equal(playerSpeeds.at(-1),2,'a live speed change goes straight to the renderer');
+  assert.equal(session.applyLiveSpeed(1),false,'nothing to change once reading has stopped');
+  rendererSpeed=false;speechStyles.length=0;
+  await session.read('他推开门走了进去。',{...options,speed:1.5});
+  assert.ok(speechStyles.some(s=>/1\.5 倍/.test(s)),'without renderer speed the prompt carries the speed');
+  assert.equal(playerSpeeds.at(-1),1);
+  rendererSpeed=true;
+}
 const calls=networkCount;focus.length=0;
 await session.read('甲说：“走吧。”乙说：“好。”',options);assert.equal(networkCount,calls,'replay hits audio cache');
 assert.equal(focus.join(''),'甲说：“走吧。”乙说：“好。”');

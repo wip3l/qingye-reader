@@ -882,9 +882,15 @@ export class SystemTtsReader {
    * 直接按新倍速放，不停下、不重新请求。其他音色返回 false，调用方照旧停下从当前句按新倍速重读。
    */
   applyLiveSpeed(speed: number): boolean {
-    const voice = this.activeCustomVoice;
-    if (!this.active || !voice) return false;
+    if (!this.active) return false;
     const normalized = Math.max(0.5, Math.min(3, speed || 1));
+    // MiMo 音色由输出流变速：就地换倍速，不停下重新合成（见 MimoReadingSession.applyLiveSpeed）。
+    if (this.mimoReader.applyLiveSpeed(normalized)) {
+      if (this.optionSpeed !== null) this.optionSpeed = normalized;
+      return true;
+    }
+    const voice = this.activeCustomVoice;
+    if (!voice) return false;
     if (!this.httpReader.applyLiveSpeed(voice, normalized)) return false;
     if (this.optionSpeed !== null) this.optionSpeed = normalized;
     return true;

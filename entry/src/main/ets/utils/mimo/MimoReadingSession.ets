@@ -179,6 +179,22 @@ export class MimoReadingSession {
 
   stop(): void { this.halt(false); }
 
+  /**
+   * MiMo 音色一律按 1 倍合成，倍速交给输出流（AudioRenderer.setSpeed，系统时间伸缩、不变调）：
+   * 改倍速就地生效、不用停下重新合成，缓存也和倍速无关。写进风格指令的倍速只是“大约”，流式时干脆不生效。
+   * 渲染器不支持变速时退回写进风格指令（非流式下模型会照做，但改倍速要重新合成）。
+   */
+  private static promptSpeed(speed: number): number {
+    return TtsPcmAudioPlayer.speedSupported() ? 1 : speed;
+  }
+
+  /** 朗读中改倍速：MiMo 音色就地生效返回 true；多角色朗读（各音色按倍速合成）或渲染器不支持时返回 false，由调用方重读。 */
+  applyLiveSpeed(speed: number): boolean {
+    if (!this.active || this.castActive || !TtsPcmAudioPlayer.speedSupported()) return false;
+    this.player.setSpeed(speed);
+    return TtsPcmAudioPlayer.speedSupported();
+  }
+
   /** 本章结尾还在输出里放、下一章还没开始。 */
   hasQueuedTail(): boolean {
     return this.queuedTail && !this.active;
@@ -650,7 +666,7 @@ export class MimoReadingSession {
       if (castOn) return '';
       const role = roleOf(unit, MimoReadingSession.correctionKey(options.chapter, options.sourceOffset + unit.start, unit.text));
       const preset = multi ? MimoVoicePolicy.rolePreset(role, library) : defaultPreset;
-      return MimoVoicePolicy.prompt(preset, cast.emotion, options.speed);
+      return MimoVoicePolicy.prompt(preset, cast.emotion, MimoReadingSession.promptSpeed(options.speed));
     };
     const tagOf = (unit: MimoUnit): string => multi ? MimoVoicePolicy.emotionTag(unit.emotion, cast.emotion) : '';
     const keyOf = (unit: MimoUnit): string =>
@@ -697,7 +713,7 @@ export class MimoReadingSession {
     // v4：新的风格指令、情绪标签与按段合并；v3 时期合成的缓存不再取用。
     const speech = options.speakText ? options.speakText(text) : text.trim();
     segment.speech = speech && tag ? tag + speech : speech;
-    segment.speed = options.speed;
+    segment.speed = MimoReadingSession.promptSpeed(options.speed);
     segment.cachePath = audioDir + '/' + MimoStore.hash('pcm24-voice-v4:mimo-v2.5-tts:' + namespace + segment.voice + segment.style + segment.speech) + '.pcm';
     return segment;
   }
@@ -879,6 +895,8 @@ export class MimoReadingSession {
           (castOn ? '多角色朗读靠分析模型识别人物，请先在“多角色朗读 › 分析模型”里配置' : '请先在朗读设置中配置 MiMo API Key'));
       }
       this.castActive = castOn;
+      // 多角色朗读的各音色自己按倍速合成，输出流保持 1 倍；MiMo 音色按 1 倍合成，由输出流变速。
+      this.player.setSpeed(castOn || !TtsPcmAudioPlayer.speedSupported() ? 1 : options.speed);
       if (castOn) {
         // 先把人物档案落盘（记下 epoch），识别结果才有稳定的缓存键。
         const opening = MimoStore.cast(options.book);
