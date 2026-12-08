@@ -1,4 +1,3 @@
-import { WebParseSettingsStore } from '../../utils/WebParseSettingsStore';
 import { router } from '@kit.ArkUI';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
 import { PopupMenuAction } from '../common/PopupMenuAction';
@@ -16,6 +15,8 @@ import { BookCover } from '../book/BookCover';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { RecentTtsEntry, RecentTtsStore } from '../../utils/RecentTtsStore';
 import { LocalBookService } from '../../core/book/LocalBookService';
+import { PrivateShelfStore } from '../../utils/PrivateShelfStore';
+import { SearchExplorePendingBook } from '../../utils/SearchExplorePendingBook';
 import { ShelfPreload } from '../../utils/ShelfPreload';
 
 class ListenBookItem {
@@ -128,9 +129,11 @@ export struct ListenTabPage {
       await appDb.init(getContext(this));
       // 页签每次切过来都重建：书架刚读过、之后没再改过时直接用那份，不再整表读库。
       const shelfChangedAt = AppStorage.get<number>('shelfUpdateTime') || 0;
-      const allBooks = ShelfPreload.booksReadAfter(shelfChangedAt) ?? await appDb.getAllBooks();
+      // 和桌面卡片等书架外的入口一样：不显示隐私书架的书、还没加进书架的书，网页解析关闭时隐藏来自网页解析的书。
+      const allBooks = PrivateShelfStore.publicBooks(SearchExplorePendingBook.filterShelfBooks(
+        ShelfPreload.booksReadAfter(shelfChangedAt) ?? await appDb.getAllBooks()));
       const books = allBooks
-        .filter((book: Book): boolean => BookTypeSupport.isAudio(book) && WebParseSettingsStore.visibleBook(book.origin))
+        .filter((book: Book): boolean => BookTypeSupport.isAudio(book))
         .sort((a: Book, b: Book): number => (b.durChapterTime || 0) - (a.durChapterTime || 0));
       const ttsItems = await this.loadTtsBooks(allBooks);
       if (!this.alive || version !== this.loadVersion) return;
@@ -165,7 +168,7 @@ export struct ListenTabPage {
     }
   }
 
-  /** 最近朗读：记录里的书要还在书架上，不是有声书，网页解析关闭时隐藏来自网页解析的书。 */
+  /** 最近朗读：记录里的书要在 allBooks 里（已滤掉隐私书架、未加书架和网页解析关闭时的书），且不是有声书。 */
   async loadTtsBooks(allBooks: Book[]): Promise<ListenTtsItem[]> {
     let entries: RecentTtsEntry[] = [];
     try {
@@ -180,7 +183,7 @@ export struct ListenTabPage {
     const items: ListenTtsItem[] = [];
     for (const entry of entries) {
       const book = byUrl.get(entry.bookUrl);
-      if (!book || BookTypeSupport.isAudio(book) || !WebParseSettingsStore.visibleBook(book.origin)) continue;
+      if (!book || BookTypeSupport.isAudio(book)) continue;
       const item = new ListenTtsItem();
       item.book = book;
       item.voice = entry.voice;
