@@ -99,7 +99,8 @@ struct MimoSettingsPage {
     const settings = MimoStore.load();
     if (includeVoice) this.voice = settings.voice;
     try { this.voiceName = MimoStore.library().defaultPreset.name; } catch (_) { this.voiceName = settings.voice; }
-    this.mimoEnabled = settings.enabled;
+    // 开关表示“启用 MiMo”（留在音色列表里），不是“此刻在用”：在朗读面板换别的音色不会把它关掉。
+    this.mimoEnabled = settings.listed;
     this.multi = settings.multi; this.analysisAvailable = settings.analysisAvailable;
   }
   private async load(): Promise<void> {
@@ -397,7 +398,8 @@ struct MimoSettingsPage {
     Column() {
       SettingSwitchRow({ title: '使用 MiMo 朗读', isOn: this.mimoEnabled,
         onChange: (value: boolean) => {
-          ReaderTtsFloatingSession.stop(); this.mimoEnabled = value; MimoStore.setEnabled(value);
+          if (MimoStore.load().enabled !== value) ReaderTtsFloatingSession.stop();
+          this.mimoEnabled = value; MimoStore.setListed(value);
         } })
       SettingSwitchRow({ title: '自动多角色', isOn: this.multi, switchEnabled: this.analysisAvailable,
         description: this.analysisAvailable ? '识别旁白与人物，分别使用不同音色' : '角色分析未通过测试，暂不可用',

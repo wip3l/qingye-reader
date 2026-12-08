@@ -7,7 +7,14 @@ import { MimoPolicy, MimoRole, MIMO_VOICES } from '../../core/mimo/MimoPolicy';
 import { MimoVoiceLibrary, MimoVoiceScheme, MimoVoicePreset, MimoVoicePolicy, MimoVoiceChange, MimoVoiceChoice } from '../../core/mimo/MimoVoicePolicy';
 
 export class MimoSettings {
+  /** MiMo is the voice in use right now; picking another voice in a voice list turns only this off. */
   enabled: boolean = false;
+  /**
+   * The “使用 MiMo 朗读” switch: MiMo stays in the voice lists (so it can be picked again) until the user
+   * turns it off there. Settings saved before this field existed read as on, which brings MiMo back for
+   * users whose switch was flipped off by picking another voice.
+   */
+  listed: boolean = false;
   multi: boolean = false;
   analysisAvailable: boolean = false;
   voice: string = '白桦';
@@ -115,6 +122,7 @@ export class MimoStore {
       }
     }
     MimoStore.load().multi = choice.multi;
+    MimoStore.load().listed = true;
     MimoStore.setEnabled(true);
     return true;
   }
@@ -247,6 +255,7 @@ export class MimoStore {
       try {
         const value = JSON.parse(fs.readTextSync(path)) as MimoSettings;
         MimoStore.settings.enabled = value.enabled === true;
+        MimoStore.settings.listed = value.listed !== false;
         MimoStore.settings.multi = value.multi === true;
         MimoStore.settings.analysisAvailable = value.analysisAvailable === true;
         MimoStore.settings.voice = MIMO_VOICES.includes(value.voice) ? value.voice : '白桦';
@@ -265,12 +274,21 @@ export class MimoStore {
     MimoStore.voiceRevision++;
     MimoStore.publish();
   }
+  /** Whether MiMo is the current voice. Leaving MiMo for another voice must not touch `listed`. */
   static setEnabled(enabled: boolean): void {
     const wasEnabled = MimoStore.load().enabled;
     MimoStore.load().enabled = enabled;
+    if (enabled) MimoStore.settings.listed = true;
     if (wasEnabled && !enabled) MimoStore.invalidateCredentials();
     MimoStore.saveSettings();
   }
+  /** The “使用 MiMo 朗读” switch: on lists MiMo and reads with it; off also takes it out of the voice lists. */
+  static setListed(listed: boolean): void {
+    MimoStore.load().listed = listed;
+    MimoStore.setEnabled(listed);
+  }
+  /** MiMo choices and the “MiMo 朗读设置…” entry appear in voice lists: a key is saved and the switch is on. */
+  static listed(): boolean { return MimoStore.isConfigured() && MimoStore.load().listed; }
   /** Records a re-test of the saved key; multi-role reading cannot stay on without working analysis. */
   static setAnalysisAvailable(available: boolean): void {
     const settings = MimoStore.load();
@@ -288,6 +306,7 @@ export class MimoStore {
     AppStorage.setOrCreate('mimoConfigured', MimoStore.configured);
     AppStorage.setOrCreate('mimoAnalysisAvailable', MimoStore.settings.analysisAvailable);
     AppStorage.setOrCreate('mimoEnabled', MimoStore.settings.enabled);
+    AppStorage.setOrCreate('mimoListed', MimoStore.configured && MimoStore.settings.listed);
     AppStorage.setOrCreate('mimoMulti', MimoStore.settings.multi);
     AppStorage.setOrCreate('mimoVoice', MimoStore.settings.voice);
     AppStorage.setOrCreate('mimoVoicesRevision', MimoStore.voiceRevision);
@@ -322,6 +341,7 @@ export class MimoStore {
     try { await asset.add(attributes); } catch (_) { throw new Error('密钥安全保存失败，未启用 MiMo'); }
     const settings = MimoStore.load();
     settings.enabled = true;
+    settings.listed = true;
     settings.multi = analysis;
     settings.analysisAvailable = analysis;
     settings.voice = MIMO_VOICES.includes(voice) ? voice : '白桦';

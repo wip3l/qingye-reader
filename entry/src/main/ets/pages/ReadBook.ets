@@ -13368,13 +13368,14 @@ struct ReadBookPage {
   }
 
   /**
-   * While MiMo reading is switched on, MiMo leads the quick voice list. The built-in presets exist even
-   * before MiMo is set up, so switching it off hides them and the settings entry.
+   * With a saved key and “使用 MiMo 朗读” on, MiMo leads the quick voice list even while another voice is in
+   * use, so the player can switch both ways. The built-in presets exist before MiMo is set up, so they
+   * stay hidden without a key or after the switch is turned off in MiMo settings.
    */
   mimoQuickVoiceLabels(): string[] {
     // 开着多角色朗读时它排在最前面（点它进设置），选下面任何一个常规音色就关掉多角色。
     if (CastVoiceStore.enabled()) return [CastVoiceStore.title()];
-    if (!MimoStore.load().enabled) return [];
+    if (!MimoStore.listed()) return [];
     try { return MimoStore.voiceChoices(this.bookUrl).map((choice: MimoVoiceChoice): string => choice.label); }
     catch (_) { return []; }
   }
@@ -13436,7 +13437,7 @@ struct ReadBookPage {
     if (options.length === 0) {
       options.push({ value: '暂无可用音色' });
     }
-    if (MimoStore.load().enabled) {
+    if (MimoStore.listed()) {
       options.push({ value: 'MiMo 朗读设置…' });
     }
     return options;
@@ -13482,7 +13483,7 @@ struct ReadBookPage {
       return;
     }
     const regularIndex = selectedIndex - mimoLabels.length;
-    if (MimoStore.load().enabled && regularIndex === this.regularTtsVoiceCount()) {
+    if (MimoStore.listed() && regularIndex === this.regularTtsVoiceCount()) {
       this.getUIContext().getRouter().pushUrl({ url: 'pages/MimoSettings' });
       return;
     }

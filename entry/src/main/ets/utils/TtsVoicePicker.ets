@@ -195,7 +195,8 @@ export class TtsVoicePicker {
   private mimoLabels(): string[] {
     // 与普通阅读页一致：多角色朗读开着时它排在最前面，点它进设置，选常规音色就关掉。
     if (CastVoiceStore.enabled()) return [CastVoiceStore.title()];
-    if (!MimoStore.load().enabled) return [];
+    // 有密钥且“使用 MiMo 朗读”开着就列出来，正在用别的音色时也能直接切回 MiMo。
+    if (!MimoStore.listed()) return [];
     try {
       return MimoStore.voiceChoices(this.bookUrl()).map((choice: MimoVoiceChoice): string => choice.label);
     } catch (_) {
@@ -226,25 +227,26 @@ export class TtsVoicePicker {
     for (const voice of this.customList()) labels.push(TtsVoiceCatalog.customVoiceTitle(voice));
     for (const voice of this.systemList()) labels.push(TtsVoiceCatalog.voiceTitle(voice));
     if (labels.length === 0) labels.push('暂无可用音色');
-    if (MimoStore.load().enabled) labels.push('MiMo 朗读设置…');
+    if (MimoStore.listed()) labels.push('MiMo 朗读设置…');
     return labels;
   }
 
   selectedIndex(): number {
     const mimo = this.mimoLabels();
     if (CastVoiceStore.enabled()) return 0;
-    if (mimo.length > 0) {
+    if (mimo.length > 0 && MimoStore.load().enabled) {
       const key = MimoStore.selectedVoiceKey(this.bookUrl());
       return Math.max(0, MimoStore.voiceChoices(this.bookUrl()).findIndex((choice: MimoVoiceChoice): boolean =>
         choice.key === key));
     }
+    // MiMo 列着但没在用时，常规音色排在 MiMo 各项之后。
     const local = this.currentLocalVoice();
     const locals = this.localVoices();
     if (local) {
       const index = locals.findIndex((voice: LocalTtsModel): boolean => voice.id === local.id);
-      if (index >= 0) return index;
+      if (index >= 0) return mimo.length + index;
     }
-    let offset = locals.length;
+    let offset = mimo.length + locals.length;
     const cloudIndex = this.cloudVoices.findIndex((voice: TtsVoiceInfo): boolean => voice.id === this.cloudVoiceId);
     if (cloudIndex >= 0) return offset + cloudIndex;
     offset += this.cloudVoices.length;
@@ -253,7 +255,7 @@ export class TtsVoicePicker {
     if (customIndex >= 0) return offset + customIndex;
     offset += customs.length;
     const systemIndex = this.systemList().findIndex((voice: TtsVoiceOption): boolean => this.isSystemVoice(voice));
-    return systemIndex >= 0 ? offset + systemIndex : locals.length;
+    return systemIndex >= 0 ? offset + systemIndex : mimo.length + locals.length;
   }
 
   /** 按快捷列表的下标换音色。返回 true 表示音色变了，正在朗读的要从原处重读。 */
@@ -284,7 +286,7 @@ export class TtsVoicePicker {
       return true;
     }
     let regular = index - mimo.length;
-    if (MimoStore.load().enabled && regular === this.regularCount()) {
+    if (MimoStore.listed() && regular === this.regularCount()) {
       this.onOpenMimoSettings();
       return false;
     }

@@ -76,6 +76,8 @@ struct TtsSettingsPage {
   @State voices: TtsVoiceOption[] = [TtsVoiceCatalog.defaultVoice()];
   @StorageProp('mimoEnabled') mimoEnabled: boolean = false;
   @StorageProp('mimoMulti') mimoMulti: boolean = false;
+  /** 有密钥且“使用 MiMo 朗读”开着：MiMo 留在音色列表里，用着别的音色时也能切回来。 */
+  @StorageProp('mimoListed') @Watch('refreshMimoChoices') mimoListed: boolean = false;
   @StorageProp('castVoiceEnabled') @Watch('refreshMimoChoices') castVoiceEnabled: boolean = false;
   @StorageProp('castVoiceRevision') castVoiceRevision: number = 0;
   @StorageProp('mimoVoice') mimoVoice: string = '白桦';
@@ -322,7 +324,7 @@ struct TtsSettingsPage {
     this.mimoChoices.forEach((choice: MimoVoiceChoice): void => {
       options.push({ value: choice.label, key: choice.key, selectVoice: (): void => this.selectMimoVoice(choice) });
     });
-    if (this.mimoEnabled) {
+    if (this.mimoListed) {
       options.push({ value: 'MiMo 朗读设置', key: 'mimo',
         selectVoice: (): void => { this.stopPreview(); router.pushUrl({ url: 'pages/MimoSettings' }); } });
     }
@@ -348,8 +350,8 @@ struct TtsSettingsPage {
   }
 
   refreshMimoChoices(): void {
-    // Built-in MiMo presets exist before MiMo is set up; list them only while MiMo reading is switched on.
-    try { this.mimoChoices = MimoStore.load().enabled ? MimoStore.voiceChoices().slice() : []; this.selectedVoiceKey = this.currentVoiceKey(); }
+    // Built-in MiMo presets exist before MiMo is set up; list them only with a key and the MiMo switch on.
+    try { this.mimoChoices = MimoStore.listed() ? MimoStore.voiceChoices().slice() : []; this.selectedVoiceKey = this.currentVoiceKey(); }
     catch (error) { HdsFeedback.showToast((error as Error).message); }
   }
 
