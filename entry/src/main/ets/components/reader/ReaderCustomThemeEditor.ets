@@ -187,7 +187,7 @@ export struct ReaderCustomThemeEditor {
   private setTextColor(color: string): void {
     const data = this.data();
     const current = ReaderCustomThemeHelper.selected(data, this.appDarkMode);
-    current.textColor = this.normalizeColor(color, current.textColor);
+    current.textColor = HexColor.parseAlpha(color) || current.textColor;
     this.persist(data);
   }
 
@@ -322,6 +322,7 @@ export struct ReaderCustomThemeEditor {
         appDarkMode: this.appDarkMode,
         accentColor: this.accentColor,
         optionTitle: '文字颜色',
+        allowAlpha: true,
         onColorChange: (value: string) => this.setTextColor(value)
       })
     }

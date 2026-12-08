@@ -1,3 +1,4 @@
+import { HexColor } from '../../utils/HexColor';
 /**
  * 带模糊封面背景的卡片：封面按极低分辨率解码后拉伸铺满，得到模糊效果而不做实时模糊；
  * 最底层垫淡淡的主题色斜向渐变（封面没加载出来时露出），最上层盖半透明卡片色保证文字可读。
@@ -76,7 +77,8 @@ export struct CoverBackdropCard {
   }
 
   private scrimColor(): string {
-    const card = /^#[0-9A-Fa-f]{6}$/.test(this.cardColor) ? this.cardColor : (this.darkMode ? '#191B1F' : '#FFFFFF');
+    // 卡片色带透明度时只取颜色，透明度由下面的遮罩定。
+    const card = HexColor.parseAlpha(this.cardColor) ? HexColor.rgb(this.cardColor) : (this.darkMode ? '#191B1F' : '#FFFFFF');
     // 遮罩更实一些，封面只透出一层淡淡的颜色，避免行背景偏深。
     return `${this.darkMode ? '#D4' : '#CF'}${card.substring(1)}`;
   }

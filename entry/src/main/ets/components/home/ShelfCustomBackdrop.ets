@@ -3,12 +3,14 @@ import { AnimatedImagePolicy } from '../../utils/AnimatedImagePolicy';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
 import { ReaderThemeBackground } from '../ReaderThemeBackground';
+import { BackdropFillLayer } from './BackdropFillLayer';
 
 /**
  * 书架的自定义背景（书架设置 › 书架背景）。书架根部、冷启动骨架和设置页的实景预览共用。
  * - 顶部淡出：和主题首页背景一样按 4 : 5 铺在顶部，向下淡成页面底色（渐变停点同 HomeThemeBackdrop）。
  * - 全屏：铺满父组件，图片显示方式交给 ReaderThemeBackground（裁切取景 / 完整显示加模糊垫底 / 拉伸 / 平铺），
  *   再盖一层页面底色（淡化）和顶部一段渐变，让顶栏文字压得住。
+ * - 纯色：铺满父组件的颜色加内置纹理（BackdropFillLayer），不压淡化和渐变。
  */
 @Component
 export struct ShelfCustomBackdrop {
@@ -22,7 +24,16 @@ export struct ShelfCustomBackdrop {
   private static readonly SCRIM_HEIGHT: number = 200;
 
   build() {
-    if (this.current().image) {
+    if (!this.current().image && this.current().color) {
+      BackdropFillLayer({
+        color: this.current().color,
+        texture: this.current().texture,
+        strength: this.current().textureStrength
+      })
+        .width('100%')
+        .height('100%')
+        .renderGroup(true)
+    } else if (this.current().image) {
       if (this.current().display === ShelfBackdropStore.DISPLAY_TOP) {
         Stack({ alignContent: Alignment.Top }) {
           Image(this.imageSource())

@@ -20,6 +20,7 @@ import {
   commentBubbleIsEmpty,
   normalizeChapterHead,
   normalizeCommentBubble,
+  ThemePackageBackdropFill,
   ThemePackageChapterHead,
   ThemePackageCommentBubble
 } from './share/ThemePackageFormat';
@@ -171,6 +172,17 @@ export class ThemeRuntime {
     return ThemeAssetRegistry.homeBackdrop(ThemeRuntime.homeBackdropThemeId(darkMode), darkMode, shelfLayout);
   }
 
+  /** 页签顶部的纯色背景（主题包 homeBackdropFill）；设了就不画 homeBackdrop 那张图。关掉首页背景时为 null。 */
+  static homeBackdropFill(darkMode: boolean, shelfLayout: string = ''): ThemePackageBackdropFill | null {
+    if (AppStorage.get<boolean>(ThemeRuntime.KEY_HOME_BACKDROP_ENABLED) === false) return null;
+    return ThemeAssetRegistry.homeBackdropFill(ThemeRuntime.homeBackdropThemeId(darkMode), darkMode, shelfLayout);
+  }
+
+  /** 页签顶部有没有背景（图片或纯色）：有就要让铺满整页的层透明。 */
+  static hasHomeBackdrop(darkMode: boolean, shelfLayout: string = ''): boolean {
+    return !!ThemeRuntime.homeBackdropFill(darkMode, shelfLayout) || !!ThemeRuntime.homeBackdrop(darkMode, shelfLayout);
+  }
+
   static homeBackdropThemeId(darkMode: boolean): string {
     if (ThemeRuntime.currentThemeId() !== ThemeIds.CUSTOM) return ThemeRuntime.currentThemeId();
     const fallback = AppStorage.get<string>(ThemeRuntime.KEY_CUSTOM_BASE_THEME_ID) ||
@@ -180,12 +192,12 @@ export class ThemeRuntime {
 
   /** 首页列表、滚动区等铺满整页的层：有主题背景图时透明，让页面根部铺的背景透上来。 */
   static homeSurfaceColor(darkMode: boolean, shelfLayout: string = ''): string {
-    return ThemeRuntime.homeBackdrop(darkMode, shelfLayout) ? '#00000000' : ThemeRuntime.pageColor(darkMode);
+    return ThemeRuntime.hasHomeBackdrop(darkMode, shelfLayout) ? '#00000000' : ThemeRuntime.pageColor(darkMode);
   }
 
   static cardColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).colors.cardColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_CARD_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_CARD_COLOR :
       ThemeRuntime.KEY_LIGHT_CARD_COLOR, fallback);
   }
 
@@ -197,25 +209,25 @@ export class ThemeRuntime {
 
   static inputColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).colors.inputColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_INPUT_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_INPUT_COLOR :
       ThemeRuntime.KEY_LIGHT_INPUT_COLOR, fallback);
   }
 
   static primaryTextColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).colors.primaryTextColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_PRIMARY_TEXT_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_PRIMARY_TEXT_COLOR :
       ThemeRuntime.KEY_LIGHT_PRIMARY_TEXT_COLOR, fallback);
   }
 
   static subTextColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).colors.subTextColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_SUB_TEXT_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_SUB_TEXT_COLOR :
       ThemeRuntime.KEY_LIGHT_SUB_TEXT_COLOR, fallback);
   }
 
   static dividerColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).colors.dividerColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_DIVIDER_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_DIVIDER_COLOR :
       ThemeRuntime.KEY_LIGHT_DIVIDER_COLOR, fallback);
   }
 
@@ -236,23 +248,26 @@ export class ThemeRuntime {
    */
   static glassPanelColor(darkMode: boolean, baseColor: string = '', surface: string = 'panel'): string {
     const fallback = ThemeRuntime.cardColor(darkMode);
-    const color = ThemeRuntime.normalizeColor(baseColor || fallback, fallback);
+    const color = ThemeRuntime.normalizeAlphaColor(baseColor || fallback, fallback);
     if (!ThemeRuntime.glassEnabled()) {
       return color;
     }
     const glass = ThemeRuntime.currentGlass();
     const opacity = darkMode ? glass.darkTintOpacity : glass.lightTintOpacity;
-    return `#${ThemeRuntime.opacityHex(opacity)}${color.substring(1)}`;
+    // 卡片色自带透明度时两者相乘。
+    return HexColor.multiplyOpacity(color, parseInt(ThemeRuntime.opacityHex(opacity), 16) / 255);
   }
 
   static dropdownPanelColor(darkMode: boolean, baseColor: string = '', surface: string = 'popover'): string {
     const fallback = ThemeRuntime.cardColor(darkMode);
-    const color = ThemeRuntime.normalizeColor(baseColor || fallback, fallback);
+    // 下拉菜单盖在内容上，卡片色带透明度时先叠到页面底色上，免得菜单透出底下的字。
+    const color = HexColor.over(ThemeRuntime.normalizeAlphaColor(baseColor || fallback, fallback),
+      ThemeRuntime.pageColor(darkMode));
     if (!ThemeRuntime.glassEnabled()) {
       return color;
     }
     // 菜单比大面板更通透：浅色 30%、深色 45% 底色。
-    return `#${darkMode ? '73' : '4D'}${color.substring(1)}`;
+    return HexColor.withAlphaHex(color, darkMode ? '73' : '4D');
   }
 
   static glassBorderColor(darkMode: boolean, surface: string = 'panel'): string {
@@ -461,13 +476,13 @@ export class ThemeRuntime {
 
   static readerTextColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).reader.textColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_READER_TEXT_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_READER_TEXT_COLOR :
       ThemeRuntime.KEY_LIGHT_READER_TEXT_COLOR, fallback);
   }
 
   static readerSubTextColor(darkMode: boolean): string {
     const fallback = ThemeRuntime.fallbackVariant(darkMode).reader.subTextColor;
-    return ThemeRuntime.colorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_READER_SUB_TEXT_COLOR :
+    return ThemeRuntime.alphaColorFromStorage(darkMode ? ThemeRuntime.KEY_DARK_READER_SUB_TEXT_COLOR :
       ThemeRuntime.KEY_LIGHT_READER_SUB_TEXT_COLOR, fallback);
   }
 
@@ -592,21 +607,25 @@ export class ThemeRuntime {
   private static publishVariant(darkMode: boolean, variant: ThemeVariant, fallback: ThemeVariant,
     accentOverride: string, buttonOverride: string): void {
     const pageColor = ThemeRuntime.normalizeColor(variant.colors.pageColor, fallback.colors.pageColor);
-    const cardColor = ThemeRuntime.normalizeColor(variant.colors.cardColor, fallback.colors.cardColor);
-    const inputColor = ThemeRuntime.normalizeColor(variant.colors.inputColor, fallback.colors.inputColor);
-    const primaryTextColor = ThemeRuntime.normalizeColor(variant.colors.primaryTextColor,
+    // 卡片、输入框、文字、分割线可带透明度（#AARRGGBB），原样发布：卡片半透明才能透出书架背景。
+    const cardColor = ThemeRuntime.normalizeAlphaColor(variant.colors.cardColor, fallback.colors.cardColor);
+    const inputColor = ThemeRuntime.normalizeAlphaColor(variant.colors.inputColor, fallback.colors.inputColor);
+    const primaryTextColor = ThemeRuntime.normalizeAlphaColor(variant.colors.primaryTextColor,
       fallback.colors.primaryTextColor);
-    const subTextColor = ThemeRuntime.normalizeColor(variant.colors.subTextColor, fallback.colors.subTextColor);
-    const dividerColor = ThemeRuntime.normalizeColor(variant.colors.dividerColor, fallback.colors.dividerColor);
-    const accentColor = ThemeRuntime.normalizeColor(accentOverride || variant.colors.accentColor,
-      fallback.colors.accentColor);
-    const buttonColor = ThemeRuntime.normalizeColor(buttonOverride || variant.colors.buttonColor,
-      fallback.colors.buttonColor);
-    const dangerColor = ThemeRuntime.normalizeColor(variant.colors.dangerColor, fallback.colors.dangerColor);
+    const subTextColor = ThemeRuntime.normalizeAlphaColor(variant.colors.subTextColor, fallback.colors.subTextColor);
+    const dividerColor = ThemeRuntime.normalizeAlphaColor(variant.colors.dividerColor, fallback.colors.dividerColor);
+    // 强调色、按钮色、危险色到处被拿来拼“#40 + 颜色”这类浅底，也要判断上面的文字用黑还是白，
+    // 所以带透明度时先叠到页面底色上，发布成不透明色，看起来和半透明叠在页面上一样。
+    const accentColor = HexColor.over(ThemeRuntime.normalizeAlphaColor(accentOverride || variant.colors.accentColor,
+      fallback.colors.accentColor), pageColor);
+    const buttonColor = HexColor.over(ThemeRuntime.normalizeAlphaColor(buttonOverride || variant.colors.buttonColor,
+      fallback.colors.buttonColor), pageColor);
+    const dangerColor = HexColor.over(ThemeRuntime.normalizeAlphaColor(variant.colors.dangerColor,
+      fallback.colors.dangerColor), pageColor);
     const readerBackgroundColor = ThemeRuntime.normalizeColor(variant.reader.backgroundColor,
       fallback.reader.backgroundColor);
-    const readerTextColor = ThemeRuntime.normalizeColor(variant.reader.textColor, fallback.reader.textColor);
-    const readerSubTextColor = ThemeRuntime.normalizeColor(variant.reader.subTextColor,
+    const readerTextColor = ThemeRuntime.normalizeAlphaColor(variant.reader.textColor, fallback.reader.textColor);
+    const readerSubTextColor = ThemeRuntime.normalizeAlphaColor(variant.reader.subTextColor,
       fallback.reader.subTextColor);
     // 强调色允许 #AARRGGBB：按六位规范化会把带透明度的颜色当非法值换成基底色，阅读页就和编辑器预览对不上。
     const regexColor = HexColor.normalizeAlpha(variant.regexEmphasis.emphasisColor,
@@ -755,6 +774,10 @@ export class ThemeRuntime {
     return HexColor.normalize(value, fallback, '#000000');
   }
 
+  private static normalizeAlphaColor(value: string, fallback: string): string {
+    return HexColor.parseAlpha(value) || HexColor.parseAlpha(fallback) || '#000000';
+  }
+
   private static normalizeEmphasisMode(value: string, fallback: string): string {
     const mode = (value || '').trim();
     if (mode === ThemeRegexEmphasisModes.NONE || mode === ThemeRegexEmphasisModes.TEXT ||
@@ -842,6 +865,10 @@ export class ThemeRuntime {
 
   private static colorFromStorage(key: string, fallback: string): string {
     return ThemeRuntime.normalizeColor(ThemeRuntime.storageString(key, fallback), fallback);
+  }
+
+  private static alphaColorFromStorage(key: string, fallback: string): string {
+    return ThemeRuntime.normalizeAlphaColor(ThemeRuntime.storageString(key, fallback), fallback);
   }
 
   private static radiusFromStorage(key: string, fallback: number): number {

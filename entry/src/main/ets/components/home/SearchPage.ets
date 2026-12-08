@@ -700,7 +700,7 @@ export struct SearchPage {
         HeaderBackdrop({ backdropHeight: this.searchHeaderBackdropHeight(),
           statusBarHeight: this.statusBarHeight,
           backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
-          reveal: ThemeRuntime.homeBackdrop(this.appDarkMode) ? this.searchHeaderBackdropReveal : 1 })
+          reveal: ThemeRuntime.hasHomeBackdrop(this.appDarkMode) ? this.searchHeaderBackdropReveal : 1 })
           .width('100%')
           .position({ x: 0, y: 0 })
           .zIndex(3)

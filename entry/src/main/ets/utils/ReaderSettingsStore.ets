@@ -355,7 +355,7 @@ export class ReaderSettingsStore {
       ),
       ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR
     );
-    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       await ReaderSettingsStore.getString(
         store,
         ReaderSettingsStore.KEY_LIGHT_CUSTOM_THEME_TEXT_COLOR,
@@ -371,7 +371,7 @@ export class ReaderSettingsStore {
       ),
       ReaderThemeHelper.DARK_CUSTOM_BACKGROUND_COLOR
     );
-    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       await ReaderSettingsStore.getString(
         store,
         ReaderSettingsStore.KEY_DARK_CUSTOM_THEME_TEXT_COLOR,
@@ -741,7 +741,7 @@ export class ReaderSettingsStore {
       lightCustomThemeBackgroundColor,
       ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR
     );
-    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       lightCustomThemeTextColor,
       ReaderThemeHelper.LIGHT_CUSTOM_TEXT_COLOR
     );
@@ -749,7 +749,7 @@ export class ReaderSettingsStore {
       darkCustomThemeBackgroundColor,
       ReaderThemeHelper.DARK_CUSTOM_BACKGROUND_COLOR
     );
-    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       darkCustomThemeTextColor,
       ReaderThemeHelper.DARK_CUSTOM_TEXT_COLOR
     );
@@ -1993,6 +1993,11 @@ export class ReaderSettingsStore {
     return HexColor.normalize(color, fallback, '#333333');
   }
 
+  /** 阅读文字颜色可带透明度（#AARRGGBB）。 */
+  private static normalizeTextColor(color: string, fallback: string): string {
+    return HexColor.parseAlpha(color) || HexColor.normalize(fallback, fallback, '#333333');
+  }
+
   private static normalizePageTurnMode(mode: number): number {
     const value = Math.round(mode);
     return value === 0 || value === 2 || value === 3 ? value : 2;
@@ -2135,7 +2140,7 @@ export class ReaderSettingsStore {
       source.lightCustomThemeBackgroundColor,
       ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR
     );
-    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       source.lightCustomThemeTextColor,
       ReaderThemeHelper.LIGHT_CUSTOM_TEXT_COLOR
     );
@@ -2143,7 +2148,7 @@ export class ReaderSettingsStore {
       source.darkCustomThemeBackgroundColor,
       ReaderThemeHelper.DARK_CUSTOM_BACKGROUND_COLOR
     );
-    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       source.darkCustomThemeTextColor,
       ReaderThemeHelper.DARK_CUSTOM_TEXT_COLOR
     );
@@ -2283,7 +2288,7 @@ export class ReaderSettingsStore {
       AppStorage.get<string>(ReaderSettingsStore.KEY_LIGHT_CUSTOM_THEME_BACKGROUND_COLOR) || '',
       ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR
     );
-    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.lightCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       AppStorage.get<string>(ReaderSettingsStore.KEY_LIGHT_CUSTOM_THEME_TEXT_COLOR) || '',
       ReaderThemeHelper.LIGHT_CUSTOM_TEXT_COLOR
     );
@@ -2291,7 +2296,7 @@ export class ReaderSettingsStore {
       AppStorage.get<string>(ReaderSettingsStore.KEY_DARK_CUSTOM_THEME_BACKGROUND_COLOR) || '',
       ReaderThemeHelper.DARK_CUSTOM_BACKGROUND_COLOR
     );
-    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeColor(
+    settings.darkCustomThemeTextColor = ReaderSettingsStore.normalizeTextColor(
       AppStorage.get<string>(ReaderSettingsStore.KEY_DARK_CUSTOM_THEME_TEXT_COLOR) || '',
       ReaderThemeHelper.DARK_CUSTOM_TEXT_COLOR
     );

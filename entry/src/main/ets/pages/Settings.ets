@@ -2025,7 +2025,7 @@ struct SettingsPage {
   }
 
   setCurrentThemeTextColor(color: string): void {
-    const value = this.normalizeColor(color, this.currentCustomThemeTextColor());
+    const value = HexColor.parseAlpha(color) || this.currentCustomThemeTextColor();
     const data = this.customThemeData();
     ReaderCustomThemeHelper.selected(data, this.appDarkMode).textColor = value;
     this.persistCustomThemeData(data);
@@ -3137,6 +3137,7 @@ struct SettingsPage {
             appDarkMode: this.appDarkMode,
             accentColor: this.accentColor(),
             optionTitle: '文字颜色',
+            allowAlpha: true,
             onColorChange: (value: string) => {
               this.setCurrentThemeTextColor(value);
             }

@@ -9,12 +9,15 @@ import {
   normalizeOrnamentScale,
   shelfBackdropFor,
   SHELF_BACKDROP_ALL,
+  normalizeBackdropFillPair,
   normalizeShelfBackdropDisplay,
   ThemeImageCrop,
   ThemePackageBubbleSlice,
   BubbleFrameBreak,
   BubbleFrameRepeat,
+  bubbleFrameBandOrDefault,
   bubbleFrameSliceOrDefault,
+  normalizeBubbleFrameShift,
   bubbleFor,
   normalizeCommentBubble,
   commentBubbleFor,
@@ -27,6 +30,7 @@ import {
   ThemePackageCredits,
   ThemePackageParts,
   ThemePackageShelfBackdrop,
+  ThemePackageBackdropFillPair,
   ThemePackageShelfBackdropDisplay,
   ThemePackageVariantParts,
   NAVIGATION_ICON_KEYS,
@@ -51,6 +55,10 @@ export class ResolvedBubbleFrame {
   round: boolean = false;
   cut: boolean = false;
   tint: boolean = false;
+  /** 文字带高度是字号的几倍。 */
+  band: number = 1.36;
+  /** 文字带上下挪动，按字号的比例，正数往下。 */
+  shift: number = 0;
 }
 
 /** 安装在本机的主题包落盘记录（theme_packs/<packageId>/pack.json）：素材引用是包目录下的相对路径。 */
@@ -141,6 +149,8 @@ export class InstalledThemePackBubble {
   frameRepeat: string = '';
   frameBreak: string = '';
   frameTint: boolean = false;
+  frameBand: number = 0;
+  frameShift: number = 0;
   private aspectValue: number = 0;
 
   /** 边框原图的宽 / 高，读不出来时按 3:1；第一次用到时才读文件头。 */
@@ -223,6 +233,9 @@ export class InstalledThemePack {
   shelfBackdrops: ThemePackageShelfBackdrop[] = [];
   // 书架页背景铺满整屏的设置；null 表示顶部淡出。
   shelfBackdropDisplay: ThemePackageShelfBackdropDisplay | null = null;
+  // 书架、页签顶部只铺颜色（可叠纹理）的背景；null 表示用图片。
+  shelfBackdropFill: ThemePackageBackdropFillPair | null = null;
+  homeBackdropFill: ThemePackageBackdropFillPair | null = null;
   // 包里没有通用首页背景时接着用的内置主题（见 ThemePackRecord）。
   homeBackdropFallbackLight: string = '';
   homeBackdropFallbackDark: string = '';
@@ -364,6 +377,8 @@ export class ThemePackRegistry {
     frame.round = bubble.frameRepeat === BubbleFrameRepeat.ROUND;
     frame.cut = bubble.frameBreak === BubbleFrameBreak.CUT;
     frame.tint = bubble.frameTint;
+    frame.band = bubbleFrameBandOrDefault(bubble.frameBand);
+    frame.shift = normalizeBubbleFrameShift(bubble.frameShift);
     return frame;
   }
 
@@ -623,6 +638,8 @@ export class ThemePackRegistry {
       if (resolved.light || resolved.dark) installed.shelfBackdrops.push(resolved);
     }
     installed.shelfBackdropDisplay = normalizeShelfBackdropDisplay(parts.shelfBackdropDisplay);
+    installed.shelfBackdropFill = normalizeBackdropFillPair(parts.shelfBackdropFill);
+    installed.homeBackdropFill = normalizeBackdropFillPair(parts.homeBackdropFill);
     installed.homeBackdropFallbackLight = record.homeBackdropFallbackLight || '';
     installed.homeBackdropFallbackDark = record.homeBackdropFallbackDark || '';
     installed.logo = uri(parts.logo);
@@ -653,6 +670,8 @@ export class ThemePackRegistry {
       bubble.frameRepeat = source.frameRepeat || '';
       bubble.frameBreak = source.frameBreak || '';
       bubble.frameTint = source.frameTint === true;
+      bubble.frameBand = source.frameBand || 0;
+      bubble.frameShift = source.frameShift || 0;
     }
     return bubble;
   }

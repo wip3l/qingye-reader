@@ -136,7 +136,7 @@ export class ReaderCustomThemeHelper {
     item.darkMode = darkMode;
     item.backgroundColor = ReaderCustomThemeHelper.normalizeColor(backgroundColor,
       darkMode ? ReaderThemeHelper.DARK_CUSTOM_BACKGROUND_COLOR : ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR);
-    item.textColor = ReaderCustomThemeHelper.normalizeColor(textColor,
+    item.textColor = ReaderCustomThemeHelper.normalizeTextColor(textColor,
       darkMode ? ReaderThemeHelper.DARK_CUSTOM_TEXT_COLOR : ReaderThemeHelper.LIGHT_CUSTOM_TEXT_COLOR);
     data.schemes.push(item);
   }
@@ -158,7 +158,7 @@ export class ReaderCustomThemeHelper {
       source.backgroundColor,
       item.darkMode ? ReaderThemeHelper.DARK_CUSTOM_BACKGROUND_COLOR : ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR
     );
-    item.textColor = ReaderCustomThemeHelper.normalizeColor(
+    item.textColor = ReaderCustomThemeHelper.normalizeTextColor(
       source.textColor,
       item.darkMode ? ReaderThemeHelper.DARK_CUSTOM_TEXT_COLOR : ReaderThemeHelper.LIGHT_CUSTOM_TEXT_COLOR
     );
@@ -175,5 +175,10 @@ export class ReaderCustomThemeHelper {
 
   private static normalizeColor(color: string, fallback: string): string {
     return HexColor.normalize(color, fallback);
+  }
+
+  /** 文字颜色可带透明度（#AARRGGBB）。 */
+  private static normalizeTextColor(color: string, fallback: string): string {
+    return HexColor.parseAlpha(color) || fallback;
   }
 }

@@ -43,6 +43,10 @@ export class ReaderV2SpanStyleRange {
   frameCut: boolean = false;
   /** Tint the frame with backgroundColor. */
   frameTint: boolean = false;
+  /** Text band height as a multiple of fontSizePx (ThemePackageBubble.frameBand, resolved). */
+  frameBand: number = 1.36;
+  /** Band offset from the glyph centre as a fraction of fontSizePx; positive moves it down. */
+  frameShift: number = 0;
 
   /**
    * 叠加层：落在另一条规则的命中里（如对话里的人名），只换文字颜色和粗细；字号、字体、背景、气泡仍由底下那条决定，
@@ -96,17 +100,22 @@ export class ReaderV2Color {
  * the run's font size, so the space reserved before/after a run is known while the paragraph is still being built.
  */
 export class ReaderV2BubbleFrame {
-  /** Text band height relative to the emphasised run's font size. */
+  /** Default text band height relative to the emphasised run's font size (theme packs may override it). */
   static readonly BAND_EM: number = 1.36;
+  /**
+   * CJK glyphs sit in the ideographic em box (0.88 em above the baseline, 0.12 em below), so their visual centre is
+   * 0.38 em above the baseline. The TIGHT glyph-run rect also covers the font's descender and would put the band low.
+   */
+  static readonly INK_CENTER_EM: number = 0.38;
 
-  static bandPx(fontSizePx: number): number {
-    return Math.max(1, fontSizePx) * ReaderV2BubbleFrame.BAND_EM;
+  static bandPx(style: ReaderV2SpanStyleRange): number {
+    return Math.max(1, style.fontSizePx) * (style.frameBand > 0 ? style.frameBand : ReaderV2BubbleFrame.BAND_EM);
   }
 
   /** Scale from source pixels (height normalised to 1) to page pixels for this style's band. */
   static scale(style: ReaderV2SpanStyleRange): number {
     const inner = Math.max(0.02, 1 - style.frameSliceTop - style.frameSliceBottom);
-    return ReaderV2BubbleFrame.bandPx(style.fontSizePx) / inner;
+    return ReaderV2BubbleFrame.bandPx(style) / inner;
   }
 
   static leadPx(style: ReaderV2SpanStyleRange): number {
@@ -150,6 +159,8 @@ export class ReaderV2BubbleFrame {
     style.frameRound = frame.round;
     style.frameCut = frame.cut;
     style.frameTint = frame.tint;
+    style.frameBand = frame.band > 0 ? frame.band : ReaderV2BubbleFrame.BAND_EM;
+    style.frameShift = frame.shift;
   }
 
   static copyFrame(target: ReaderV2SpanStyleRange, source: ReaderV2SpanStyleRange): void {
@@ -162,6 +173,8 @@ export class ReaderV2BubbleFrame {
     target.frameRound = source.frameRound;
     target.frameCut = source.frameCut;
     target.frameTint = source.frameTint;
+    target.frameBand = source.frameBand;
+    target.frameShift = source.frameShift;
   }
 
   static trailingReservation(style: ReaderV2SpanStyleRange): number {

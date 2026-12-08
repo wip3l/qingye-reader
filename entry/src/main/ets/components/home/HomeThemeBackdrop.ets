@@ -7,6 +7,8 @@ import { ThemeImageCrop } from '../../theme/share/ThemePackageFormat';
 import { ThemeCroppedImage } from '../theme/ThemeCroppedImage';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ShelfCustomBackdrop } from './ShelfCustomBackdrop';
+import { BackdropFillLayer } from './BackdropFillLayer';
+import { ThemePackageBackdropFill } from '../../theme/share/ThemePackageFormat';
 
 /**
  * 首页页签顶部的主题背景图：放在页面根部最底层，不随列表滚动，向下淡成页面底色。
@@ -31,6 +33,18 @@ export struct HomeThemeBackdrop {
   themeBackdrop(): ResourceStr | null {
     if (this.themeRevision < 0) return null;
     return ThemeRuntime.homeBackdrop(this.appDarkMode, this.shelfLayout);
+  }
+
+  /** 主题包设的页签顶部纯色背景；设了就不画图。 */
+  themeFill(): ThemePackageBackdropFill | null {
+    if (this.themeRevision < 0) return null;
+    return ThemeRuntime.homeBackdropFill(this.appDarkMode, this.shelfLayout);
+  }
+
+  /** 纯色往下淡出：上半段保持原色，再渐渐过渡成页面底色。 */
+  fillFadeColors(): Array<[ResourceColor, number]> {
+    const page = ThemeRuntime.pageColor(this.appDarkMode);
+    return [[HexColor.withOpacity(page, 0), 0], [HexColor.withOpacity(page, 0), 0.45], [page, 1]];
   }
 
   // 浅色只轻压一层底色；深色图里的金线更亮，压得重一些才不刺眼。
@@ -79,6 +93,26 @@ export struct HomeThemeBackdrop {
       ShelfCustomBackdrop({ look: this.shelfLook() ?? ShelfCustomBackdrop.EMPTY,
         pageColor: ThemeRuntime.pageColor(this.appDarkMode), dark: this.appDarkMode })
         .width('100%')
+    } else if (this.themeFill()) {
+      if (this.visibleHeight > 0) {
+        Stack({ alignContent: Alignment.Top }) {
+          this.fillLayer()
+        }
+        .width('100%')
+        .height(this.visibleHeight)
+        .clip(true)
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no')
+      } else {
+        Stack({ alignContent: Alignment.Top }) {
+          this.fillLayer()
+        }
+        .width('100%')
+        .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
+        .clip(true)
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no')
+      }
     } else if (this.themeBackdrop()) {
       if (this.visibleHeight > 0) {
         Stack({ alignContent: Alignment.Top }) {
@@ -100,6 +134,22 @@ export struct HomeThemeBackdrop {
         .accessibilityLevel('no')
       }
     }
+  }
+
+  @Builder
+  fillLayer() {
+    BackdropFillLayer({
+      color: this.themeFill()?.color ?? '#00000000',
+      texture: this.themeFill()?.texture ?? '',
+      strength: this.themeFill()?.strength ?? 0
+    })
+      .width('100%')
+      .height('100%')
+      .opacity(this.strength)
+    Column()
+      .width('100%')
+      .height('100%')
+      .linearGradient({ direction: GradientDirection.Bottom, colors: this.fillFadeColors() })
   }
 
   @Builder

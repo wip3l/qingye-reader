@@ -82,15 +82,15 @@ export function editorIssues(): Issue[] {
     }
     if (reader.backgroundMode === 'image' && !reader.image) add('error', `${mode}.reader.image`, `${L}阅读页：整图模式需要一张图`);
     const e = effective(mode);
-    if (isColor(e.reader.textColor, false) && isColor(e.reader.backgroundColor, false)) {
+    if (isColor(e.reader.textColor, true) && isColor(e.reader.backgroundColor, false)) {
       const ratio = contrast(e.reader.textColor, e.reader.backgroundColor);
       if (ratio < 4.5) add('warn', `${mode}.reader.textColor`, `${L}正文与阅读底色对比度 ${ratio.toFixed(1)}，低于 4.5`);
     }
-    if (isColor(e.c.primaryTextColor, false) && isColor(e.c.pageColor, false)) {
+    if (isColor(e.c.primaryTextColor, true) && isColor(e.c.pageColor, false)) {
       const ratio = contrast(e.c.primaryTextColor, e.c.pageColor);
       if (ratio < 4.5) add('warn', `${mode}.colors.primaryTextColor`, `${L}主文字与页面对比度 ${ratio.toFixed(1)}，低于 4.5`);
     }
-    if (isColor(e.c.subTextColor, false) && isColor(e.c.pageColor, false) && contrast(e.c.subTextColor, e.c.pageColor) < 3) {
+    if (isColor(e.c.subTextColor, true) && isColor(e.c.pageColor, false) && contrast(e.c.subTextColor, e.c.pageColor) < 3) {
       add('warn', `${mode}.colors.subTextColor`, `${L}副文字与页面对比度低于 3`);
     }
     const tts = (p.parts.ttsPanel && p.parts.ttsPanel[mode]) || {};
@@ -100,7 +100,7 @@ export function editorIssues(): Issue[] {
       add('error', `ttsPanel.${mode}.${ttsKeys.find((k) => !tts[k])}`, `${L}朗读面板：插画和三种颜色要填齐`);
     }
     // 朗读面板的文字用阅读配色的文字色；只做了一种模式的面板时，另一种模式的文字落在它上面可能看不清。
-    if (e.tts && isColor(e.tts.surfaceColor, false) && isColor(e.reader.textColor, false)) {
+    if (e.tts && isColor(e.tts.surfaceColor, true) && isColor(e.reader.textColor, true)) {
       const ratio = contrast(e.reader.textColor, e.tts.surfaceColor);
       if (ratio < 4.5) {
         const borrowed = !ttsComplete(tts);

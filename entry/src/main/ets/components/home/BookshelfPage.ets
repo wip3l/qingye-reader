@@ -17847,7 +17847,7 @@ export struct BookshelfPage {
    * 所以要带上当前布局问）。
    */
   shelfHasThemeBackdrop(): boolean {
-    return !!this.shelfCustomBackdropLook() || !!ThemeRuntime.homeBackdrop(this.appDarkMode, this.bookshelfLayoutMode);
+    return !!this.shelfCustomBackdropLook() || ThemeRuntime.hasHomeBackdrop(this.appDarkMode, this.bookshelfLayoutMode);
   }
 
   /**
@@ -17862,7 +17862,8 @@ export struct BookshelfPage {
   /** 自定义背景铺满全屏时，直接压在图上的书名加一圈页面底色的光晕，免得被画面吃掉。 */
   shelfTextHalo(): ShadowOptions {
     const look = this.shelfCustomBackdropLook();
-    if (!look || look.display !== ShelfBackdropStore.DISPLAY_FULL) {
+    // 纯色背景上书名本来就清楚，不用光晕。
+    if (!look || look.display !== ShelfBackdropStore.DISPLAY_FULL || !look.image) {
       return { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 };
     }
     return { radius: 6, color: HexColor.withOpacity(this.pageColor(), 0.95), offsetX: 0, offsetY: 0 };

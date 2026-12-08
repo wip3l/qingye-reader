@@ -828,6 +828,8 @@ struct ThemeSettingsPage {
     settings.frameRepeat = frame.round ? BubbleFrameRepeat.ROUND : '';
     settings.frameBreak = frame.cut ? BubbleFrameBreak.CUT : '';
     settings.frameTint = frame.tint;
+    settings.frameBand = frame.band;
+    settings.frameShift = frame.shift;
     return settings;
   }
 

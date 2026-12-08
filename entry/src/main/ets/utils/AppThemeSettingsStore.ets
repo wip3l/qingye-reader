@@ -173,19 +173,19 @@ export class AppThemeSettingsStore {
     await AppThemeSettingsStore.upgradeStoredDefaultBase(store, settings);
     const defaults = AppThemeSettingsStore.defaultsForTheme(
       settings.themeId === ThemeIds.CUSTOM ? settings.customBaseThemeId : settings.themeId);
-    settings.lightAccentColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.lightAccentColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_LIGHT_ACCENT_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_LIGHT_ACCENT_COLOR) || defaults.lightAccentColor),
       defaults.lightAccentColor);
-    settings.darkAccentColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.darkAccentColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_DARK_ACCENT_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_DARK_ACCENT_COLOR) || defaults.darkAccentColor),
       defaults.darkAccentColor);
-    settings.lightButtonColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.lightButtonColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_LIGHT_BUTTON_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_LIGHT_BUTTON_COLOR) || defaults.lightButtonColor),
       defaults.lightButtonColor);
-    settings.darkButtonColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.darkButtonColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_DARK_BUTTON_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_DARK_BUTTON_COLOR) || defaults.darkButtonColor),
       defaults.darkButtonColor);
@@ -194,19 +194,19 @@ export class AppThemeSettingsStore {
     }
     // The active color keys existed before custom themes. They are the migration fallback so an
     // existing user's four color choices become their initial custom theme without data loss.
-    settings.customLightAccentColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.customLightAccentColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_CUSTOM_LIGHT_ACCENT_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_LIGHT_ACCENT_COLOR) || settings.lightAccentColor),
       settings.lightAccentColor);
-    settings.customDarkAccentColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.customDarkAccentColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_CUSTOM_DARK_ACCENT_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_DARK_ACCENT_COLOR) || settings.darkAccentColor),
       settings.darkAccentColor);
-    settings.customLightButtonColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.customLightButtonColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_CUSTOM_LIGHT_BUTTON_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_LIGHT_BUTTON_COLOR) || settings.lightButtonColor),
       settings.lightButtonColor);
-    settings.customDarkButtonColor = AppThemeSettingsStore.normalizeColor(await AppThemeSettingsStore.getString(
+    settings.customDarkButtonColor = AppThemeSettingsStore.normalizeAlphaColor(await AppThemeSettingsStore.getString(
       store, AppThemeSettingsStore.KEY_CUSTOM_DARK_BUTTON_COLOR,
       AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_DARK_BUTTON_COLOR) || settings.darkButtonColor),
       settings.darkButtonColor);
@@ -514,10 +514,15 @@ export class AppThemeSettingsStore {
     theme.glass = glassTheme.glass;
     AppThemeSettingsStore.applyCustomAppearance(theme, normalized);
     AppThemeSettingsStore.applyOverrides(theme, normalized);
-    theme.light.colors.accentColor = normalized.customLightAccentColor;
-    theme.light.colors.buttonColor = normalized.customLightButtonColor;
-    theme.dark.colors.accentColor = normalized.customDarkAccentColor;
-    theme.dark.colors.buttonColor = normalized.customDarkButtonColor;
+    // 强调色、按钮色、危险色带透明度时叠到页面底色上（同 ThemeRuntime.publishVariant），预览和实际一致。
+    const lightColors = theme.light.colors;
+    const darkColors = theme.dark.colors;
+    lightColors.accentColor = HexColor.over(normalized.customLightAccentColor, lightColors.pageColor);
+    lightColors.buttonColor = HexColor.over(normalized.customLightButtonColor, lightColors.pageColor);
+    lightColors.dangerColor = HexColor.over(lightColors.dangerColor, lightColors.pageColor);
+    darkColors.accentColor = HexColor.over(normalized.customDarkAccentColor, darkColors.pageColor);
+    darkColors.buttonColor = HexColor.over(normalized.customDarkButtonColor, darkColors.pageColor);
+    darkColors.dangerColor = HexColor.over(darkColors.dangerColor, darkColors.pageColor);
     return theme;
   }
 
@@ -684,8 +689,8 @@ export class AppThemeSettingsStore {
   static normalizeStartupText(source: ThemeStartupTextStyle | null | undefined): ThemeStartupTextStyle {
     const result = new ThemeStartupTextStyle();
     if (!source) return result;
-    result.titleColor = HexColor.parse(source.titleColor || '');
-    result.subtitleColor = HexColor.parse(source.subtitleColor || '');
+    result.titleColor = HexColor.parseAlpha(source.titleColor || '');
+    result.subtitleColor = HexColor.parseAlpha(source.subtitleColor || '');
     const size = (value: number | undefined, min: number, max: number): number =>
       typeof value === 'number' && isFinite(value) && value > 0 ? Math.max(min, Math.min(max, Math.round(value))) : 0;
     result.titleSize = size(source.titleSize, 12, 48);
@@ -711,17 +716,17 @@ export class AppThemeSettingsStore {
     }
   }
 
-  /** 只保留合法的 #RRGGBB；其余项清空（跟随主题）。 */
+  /** 只保留合法的颜色（页面底色 #RRGGBB，其余可带透明度）；其余项清空（跟随主题）。 */
   static normalizePalette(source: ThemeColorOverrides | null | undefined): ThemeColorOverrides {
     const result = new ThemeColorOverrides();
     if (!source) return result;
     result.pageColor = HexColor.parse(source.pageColor || '');
-    result.cardColor = HexColor.parse(source.cardColor || '');
-    result.inputColor = HexColor.parse(source.inputColor || '');
-    result.primaryTextColor = HexColor.parse(source.primaryTextColor || '');
-    result.subTextColor = HexColor.parse(source.subTextColor || '');
-    result.dividerColor = HexColor.parse(source.dividerColor || '');
-    result.dangerColor = HexColor.parse(source.dangerColor || '');
+    result.cardColor = HexColor.parseAlpha(source.cardColor || '');
+    result.inputColor = HexColor.parseAlpha(source.inputColor || '');
+    result.primaryTextColor = HexColor.parseAlpha(source.primaryTextColor || '');
+    result.subTextColor = HexColor.parseAlpha(source.subTextColor || '');
+    result.dividerColor = HexColor.parseAlpha(source.dividerColor || '');
+    result.dangerColor = HexColor.parseAlpha(source.dangerColor || '');
     return result;
   }
 
@@ -861,13 +866,13 @@ export class AppThemeSettingsStore {
     settings.customBaseThemeId = normalizedThemeId;
     settings.customLightSources = AppThemeSettingsStore.sourcesForTheme(normalizedThemeId);
     settings.customDarkSources = AppThemeSettingsStore.sourcesForTheme(normalizedThemeId);
-    settings.lightAccentColor = AppThemeSettingsStore.normalizeColor(
+    settings.lightAccentColor = AppThemeSettingsStore.normalizeAlphaColor(
       theme.light.colors.accentColor, AppThemeSettingsStore.DEFAULT_LIGHT_ACCENT_COLOR);
-    settings.darkAccentColor = AppThemeSettingsStore.normalizeColor(
+    settings.darkAccentColor = AppThemeSettingsStore.normalizeAlphaColor(
       theme.dark.colors.accentColor, AppThemeSettingsStore.DEFAULT_DARK_ACCENT_COLOR);
-    settings.lightButtonColor = AppThemeSettingsStore.normalizeColor(
+    settings.lightButtonColor = AppThemeSettingsStore.normalizeAlphaColor(
       theme.light.colors.buttonColor, AppThemeSettingsStore.DEFAULT_LIGHT_BUTTON_COLOR);
-    settings.darkButtonColor = AppThemeSettingsStore.normalizeColor(
+    settings.darkButtonColor = AppThemeSettingsStore.normalizeAlphaColor(
       theme.dark.colors.buttonColor, AppThemeSettingsStore.DEFAULT_DARK_BUTTON_COLOR);
     settings.customLightReaderBackgroundColor = theme.light.reader.backgroundColor;
     settings.customLightReaderTextColor = theme.light.reader.textColor;
@@ -890,6 +895,11 @@ export class AppThemeSettingsStore {
 
   static normalizeColor(value: string, fallback: string): string {
     return HexColor.normalize(value, fallback);
+  }
+
+  /** 允许带透明度（#AARRGGBB）的那几项颜色用：强调色、按钮色、阅读正文与页眉页脚色。 */
+  static normalizeAlphaColor(value: string, fallback: string): string {
+    return HexColor.parseAlpha(value) || fallback;
   }
 
   static sourcesForTheme(themeId: string): ThemeComponentSourceIds {
@@ -990,36 +1000,36 @@ export class AppThemeSettingsStore {
     }
     const defaults = AppThemeSettingsStore.defaultsForTheme(settings.themeId === ThemeIds.CUSTOM ?
       settings.customBaseThemeId : settings.themeId);
-    settings.lightAccentColor = AppThemeSettingsStore.normalizeColor(
+    settings.lightAccentColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.lightAccentColor, defaults.lightAccentColor);
-    settings.darkAccentColor = AppThemeSettingsStore.normalizeColor(
+    settings.darkAccentColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.darkAccentColor, defaults.darkAccentColor);
-    settings.lightButtonColor = AppThemeSettingsStore.normalizeColor(
+    settings.lightButtonColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.lightButtonColor, defaults.lightButtonColor);
-    settings.darkButtonColor = AppThemeSettingsStore.normalizeColor(
+    settings.darkButtonColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.darkButtonColor, defaults.darkButtonColor);
-    settings.customLightAccentColor = AppThemeSettingsStore.normalizeColor(
+    settings.customLightAccentColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customLightAccentColor, settings.lightAccentColor);
-    settings.customDarkAccentColor = AppThemeSettingsStore.normalizeColor(
+    settings.customDarkAccentColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customDarkAccentColor, settings.darkAccentColor);
-    settings.customLightButtonColor = AppThemeSettingsStore.normalizeColor(
+    settings.customLightButtonColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customLightButtonColor, settings.lightButtonColor);
-    settings.customDarkButtonColor = AppThemeSettingsStore.normalizeColor(
+    settings.customDarkButtonColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customDarkButtonColor, settings.darkButtonColor);
     settings.customLightReaderBackgroundColor = AppThemeSettingsStore.normalizeColor(
       source.customLightReaderBackgroundColor, defaults.customLightReaderBackgroundColor);
-    settings.customLightReaderTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customLightReaderTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customLightReaderTextColor, defaults.customLightReaderTextColor);
-    settings.customLightReaderSubTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customLightReaderSubTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customLightReaderSubTextColor, defaults.customLightReaderSubTextColor);
     settings.customLightReaderBackgroundAssetId = source.customLightReaderBackgroundAssetId || '';
     settings.customLightReaderBackgroundImageFit = source.customLightReaderBackgroundImageFit || 'cover';
     settings.customLightReaderContentTone = source.customLightReaderContentTone === 'dark' ? 'dark' : 'light';
     settings.customDarkReaderBackgroundColor = AppThemeSettingsStore.normalizeColor(
       source.customDarkReaderBackgroundColor, defaults.customDarkReaderBackgroundColor);
-    settings.customDarkReaderTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customDarkReaderTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customDarkReaderTextColor, defaults.customDarkReaderTextColor);
-    settings.customDarkReaderSubTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customDarkReaderSubTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       source.customDarkReaderSubTextColor, defaults.customDarkReaderSubTextColor);
     settings.customDarkReaderBackgroundAssetId = source.customDarkReaderBackgroundAssetId || '';
     settings.customDarkReaderBackgroundImageFit = source.customDarkReaderBackgroundImageFit || 'cover';
@@ -1111,11 +1121,11 @@ export class AppThemeSettingsStore {
         AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_LIGHT_READER_BACKGROUND_COLOR) ||
           lightReader.backgroundColor),
       defaults.customLightReaderBackgroundColor);
-    settings.customLightReaderTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customLightReaderTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       await AppThemeSettingsStore.getString(store, AppThemeSettingsStore.KEY_CUSTOM_LIGHT_READER_TEXT_COLOR,
         AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_LIGHT_READER_TEXT_COLOR) || lightReader.textColor),
       defaults.customLightReaderTextColor);
-    settings.customLightReaderSubTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customLightReaderSubTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       await AppThemeSettingsStore.getString(store, AppThemeSettingsStore.KEY_CUSTOM_LIGHT_READER_SUB_TEXT_COLOR,
         AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_LIGHT_READER_SUB_TEXT_COLOR) ||
           lightReader.subTextColor),
@@ -1137,11 +1147,11 @@ export class AppThemeSettingsStore {
         AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_DARK_READER_BACKGROUND_COLOR) ||
           darkReader.backgroundColor),
       defaults.customDarkReaderBackgroundColor);
-    settings.customDarkReaderTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customDarkReaderTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       await AppThemeSettingsStore.getString(store, AppThemeSettingsStore.KEY_CUSTOM_DARK_READER_TEXT_COLOR,
         AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_DARK_READER_TEXT_COLOR) || darkReader.textColor),
       defaults.customDarkReaderTextColor);
-    settings.customDarkReaderSubTextColor = AppThemeSettingsStore.normalizeColor(
+    settings.customDarkReaderSubTextColor = AppThemeSettingsStore.normalizeAlphaColor(
       await AppThemeSettingsStore.getString(store, AppThemeSettingsStore.KEY_CUSTOM_DARK_READER_SUB_TEXT_COLOR,
         AppStorage.get<string>(AppThemeSettingsStore.KEY_CUSTOM_DARK_READER_SUB_TEXT_COLOR) || darkReader.subTextColor),
       defaults.customDarkReaderSubTextColor);

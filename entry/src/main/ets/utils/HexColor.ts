@@ -25,6 +25,32 @@ export class HexColor {
     return `#${alpha}${HexColor.rgb(value).substring(1)}`;
   }
 
+  /** 换成给定的两位十六进制透明度（不管原来有没有透明度）。value 不合法时按 rgb() 的默认色。 */
+  static withAlphaHex(value: string, alphaHex: string): string {
+    return `#${alphaHex}${HexColor.rgb(value).substring(1)}`;
+  }
+
+  /** 透明度乘上 opacity（0~1），原来不透明时等于 withOpacity。 */
+  static multiplyOpacity(value: string, opacity: number): string {
+    return HexColor.withOpacity(value, HexColor.alpha(value) / 255 * opacity);
+  }
+
+  /** 带透明度的颜色叠在 base 上看到的不透明 #RRGGBB；本来就不透明的原样返回（大写）。 */
+  static over(value: string, base: string): string {
+    const color = HexColor.parseAlpha(value);
+    if (color.length !== 9) return color || HexColor.rgb(base);
+    const alpha = parseInt(color.substring(1, 3), 16) / 255;
+    const top = color.substring(3);
+    const bottom = HexColor.rgb(base).substring(1);
+    let result = '#';
+    for (let i = 0; i < 6; i += 2) {
+      const channel = Math.round(parseInt(top.substring(i, i + 2), 16) * alpha +
+        parseInt(bottom.substring(i, i + 2), 16) * (1 - alpha));
+      result += channel.toString(16).padStart(2, '0');
+    }
+    return result.toUpperCase();
+  }
+
   private static readonly WITH_HASH: RegExp = /^#[0-9a-fA-F]{6}$/;
   private static readonly WITHOUT_HASH: RegExp = /^[0-9a-fA-F]{6}$/;
 

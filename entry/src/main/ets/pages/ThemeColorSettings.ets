@@ -60,9 +60,15 @@ import {
   bookShelfFrameOff,
   SHELF_BACKDROP_MAX_BLUR,
   SHELF_BACKDROP_MAX_WASH,
-  ThemePackageShelfBackdropDisplay
+  ThemePackageShelfBackdropDisplay,
+  backdropFillFor,
+  normalizeBackdropFill,
+  normalizeBackdropFillPair,
+  ThemePackageBackdropFill,
+  ThemePackageBackdropFillPair
 } from '../theme/share/ThemePackageFormat';
 import { ReaderSettingTabStrip } from '../components/reader/ReaderSettingGroups';
+import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderBackgroundDisplay } from '../utils/ReaderBackgroundDisplay';
 import {
@@ -362,6 +368,8 @@ struct ThemeColorSettingsPage {
   @State assetIssues: ThemeEditorIssue[] = [];
   /** 书架显示（全屏）拖动滑条途中的值，松手写进素材包后清空。 */
   @State shelfDisplayDraft: ThemePackageShelfBackdropDisplay | null = null;
+  // 纯色背景的纹理强度滑条拖动中显示的值；-1 表示用存下的。
+  @State fillStrengthDraft: number = -1;
   /** 书架背景分组里“按书架布局单独换”是否展开。 */
   @State shelfLayoutsOpen: boolean = false;
   /** 本次编辑已把书架设置里的背景放进方案，不再提示。 */
@@ -1499,7 +1507,7 @@ struct ThemeColorSettingsPage {
   }
 
   setCurrentAccentColor(color: string): void {
-    const normalized = AppThemeSettingsStore.normalizeColor(color, this.currentAccentColor());
+    const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, this.currentAccentColor());
     if (normalized === this.currentAccentColor()) return;
     this.rememberChange();
     if (this.selectedMode === 'dark') {
@@ -1511,7 +1519,7 @@ struct ThemeColorSettingsPage {
   }
 
   setCurrentButtonColor(color: string): void {
-    const normalized = AppThemeSettingsStore.normalizeColor(color, this.currentButtonColor());
+    const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, this.currentButtonColor());
     if (normalized === this.currentButtonColor()) return;
     this.rememberChange();
     if (this.selectedMode === 'dark') {
@@ -1817,7 +1825,12 @@ struct ThemeColorSettingsPage {
       if (this.openGroup === 'shelfBackdrop') {
         this.componentSourceRow('homeBackdrop')
         if (this.assetRevision >= 0) {
-          this.shelfBackdropGroup()
+          this.fillModeStrip('shelf')
+          if (this.fillActive('shelf')) {
+            this.fillEditor('shelf')
+          } else {
+            this.shelfBackdropGroup()
+          }
         }
       }
     }
@@ -1827,7 +1840,12 @@ struct ThemeColorSettingsPage {
       if (this.openGroup === 'homeBackdrop') {
         this.componentSourceRow('homeBackdrop')
         if (this.assetRevision >= 0) {
-          this.homeBackdropSlot()
+          this.fillModeStrip('home')
+          if (this.fillActive('home')) {
+            this.fillEditor('home')
+          } else {
+            this.homeBackdropSlot()
+          }
         }
       }
     }
@@ -2240,7 +2258,9 @@ struct ThemeColorSettingsPage {
   setPaletteColor(key: string, color: string): void {
     if (this.advancedLocked()) return;
     const current = this.colorTokenValue(this.effectiveColors(), key);
-    const normalized = AppThemeSettingsStore.normalizeColor(color, current);
+    // 页面底色要铺满不透明；其余可带透明度。
+    const normalized = key === 'pageColor' ? AppThemeSettingsStore.normalizeColor(color, current) :
+      AppThemeSettingsStore.normalizeAlphaColor(color, current);
     if (normalized === current && this.overrideValue(this.currentPalette(), key)) return;
     if (normalized === current && !this.overrideValue(this.currentPalette(), key)) return;
     this.rememberChange();
@@ -2368,6 +2388,7 @@ struct ThemeColorSettingsPage {
       description: this.paletteDescription(key),
       color: this.colorTokenValue(this.effectiveColors(), key),
       showDivider: key !== 'dangerColor' || AppThemeSettingsStore.hasPaletteOverride(this.currentPalette()),
+      allowAlpha: key !== 'pageColor',
       appDarkMode: this.appDarkMode,
       cardColor: this.cardColor(),
       primaryTextColor: this.primaryTextColor(),
@@ -3843,7 +3864,8 @@ struct ThemeColorSettingsPage {
   setReaderColor(key: string, color: string): void {
     if (this.advancedLocked()) return;
     const current = this.readerColorValue(key);
-    const normalized = AppThemeSettingsStore.normalizeColor(color, current);
+    const normalized = key === 'backgroundColor' ? AppThemeSettingsStore.normalizeColor(color, current) :
+      AppThemeSettingsStore.normalizeAlphaColor(color, current);
     if (normalized === current) return;
     this.rememberChange();
     const next = this.copyReader(this.currentReader());
@@ -3910,6 +3932,7 @@ struct ThemeColorSettingsPage {
       title: title,
       description: this.readerColorDescription(key),
       color: this.readerColorValue(key),
+      allowAlpha: key !== 'backgroundColor',
       appDarkMode: this.appDarkMode,
       cardColor: this.cardColor(),
       primaryTextColor: this.primaryTextColor(),
@@ -4464,6 +4487,8 @@ struct ThemeColorSettingsPage {
     settings.frameRepeat = bubble.frameRepeat;
     settings.frameBreak = bubble.frameBreak;
     settings.frameTint = bubble.frameTint;
+    settings.frameBand = bubble.frameBand;
+    settings.frameShift = bubble.frameShift;
     return settings;
   }
 
@@ -4582,7 +4607,7 @@ struct ThemeColorSettingsPage {
       title: title,
       description: key === 'glow' ? '播放区的强调光，可带透明度' : (key === 'surface' ? '不透明，接近页面色，保证文字看得清' : '插画背后的渐变起点'),
       color: this.ttsColorValue(key),
-      allowAlpha: key === 'glow',
+      allowAlpha: true,
       showDivider: key !== 'glow' || this.ownTtsPanel(),
       appDarkMode: this.appDarkMode,
       cardColor: this.cardColor(),
@@ -4597,8 +4622,7 @@ struct ThemeColorSettingsPage {
   async setTtsColor(key: string, color: string): Promise<void> {
     if (!this.ownTtsPanel() || this.advancedLocked()) return;
     const current = this.ttsColorValue(key);
-    const normalized = key === 'glow' ? HexColor.normalizeAlpha(color, current) :
-      AppThemeSettingsStore.normalizeColor(color, current);
+    const normalized = HexColor.normalizeAlpha(color, current);
     if (normalized.toUpperCase() === current.toUpperCase()) return;
     const dark = this.selectedMode === 'dark';
     await this.runAssetUpload((): Promise<SchemeAssetResult> => SchemeAssetService.setTtsColors(getContext(this),
@@ -5203,6 +5227,111 @@ struct ThemeColorSettingsPage {
     .width('100%')
     .alignItems(VerticalAlign.Top)
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
+  }
+
+  // ---- 纯色背景（parts.shelfBackdropFill / homeBackdropFill，key 为 shelf 或 home）----
+
+  fillPair(key: string): ThemePackageBackdropFillPair | null {
+    if (this.assetRevision < 0) return null;
+    return SchemeAssetService.backdropFill(this.ownPackageId, key);
+  }
+
+  /** 方案设了纯色背景，且“首页背景”来源指着方案自己的素材包（不然颜色不会显示）。 */
+  fillActive(key: string): boolean {
+    const own = this.ownThemeId();
+    return !!own && this.currentSources().homeBackdropThemeId === own && !!this.fillPair(key);
+  }
+
+  defaultFill(dark: boolean): ThemePackageBackdropFill {
+    const fill = new ThemePackageBackdropFill();
+    fill.color = dark ? '#1D1E21' : '#F3EEE4';
+    fill.texture = 'xuan';
+    fill.strength = dark ? 50 : 60;
+    return fill;
+  }
+
+  /** 当前模式在编辑的那份（没写过的模式先按另一种模式的显示）。 */
+  fillEntry(key: string): ThemePackageBackdropFill {
+    return backdropFillFor(this.fillPair(key), this.selectedMode === 'dark') ?? this.defaultFill(this.selectedMode === 'dark');
+  }
+
+  @Builder
+  fillModeStrip(key: string) {
+    Column({ space: AppSpacing.SM }) {
+      ReaderSettingTabStrip({
+        labels: ['图片', '纯色纹理'],
+        selected: this.fillActive(key) ? 1 : 0,
+        dense: true,
+        dark: this.appDarkMode,
+        textColor: this.primaryTextColor(),
+        subTextColor: this.subTextColor(),
+        onSelect: (index: number): void => {
+          this.selectFillMode(key, index === 1);
+        }
+      })
+      if (this.fillActive(key)) {
+        Text(key === 'shelf' ? '铺满整个书架页，四种布局和分组页共用。上传过的图片留着，切回“图片”就恢复' :
+          '铺在发现、我的页顶部，往下淡成页面底色；书架没设背景时也用它。上传过的图片留着')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG })
+  }
+
+  @Builder
+  fillEditor(key: string) {
+    BackdropFillEditor({
+      color: this.fillEntry(key).color,
+      texture: this.fillEntry(key).texture,
+      strength: this.fillStrengthDraft >= 0 ? this.fillStrengthDraft : this.fillEntry(key).strength,
+      editDark: this.selectedMode === 'dark',
+      appDarkMode: this.appDarkMode,
+      accentColor: ThemeRuntime.accentColor(this.appDarkMode),
+      onColorChange: (color: string): void => {
+        this.changeFill(key, (fill: ThemePackageBackdropFill): void => { fill.color = color; });
+      },
+      onTextureChange: (texture: string): void => {
+        this.changeFill(key, (fill: ThemePackageBackdropFill): void => { fill.texture = texture; });
+      },
+      onStrengthChange: (strength: number, commit: boolean): void => {
+        this.fillStrengthDraft = strength;
+        if (commit) this.changeFill(key, (fill: ThemePackageBackdropFill): void => { fill.strength = strength; });
+      }
+    })
+  }
+
+  async selectFillMode(key: string, on: boolean): Promise<void> {
+    if (on === this.fillActive(key)) return;
+    if (!on) {
+      await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+        SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, null, '', ''), '', false, false, '');
+      return;
+    }
+    if (!(await this.ensureAdvanced())) return;
+    // 以前设过（来源后来换走了）就接着用那份，没设过两种模式各给一个默认色。
+    const pair = normalizeBackdropFillPair(this.fillPair(key)) ?? new ThemePackageBackdropFillPair();
+    if (!pair.light) pair.light = this.defaultFill(false);
+    if (!pair.dark) pair.dark = this.defaultFill(true);
+    await this.saveFill(key, pair);
+  }
+
+  async changeFill(key: string, change: (fill: ThemePackageBackdropFill) => void): Promise<void> {
+    const pair = normalizeBackdropFillPair(this.fillPair(key)) ?? new ThemePackageBackdropFillPair();
+    const entry = normalizeBackdropFill(this.fillEntry(key)) ?? this.defaultFill(this.selectedMode === 'dark');
+    change(entry);
+    if (this.selectedMode === 'dark') pair.dark = entry; else pair.light = entry;
+    await this.saveFill(key, pair);
+    this.fillStrengthDraft = -1;
+  }
+
+  async saveFill(key: string, pair: ThemePackageBackdropFillPair): Promise<void> {
+    await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, pair,
+        this.sourceValueFor(this.lightSources, 'homeBackdrop'), this.sourceValueFor(this.darkSources, 'homeBackdrop')),
+      'homeBackdrop', true, true, '');
   }
 
   // ---- 书架背景（parts.shelfBackdrop.all，四种布局共用）----
@@ -6292,6 +6421,7 @@ struct ThemeColorSettingsPage {
     if (this.selectedMode === 'dark') {
       ThemeColorOption({
         title: '按钮色',
+        allowAlpha: true,
         color: this.darkButtonColor,
         appDarkMode: this.appDarkMode,
         cardColor: this.cardColor(),
@@ -6303,6 +6433,7 @@ struct ThemeColorSettingsPage {
       })
       ThemeColorOption({
         title: '强调色',
+        allowAlpha: true,
         color: this.darkAccentColor,
         showDivider: false,
         appDarkMode: this.appDarkMode,
@@ -6316,6 +6447,7 @@ struct ThemeColorSettingsPage {
     } else {
       ThemeColorOption({
         title: '按钮色',
+        allowAlpha: true,
         color: this.lightButtonColor,
         appDarkMode: this.appDarkMode,
         cardColor: this.cardColor(),
@@ -6327,6 +6459,7 @@ struct ThemeColorSettingsPage {
       })
       ThemeColorOption({
         title: '强调色',
+        allowAlpha: true,
         color: this.lightAccentColor,
         showDivider: false,
         appDarkMode: this.appDarkMode,
@@ -6970,6 +7103,8 @@ struct ThemeColorSettingsPage {
     settings.frameRepeat = bubble.frameRepeat;
     settings.frameBreak = bubble.frameBreak;
     settings.frameTint = bubble.frameTint;
+    settings.frameBand = bubble.frameBand;
+    settings.frameShift = bubble.frameShift;
     return settings;
   }
 
@@ -7568,6 +7703,7 @@ struct ThemeColorSettingsPage {
   startupTextControls() {
     ThemeColorOption({
       title: '标题颜色',
+      allowAlpha: true,
       description: this.currentStartupText().titleColor ? '自定义' : '默认白色',
       color: this.currentStartupText().titleColor || '#FFFFFF',
       appDarkMode: this.appDarkMode,
@@ -7575,7 +7711,7 @@ struct ThemeColorSettingsPage {
       primaryTextColor: this.primaryTextColor(),
       accentColor: ThemeRuntime.accentColor(this.appDarkMode),
       onColorChange: (color: string) => {
-        const normalized = AppThemeSettingsStore.normalizeColor(color, '#FFFFFF');
+        const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, '#FFFFFF');
         this.updateStartupText((next: ThemeStartupTextStyle): void => {
           next.titleColor = normalized;
         });
@@ -7583,6 +7719,7 @@ struct ThemeColorSettingsPage {
     })
     ThemeColorOption({
       title: '副标题颜色',
+      allowAlpha: true,
       description: this.currentStartupText().subtitleColor ? '自定义' : '默认白色',
       color: this.currentStartupText().subtitleColor || '#FFFFFF',
       appDarkMode: this.appDarkMode,
@@ -7590,7 +7727,7 @@ struct ThemeColorSettingsPage {
       primaryTextColor: this.primaryTextColor(),
       accentColor: ThemeRuntime.accentColor(this.appDarkMode),
       onColorChange: (color: string) => {
-        const normalized = AppThemeSettingsStore.normalizeColor(color, '#FFFFFF');
+        const normalized = AppThemeSettingsStore.normalizeAlphaColor(color, '#FFFFFF');
         this.updateStartupText((next: ThemeStartupTextStyle): void => {
           next.subtitleColor = normalized;
         });

@@ -223,8 +223,9 @@ export class ReaderInfoBarConfig {
     return Math.max(ReaderInfoBarConfig.FONT_SIZE_MIN, Math.min(Math.round(value), ReaderInfoBarConfig.FONT_SIZE_MAX));
   }
 
+  /** 可带透明度（#AARRGGBB）。 */
   static normalizeColor(value: string): string {
-    return typeof value === 'string' ? HexColor.parse(value) : '';
+    return typeof value === 'string' ? HexColor.parseAlpha(value) : '';
   }
 
   /** 用户在该模式下设置的颜色；空字符串表示跟随主题。 */

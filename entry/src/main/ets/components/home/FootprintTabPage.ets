@@ -295,7 +295,7 @@ export struct FootprintTabPage {
       HeaderBackdrop({ backdropHeight: this.statusBarHeight + 56 - this.headerCollapse,
         statusBarHeight: this.statusBarHeight,
         backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
-        reveal: ThemeRuntime.homeBackdrop(this.appDarkMode) ? this.headerBackdropReveal : 1 })
+        reveal: ThemeRuntime.hasHomeBackdrop(this.appDarkMode) ? this.headerBackdropReveal : 1 })
         .width('100%')
 
       Column() {

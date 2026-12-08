@@ -1,6 +1,6 @@
 import { ThemePack, ThemeVariant } from '../../theme/ThemeModels';
 import { ThemeImageSlots } from '../../theme/ThemePackRegistry';
-import { ThemeImageCrop } from '../../theme/share/ThemePackageFormat';
+import { ThemeImageCrop, ThemePackageBackdropFill } from '../../theme/share/ThemePackageFormat';
 import { ThemeCroppedImage } from './ThemeCroppedImage';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -13,6 +13,7 @@ import { HomeTabBarSettingsStore } from '../../utils/HomeTabBarSettingsStore';
 import { BookTileLayout } from '../../utils/BookTileLayout';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ShelfCustomBackdrop } from '../home/ShelfCustomBackdrop';
+import { BackdropFillFade } from '../home/BackdropFillLayer';
 
 /** 实景预览里的示例书：固定内容，不读用户书架，没拥有的主题也能看。 */
 class SceneBook {
@@ -65,7 +66,7 @@ export struct ThemeDetailScene {
   @Prop ttsThemeId: string = '';
   /** 空串表示不铺首页背景。 */
   @Prop homeBackdropThemeId: string = '';
-  /** 书架设置 › 书架背景的实景预览传入；image 非空时代替首页背景画在书架画面底下。 */
+  /** 书架设置 › 书架背景的实景预览传入；有图或颜色时代替首页背景画在书架画面底下。 */
   @Prop customBackdrop: ShelfBackdropLook = new ShelfBackdropLook();
   /** 全屏预览时让出状态栏和底部小白条。 */
   @Prop topInset: number = 0;
@@ -114,6 +115,12 @@ export struct ThemeDetailScene {
       ThemeAssetRegistry.homeBackdrop(this.homeBackdropThemeId, this.previewDark, this.shelfLayout) : null;
   }
 
+  /** 主题包的页签顶部纯色背景；设了就不画首页背景图。 */
+  homeFill(): ThemePackageBackdropFill | null {
+    return this.homeBackdropThemeId ?
+      ThemeAssetRegistry.homeBackdropFill(this.homeBackdropThemeId, this.previewDark, this.shelfLayout) : null;
+  }
+
   @Builder
   shelfScene() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -123,7 +130,8 @@ export struct ThemeDetailScene {
           .width('100%')
           .height('100%')
           .position({ x: 0, y: 0 })
-      } else if (this.customBackdrop.image && this.customBackdrop.display === ShelfBackdropStore.DISPLAY_FULL) {
+      } else if (ShelfBackdropStore.hasLook(this.customBackdrop) &&
+        (this.customBackdrop.display === ShelfBackdropStore.DISPLAY_FULL || !this.customBackdrop.image)) {
         ShelfCustomBackdrop({ look: this.customBackdrop, pageColor: this.variant().colors.pageColor,
           dark: this.previewDark })
           .width('100%')
@@ -133,6 +141,12 @@ export struct ThemeDetailScene {
         ShelfCustomBackdrop({ look: this.customBackdrop, pageColor: this.variant().colors.pageColor,
           dark: this.previewDark })
           .width('100%')
+          .position({ x: 0, y: 0 })
+      } else if (this.homeFill()) {
+        BackdropFillFade({ color: this.homeFill()?.color ?? '', texture: this.homeFill()?.texture ?? '',
+          strength: this.homeFill()?.strength ?? 0, pageColor: this.variant().colors.pageColor })
+          .width('100%')
+          .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
           .position({ x: 0, y: 0 })
       } else if (this.homeBackdrop()) {
         this.backdropLayer()
@@ -174,9 +188,11 @@ export struct ThemeDetailScene {
     .height('100%')
   }
 
-  /** 没有自定义背景、主题包把书架背景设成全屏时，按主题的设置铺满整个书架画面。 */
+  /** 没有自定义背景、主题包设了书架纯色或把书架背景设成全屏时，按主题的设置铺满整个书架画面。 */
   themeFullLook(): ShelfBackdropLook | null {
-    if (this.customBackdrop.image || !this.homeBackdropThemeId) return null;
+    if (ShelfBackdropStore.hasLook(this.customBackdrop) || !this.homeBackdropThemeId) return null;
+    const fill = ThemeAssetRegistry.shelfBackdropFill(this.homeBackdropThemeId, this.previewDark);
+    if (fill) return ShelfBackdropStore.fillLook(fill);
     const display = ThemeAssetRegistry.shelfBackdropDisplay(this.homeBackdropThemeId);
     const image = display ? this.homeBackdrop() : null;
     return display && typeof image === 'string' && image ?

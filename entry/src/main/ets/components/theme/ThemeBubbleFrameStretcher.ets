@@ -4,10 +4,16 @@ import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import {
+  BUBBLE_FRAME_BAND_MAX,
+  BUBBLE_FRAME_BAND_MIN,
+  BUBBLE_FRAME_SHIFT_MAX,
   BUBBLE_FRAME_SLICE_MAX,
+  bubbleFrameBandOrDefault,
   BubbleFrameBreak,
   BubbleFrameRepeat,
   bubbleFrameSliceOrDefault,
+  normalizeBubbleFrameBand,
+  normalizeBubbleFrameShift,
   ThemePackageBubble,
   ThemePackageBubbleSlice
 } from '../../theme/share/ThemePackageFormat';
@@ -51,6 +57,10 @@ export struct ThemeBubbleFrameStretcher {
   @State private round: boolean = false;
   @State private cut: boolean = false;
   @State private tint: boolean = false;
+  /** 文字带高度是字号的几倍。 */
+  @State private band: number = 1.36;
+  /** 文字带上下挪动，按字号的比例，正数往下。 */
+  @State private shift: number = 0;
   @State private areaWidth: number = 0;
   @State private previewHeight: number = BubbleFramePreviewPainter.LINE * 3 + BubbleFramePreviewPainter.PADDING;
   private startValue: number = 0;
@@ -62,6 +72,8 @@ export struct ThemeBubbleFrameStretcher {
     this.round = settings.frameRepeat === BubbleFrameRepeat.ROUND;
     this.cut = settings.frameBreak === BubbleFrameBreak.CUT;
     this.tint = settings.frameTint === true;
+    this.band = bubbleFrameBandOrDefault(settings.frameBand);
+    this.shift = normalizeBubbleFrameShift(settings.frameShift);
     this.decode();
   }
 
@@ -133,6 +145,22 @@ export struct ThemeBubbleFrameStretcher {
           .width('100%')
           .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
 
+          if (this.pixelMap) {
+            Column({ space: AppSpacing.MD }) {
+              this.sliderRow('气泡高度', `字号 × ${this.band.toFixed(2)}`, Math.round(this.band * 100),
+                Math.round(BUBBLE_FRAME_BAND_MIN * 100), Math.round(BUBBLE_FRAME_BAND_MAX * 100), 2, (value: number) => {
+                  this.band = value / 100;
+                  this.drawPreview();
+                })
+              this.sliderRow('上下位置', this.shiftLabel(), Math.round(this.shift * 100),
+                -Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), 1, (value: number) => {
+                  this.shift = value / 100;
+                  this.drawPreview();
+                })
+            }
+            .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
+          }
+
           Column({ space: AppSpacing.SM }) {
             if (this.opaque) {
               Text('这是不透明的图，正文里会露出底色。建议换成透明底的 PNG 或 SVG。')
@@ -158,7 +186,7 @@ export struct ThemeBubbleFrameStretcher {
           }
           .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
 
-          Text('拖动红线：左右之间会被拉长，上下之间对齐文字行')
+          Text('拖动红线：左右之间会被拉长，上下之间对齐文字行。图片四周没留边时，用“气泡高度”收紧')
             .fontSize(AppFontSize.CAPTION)
             .fontColor('#8E969F')
             .textAlign(TextAlign.Center)
@@ -262,6 +290,32 @@ export struct ThemeBubbleFrameStretcher {
   }
 
   @Builder
+  sliderRow(label: string, valueText: string, value: number, min: number, max: number, step: number,
+    onChange: (value: number) => void) {
+    Column({ space: 2 }) {
+      Row() {
+        Text(label).fontSize(AppFontSize.CAPTION).fontColor('#C9CED4')
+        Blank()
+        Text(valueText).fontSize(AppFontSize.CAPTION).fontColor('#9DA5AE')
+      }
+      .width('100%')
+      Slider({ value: value, min: min, max: max, step: step, style: SliderStyle.OutSet })
+        .width('100%')
+        .blockColor('#FFFFFF')
+        .trackColor('#2A2F35')
+        .selectedColor(ThemeRuntime.accentColor(true))
+        .onChange((next: number) => onChange(next))
+    }
+    .width('100%')
+  }
+
+  shiftLabel(): string {
+    const percent = Math.round(this.shift * 100);
+    if (percent === 0) return '居中';
+    return `${percent < 0 ? '偏上' : '偏下'} ${Math.abs(percent)}%`;
+  }
+
+  @Builder
   optionRow(label: string, first: string, second: string, firstSelected: boolean, onPick: (first: boolean) => void) {
     Row({ space: AppSpacing.SM }) {
       Text(label).fontSize(AppFontSize.CAPTION).fontColor('#C9CED4').width(52)
@@ -324,6 +378,8 @@ export struct ThemeBubbleFrameStretcher {
     settings.frameRepeat = this.round ? BubbleFrameRepeat.ROUND : '';
     settings.frameBreak = this.cut ? BubbleFrameBreak.CUT : '';
     settings.frameTint = this.tint;
+    settings.frameBand = normalizeBubbleFrameBand(this.band);
+    settings.frameShift = normalizeBubbleFrameShift(this.shift);
     return settings;
   }
 
@@ -381,6 +437,8 @@ export struct ThemeBubbleFrameStretcher {
     params.round = this.round;
     params.cut = this.cut;
     params.tint = this.tint;
+    params.band = this.band;
+    params.shift = this.shift;
     params.textColor = this.request.textColor;
     params.bubbleColor = this.request.bubbleColor;
     const height = BubbleFramePreviewPainter.draw(this.canvas, params, STRETCH_SAMPLE);

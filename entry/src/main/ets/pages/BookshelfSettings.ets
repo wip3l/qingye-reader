@@ -173,7 +173,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingNavRow({
       title: '书架背景',
-      description: '默认跟随主题；可单独上传一张，铺在顶部或全屏',
+      description: '默认跟随主题；可单独上传一张铺在顶部或全屏，或只铺颜色加纹理',
       value: this.shelfBackdropSummary(),
       showDivider: false,
       onTap: () => {
@@ -1270,6 +1270,7 @@ struct BookshelfSettingsPage {
   shelfBackdropSummary(): string {
     if (this.shelfBackdropRevision < 0) return '';
     const config = ShelfBackdropStore.current();
+    if (config.source === ShelfBackdropStore.SOURCE_COLOR) return '纯色纹理';
     if (config.source !== ShelfBackdropStore.SOURCE_CUSTOM || !config.lightImage) return '跟随主题';
     return config.display === ShelfBackdropStore.DISPLAY_FULL ? '自定义 · 全屏' : '自定义 · 顶部';
   }

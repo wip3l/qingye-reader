@@ -2089,7 +2089,9 @@ export class ReaderV2Paginator {
         const textLeft = fragment.paragraphX + boxLeft;
         const textRight = fragment.paragraphX + boxRight;
         if (style.frameAsset) {
-          const glyphCenterY = fragment.paragraphY + (boxTop + boxBottom) / 2;
+          // 边框按汉字字形中心对齐（见 INK_CENTER_EM），再按主题包设置上下挪。
+          const glyphCenterY = fragment.paragraphY + line.baseline +
+            (style.frameShift - ReaderV2BubbleFrame.INK_CENTER_EM) * style.fontSizePx;
           ReaderV2Paginator.placeFramedSegment(segment, style, textLeft, textRight, glyphCenterY,
             viewportLeft + 1, viewportRight - 1);
           if (segment.rect.right > segment.rect.left) fragment.regexBubbleSegments.push(segment);
@@ -2147,7 +2149,7 @@ export class ReaderV2Paginator {
     frameRight = Math.min(frameRight, rectRight);
     segment.leadingCapWidthPx = segment.leading ? Math.max(0, Math.min(capW, frameLeft - rectLeft)) : 0;
     segment.trailingCapWidthPx = segment.trailing ? Math.max(0, Math.min(capW, rectRight - frameRight)) : 0;
-    const bandHalf = ReaderV2BubbleFrame.bandPx(style.fontSizePx) / 2;
+    const bandHalf = ReaderV2BubbleFrame.bandPx(style) / 2;
     const half = Math.max(bandHalf, capW / 2);
     segment.frameRect = new ReaderV2Rect(frameLeft, centerY - bandHalf, frameRight, centerY + bandHalf);
     segment.frameAsset = style.frameAsset;

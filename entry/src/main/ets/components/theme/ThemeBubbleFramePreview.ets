@@ -1,6 +1,13 @@
 import image from '@ohos.multimedia.image';
 import fs from '@ohos.file.fs';
-import { BubbleFrameBreak, BubbleFrameRepeat, bubbleFrameSliceOrDefault, ThemePackageBubble } from '../../theme/share/ThemePackageFormat';
+import {
+  bubbleFrameBandOrDefault,
+  BubbleFrameBreak,
+  BubbleFrameRepeat,
+  bubbleFrameSliceOrDefault,
+  normalizeBubbleFrameShift,
+  ThemePackageBubble
+} from '../../theme/share/ThemePackageFormat';
 import { BubbleFramePreviewPainter, BubbleFramePreviewParams, BubbleFramePreviewPart } from './BubbleFramePreviewPainter';
 
 class DecodedImage {
@@ -134,6 +141,8 @@ export struct ThemeBubbleFramePreview {
     params.round = this.settings.frameRepeat === BubbleFrameRepeat.ROUND;
     params.cut = this.settings.frameBreak === BubbleFrameBreak.CUT;
     params.tint = this.settings.frameTint === true;
+    params.band = bubbleFrameBandOrDefault(this.settings.frameBand);
+    params.shift = normalizeBubbleFrameShift(this.settings.frameShift);
     params.capMap = this.capMap;
     // 与正文 decorationSizePx 同一规则：字号的 0.72 倍，夹在 15–22。
     params.capSize = Math.max(15, Math.min(22, this.fontSize * 0.72));

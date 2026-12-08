@@ -54,7 +54,9 @@ import {
   partsUseManyCovers,
   partsUseBubbleFrameFeature,
   partsUseBitmapCapOrShelfFrame,
+  partsUseColorAlpha,
   partsUseSingleCorner,
+  settingsUseColorAlpha,
   pickLayout,
   QYTHEME_EXTENSION,
   remapFonts,
@@ -354,6 +356,9 @@ export class ThemePackageService {
       settingsRecord['themeApplyLayoutEnabled'] = false;
       if (AppThemeSettingsStore.hasOverrides(scheme.settings)) {
         manifest.requires.push(ThemePackageFeatures.SCHEME_OVERRIDES);
+      }
+      if ((bundled && partsUseColorAlpha(bundled.record.parts)) || settingsUseColorAlpha(settingsRecord)) {
+        manifest.requires.push(ThemePackageFeatures.COLOR_ALPHA);
       }
       // 指向随包打出去的主题包的来源写成 pack:self，导入时换成导入方安装后的 ID。
       ThemePackageService.detachOtherPacks(settingsRecord, bundled ? bundled.packageId : '');

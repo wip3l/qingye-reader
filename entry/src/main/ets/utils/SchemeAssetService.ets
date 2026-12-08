@@ -32,6 +32,8 @@ import {
   ThemePackageBubbleSlice,
   BubbleFrameBreak,
   BubbleFrameRepeat,
+  normalizeBubbleFrameBand,
+  normalizeBubbleFrameShift,
   normalizeBubbleFrameSlice,
   ThemePackageLimits,
   ThemePackageNavigation,
@@ -41,6 +43,8 @@ import {
   ThemePackageVariantParts,
   tidyImageCrops,
   normalizeShelfBackdropDisplay,
+  normalizeBackdropFillPair,
+  ThemePackageBackdropFillPair,
   ThemePackageShelfBackdropDisplay
 } from '../theme/share/ThemePackageFormat';
 import {
@@ -1044,6 +1048,29 @@ export class SchemeAssetService {
     });
   }
 
+  /**
+   * 书架（key 为 shelf）或页签顶部（home）只铺颜色的背景，null 改回用图片（图片留着）。
+   * 来源还是内置主题时两种模式都记下（见 rememberHomeBackdropFallback），设了颜色后来源会改指方案自己的素材包。
+   */
+  static async setBackdropFill(context: Context, schemeId: string, key: string,
+    pair: ThemePackageBackdropFillPair | null, lightSource: string, darkSource: string): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, lightSource, async (record: ThemePackRecord): Promise<void> => {
+      const value = normalizeBackdropFillPair(pair);
+      if (value) {
+        SchemeAssetService.rememberHomeBackdropFallback(record, lightSource, false);
+        SchemeAssetService.rememberHomeBackdropFallback(record, darkSource, true);
+      }
+      if (key === 'shelf') record.parts.shelfBackdropFill = value;
+      else record.parts.homeBackdropFill = value;
+    });
+  }
+
+  static backdropFill(packageId: string, key: string): ThemePackageBackdropFillPair | null {
+    const pack = packageId ? ThemePackRegistry.getByPackageId(packageId) : null;
+    if (!pack) return null;
+    return normalizeBackdropFillPair(key === 'shelf' ? pack.record.parts.shelfBackdropFill : pack.record.parts.homeBackdropFill);
+  }
+
   static shelfBackdropDisplay(packageId: string): ThemePackageShelfBackdropDisplay | null {
     const pack = packageId ? ThemePackRegistry.getByPackageId(packageId) : null;
     return pack ? normalizeShelfBackdropDisplay(pack.record.parts.shelfBackdropDisplay) : null;
@@ -1216,6 +1243,8 @@ export class SchemeAssetService {
     target.frameRepeat = settings.frameRepeat === BubbleFrameRepeat.ROUND ? BubbleFrameRepeat.ROUND : '';
     target.frameBreak = settings.frameBreak === BubbleFrameBreak.CUT ? BubbleFrameBreak.CUT : '';
     target.frameTint = settings.frameTint === true;
+    target.frameBand = normalizeBubbleFrameBand(settings.frameBand);
+    target.frameShift = normalizeBubbleFrameShift(settings.frameShift);
   }
 
   /** 浅色、深色两套气泡素材一起清掉。 */
@@ -1454,6 +1483,8 @@ export class SchemeAssetService {
       bubble.frameRepeat = '';
       bubble.frameBreak = '';
       bubble.frameTint = false;
+      bubble.frameBand = 0;
+      bubble.frameShift = 0;
       SchemeAssetService.storeBubble(record, dark, bubble, title);
     });
   }
@@ -1628,7 +1659,7 @@ export class SchemeAssetService {
       parts.book || parts.startupLight || parts.startupDark || parts.bubble || parts.bubbleDark || parts.titleBubble ||
       parts.titleBubbleDark || parts.homeBackdropLight ||
       parts.homeBackdropDark || (parts.shelfBackdrops || []).length > 0 || parts.logo || parts.preview ||
-      parts.radius || parts.appFont || parts.appFontFamily);
+      parts.radius || parts.appFont || parts.appFontFamily || parts.shelfBackdropFill || parts.homeBackdropFill);
   }
 
   static fileName(uri: string): string {

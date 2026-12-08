@@ -1,6 +1,11 @@
 import { ThemeIds } from './ThemeModels';
 import { InstalledThemePack, InstalledThemePackReader, ThemePackRegistry } from './ThemePackRegistry';
-import { ThemeImageCrop, ThemePackageShelfBackdropDisplay } from './share/ThemePackageFormat';
+import {
+  backdropFillFor,
+  ThemeImageCrop,
+  ThemePackageBackdropFill,
+  ThemePackageShelfBackdropDisplay
+} from './share/ThemePackageFormat';
 import { AnimatedImagePolicy } from '../utils/AnimatedImagePolicy';
 import { ThemeAccessPolicy } from '../account/ThemeAccessPolicy';
 
@@ -592,6 +597,26 @@ export class ThemeAssetRegistry {
     if (!ThemePackRegistry.isPackId(themeId)) return null;
     const pack = ThemePackRegistry.get(themeId);
     return pack ? pack.shelfBackdropDisplay : null;
+  }
+
+  /** 主题包设的书架纯色背景（只认主题包）；没设时为 null。 */
+  static shelfBackdropFill(themeId: string, darkMode: boolean): ThemePackageBackdropFill | null {
+    if (!ThemePackRegistry.isPackId(themeId)) return null;
+    const pack = ThemePackRegistry.get(themeId);
+    return pack ? backdropFillFor(pack.shelfBackdropFill, darkMode) : null;
+  }
+
+  /**
+   * 主题包设的页签顶部纯色背景。shelfLayout 只有书架页会传：这种布局（或四种布局通用）有专属的书架图时
+   * 书架照样用图，返回 null。
+   */
+  static homeBackdropFill(themeId: string, darkMode: boolean, shelfLayout: string = ''): ThemePackageBackdropFill | null {
+    if (!ThemePackRegistry.isPackId(themeId)) return null;
+    const pack = ThemePackRegistry.get(themeId);
+    if (!pack) return null;
+    const fill = backdropFillFor(pack.homeBackdropFill, darkMode);
+    if (!fill) return null;
+    return shelfLayout && pack.shelfBackdrop(shelfLayout, darkMode) ? null : fill;
   }
 
   static homeBackdrop(themeId: string, darkMode: boolean = false, shelfLayout: string = ''): ResourceStr | null {

@@ -2,11 +2,33 @@
 // 阅读角饰尺寸取 ReaderThemeDecorationLayout（短边 × 0.36，夹在 112–260），朗读面板的分层取 TtsPanelThemeBackground。
 import { assetFontFamily, assetUrl, h, project, S, type Mode } from './state.ts';
 import { baseTheme, bubbleLabel, effective, GENERIC_BUBBLES, type Effective } from './tokens.ts';
-import { cssColor, luminance, withAlpha } from './colors.ts';
+import { cssColor, luminance, over, withAlpha } from './colors.ts';
 import { NAV_TABS, EXTRA_NAV_TABS } from './sections.ts';
 import { frameAspect, frameSettingsOf, frameSpanStyle, tintedUrl } from './frameStretch.ts';
 import { commentImageSettingsOf, imageBubble } from './commentStretch.ts';
-import { bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
+import {
+  backdropFillFor, bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay, type ThemePackageBackdropFill
+} from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
+
+/** 应用自带的纹理素材（BackdropFillLayer），同样按 128 平铺。 */
+const TEXTURE_URLS: Record<string, string> = {
+  xuan: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_xuan.png', import.meta.url).href,
+  kraft: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_kraft.png', import.meta.url).href,
+  linen: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_linen.png', import.meta.url).href,
+  water: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_water.png', import.meta.url).href,
+  crumple: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_crumple.png', import.meta.url).href,
+  grain: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_grain.png', import.meta.url).href
+};
+
+/** 纯色背景的两层：颜色，再按强度盖一层纹理。 */
+function fillLayers(fill: ThemePackageBackdropFill): HTMLElement[] {
+  const layers = [h('i', { style: `background:${cssColor(fill.color)}` })];
+  const texture = TEXTURE_URLS[fill.texture];
+  if (texture && fill.strength > 0) {
+    layers.push(h('i', { style: `background:url("${texture}") repeat;background-size:128px 128px;opacity:${fill.strength / 100}` }));
+  }
+  return layers;
+}
 
 export const PHONE_W = 360;
 /** 预览正文的行高倍数，同 styles.css 的 .reader .content。 */
@@ -35,18 +57,21 @@ function themeVars(mode: Mode, e: Effective): string {
   const c = e.c;
   const r = e.reader;
   const vars: Record<string, string> = {
-    '--p-page': c.pageColor, '--p-card': c.cardColor, '--p-input': c.inputColor, '--p-text': c.primaryTextColor,
-    '--p-sub': c.subTextColor, '--p-divider': c.dividerColor, '--p-accent': c.accentColor, '--p-button': c.buttonColor,
-    '--p-danger': c.dangerColor, '--p-rbg': r.backgroundColor, '--p-rtext': r.textColor, '--p-rsub': r.subTextColor,
+    // 卡片、文字等可带透明度（#AARRGGBB 转 CSS）；强调、按钮、危险色同应用一样先叠到页面底色上。
+    '--p-page': c.pageColor, '--p-card': cssColor(c.cardColor), '--p-input': cssColor(c.inputColor),
+    '--p-text': cssColor(c.primaryTextColor), '--p-sub': cssColor(c.subTextColor), '--p-divider': cssColor(c.dividerColor),
+    '--p-accent': over(c.accentColor, c.pageColor), '--p-button': over(c.buttonColor, c.pageColor),
+    '--p-danger': over(c.dangerColor, c.pageColor), '--p-rbg': r.backgroundColor, '--p-rtext': cssColor(r.textColor),
+    '--p-rsub': cssColor(r.subTextColor),
     '--p-em': cssColor(e.e.color), '--p-em-text': cssColor(e.e.textColor)
   };
   for (const [key, value] of Object.entries(e.radius)) vars[`--p-r-${key}`] = `${value}px`;
   if (e.tts) {
-    vars['--p-tsky'] = e.tts.skyColor;
-    vars['--p-tsurf'] = e.tts.surfaceColor;
+    vars['--p-tsky'] = cssColor(e.tts.skyColor);
+    vars['--p-tsurf'] = cssColor(e.tts.surfaceColor);
     vars['--p-tglow'] = cssColor(e.tts.glowColor);
   } else {
-    vars['--p-tsky'] = c.cardColor;
+    vars['--p-tsky'] = cssColor(c.cardColor);
     vars['--p-tsurf'] = c.pageColor;
     vars['--p-tglow'] = 'transparent';
   }
@@ -144,6 +169,17 @@ function homeBackdrop(mode: Mode, e: Effective, visibleHeight: number, strength:
   const shelfParts = project().parts.shelfBackdrop || {};
   const own = shelfLayout ? shelfParts[shelfLayout] || {} : {};
   const all = shelfLayout ? shelfParts.all || {} : {};
+  // 纯色背景优先于图片（同应用 ShelfBackdropStore.resolve / ThemeAssetRegistry.homeBackdropFill）：书架纯色铺满整页；
+  // 页签顶部纯色在书架这种布局有专属图时让给图。
+  const shelfFill = shelfLayout ? backdropFillFor(project().parts.shelfBackdropFill, mode === 'dark') : null;
+  if (shelfFill) return h('div', { class: 'hbg hbg-full', 'data-sec': 'shelfBackdrop' }, ...fillLayers(shelfFill));
+  const homeFill = backdropFillFor(project().parts.homeBackdropFill, mode === 'dark');
+  if (homeFill && !assetUrl(own[mode]) && !assetUrl(all[mode])) {
+    const page = cssColor(e.c.pageColor);
+    return h('div', { class: 'hbg', 'data-sec': 'homeBackdrop', style: visibleHeight ? `height:${visibleHeight}px` : 'aspect-ratio:4 / 5' },
+      h('div', { class: 'hbg-fill', style: `opacity:${strength}` }, ...fillLayers(homeFill)),
+      h('i', { style: `background:linear-gradient(transparent, transparent 45%, ${page})` }));
+  }
   const parts = assetUrl(own[mode]) ? own : assetUrl(all[mode]) ? all : project().parts.homeBackdrop || {};
   const sec = shelfLayout && parts !== project().parts.homeBackdrop ? 'shelfBackdrop' : 'homeBackdrop';
   const url = assetUrl(parts[mode]);

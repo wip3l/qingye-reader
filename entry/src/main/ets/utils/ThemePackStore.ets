@@ -17,6 +17,7 @@ import {
   sniffAssetExtension,
   ThemePackageAssetKinds,
   ThemePackageParts,
+  normalizeBackdropFillPair,
   normalizeShelfBackdropDisplay
 } from '../theme/share/ThemePackageFormat';
 import { copyFile } from '../platform/Files';
@@ -321,6 +322,8 @@ export class ThemePackStore {
     parts.homeBackdropDarkCrop = source.homeBackdropDarkCrop || null;
     parts.shelfBackdrops = Array.isArray(source.shelfBackdrops) ? source.shelfBackdrops : [];
     parts.shelfBackdropDisplay = normalizeShelfBackdropDisplay(source.shelfBackdropDisplay);
+    parts.shelfBackdropFill = normalizeBackdropFillPair(source.shelfBackdropFill);
+    parts.homeBackdropFill = normalizeBackdropFillPair(source.homeBackdropFill);
     parts.logo = source.logo || '';
     parts.preview = source.preview || '';
     parts.radius = source.radius || null;

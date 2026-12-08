@@ -1,15 +1,21 @@
 // 强调气泡边框的拉伸：预览里逐行套边框的 CSS、拉伸区域对话框。规则同应用（ReaderV2BubbleFrame）：
-// 文字带高度是字号的 1.36 倍，上下拉伸线之间对齐文字带，线外照样画出；左右两端按比例缩放保持原样，中段拉伸或平铺；
+// 文字带高度默认是字号的 1.36 倍（frameBand 可改，frameShift 上下挪），上下拉伸线之间对齐文字带，线外照样画出；左右两端按比例缩放保持原样，中段拉伸或平铺；
 // 换行处每行都画两端（box-decoration-break: clone），或在断开处平切（slice）。
 import {
-  BUBBLE_FRAME_SLICE_MAX, bubbleFrameSliceOrDefault, normalizeBubbleFrameSlice
+  BUBBLE_FRAME_BAND_MAX, BUBBLE_FRAME_BAND_MIN, BUBBLE_FRAME_SHIFT_MAX, BUBBLE_FRAME_SLICE_MAX,
+  bubbleFrameBandOrDefault, bubbleFrameSliceOrDefault, normalizeBubbleFrameBand, normalizeBubbleFrameShift,
+  normalizeBubbleFrameSlice
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { assetUrl, h, project } from './state.ts';
 
 export const BAND_EM = 1.36;
 
 export interface FrameSlice { left: number; right: number; top: number; bottom: number }
-export interface FrameSettings { slice: FrameSlice; round: boolean; cut: boolean; tint: boolean; touched: boolean }
+export interface FrameSettings {
+  slice: FrameSlice; round: boolean; cut: boolean; tint: boolean; touched: boolean;
+  /** 文字带是字号的几倍。 */ band: number;
+  /** 文字带上下挪动，按字号的比例，正数往下。 */ shift: number;
+}
 
 // 原图宽高比与染色后的图都要等图片读完：读完后调监听重画预览。
 const aspects = new Map<string, number>();
@@ -132,6 +138,8 @@ export function frameSettingsOf(bubble: any, aspect: number): FrameSettings {
     round: b.frameRepeat === 'round',
     cut: b.frameBreak === 'cut',
     tint: b.frameTint === true,
+    band: bubbleFrameBandOrDefault(b.frameBand),
+    shift: normalizeBubbleFrameShift(b.frameShift),
     touched: !!normalizeBubbleFrameSlice(b.frameSlice)
   };
 }
@@ -142,6 +150,10 @@ export function writeFrameSettings(bubble: any, settings: FrameSettings): void {
   if (settings.round) bubble.frameRepeat = 'round'; else delete bubble.frameRepeat;
   if (settings.cut) bubble.frameBreak = 'cut'; else delete bubble.frameBreak;
   if (settings.tint) bubble.frameTint = true; else delete bubble.frameTint;
+  const band = normalizeBubbleFrameBand(settings.band);
+  if (band) bubble.frameBand = band; else delete bubble.frameBand;
+  const shift = normalizeBubbleFrameShift(settings.shift);
+  if (shift) bubble.frameShift = shift; else delete bubble.frameShift;
 }
 
 export function clearFrameSettings(bubble: any): void {
@@ -149,6 +161,8 @@ export function clearFrameSettings(bubble: any): void {
   delete bubble.frameRepeat;
   delete bubble.frameBreak;
   delete bubble.frameTint;
+  delete bubble.frameBand;
+  delete bubble.frameShift;
 }
 
 /**
@@ -160,9 +174,16 @@ export function frameSpanStyle(ref: string, settings: FrameSettings, fontPx: num
   if (!aspect || !raw) return '';
   const url = settings.tint ? tintedUrl(raw, tintColor) : raw;
   const { left, right, top, bottom } = settings.slice;
-  const full = fontPx * BAND_EM / Math.max(0.02, 1 - top - bottom);
+  const bandPx = fontPx * (settings.band || BAND_EM);
+  const full = bandPx / Math.max(0.02, 1 - top - bottom);
   const lead = left * aspect * full;
   const trail = right * aspect * full;
+  // 行内盒的内容区约 1.2em，以它的中心当字形中心：文字带超出内容区的部分和线外部分都用 outset 画出来。
+  // outset 不能为负，文字带比内容区还窄、或挪得太多时只能近似。
+  const spare = (bandPx - fontPx * 1.2) / 2;
+  const shiftPx = (settings.shift || 0) * fontPx;
+  const outTop = Math.max(0, spare - shiftPx + top * full);
+  const outBottom = Math.max(0, spare + shiftPx + bottom * full);
   const pct = (v: number): string => `${+(v * 100).toFixed(3)}%`;
   const px = (v: number): string => `${+v.toFixed(2)}px`;
   const brk = settings.cut ? 'slice' : 'clone';
@@ -171,10 +192,9 @@ export function frameSpanStyle(ref: string, settings: FrameSettings, fontPx: num
     `border-image-source:url("${url}")`,
     `border-image-slice:${pct(top)} ${pct(right)} ${pct(bottom)} ${pct(left)} fill`,
     `border-image-width:${px(top * full)} ${px(trail)} ${px(bottom * full)} ${px(lead)}`,
-    `border-image-outset:${px(top * full)} 0 ${px(bottom * full)} 0`,
+    `border-image-outset:${px(outTop)} 0 ${px(outBottom)} 0`,
     `border-image-repeat:${settings.round ? 'round' : 'stretch'} stretch`,
-    // 行内盒的内容区约 1.2em，上下各补 0.08em 凑成 1.36em 的文字带。
-    `padding:0.08em ${px(trail)} 0.08em ${px(lead)}`,
+    `padding:0 ${px(trail)} 0 ${px(lead)}`,
     `box-decoration-break:${brk}`, `-webkit-box-decoration-break:${brk}`
   ].join(';');
 }
@@ -255,6 +275,22 @@ export function openFrameStretch(ref: string, bubble: any, colors: { text: strin
     };
     const warn = h('div', { class: 'fs-warn' }, '不透明位图：正文里会露出底色。建议换透明底的 PNG 或 SVG。');
     warn.hidden = asset.ext !== 'jpg';
+    const range = (id: string, label: string, min: number, max: number, step: number, value: number,
+      text: (v: number) => string, change: (v: number) => void): { field: HTMLElement; sync: () => void } => {
+      const out = h('output', { for: id });
+      const input = h('input', { type: 'range', id, min, max, step, value }) as HTMLInputElement;
+      const sync = (): void => { out.textContent = text(+input.value); };
+      input.addEventListener('input', () => { change(+input.value); sync(); refresh(); });
+      sync();
+      return { field: h('div', { class: 'f r' }, h('label', { for: id }, label), input, out), sync };
+    };
+    const bandRange = range('fs-band', '气泡高度', Math.round(BUBBLE_FRAME_BAND_MIN * 100), Math.round(BUBBLE_FRAME_BAND_MAX * 100), 2,
+      Math.round(settings.band * 100), (v) => `字号 × ${(v / 100).toFixed(2)}`, (v) => { settings.band = v / 100; });
+    const shiftRange = range('fs-shift', '上下位置', -Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), 1,
+      Math.round(settings.shift * 100), (v) => v === 0 ? '居中' : `${v < 0 ? '偏上' : '偏下'} ${Math.abs(v)}%`,
+      (v) => { settings.shift = v / 100; });
+    const bandField = bandRange.field;
+    const shiftField = shiftRange.field;
     const sampleSpan = (text: string): HTMLElement => h('span', { class: 'fs-em' }, text);
     const strips = ['短句', '中等长度的一句话', '一句很长很长的强调文字也能拉开'].map(sampleSpan);
     const para = h('p', { class: 'fs-para' }, '他敲敲柜台：', sampleSpan('“这本账簿是谁送来的？”'), '老人答：',
@@ -266,11 +302,12 @@ export function openFrameStretch(ref: string, bubble: any, colors: { text: strin
         select('fs-break', [['full', '每行两端'], ['cut', '断开处平切']], settings.cut ? 'cut' : 'full', (v) => { settings.cut = v === 'cut'; })),
       h('div', { class: 'f' }, h('label', { for: 'fs-tint' }, '颜色'),
         select('fs-tint', [['0', '保留原色'], ['1', '染成气泡底色（浅深各用各的）']], settings.tint ? '1' : '0', (v) => { settings.tint = v === '1'; })),
+      bandField, shiftField,
       h('h5', {}, '长短试看'), h('div', { class: 'fs-strips' }, ...strips.map((span) => h('div', {}, span))),
       h('h5', {}, '正文'), para);
     const body = h('div', { class: 'fs-cols' },
       h('div', { class: 'fs-main' }, h('div', { class: 'fs-stage' }, box), numberRow,
-        h('p', { class: 'fs-hint' }, '拖红线或填数字（按原图像素）。左右线之间是会被拉长的中段；上下线之间对齐文字行，线外的阴影、出头花纹照样画出。方向键微调，按住 Shift 一次 5%。')),
+        h('p', { class: 'fs-hint' }, '拖红线或填数字（按原图像素）。左右线之间是会被拉长的中段；上下线之间对齐文字行，线外的阴影、出头花纹照样画出。方向键微调，按住 Shift 一次 5%。图片四周没留边时，用“气泡高度”收紧。')),
       side);
 
     const refresh = (): void => {

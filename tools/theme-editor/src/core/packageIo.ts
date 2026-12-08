@@ -14,8 +14,8 @@ import {
   QYTHEME_ASSET_PREFIX, ThemePackageAsset, ThemePackageAssetKinds, ThemePackageFeatures, ThemePackageLimits,
   ThemePackageManifest, ThemePackageTheme, IMAGE_SETTING_KEYS, assetPathExtension, checkSvgSource, decodeManifest,
   bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, maxBytesForKind,
-  packThemeId, partsUseBitmapCapOrShelfFrame, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
-  normalizeShelfBackdropDisplay
+  packThemeId, partsUseBitmapCapOrShelfFrame, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
+  normalizeShelfBackdropDisplay, normalizeBackdropFillPair
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { ZipEntryInfo, ZipEntryInspector, ZipInspectLimits } from '../../../../entry/src/main/ets/theme/share/ZipEntryInspector.ts';
 
@@ -675,6 +675,19 @@ export function normalizedParts(parts: Json): Json {
   const shelfDisplay = normalizeShelfBackdropDisplay(copy.shelfBackdropDisplay);
   if (shelfDisplay) copy.shelfBackdropDisplay = { ...shelfDisplay };
   else delete copy.shelfBackdropDisplay;
+  // 纯色背景：没有颜色的模式不写，纯色（没选纹理）时不写强度。
+  for (const key of ['shelfBackdropFill', 'homeBackdropFill']) {
+    const pair = normalizeBackdropFillPair(copy[key]);
+    if (!pair) {
+      delete copy[key];
+      continue;
+    }
+    const out: Json = {};
+    for (const [mode, fill] of [['light', pair.light], ['dark', pair.dark]] as [string, Json][]) {
+      if (fill) out[mode] = fill.texture ? { color: fill.color, texture: fill.texture, strength: fill.strength } : { color: fill.color };
+    }
+    copy[key] = out;
+  }
   const backdrop = copy.homeBackdrop;
   if (backdrop && typeof backdrop === 'object') {
     for (const mode of ['light', 'dark']) {
@@ -702,7 +715,7 @@ export function normalizedParts(parts: Json): Json {
     const bubble = copy[key];
     if (!bubble || typeof bubble !== 'object') continue;
     if (!bubble.frame) {
-      for (const field of ['frameSlice', 'frameRepeat', 'frameBreak', 'frameTint']) delete bubble[field];
+      for (const field of ['frameSlice', 'frameRepeat', 'frameBreak', 'frameTint', 'frameBand', 'frameShift']) delete bubble[field];
     } else {
       if (bubble.frameRepeat !== 'round') delete bubble.frameRepeat;
       if (bubble.frameBreak !== 'cut') delete bubble.frameBreak;
@@ -802,6 +815,7 @@ export async function buildFiles(project: EditorProject): Promise<FileMap> {
   if (usesManyCovers(parts)) requires.add(ThemePackageFeatures.BOOK_COVERS_16);
   if (partsUseBubbleFrameFeature(parts)) requires.add(ThemePackageFeatures.BUBBLE_FRAME);
   if (partsUseBitmapCapOrShelfFrame(parts)) requires.add(ThemePackageFeatures.BITMAP_CAP_SHELF_FRAME);
+  if (partsUseColorAlpha(parts) || settingsUseColorAlpha(project.settings)) requires.add(ThemePackageFeatures.COLOR_ALPHA);
   if (assets.length > ThemePackageLimits.LEGACY_MAX_ASSETS) requires.add(ThemePackageFeatures.ASSETS_128);
   if (project.layout) requires.add(ThemePackageFeatures.READER_LAYOUT);
   if (project.emphasis) requires.add(ThemePackageFeatures.EMPHASIS_RULES);

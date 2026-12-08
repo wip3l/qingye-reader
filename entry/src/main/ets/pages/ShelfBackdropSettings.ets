@@ -18,9 +18,10 @@ import { ShelfBackdropConfig, ShelfBackdropLook, ShelfBackdropStore } from '../u
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { SHELF_BACKDROP_LAYOUTS, SHELF_BACKDROP_LAYOUT_NAMES } from '../theme/share/ThemePackageFormat';
 import { ThemedDialog } from '../utils/ThemedDialog';
+import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
 
 /**
- * 书架设置 › 书架背景：跟随主题，或单独上传一张铺在顶部 / 全屏。
+ * 书架设置 › 书架背景：跟随主题，或单独上传一张铺在顶部 / 全屏，或只铺一种颜色（可叠内置纹理）。
  * 顶部是书架实景预览（主题详情那套 ThemeDetailScene，按两倍画布排好再缩小），全屏裁切时可在预览上拖动取景；
  * 上方的浅色 / 深色切换同时决定预览哪种模式、下面编辑的是哪张图和哪一档淡化、模糊。
  * 拖动途中只 preview（书架跟着变、不写盘），松手 save。
@@ -109,19 +110,50 @@ struct ShelfBackdropSettingsPage {
       Column({ space: AppSpacing.SM }) {
         this.rowTitle('背景来源')
         ReaderSettingTabStrip({
-          labels: ['跟随主题', '自定义图片'],
-          selected: this.isCustom() ? 1 : 0,
+          labels: ['跟随主题', '自定义图片', '纯色纹理'],
+          selected: this.isColor() ? 2 : this.isCustom() ? 1 : 0,
           dense: true,
           dark: this.appDarkMode,
           textColor: this.primaryTextColor(),
           subTextColor: this.subTextColor(),
-          onSelect: (index: number): void => { this.selectSource(index === 1); }
+          onSelect: (index: number): void => { this.selectSource(index); }
         })
-        this.rowHint(this.sourceDescription())
+        // 不走 rowHint：按值传参的 @Builder 不会跟着来源切换刷新。
+        Text(this.sourceDescription())
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width('100%')
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
+      if (this.isColor()) {
+        this.divider()
+        BackdropFillEditor({
+          color: this.editDark ? this.config.darkColor : this.config.lightColor,
+          texture: this.editDark ? this.config.darkTexture : this.config.lightTexture,
+          strength: this.editDark ? this.config.darkTextureStrength : this.config.lightTextureStrength,
+          editDark: this.editDark,
+          appDarkMode: this.appDarkMode,
+          accentColor: this.accentColor(),
+          onColorChange: (color: string): void => {
+            this.commit((config: ShelfBackdropConfig): void => {
+              if (this.editDark) config.darkColor = color; else config.lightColor = color;
+            });
+          },
+          onTextureChange: (texture: string): void => {
+            this.commit((config: ShelfBackdropConfig): void => {
+              if (this.editDark) config.darkTexture = texture; else config.lightTexture = texture;
+            });
+          },
+          onStrengthChange: (strength: number, commit: boolean): void => {
+            const change = (config: ShelfBackdropConfig): void => {
+              if (this.editDark) config.darkTextureStrength = strength; else config.lightTextureStrength = strength;
+            };
+            if (commit) this.commit(change); else this.preview(change);
+          }
+        })
+      }
       if (this.isCustom()) {
         this.divider()
         this.imageRow()
@@ -141,8 +173,11 @@ struct ShelfBackdropSettingsPage {
               });
             }
           })
-          this.rowHint(this.isFull() ? '铺满整屏，延伸到状态栏和底栏后面，书架滚动时背景不动' :
+          Text(this.isFull() ? '铺满整屏，延伸到状态栏和底栏后面，书架滚动时背景不动' :
             '按 4 : 5 铺在顶部，往下淡成底色')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+            .width('100%')
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
@@ -193,7 +228,7 @@ struct ShelfBackdropSettingsPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    Text('只在书架和书架分组页显示，四种书架布局共用；发现、我的页仍用主题背景。图片只存本机，不跟主题走。')
+    Text('只在书架和书架分组页显示，四种书架布局共用；发现、我的页仍用主题背景。图片和颜色只存本机，不跟主题走。')
       .fontSize(AppFontSize.CAPTION)
       .fontColor(this.subTextColor())
       .width('100%')
@@ -357,6 +392,10 @@ struct ShelfBackdropSettingsPage {
     return this.config.source === ShelfBackdropStore.SOURCE_CUSTOM;
   }
 
+  isColor(): boolean {
+    return this.config.source === ShelfBackdropStore.SOURCE_COLOR;
+  }
+
   isFull(): boolean {
     return this.config.display === ShelfBackdropStore.DISPLAY_FULL;
   }
@@ -391,10 +430,15 @@ struct ShelfBackdropSettingsPage {
   }
 
   sourceDescription(): string {
+    if (this.isColor()) return '铺满整屏，主题换了也不变；浅色、深色各设一种';
     if (this.isCustom()) {
       return this.config.lightImage ? '用这里上传的图，主题换了也不变' : '还没上传图片，书架暂时仍用主题背景';
     }
-    if (ThemeAssetRegistry.shelfBackdropDisplay(ThemeRuntime.homeBackdropThemeId(this.editDark))) {
+    const themeId = ThemeRuntime.homeBackdropThemeId(this.editDark);
+    if (this.homeBackdropEnabled && ThemeAssetRegistry.shelfBackdropFill(themeId, this.editDark)) {
+      return '用当前主题的书架底色，铺满全屏';
+    }
+    if (ThemeAssetRegistry.shelfBackdropDisplay(themeId)) {
       return '用当前主题的书架背景，按主题的设置铺满全屏';
     }
     return '用当前主题的书架背景，铺在顶部往下淡出；主题没有背景图时是纯色';
@@ -402,6 +446,7 @@ struct ShelfBackdropSettingsPage {
 
   previewHint(): string {
     const look = this.previewLook();
+    if (look.color && !look.image) return '纯色铺满，不需要取景';
     if (!look.image) return this.isCustom() ? '上传图片后在这里预览' : '当前主题的书架背景';
     if (look.display !== ShelfBackdropStore.DISPLAY_FULL) return '顶部淡出不需要取景';
     if (look.fit === ReaderBackgroundDisplay.FIT_COVER && this.cropAxis()) return '在预览上拖动，调整取景';
@@ -505,8 +550,12 @@ struct ShelfBackdropSettingsPage {
     this.config = ShelfBackdropStore.current();
   }
 
-  async selectSource(custom: boolean): Promise<void> {
-    if (custom === this.isCustom()) return;
+  /** 0 跟随主题，1 自定义图片，2 纯色纹理。 */
+  async selectSource(index: number): Promise<void> {
+    const source = index === 2 ? ShelfBackdropStore.SOURCE_COLOR :
+      index === 1 ? ShelfBackdropStore.SOURCE_CUSTOM : ShelfBackdropStore.SOURCE_THEME;
+    if (source === this.config.source) return;
+    const custom = source === ShelfBackdropStore.SOURCE_CUSTOM;
     if (custom && !this.config.lightImage) {
       // 第一次选自定义就直接去选图；取消了就还是跟随主题。
       const uri = await this.pick(false);
@@ -519,7 +568,7 @@ struct ShelfBackdropSettingsPage {
       return;
     }
     this.commit((config: ShelfBackdropConfig): void => {
-      config.source = custom ? ShelfBackdropStore.SOURCE_CUSTOM : ShelfBackdropStore.SOURCE_THEME;
+      config.source = source;
     });
   }
 

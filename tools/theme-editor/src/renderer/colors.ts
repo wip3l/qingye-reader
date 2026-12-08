@@ -22,6 +22,15 @@ function rgb(hex: string): number[] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+/** 带透明度的颜色叠在 base 上看到的不透明 #RRGGBB（同应用 HexColor.over）；不透明的原样返回。 */
+export function over(hex: string, base: string): string {
+  if (!HEX.test(hex) || hex.length !== 9) return hex;
+  const alpha = parseInt(hex.substring(1, 3), 16) / 255;
+  const top = rgb(hex);
+  const bottom = HEX.test(base) ? rgb(base) : [255, 255, 255];
+  return `#${top.map((v, i) => Math.round(v * alpha + bottom[i] * (1 - alpha)).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
 export function luminance(hex: string): number {
   if (!HEX.test(hex)) return 0.5;
   const ch = rgb(hex).map((v) => {

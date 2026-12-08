@@ -983,6 +983,7 @@ export struct ReaderHeaderFooterEditor {
         optionTitle: title,
         hideOptionTrigger: true,
         allowEmpty: true,
+        allowAlpha: true,
         emptyOptionLabel: '跟随主题',
         onColorChange: (color: string) => this.setInfoColor(header, color)
       })

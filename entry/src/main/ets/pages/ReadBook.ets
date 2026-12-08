@@ -17059,6 +17059,7 @@ struct ReadBookPage {
         optionTitle: '划线颜色',
         hideOptionTrigger: true,
         allowEmpty: true,
+        allowAlpha: true,
         emptyOptionLabel: '跟随文字色',
         onColorChange: (color: string) => {
           const dark = this.appDarkMode;
