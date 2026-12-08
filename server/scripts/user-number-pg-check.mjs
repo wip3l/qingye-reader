@@ -20,6 +20,9 @@ const connection = { host: process.env.USER_NUMBER_PG_HOST || '/tmp',
 const admin = new pg.Client({ ...connection, database: 'postgres' });
 const CONTENDERS = 8;
 let pool, created = false, roleCreated = false, step = 'connect local PostgreSQL', passed = 0;
+// pool.end() resolves before its connections have actually closed, and DROP DATABASE ... WITH (FORCE) then cuts the
+// stragglers; their errors during teardown are expected and must not fail a run whose checks all passed.
+let closing = false;
 function pass(label) { passed++; console.log('PASS', label); }
 async function run(file) {
   const sql = (await readFile(resolve(root, 'migrations', file), 'utf8')).replace(/^VACUUM[^;]*;/gm, '');
@@ -50,7 +53,11 @@ try {
   created = true;
   console.log('Temporary database:', database);
   pool = new pg.Pool({ ...connection, database, max: CONTENDERS * 2 + 4 });
-  pool.on('error', () => { console.error('FAIL idle test connection'); process.exitCode = 1; });
+  pool.on('error', error => {
+    if (closing) return;
+    console.error('FAIL idle test connection', error.message);
+    process.exitCode = 1;
+  });
 
   step = 'migrations before 039 and existing accounts';
   const files = (await readdir(resolve(root, 'migrations'))).filter(n => /^\d{3}_.+\.sql$/.test(n)).sort();
@@ -127,6 +134,7 @@ try {
   console.error('FAIL', step, error);
   process.exitCode = 1;
 } finally {
+  closing = true;
   await pool?.end().catch(() => {});
   if (created) await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`).catch(e => {
     console.error('Could not drop', database, e.message); process.exitCode = 1; });

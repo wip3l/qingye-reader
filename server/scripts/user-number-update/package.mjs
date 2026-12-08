@@ -17,6 +17,8 @@ const releases = resolve(process.argv[2] || resolve(server, 'release'));
 const release = 'qingye-user-number-20261207';
 const output = resolve(releases, release);
 const migrations = ['039_user_numbers.sql'];
+// Commits that belong to this package itself; any other commit touching the sources stops the build.
+const OWN_COMMITS = ['56c26fbc'];
 const git = (...args) => execFileSync('git', args, { cwd: server, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const normalize = text => text.replace(/\r\n/g, '\n');
 const compile = source => normalize(ts.transpileModule(source, { compilerOptions: {
@@ -43,9 +45,10 @@ for (const module of modules) {
     `${module.name}: dist is stale or differs from transpileModule; run npm run build`);
   if (module.baseline) {
     const old = compile(git('show', `${module.baseline}:server/${module.source}`));
-    // Nothing else changed the source since the baseline.
-    assert.equal(git('log', '--format=%h', `${module.baseline}..HEAD`, '--', module.source).trim(), '',
-      `${module.source} changed after ${module.baseline}`);
+    // Nothing else changed the source since the baseline (56c26fbc is this package's own change).
+    const later = git('log', '--format=%h', `${module.baseline}..HEAD`, '--', module.source).trim().split('\n')
+      .filter(hash => hash && !OWN_COMMITS.includes(hash.slice(0, 8)));
+    assert.deepEqual(later, [], `${module.source} changed after ${module.baseline}`);
     if (module.before !== null) assert.equal(codeSum(module.before), codeSum(old), `${module.name}: installed != baseline`);
     sums.push(`before ${codeSum(old)} ${module.name}`);
     assert.notEqual(codeSum(old), codeSum(current), `${module.name}: nothing changed`);
