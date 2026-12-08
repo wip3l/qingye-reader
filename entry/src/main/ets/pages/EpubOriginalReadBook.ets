@@ -103,6 +103,10 @@ import { systemBarContentColor } from '../platform/SystemInsets';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
 import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule';
 import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
+import { ReaderRemoteProgressCapsule } from '../components/reader/ReaderRemoteProgressCapsule';
+import { BookOrbitProgressSync } from '../opds/BookOrbitProgressSync';
+import { bookOrbitFraction, bookOrbitPosition } from '../opds/BookOrbitSync';
+import { ChapterWordCounts } from '../core/book/ChapterWordCounts';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
 import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
@@ -517,6 +521,13 @@ struct EpubOriginalReadBookPage {
   private linkReturnKey: string = '';
   private linkReturnSettleUntil: number = 0;
   private linkJumpSerial: number = 0;
+  /** BookOrbit 书库里的进度比本机靠后时，页脚上方的提示胶囊；同步的取舍规则在 BookOrbitProgressSync。 */
+  @State bookOrbitCapsuleVisible: boolean = false;
+  @State bookOrbitCapsuleTitle: string = '';
+  @State bookOrbitCapsuleDetail: string = '';
+  private bookOrbitSync: BookOrbitProgressSync | null = null;
+  private bookOrbitSyncStarted: boolean = false;
+  private bookOrbitCapsuleTimer: number = -1;
   /** 正在全屏查看的插图；null 为没有打开。 */
   @State imageViewer: ReaderImageViewerSpec | null = null;
   private readyTimer: number = -1;
@@ -730,6 +741,7 @@ struct EpubOriginalReadBookPage {
     if (this.preloadTimer >= 0) clearTimeout(this.preloadTimer);
     if (this.spinnerTimer >= 0) clearTimeout(this.spinnerTimer);
     if (this.prewarmTimer >= 0) clearTimeout(this.prewarmTimer);
+    if (this.bookOrbitCapsuleTimer >= 0) clearTimeout(this.bookOrbitCapsuleTimer);
     this.infoBarClock?.stop();
     // 还在朗读就交给后台接着念（换读应用排版正文），否则停掉释放。要在作废换章等待之前交接，
     // 正在等页面换章的朗读才会改到后台去换。
@@ -2514,6 +2526,9 @@ struct EpubOriginalReadBookPage {
       ReaderOpenTrace.finish(this.bookUrl, 'epub-original-ready');
       this.takeOverReadAloud();
       if (this.visible) readStatsTracker.setReadingActive(this.bookUrl);
+      this.startBookOrbitSync().catch((error: Error): void => {
+        console.warn('[EpubOriginal] 启动书库进度同步失败:', error);
+      });
     }
     this.schedulePreload();
     this.schedulePrewarm();
@@ -3572,6 +3587,121 @@ struct EpubOriginalReadBookPage {
         .animation({ duration: 180, curve: Curve.EaseOut }))
   }
 
+  // ---- BookOrbit 书库进度 ----
+
+  /** 本机读到全书的比例（0..1）。口径与普通阅读页相同：读完的章节加本章按页数算的进度，各章按字数折算。 */
+  private bookOrbitLocalFraction(): number {
+    return bookOrbitFraction(this.chapterIndex, ReaderInfoBarText.chapterPercent(this.infoContext()) / 100,
+      this.chapters.length, this.bookOrbitSync ? this.bookOrbitSync.weights : null);
+  }
+
+  /** 首页载好后启动一次：从 BookOrbit 书库下载的书去取书库里的进度，更靠后就出提示胶囊。 */
+  private async startBookOrbitSync(): Promise<void> {
+    const book = this.book;
+    const context = this.getUIContext().getHostContext();
+    if (!book || !context || this.bookOrbitSyncStarted) return;
+    this.bookOrbitSyncStarted = true;
+    const session = await BookOrbitProgressSync.open(context, book);
+    if (!session || !this.alive) return;
+    let weights = ChapterWordCounts.weights(this.bookUrl, this.chapters.length);
+    if (weights.length === 0) {
+      await appDb.getBookChapterCacheDateMap(this.bookUrl);
+      weights = ChapterWordCounts.weights(this.bookUrl, this.chapters.length);
+    }
+    if (!this.alive) return;
+    session.weights = weights;
+    this.bookOrbitSync = session;
+    const remote = await session.begin(this.bookOrbitLocalFraction());
+    if (!remote || !this.alive || this.closing) return;
+    const position = bookOrbitPosition(remote.fraction, this.chapters.length, session.weights);
+    this.bookOrbitCapsuleTitle = `书库里读到 ${Math.round(remote.fraction * 100)}%`;
+    this.bookOrbitCapsuleDetail = `约第 ${position.chapterIndex + 1} 章${remote.device ? ` · ${remote.device}` : ''}`;
+    this.bookOrbitCapsuleVisible = true;
+    // 不理会就自己收起；没处理过的提示下次开书还会出（见 BookOrbitProgressSync.finish）。
+    this.bookOrbitCapsuleTimer = setTimeout((): void => {
+      this.bookOrbitCapsuleTimer = -1;
+      this.bookOrbitCapsuleVisible = false;
+    }, 12000);
+  }
+
+  /** dismissed：用户点了 ×，表示不要书库的位置，之后照常推本机进度。 */
+  private closeBookOrbitCapsule(dismissed: boolean): void {
+    if (this.bookOrbitCapsuleTimer >= 0) {
+      clearTimeout(this.bookOrbitCapsuleTimer);
+      this.bookOrbitCapsuleTimer = -1;
+    }
+    this.bookOrbitCapsuleVisible = false;
+    if (dismissed) this.bookOrbitSync?.release();
+  }
+
+  private jumpToBookOrbitProgress(): void {
+    // 正在换章时先不动，胶囊留着，换完再点。
+    if (this.jumpBusy || this.transitioning || this.pendingSlot >= 0) return;
+    const session = this.bookOrbitSync;
+    const fraction = session ? session.pendingFraction() : -1;
+    this.closeBookOrbitCapsule(false);
+    if (!session || fraction < 0 || !this.ready || this.chapters.length === 0) return;
+    const position = bookOrbitPosition(fraction, this.chapters.length, session.weights);
+    // 这是用户要的跳转：之后报回的位置不再当作开书位置，照常保存（见 openedPositionKey）。
+    this.navigatedSinceOpen = true;
+    if (position.chapterIndex === this.chapterIndex) {
+      this.run(`__legado.goSpot('', ${position.chapterRatio})`);
+      this.ttsUserMoved();
+    } else {
+      const target = new EpubOriginalTarget();
+      if (position.chapterRatio > 0) {
+        target.kind = 'spot';
+        target.fraction = position.chapterRatio;
+      }
+      this.showChapter(position.chapterIndex, target, 'fade');
+    }
+    session.release();
+  }
+
+  /**
+   * 合书、切排版或退到后台：把本机位置交给同步会话。位置现在就取；关书动画还在走时请求晚一点发，
+   * 回调不落进动画里。
+   */
+  private finishBookOrbitSync(): void {
+    const session = this.bookOrbitSync;
+    if (!session || !this.ready || this.chapters.length === 0) return;
+    const fraction = this.bookOrbitLocalFraction();
+    const send = (): void => {
+      session.finish(fraction).catch((): void => {});
+    };
+    const delay = Math.max(0, (AppStorage.get<number>(SHELF_BOOK_MOTION_UNTIL_KEY) || 0) - Date.now());
+    if (delay > 0) setTimeout(send, delay);
+    else send();
+  }
+
+  private shouldShowBookOrbitCapsule(): boolean {
+    return this.bookOrbitCapsuleVisible && this.ready && !this.menuVisible && !this.showTtsPanel &&
+      !this.annotationMode;
+  }
+
+  @Builder
+  bookOrbitCapsule() {
+    ReaderRemoteProgressCapsule({
+      title: this.bookOrbitCapsuleTitle,
+      detail: this.bookOrbitCapsuleDetail,
+      darkMode: this.darkMode,
+      panelColor: this.solidPanelColor(),
+      textColor: ThemeRuntime.primaryTextColor(this.darkMode),
+      subTextColor: ThemeRuntime.subTextColor(this.darkMode),
+      accentColor: ThemeRuntime.accentColor(this.darkMode),
+      onJump: (): void => this.jumpToBookOrbitProgress(),
+      onClose: (): void => this.closeBookOrbitCapsule(true)
+    })
+      // 与“返回原处”胶囊同一位置（两者不同时显示）。
+      .position({
+        x: (this.viewWidth - ReaderRemoteProgressCapsule.WIDTH) / 2,
+        y: this.viewHeight - this.footerBand() - ReaderRemoteProgressCapsule.HEIGHT - 8
+      })
+      .visibility(this.ttsCapsuleTurnHidden ? Visibility.Hidden : Visibility.Visible)
+      .transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: 8 }))
+        .animation({ duration: 180, curve: Curve.EaseOut }))
+  }
+
   // ---- 进度 ----
 
   private scheduleSave(): void {
@@ -3583,6 +3713,7 @@ struct EpubOriginalReadBookPage {
   }
 
   private flushAndSyncProgress(): void {
+    this.finishBookOrbitSync();
     const context = this.getUIContext().getHostContext();
     this.saveProgress(true).then(async (): Promise<void> => {
       if (context) await CloudSyncCoordinator.syncAutomatically(context, CloudSyncCoordinator.TRIGGER_CHANGE);
@@ -5009,6 +5140,8 @@ struct EpubOriginalReadBookPage {
         this.ttsHoldCapsule()
       } else if (this.shouldShowLinkReturnCapsule()) {
         this.linkReturnCapsule()
+      } else if (this.shouldShowBookOrbitCapsule()) {
+        this.bookOrbitCapsule()
       }
 
       if (this.imageViewer) {
