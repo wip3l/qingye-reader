@@ -432,6 +432,8 @@ struct MimoSettingsPage {
         onTap: () => router.pushUrl({ url: 'pages/MimoVoices', params: { screen: 'default' } }) })
       SettingNavRow({ title: '音色与提示词', description: '新增、编辑和试听自定义声音',
         onTap: () => router.pushUrl({ url: 'pages/MimoVoices', params: { screen: 'library' } }) })
+      SettingNavRow({ title: '我的嗓音', description: '用文字设计或导入录音，在“基础音色”里选用',
+        onTap: () => router.pushUrl({ url: 'pages/MimoVoiceSamples' }) })
       SettingNavRow({ title: '默认音色方案', description: '只在方案候选内为新人物分配声音', showDivider: false,
         onTap: () => router.pushUrl({ url: 'pages/MimoVoices', params: { screen: 'schemes' } }) })
     }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())

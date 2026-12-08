@@ -17,9 +17,9 @@ import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { syncSystemBars } from '../utils/SystemBars';
 import { MimoStore } from '../utils/mimo/MimoStore';
 import { MimoPreviewSession } from '../utils/mimo/MimoPreviewSession';
-import { MimoRole, MIMO_VOICES } from '../core/mimo/MimoPolicy';
+import { MimoRole } from '../core/mimo/MimoPolicy';
 import { ThemedDialog } from '../utils/ThemedDialog';
-import { MimoVoicePreset, MimoVoiceScheme, MimoVoiceChange, MimoVoicePolicy,
+import { MimoVoicePreset, MimoVoiceScheme, MimoVoiceChange, MimoVoicePolicy, MimoVoiceLibrary,
   MIMO_AGES, MIMO_AGE_LABELS, MIMO_GENDERS, MIMO_GENDER_LABELS } from '../core/mimo/MimoVoicePolicy';
 
 class MimoVoicePageParams { screen: string = 'library'; book: string = ''; roleId: string = ''; }
@@ -41,6 +41,8 @@ class MimoPresetDataSource implements IDataSource {
     this.listeners.forEach((l: DataChangeListener): void => l.onDataDelete(index));
   }
 }
+/** 基础音色下拉最后一项：去“我的嗓音”设计一个，保存后回填。 */
+const DESIGN_VOICE_OPTION: string = '＋ 设计新嗓音…';
 const MIMO_PREVIEW_NAMES: string[] = ['旁白与对白', '儿童对白', '情绪变化', '自定义文字'];
 const MIMO_PREVIEW_TEXTS: string[] = [
   '晚风穿过长街，她停下脚步，轻声说：“我们回家吧。”',
@@ -85,6 +87,9 @@ struct MimoVoicesPage {
   @State disabledSchemeIds: string[] = [];
   @State showSchemeMenu: boolean = false;
   @State actionSchemeId: string = '';
+  /** 基础音色的取值（预置音色名或 clone:样本 id）与显示名，含自己的嗓音。 */
+  @State voiceValues: string[] = [];
+  @State voiceLabels: string[] = [];
   @State menuX: number = 16;
   @State menuY: number = 0;
   private pageX: number = 0;
@@ -114,13 +119,43 @@ struct MimoVoicesPage {
       if (this.screen === 'changes') this.changes = MimoStore.changes(this.book);
     } catch (error) { this.error = (error as Error).message; }
   }
-  onPageShow(): void { syncSystemBars(getContext(this), this.dark, ThemeRuntime.pageColor(this.dark)); }
+  onPageShow(): void {
+    syncSystemBars(getContext(this), this.dark, ThemeRuntime.pageColor(this.dark));
+    // 从“我的嗓音”设计页回来：编辑页填上刚存的嗓音；人物页那边已经绑好，重读人物。
+    const voice = AppStorage.get<string>('mimoDesignedVoice') || '';
+    const role = AppStorage.get<string>('mimoDesignedRole') || '';
+    if (voice || role) {
+      AppStorage.setOrCreate('mimoDesignedVoice', ''); AppStorage.setOrCreate('mimoDesignedRole', '');
+      this.refresh();
+      if (voice && this.screen === 'edit') { this.editVoice = voice; this.dirty = true; }
+      if (role && this.screen === 'role' && role === this.roleId) { this.loadRole(); }
+    } else if (this.screen === 'edit' || this.screen === 'library') {
+      this.refreshVoices();
+    }
+  }
+  /** 只刷新基础音色的选项（嗓音改名、删除后回到这里）。 */
+  private refreshVoices(): void {
+    try { this.applyVoices(MimoStore.library()); } catch (_) {}
+  }
+  private applyVoices(library: MimoVoiceLibrary): void {
+    this.voiceValues = MimoVoicePolicy.voiceOptions(library);
+    this.voiceLabels = this.voiceValues.map((v: string): string => MimoVoicePolicy.voiceLabel(library, v));
+  }
+  private voiceName(voice: string): string {
+    const index = this.voiceValues.indexOf(voice);
+    return index >= 0 ? this.voiceLabels[index] : (voice.startsWith('clone:') ? '已删除的嗓音' : voice);
+  }
+  private chooseVoice(index: number): void {
+    if (index < this.voiceValues.length) { this.editVoice = this.voiceValues[index]; this.dirty = true; return; }
+    router.pushUrl({ url: 'pages/MimoVoiceSamples', params: { screen: 'design', pick: true } });
+  }
   onPageHide(): void { this.stopPreview(); }
   aboutToDisappear(): void { this.stopPreview(); this.preview.release(); }
   onBackPress(): boolean { this.back(); return true; }
   private refresh(): void {
     try {
       const library = MimoStore.library(); this.presets = library.presets; this.schemes = library.schemes;
+      this.applyVoices(library);
       this.disabledIds = library.disabledPresetIds; this.defaultPresetId = library.defaultPreset.id;
       this.disabledSchemeIds = library.disabledSchemeIds;
       const cast = this.book ? MimoStore.cast(this.book) : null;
@@ -315,6 +350,18 @@ struct MimoVoicesPage {
     this.selectedRolePreset = MimoVoicePolicy.clone(preset); this.rolePresetId = preset.id; this.rolePresetName = preset.name;
     this.dirty = true;
   }
+  /** 先存下这页改过的年龄性别（设计描述按它写），再去设计页；那边保存后会直接绑给这个人物。 */
+  private async designForRole(): Promise<void> {
+    try {
+      const cast = MimoStore.cast(this.book), role = cast.roles.find((r: MimoRole): boolean => r.id === this.roleId);
+      if (!role) throw new Error('人物档案不存在');
+      if (role.age !== this.editAge || role.gender !== this.editGender) {
+        role.age = this.editAge; role.gender = this.editGender; role.ageEvidence = '用户手动确认';
+        MimoStore.saveCast(this.book, cast);
+      }
+      router.pushUrl({ url: 'pages/MimoVoiceSamples', params: { screen: 'design', book: this.book, roleId: this.roleId } });
+    } catch (error) { HdsFeedback.showToast((error as Error).message); }
+  }
   private matchRole(): void {
     try {
     const role = new MimoRole(); role.id = this.roleId; role.age = this.editAge; role.gender = this.editGender;
@@ -427,7 +474,7 @@ struct MimoVoicesPage {
             ListItem() {
               if (this.screen === 'schemeEdit') {
                 Column() {
-                  SettingSwitchRow({ title: preset.name, description: MimoVoicePolicy.ageLabel(preset.age) + ' · ' + preset.voice +
+                  SettingSwitchRow({ title: preset.name, description: MimoVoicePolicy.ageLabel(preset.age) + ' · ' + this.voiceName(preset.voice) +
                     (this.presetEnabled(preset) ? '' : ' · 已禁用，不参与分配'),
                     isOn: this.schemeIds.includes(preset.id), showDivider: false,
                     onChange: (flag: boolean) => {
@@ -436,7 +483,7 @@ struct MimoVoicesPage {
                     } })
                 }.backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
               } else if (this.screen === 'default') {
-                Column() { SettingNavRow({ title: preset.name, value: preset.voice, showDivider: false, onTap: () => this.useDefault(preset) }) }
+                Column() { SettingNavRow({ title: preset.name, value: this.voiceName(preset.voice), showDivider: false, onTap: () => this.useDefault(preset) }) }
                   .backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
               } else { this.presetCard(preset) }
             }
@@ -465,7 +512,7 @@ struct MimoVoicesPage {
         .fontColor(ThemeRuntime.primaryTextColor(this.dark)).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        this.presetMeta(preset.voice, ThemeRuntime.subTextColor(this.dark))
+        this.presetMeta(this.voiceName(preset.voice), ThemeRuntime.subTextColor(this.dark))
         this.presetMeta(MimoVoicePolicy.ageLabel(preset.age) + ' / ' + MimoVoicePolicy.genderLabel(preset.gender),
           ThemeRuntime.subTextColor(this.dark))
         if (this.defaultPresetId === preset.id) { this.presetMeta('默认声音', ThemeRuntime.accentColor(this.dark)) }
@@ -548,13 +595,13 @@ struct MimoVoicesPage {
       TextInput({ text: this.editName, placeholder: '预设名称' }).maxLength(30)
         .backgroundColor(ThemeRuntime.inputColor(this.dark)).fontColor(ThemeRuntime.primaryTextColor(this.dark))
         .onChange((text: string) => { if (text !== this.editName) { this.editName = text; this.dirty = true; } })
-      MimoVoiceSelectRow({ title: '基础音色', choices: MIMO_VOICES, selection: this.editVoice,
-        onSelect: (i: number) => { this.editVoice = MIMO_VOICES[i]; this.dirty = true; } })
+      MimoVoiceSelectRow({ title: '基础音色', choices: this.voiceLabels.concat([DESIGN_VOICE_OPTION]),
+        selection: this.voiceName(this.editVoice), onSelect: (i: number) => this.chooseVoice(i) })
       MimoVoiceSelectRow({ title: '适用年龄', choices: MIMO_AGE_LABELS, selection: MimoVoicePolicy.ageLabel(this.editAge),
         onSelect: (i: number) => { this.editAge = MIMO_AGES[i]; this.dirty = true; } })
       MimoVoiceSelectRow({ title: '适用性别', choices: MIMO_GENDER_LABELS, selection: MimoVoicePolicy.genderLabel(this.editGender),
         onSelect: (i: number) => { this.editGender = MIMO_GENDERS[i]; this.dirty = true; } })
-      TextArea({ text: this.editPrompt, placeholder: '写这个人怎么说话：性格、语气、节奏、停顿。嗓音由上面的音色决定，写年龄性别换不了嗓子' }).height(180).maxLength(1200)
+      TextArea({ text: this.editPrompt, placeholder: '写这个人怎么说话：性格、语气、节奏、停顿。嗓音由上面的音色决定，想换嗓子就在基础音色里设计新嗓音' }).height(180).maxLength(1200)
         .fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.primaryTextColor(this.dark)).backgroundColor(ThemeRuntime.inputColor(this.dark))
         .onChange((text: string) => { if (text !== this.editPrompt) { this.editPrompt = text; this.dirty = true; } })
       this.hint('最多 1200 字。年龄标签用于匹配，儿童演绎效果需试听确认。朗读倍速仍由播放器统一管理。')
@@ -682,6 +729,9 @@ struct MimoVoicesPage {
     }.backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
     this.hint(this.editName + ' · ' + this.roleEvidence)
     this.hint('修改预设的提示词后，绑定它的人物会一起使用新版本。')
+    Button('为' + this.editName + '设计专属嗓音').fontSize(AppFontSize.BODY).width('100%')
+      .backgroundColor(ThemeRuntime.softFillColor(this.dark)).fontColor(ThemeRuntime.accentColor(this.dark))
+      .onClick(() => this.designForRole())
     Button('按当前方案匹配一次').fontSize(AppFontSize.BODY).width('100%').backgroundColor(ThemeRuntime.softFillColor(this.dark))
       .fontColor(ThemeRuntime.primaryTextColor(this.dark)).onClick(() => this.matchRole())
     Button('试听当前声音').fontSize(AppFontSize.BODY).width('100%').backgroundColor(ThemeRuntime.softFillColor(this.dark))
@@ -690,7 +740,7 @@ struct MimoVoicesPage {
   @Builder
   previewForm() {
     Column({ space: AppSpacing.LG }) {
-      Text(this.previewName + ' · ' + this.previewPreset.voice).fontSize(AppFontSize.BODY_LARGE)
+      Text(this.previewName + ' · ' + this.voiceName(this.previewPreset.voice)).fontSize(AppFontSize.BODY_LARGE)
         .fontColor(ThemeRuntime.primaryTextColor(this.dark)).width('100%')
       MimoVoiceSelectRow({ title: '示例文字', choices: MIMO_PREVIEW_NAMES, selection: this.sampleName, onSelect: (i: number) => {
         this.stopPreview(); this.sampleName = MIMO_PREVIEW_NAMES[i]; if (i < 3) this.previewText = MIMO_PREVIEW_TEXTS[i];

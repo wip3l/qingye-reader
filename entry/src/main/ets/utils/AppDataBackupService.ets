@@ -343,7 +343,9 @@ export class AppDataBackupService {
     'cover_albums',
     'covers',
     'book_covers',
-    'ticket_covers'
+    'ticket_covers',
+    // MiMo“我的嗓音”的样本录音；嗓音名单在音色库（mimo_voices.json）里。
+    'mimo_voice_samples'
   ];
 
   /** 单独处理或有意不进备份的 filesDir 子目录。 */

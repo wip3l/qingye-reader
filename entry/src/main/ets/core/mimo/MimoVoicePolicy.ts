@@ -1,4 +1,4 @@
-import { MIMO_VOICES, MimoRole, MimoVoicePreset } from './MimoPolicy';
+import { MIMO_VOICES, MimoPolicy, MimoRole, MimoVoicePreset } from './MimoPolicy';
 export { MimoVoicePreset } from './MimoPolicy';
 
 export const MIMO_AGES: string[] = ['unknown', 'child', 'teen', 'adult', 'elder'];
@@ -42,8 +42,24 @@ export class MimoVoiceScheme {
   name: string = '';
   presetIds: string[] = [];
 }
+/**
+ * 自己的嗓音：音色设计挑中的一条候选或导入的录音，存成样本文件（mimo_voice_samples/样本 id.wav|.mp3），
+ * 朗读时用音色复刻模型按样本说话。预设的 voice 写成 clone:样本 id，提示词照常管语气。
+ */
+export class MimoVoiceSample {
+  id: string = '';
+  name: string = '';
+  /** design：文字设计；import：导入的录音。 */
+  source: string = 'design';
+  /** 设计时写的嗓音描述；导入的为空。 */
+  description: string = '';
+  mime: string = 'audio/wav';
+  seconds: number = 0;
+  createdAt: number = 0;
+}
 export class MimoVoiceLibrary {
   presets: MimoVoicePreset[] = [];
+  samples: MimoVoiceSample[] = [];
   schemes: MimoVoiceScheme[] = [];
   schemeId: string = 'general';
   assignmentEnabled: boolean = true;
@@ -133,9 +149,56 @@ export class MimoVoicePolicy {
   }
   static validPreset(p: MimoVoicePreset): boolean {
     return !!p && typeof p.id === 'string' && p.id.length <= 80 && typeof p.name === 'string' &&
-      p.name.trim().length > 0 && p.name.length <= 30 && MIMO_VOICES.includes(p.voice) &&
+      p.name.trim().length > 0 && p.name.length <= 30 && MimoVoicePolicy.validVoice(p.voice) &&
       typeof p.prompt === 'string' && p.prompt.length <= 1200 && MIMO_AGES.includes(p.age) &&
       MIMO_GENDERS.includes(p.gender) && Number.isInteger(p.revision) && p.revision > 0;
+  }
+  /** 预置音色，或格式正确的自己的嗓音（样本是否还在由合成时检查）。 */
+  static validVoice(voice: string): boolean {
+    return typeof voice === 'string' && (MIMO_VOICES.includes(voice) || !!MimoPolicy.cloneId(voice));
+  }
+  static cloneVoice(sampleId: string): string { return 'clone:' + sampleId; }
+  static validSample(s: MimoVoiceSample): boolean {
+    return !!s && typeof s.id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(s.id) && typeof s.name === 'string' &&
+      s.name.trim().length > 0 && s.name.length <= 30 && (s.source === 'design' || s.source === 'import') &&
+      typeof s.description === 'string' && s.description.length <= 600 &&
+      (s.mime === 'audio/wav' || s.mime === 'audio/mpeg') && typeof s.seconds === 'number' && s.seconds >= 0 &&
+      typeof s.createdAt === 'number';
+  }
+  static sample(library: MimoVoiceLibrary, voice: string): MimoVoiceSample | undefined {
+    const id = MimoPolicy.cloneId(voice);
+    return id ? library.samples.find((s: MimoVoiceSample): boolean => s.id === id) : undefined;
+  }
+  /** 界面上显示的音色名：预置音色原样，自己的嗓音显示样本名。 */
+  static voiceLabel(library: MimoVoiceLibrary, voice: string): string {
+    if (!MimoPolicy.cloneId(voice)) return voice;
+    return MimoVoicePolicy.sample(library, voice)?.name || '已删除的嗓音';
+  }
+  /** 基础音色下拉：四个预置音色在前，自己的嗓音按保存顺序在后。 */
+  static voiceOptions(library: MimoVoiceLibrary): string[] {
+    return MIMO_VOICES.concat(library.samples.map((s: MimoVoiceSample): string => MimoVoicePolicy.cloneVoice(s.id)));
+  }
+  /**
+   * 按人物识别的年龄、性别和依据写一段嗓音描述（官方建议 1～4 句：性别年龄、质感、语气、语速），
+   * 给“为人物设计嗓音”预填，用户可以改。
+   */
+  static roleDescription(role: MimoRole): string {
+    const male = role.gender === 'male', female = role.gender === 'female';
+    const who = role.age === 'child' ? (male ? '七八岁的男孩' : female ? '七八岁的女孩' : '七八岁的孩子') :
+      role.age === 'teen' ? (male ? '十六七岁的少年' : female ? '十六七岁的少女' : '十六七岁的少年人') :
+      role.age === 'elder' ? (male ? '六十多岁的老爷爷' : female ? '六十多岁的老奶奶' : '六十多岁的老人') :
+      role.age === 'adult' ? (male ? '三十岁上下的男性' : female ? '三十岁上下的女性' : '三十岁上下的成年人') :
+      (male ? '一位男性' : female ? '一位女性' : '一个人');
+    const evidence = (role.ageEvidence || '').replace(/\s+/g, '').replace(/[。.]+$/, '');
+    const note = evidence && evidence !== '用户手动确认' ? '，' + evidence.slice(0, 60) : '';
+    return `${who}，小说人物“${role.name}”${note}。嗓音自然有辨识度，说话节奏贴合人物身份。`;
+  }
+  /** 设计候选用的试音台词：贴合年龄性别，官方建议台词与嗓音描述相配。 */
+  static designLine(description: string): string {
+    if (/孩|童|岁的(男孩|女孩)|稚/.test(description)) return '妈妈，你看！那颗星星是不是在跟我眨眼睛呀？我想再看一会儿再睡觉。';
+    if (/老|苍|爷爷|奶奶|长者/.test(description)) return '年轻人，别急。这条路我走了几十年，哪里有坑，哪里能歇脚，我心里都有数。';
+    if (/少女|女孩|姑娘|女性|女声|女人/.test(description)) return '我才不怕呢。你们不去，我一个人去，等我把东西找回来，看你们还有什么话说。';
+    return '这个故事，要从很多年前的一个冬天说起。那天雪下得很大，镇子口站着一个谁也不认识的年轻人。';
   }
   static normalize(value: MimoVoiceLibrary, voice: string): MimoVoiceLibrary {
     if (!value || !Array.isArray(value.presets) || !Array.isArray(value.schemes) ||
@@ -163,6 +226,12 @@ export class MimoVoicePolicy {
     result.defaultPreset = MimoVoicePolicy.validPreset(value.defaultPreset) ?
       MimoVoicePolicy.upgradeBuiltin(MimoVoicePolicy.clone(value.defaultPreset)) :
       MimoVoicePolicy.preset('', '原声 · ' + voice, voice);
+    // 旧文件没有 samples：按空库读。坏掉的样本记录丢掉，引用它的预设合成时会提示嗓音已删除。
+    const sampleIds: Set<string> = new Set<string>();
+    for (const s of Array.isArray(value.samples) ? value.samples.slice(0, 200) : []) {
+      if (!MimoVoicePolicy.validSample(s) || sampleIds.has(s.id)) continue;
+      sampleIds.add(s.id); result.samples.push(MimoVoicePolicy.cloneSample(s));
+    }
     result.disabledPresetIds = Array.isArray(value.disabledPresetIds) ?
       Array.from(new Set<string>(value.disabledPresetIds.filter((id: string): boolean => ids.has(id)))) : [];
     result.disabledSchemeIds = Array.isArray(value.disabledSchemeIds) ?
@@ -170,6 +239,12 @@ export class MimoVoicePolicy {
         schemeIds.has(id) && id !== result.schemeId))) : [];
     result.revision = Number.isInteger(value.revision) ? Math.max(0, value.revision) : 0;
     return result;
+  }
+  static cloneSample(s: MimoVoiceSample): MimoVoiceSample {
+    const copy = new MimoVoiceSample();
+    copy.id = s.id; copy.name = s.name.trim(); copy.source = s.source; copy.description = s.description;
+    copy.mime = s.mime; copy.seconds = s.seconds; copy.createdAt = s.createdAt;
+    return copy;
   }
   static presetEnabled(library: MimoVoiceLibrary, id: string): boolean {
     return !library.disabledPresetIds.includes(id);
@@ -182,7 +257,7 @@ export class MimoVoicePolicy {
     if (role.preset && MimoVoicePolicy.validPreset(role.preset)) {
       return library ? MimoVoicePolicy.latest(library, role.preset) : MimoVoicePolicy.clone(role.preset);
     }
-    return MimoVoicePolicy.preset('', '原声 · ' + role.voice, MIMO_VOICES.includes(role.voice) ? role.voice : '白桦');
+    return MimoVoicePolicy.preset('', '原声 · ' + role.voice, MimoVoicePolicy.validVoice(role.voice) ? role.voice : '白桦');
   }
   /** 出厂提示词还没被用户改过（第 1 版且与旧出厂文本一致）时换成现在的出厂文本。 */
   private static upgradeBuiltin(p: MimoVoicePreset): MimoVoicePreset {

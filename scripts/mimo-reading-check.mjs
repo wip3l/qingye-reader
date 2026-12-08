@@ -92,13 +92,14 @@ const fakeHttp={RequestMethod:{POST:'POST',GET:'GET'},HttpDataType:{STRING:1},cr
 const FakeClient=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\nMimoClient'),{
   http:fakeHttp, MimoPolicy, MimoSseParser, MimoAnalysis:policy.MimoAnalysis, setTimeout, clearTimeout, console,
   get CastVoicePolicy(){return castPolicyLate;},
+  MimoVoiceSamples:{dataUri:id=>'data:audio/wav;base64,'+id},
   util:{TextDecoder:{create:()=>{const d=new TextDecoder();return {decodeWithStream:(b,o)=>d.decode(b,o)}}},
     Base64Helper:class {decodeSync(s){return new Uint8Array(Buffer.from(s,'base64'));}}},
 });
 function wavOf(pcm,rate=24000){const h=Buffer.alloc(44);h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVE',8);
   h.write('fmt ',12);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(rate,24);h.writeUInt32LE(rate*2,28);
   h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(pcm.length,40);return Buffer.concat([h,Buffer.from(pcm)]);}
-let pcmBytes=[1,2,3,4];
+let pcmBytes=[1,2,3,4];let lastBody=null;
 function fakeStream({status=200,complete=true,stall=false,errorBody='',url='https://api.xiaomimimo.com/v1/chat/completions'}={}){
   const events={};let reject;
   return {
@@ -106,7 +107,7 @@ function fakeStream({status=200,complete=true,stall=false,errorBody='',url='http
     destroy:()=>reject?.(new Error('destroyed')),
     requestInStream:async(requestUrl,options)=>{
       assert.equal(requestUrl,url);assert.equal(options.usingProxy,false);
-      const body=JSON.parse(options.extraData);assert.equal(body.messages[1].role,'assistant');
+      const body=JSON.parse(options.extraData);assert.equal(body.messages[1].role,'assistant');lastBody=body;
       // 非流式：整段合成完一次返回 wav（流式接口不理会 user 里的风格指令）。
       assert.equal(body.stream,false);assert.equal(body.audio.format,'wav');
       if(stall)return new Promise((_,r)=>reject=r);
@@ -121,6 +122,22 @@ function fakeStream({status=200,complete=true,stall=false,errorBody='',url='http
 transport=fakeStream();const client=new FakeClient();const received=[];
 const audio=await client.synthesize('test-key','你好。','白桦','平静',async pcm=>received.push(...new Uint8Array(pcm)));
 assert.deepEqual(received,[1,2,3,4]);assert.equal(audio.byteLength,4);
+assert.equal(lastBody.model,'mimo-v2.5-tts');assert.equal(lastBody.audio.voice,'白桦');
+// 自己的嗓音走音色复刻模型，样本以 data URI 放在 audio.voice；风格指令照常放 user。
+transport=fakeStream();await client.synthesize('test-key','你好。','clone:v7','平静',async()=>{});
+assert.equal(lastBody.model,'mimo-v2.5-tts-voiceclone');assert.equal(lastBody.audio.voice,'data:audio/wav;base64,v7');
+assert.equal(lastBody.messages[0].content,'平静');
+// 音色设计：user 是嗓音描述，不带 voice 字段。
+transport=fakeStream();const designed=await client.design('test-key','三十多岁的男性讲书人','这个故事要从冬天说起。');
+assert.equal(lastBody.model,'mimo-v2.5-tts-voicedesign');assert.ok(!('voice' in lastBody.audio));
+assert.equal(lastBody.messages[0].content,'三十多岁的男性讲书人');assert.deepEqual(Array.from(designed),[1,2,3,4]);
+{ const pcm=new Uint8Array(Array.from({length:4800},(_,i)=>i%200));const file=MimoPolicy.wavFile(pcm);
+  assert.deepEqual(Array.from(MimoPolicy.wavPcm(file)),Array.from(pcm),'saved samples are 24 kHz wav the reader can decode');
+  const sniff=MimoPolicy.sniffAudio(file);assert.equal(sniff.mime,'audio/wav');assert.equal(sniff.seconds,0.1);
+  assert.equal(MimoPolicy.sniffAudio(new Uint8Array([0x49,0x44,0x33,4,0])).mime,'audio/mpeg');
+  assert.equal(MimoPolicy.sniffAudio(new Uint8Array([0xFF,0xFB,0x90,0])).mime,'audio/mpeg');
+  assert.equal(MimoPolicy.sniffAudio(new Uint8Array(Buffer.from('OggS....'))).mime,'');
+  assert.equal(MimoPolicy.cloneId('clone:v7'),'v7');assert.equal(MimoPolicy.cloneId('白桦'),''); }
 transport=fakeStream({complete:false});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/格式无效/);
 // 整段音频按约半秒（24000 字节）一块交给播放器，拼起来与原样一致。
 pcmBytes=Array.from({length:50000},(_,i)=>i%251);transport=fakeStream();const pieces=[];

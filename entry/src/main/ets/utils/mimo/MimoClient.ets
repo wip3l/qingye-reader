@@ -3,13 +3,15 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { MimoAnalysis, MimoAssignment, MimoRole, MimoRoleProposal, MimoUnit, MimoPolicy } from '../../core/mimo/MimoPolicy';
 import { CastVoicePolicy } from '../../core/mimo/CastVoicePolicy';
+import { MimoVoiceSamples } from './MimoVoiceSamples';
 
 class MimoMessage {
   role: string = '';
   content: string = '';
   constructor(role: string, content: string) { this.role = role; this.content = content; }
 }
-class MimoAudioOptions { format: string = 'pcm16'; voice: string = '白桦'; }
+/** 音色设计模型不收 voice：留空时 JSON 里不写这个字段。 */
+class MimoAudioOptions { format: string = 'pcm16'; voice?: string; }
 class MimoThinking { type: string = 'disabled'; }
 /** OpenRouter 关思考：reasoning: {enabled: false}。 */
 class MimoReasoningOff { enabled: boolean = false; }
@@ -453,7 +455,7 @@ export class MimoClient {
     let delivered = false;
     for (let attempt = 0; ; attempt++) {
       try {
-        return await this.stream(key, text, voice, style, async (pcm: ArrayBuffer): Promise<void> => {
+        return await this.stream(key, MimoClient.speechBody(text, voice, style), async (pcm: ArrayBuffer): Promise<void> => {
           delivered = true; await receive(pcm);
         });
       } catch (error) {
@@ -471,17 +473,39 @@ export class MimoClient {
    * 不带指令时也读得更从容；代价是整段合成完才返回（约 3.5 倍实时），开头几段由短到长（MimoPolicy.segmentCap），
    * 首段等待约 3 秒，之后提前合成追得上播放。拿到整段后按约半秒一块交给 receive，调用方的播放流程不变。
    */
-  private async stream(key: string, text: string, voice: string, style: string,
-    receive: (pcm: ArrayBuffer) => Promise<void>): Promise<ArrayBuffer> {
-    const generation = this.generation;
+  /**
+   * 朗读请求。预置音色走 mimo-v2.5-tts；自己的嗓音（clone:样本 id）走音色复刻模型，样本以 data URI 放在
+   * audio.voice 里，user 的风格指令和正文开头的情绪标签照常起作用。
+   */
+  private static speechBody(text: string, voice: string, style: string): MimoRequest {
     const body = new MimoRequest();
-    body.model = 'mimo-v2.5-tts';
+    const sample = MimoPolicy.cloneId(voice);
+    body.model = sample ? 'mimo-v2.5-tts-voiceclone' : 'mimo-v2.5-tts';
     body.stream = false;
     body.audio = new MimoAudioOptions();
     body.audio.format = 'wav';
-    body.audio.voice = voice;
+    body.audio.voice = sample ? MimoVoiceSamples.dataUri(sample) : voice;
     // 官方约定：user 只放风格描述（不会被念出来），要念的正文只放 assistant。
     body.messages = [new MimoMessage('user', style), new MimoMessage('assistant', text)];
+    return body;
+  }
+  /**
+   * 音色设计：user 写嗓音描述，assistant 是试音台词，返回 24 kHz PCM。同一段描述每次可能编出不同的人，
+   * 界面一次出几条候选，挑中的一条存成复刻样本。失败不重试，由界面提示后让用户再出。
+   */
+  async design(key: string, description: string, line: string): Promise<Uint8Array> {
+    const body = new MimoRequest();
+    body.model = 'mimo-v2.5-tts-voicedesign';
+    body.stream = false;
+    body.audio = new MimoAudioOptions();
+    body.audio.format = 'wav';
+    body.messages = [new MimoMessage('user', description), new MimoMessage('assistant', line)];
+    const audio = await this.stream(key, body, async (_pcm: ArrayBuffer): Promise<void> => {});
+    return new Uint8Array(audio);
+  }
+  private async stream(key: string, body: MimoRequest,
+    receive: (pcm: ArrayBuffer) => Promise<void>): Promise<ArrayBuffer> {
+    const generation = this.generation;
     const client = http.createHttp();
     const chunks: Uint8Array[] = [];
     let receivedBytes = 0;

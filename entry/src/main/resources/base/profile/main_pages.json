@@ -27,6 +27,7 @@
     "pages/MimoVoices",
     "pages/MimoBookRoles",
     "pages/MimoBooks",
+    "pages/MimoVoiceSamples",
     "pages/CastReading",
     "pages/CastSchemeEdit",
     "pages/CastBookRoles",
