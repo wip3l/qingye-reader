@@ -7,6 +7,8 @@ import { SearchExplorePendingBook } from '../utils/SearchExplorePendingBook';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { PrivateShelfStore } from '../utils/PrivateShelfStore';
+import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
+import { common } from '@kit.AbilityKit';
 import { BiometricAuth, BiometricAuthOutcome } from '../utils/BiometricAuth';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { HdsFeedback } from '../utils/HdsFeedback';
@@ -784,12 +786,69 @@ struct BookshelfSettingsPage {
 
   async applyPrivateShelfEnabled(enabled: boolean): Promise<void> {
     try {
-      await PrivateShelfStore.setEnabled(getContext(this), enabled);
+      if (enabled) {
+        await PrivateShelfStore.setEnabled(getContext(this), true);
+      } else {
+        await this.disablePrivateShelf();
+      }
     } catch (e) {
       console.warn('保存隐私书架开关失败:', e);
       HdsFeedback.showToast('保存失败');
     }
     this.privateShelfSwitchOn = this.privateShelfEnabled;
+  }
+
+  /**
+   * 关闭隐私书架。有隐私书籍时先问用户：移回普通书架，或保留（继续隐藏，重新开启后还在隐私书架里）。
+   * 移出时先移书再关开关，移到一半失败时剩下的书仍能从隐私书架里找到。取消则什么都不改。
+   */
+  async disablePrivateShelf(): Promise<void> {
+    const context = getContext(this);
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(context);
+    const privateBooks = (await db.getAllBooks()).filter((book: Book) => book.isPrivate);
+    if (privateBooks.length === 0) {
+      await PrivateShelfStore.setEnabled(context, false);
+      return;
+    }
+    let choice = 0;
+    try {
+      const picked = await ThemedDialog.showDialog(this.getUIContext(), {
+        title: '关闭隐私书架',
+        message: `隐私书架里有 ${privateBooks.length} 本书。移回普通书架后它们会正常显示；选择保留则继续隐藏，重新开启隐私书架后仍在里面。`,
+        buttons: [
+          { text: '取消', color: this.subTextColor() },
+          { text: '保留在隐私书架', color: this.primaryTextColor() },
+          { text: '移回普通书架', color: this.primaryTextColor() }
+        ]
+      });
+      choice = picked.index;
+    } catch (_e) {
+      choice = 0;
+    }
+    if (choice === 1) {
+      await PrivateShelfStore.setEnabled(context, false);
+      return;
+    }
+    if (choice !== 2) return;
+    let moved = 0;
+    for (const book of privateBooks) {
+      try {
+        await db.setBookPrivate(book.bookUrl, false);
+        moved++;
+      } catch (e) {
+        console.error('关闭隐私书架时移出书籍失败:', book.name, e);
+      }
+    }
+    if (moved < privateBooks.length) {
+      throw new Error(`隐私书籍有 ${privateBooks.length - moved} 本没能移出`);
+    }
+    await PrivateShelfStore.setEnabled(context, false);
+    AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    RecentReadCardUpdater.reload(context as common.UIAbilityContext).catch((e: Error) => {
+      console.warn('刷新最近阅读卡片失败:', e);
+    });
+    HdsFeedback.showToast(`已将 ${moved} 本隐私书籍移回书架`);
   }
 
   openPrivatePasswordDialog(mode: string): void {
@@ -808,13 +867,13 @@ struct BookshelfSettingsPage {
     });
   }
 
-  closePrivatePasswordDialog(): void {
+  closePrivatePasswordDialog(syncSwitch: boolean = true): void {
     this.privatePasswordDialogSession.close(this.getUIContext());
     this.privatePasswordCurrent = '';
     this.privatePasswordNew = '';
     this.privatePasswordConfirm = '';
     this.privatePasswordError = '';
-    this.privateShelfSwitchOn = this.privateShelfEnabled;
+    if (syncSwitch) this.privateShelfSwitchOn = this.privateShelfEnabled;
   }
 
   async submitPrivatePasswordDialog(): Promise<void> {
@@ -828,8 +887,15 @@ struct BookshelfSettingsPage {
         return;
       }
       if (this.privatePasswordDialogMode === 'disable') {
-        await PrivateShelfStore.setEnabled(context, false);
-        this.closePrivatePasswordDialog();
+        // 先收起密码框再问移出还是保留；开关在选完之前停在“关”的位置。
+        this.closePrivatePasswordDialog(false);
+        try {
+          await this.disablePrivateShelf();
+        } catch (e) {
+          console.warn('关闭隐私书架失败:', e);
+          HdsFeedback.showToast('部分书籍没能移出，隐私书架保持开启');
+        }
+        this.privateShelfSwitchOn = this.privateShelfEnabled;
         return;
       }
       if (this.privatePasswordNew !== this.privatePasswordConfirm) {
@@ -1288,7 +1354,7 @@ struct BookshelfSettingsPage {
   privateShelfSwitchItem() {
     SettingSwitchRow({
       title: '隐私书架',
-      description: '双击书架顶部空白处进出；关闭后隐私书籍仍隐藏',
+      description: '双击书架顶部空白处进出；关闭时可选移回书架或继续隐藏',
       isOn: this.privateShelfSwitchOn,
       showDivider: false,
       onChange: (checked: boolean) => {
