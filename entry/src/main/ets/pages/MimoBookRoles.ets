@@ -38,6 +38,8 @@ struct MimoBookRolesPage {
   @State colorRole: string = '';
   /** 人物 id → 人名颜色；refresh 时与 roles 一起换，行的键里带着颜色。 */
   private nameColors: Map<string, BookNameColor> = new Map<string, BookNameColor>();
+  /** 人物 id → 实际使用的预设名：按 id 取音色库里的最新版本，预设改名后这里跟着变。 */
+  private presetNames: Map<string, string> = new Map<string, string>();
   @State emotion: string = '自然';
   @State currentText: string = '';
   @State correctionRole: string = 'narrator';
@@ -78,6 +80,10 @@ struct MimoBookRolesPage {
     const cast = MimoStore.cast(this.book);
     this.nameOn = cast.nameStyleOn === true;
     this.nameColors = BookNameColors.of(cast, this.dark);
+    const library = MimoStore.library();
+    const names = new Map<string, string>();
+    for (const role of cast.roles) names.set(role.id, MimoVoicePolicy.rolePreset(role, library).name);
+    this.presetNames = names;
     this.roles = cast.roles;
     this.emotion = cast.emotion;
   }
@@ -203,7 +209,7 @@ struct MimoBookRolesPage {
         Column() {
           ForEach(this.roles, (role: MimoRole, index: number) => {
             this.roleRow(role, index === this.roles.length - 1)
-          }, (role: MimoRole, index: number): string => role.id + role.voice + this.nameKey(role) +
+          }, (role: MimoRole, index: number): string => role.id + role.voice + (this.presetNames.get(role.id) || '') + this.nameKey(role) +
             (index === this.roles.length - 1 ? 'e' : ''))
         }.width('100%').backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
 
@@ -245,7 +251,7 @@ struct MimoBookRolesPage {
   @Builder
   roleRow(role: MimoRole, last: boolean) {
     SettingRow({ title: role.name, description: MimoVoicePolicy.ageLabel(role.age || 'unknown') + ' · ' +
-      MimoVoicePolicy.rolePreset(role).name + (role.locked ? ' · 已锁定' : ''),
+      (this.presetNames.get(role.id) || MimoVoicePolicy.rolePreset(role).name) + (role.locked ? ' · 已锁定' : ''),
       showDivider: !last, titleColor: this.nameColor(role)?.color || undefined }) {
       Row({ space: AppSpacing.MD }) {
         if (this.nameColor(role)) {
