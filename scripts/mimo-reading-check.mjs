@@ -649,7 +649,9 @@ assert.deepEqual(voiceOfLine('那我们就在这里'),['http:f1']);
 assert.deepEqual(voiceOfLine('我去前面看看').at(-1),'local:m1','a voice whose audio cannot be decoded is dropped and another pool voice reads the line');
 assert.ok(voiceOfLine('我去前面看看').includes('http:mp3'));
 assert.ok(castUnsupported.has('http:mp3'),'the undecodable voice is remembered');
-assert.ok(castSpoken.every(([,,speed])=>speed===1.5),'the reading speed reaches every voice');
+// 各音色按 1 倍合成，倍速由共用的输出流变（改倍速不用作废提前合成好的音频）。
+assert.ok(castSpoken.every(([,,speed])=>speed===1),'voices synthesize at 1x');
+assert.equal(playerSpeeds.at(-1),1.5,'the shared output plays at the reading speed');
 assert.ok(castPcmWrites.length>0&&castPcmWrites.every(([,rate])=>rate===24000),'all voices are written at one sample rate');
 assert.ok(castPcmWrites.some(([bytes])=>bytes===4800),'22.05 kHz offline audio is resampled to 24 kHz');
 assert.equal(localOverlap,false,'offline synthesis is serialised');
@@ -667,7 +669,23 @@ await session.read(castText,castOptions);
 assert.equal(focus.join(''),castText);
 assert.deepEqual(voiceOfLine('我去前面看看'),['http:mp3'],'the decoded MP3 voice reads its own line');
 assert.ok(!castUnsupported.has('http:mp3'));
-assert.ok(castPcmWrites.some(([bytes])=>bytes===Math.floor(24000/1.5)*2),'decoded audio is slowed or sped up locally, not by the shared player');
+assert.ok(castPcmWrites.some(([bytes])=>bytes===48000),'decoded audio is not stretched locally; the shared output applies the speed');
+// 多角色朗读中改倍速：就地交给输出流，不重新合成。
+{
+  savedCast=null;files.clear();castSpoken.length=0;focus.length=0;
+  let live=null;await session.read(castText,{...castOptions,onFocus:u=>{focus.push(u.text);if(live===null)live=session.applyLiveSpeed(2);}});
+  assert.equal(live,true);assert.equal(playerSpeeds.at(-1),2);
+  assert.ok(castSpoken.every(([,,speed])=>speed===1),'a live change does not resynthesize at the new speed');
+}
+// 渲染器不支持变速：退回各音色按倍速合成，输出流保持 1 倍，改倍速交给调用方重读。
+{
+  rendererSpeed=false;savedCast=null;files.clear();castSpoken.length=0;focus.length=0;castPcmWrites=[];
+  let live=null;await session.read(castText,{...castOptions,onFocus:u=>{focus.push(u.text);if(live===null)live=session.applyLiveSpeed(2);}});
+  assert.equal(live,false);assert.equal(playerSpeeds.at(-1),1);
+  assert.ok(castSpoken.length>0&&castSpoken.every(([,,speed])=>speed===1.5),'without renderer speed each voice gets the speed');
+  assert.ok(castPcmWrites.some(([bytes])=>bytes===Math.floor(24000/1.5)*2),'player-speed voices are stretched locally instead');
+  rendererSpeed=true;
+}
 
 // 重读同一段：识别结果按人物档案和原文缓存，不再请求模型。
 const analysesBefore=events.filter(e=>e.startsWith('analyze:')).length;

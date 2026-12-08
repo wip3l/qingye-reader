@@ -188,9 +188,17 @@ export class MimoReadingSession {
     return TtsPcmAudioPlayer.speedSupported() ? 1 : speed;
   }
 
-  /** 朗读中改倍速：MiMo 音色就地生效返回 true；多角色朗读（各音色按倍速合成）或渲染器不支持时返回 false，由调用方重读。 */
+  /**
+   * 多角色朗读的离线、自定义音色也按 1 倍合成，由输出流变速：改倍速不用作废已经提前合成好的音频。
+   * 渲染器不支持变速时退回各音色按倍速合成（离线引擎调语速、接口带倍速参数或本地时间伸缩）。
+   */
+  private static castSynthSpeed(voiceSpeed: number | undefined): number {
+    return TtsPcmAudioPlayer.speedSupported() ? 1 : Math.max(0.5, Math.min(3, voiceSpeed || 1));
+  }
+
+  /** 朗读中改倍速：输出流能变速时就地生效返回 true；渲染器不支持时返回 false，由调用方重读。 */
   applyLiveSpeed(speed: number): boolean {
-    if (!this.active || this.castActive || !TtsPcmAudioPlayer.speedSupported()) return false;
+    if (!this.active || !TtsPcmAudioPlayer.speedSupported()) return false;
     this.player.setSpeed(speed);
     return TtsPcmAudioPlayer.speedSupported();
   }
@@ -799,7 +807,7 @@ export class MimoReadingSession {
     }
     const audioDir = this.directory('mimo_audio');
     const library = MimoStore.library();
-    const castSpeed = Math.max(0.5, Math.min(3, options.voiceSpeed || 1));
+    const castSpeed = MimoReadingSession.castSynthSpeed(options.voiceSpeed);
     const speak = (value: string): string => options.speakText ? options.speakText(value) : value;
     let index = 0;
     let segments = 0;
@@ -895,14 +903,14 @@ export class MimoReadingSession {
           (castOn ? '多角色朗读靠分析模型识别人物，请先在“多角色朗读 › 分析模型”里配置' : '请先在朗读设置中配置 MiMo API Key'));
       }
       this.castActive = castOn;
-      // 多角色朗读的各音色自己按倍速合成，输出流保持 1 倍；MiMo 音色按 1 倍合成，由输出流变速。
-      this.player.setSpeed(castOn || !TtsPcmAudioPlayer.speedSupported() ? 1 : options.speed);
+      // 各音色都按 1 倍合成，由输出流变速；渲染器不支持变速时输出流保持 1 倍，倍速落到合成上。
+      this.player.setSpeed(TtsPcmAudioPlayer.speedSupported() ? (castOn ? (options.voiceSpeed || 1) : options.speed) : 1);
       if (castOn) {
         // 先把人物档案落盘（记下 epoch），识别结果才有稳定的缓存键。
         const opening = MimoStore.cast(options.book);
         if (!opening.epoch) MimoStore.saveCast(options.book, opening, options.bookName || '');
       }
-      const castSpeed = Math.max(0.5, Math.min(3, options.voiceSpeed || 1));
+      const castSpeed = MimoReadingSession.castSynthSpeed(options.voiceSpeed);
       const speak = (value: string): string => options.speakText ? options.speakText(value) : value;
       // 多角色朗读的音色都要整段合成完才出声：把开头那句切短一些，起播不用等一整句长句。
       const units = MimoReadingSession.units(text, castOn);
