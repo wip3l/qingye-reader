@@ -9,6 +9,7 @@ import { PrivateShelfStore } from './PrivateShelfStore';
 import { RecentReadShortcut } from './RecentReadShortcut';
 import { ReaderReplaceRuleStore } from './ReaderReplaceRuleStore';
 import { SearchExplorePendingBook } from './SearchExplorePendingBook';
+import { ShelfCaseArrangeStore } from './ShelfCaseArrangeStore';
 import { ShelfCoverSlots } from './ShelfCoverSlots';
 
 /** 书架页挂载时直接拿来显示的一份书架数据。 */
@@ -121,6 +122,8 @@ export class ShelfPreload {
       console.warn('预读隐私书架设置失败:', e);
     });
     const stateTask = ShelfPreload.restoreState(context);
+    // 手动排序的先后与书柜各层摆放：书架页挂载时还没读到就会先按别的顺序排一帧、读到后再重排。
+    const arrangeTask = ShelfCaseArrangeStore.load(context);
 
     const db = AppDatabase.getInstance();
     await db.initWithContext(context);
@@ -130,6 +133,7 @@ export class ShelfPreload {
       storedBooks.filter((book: Book) => !SearchExplorePendingBook.isPendingAddToShelf(book)));
     await rulesTask;
     await privateTask;
+    await arrangeTask;
     const state = await stateTask;
     await ShelfPreload.openLastReadBook(context, storedBooks).catch((e: Error): void => {
       console.warn('继续阅读打开上次的书失败:', e);
