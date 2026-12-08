@@ -20,6 +20,9 @@ const stageRuntime = read('harmony-book-source-engine/sourceengine/src/main/ets/
 const search = read('entry/src/main/ets/core/book/SearchCoordinator.ts');
 const explore = read('entry/src/main/ets/core/book/ExploreCoordinator.ts');
 const webBook = read('entry/src/main/ets/core/book/WebBookService.ts');
+const genericFallback = read('entry/src/main/ets/core/book/GenericHtmlFallback.ts');
+const genericFallbackTask = read('entry/src/main/ets/core/concurrency/GenericHtmlFallbackTask.ets');
+const entryAbility = read('entry/src/main/ets/entryability/EntryAbility.ets');
 // 首页各页签已拆到 components/home，检查时与入口页拼在一起看。
 const index = read('entry/src/main/ets/pages/Index.ets') + '\n' +
   ['HomeTabShells', 'BookshelfPage', 'ExplorePage', 'SearchPage', 'SettingsTabPage']
@@ -38,6 +41,12 @@ const localTtsModels = read('entry/src/main/ets/utils/localtts/LocalTtsModels.et
 const themePackStore = read('entry/src/main/ets/utils/ThemePackStore.ets');
 const pdfBookService = read('entry/src/main/ets/core/book/pdf/PdfBookService.ets');
 
+// 书源规则取不到目录/正文时的网页结构兜底：整页只扫一遍标签与链接，并经 TaskPool 执行（曾在主线程卡死六秒）。
+assert(entryAbility.includes('WebBookService.genericCatalogLinksBuilder = GenericHtmlFallbackTask.catalogLinks') &&
+  entryAbility.includes('WebBookService.genericContentExtractor = GenericHtmlFallbackTask.readableContent') &&
+  genericFallbackTask.includes('@Concurrent') && webBook.includes('await builder(body, baseUrl, bookKey)') &&
+  !webBook.includes('extractAttrBlock') && genericFallback.includes('GENERIC_FALLBACK_BUDGET_MS'),
+  'generic catalog/content fallback must run through TaskPool with a time budget');
 assert(scheduler.includes('DEFAULT_UI_SLICE_MS: number = 6'),
   'Cooperative scheduler must keep the UI work slice below one frame');
 assert(scheduler.includes('enqueueYield(1)') && scheduler.includes('queue.splice(index, 1)[0]'),
