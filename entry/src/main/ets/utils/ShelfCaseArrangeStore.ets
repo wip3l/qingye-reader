@@ -6,6 +6,7 @@ import preferences from '@ohos.data.preferences';
  * - order：手动排序的先后（书 `b:<bookUrl>`、分组 `g:<groupId>`），平铺、列表等布局也按它排；没在里面的书排在最前。
  * - pages：每一页书柜（全部、各类型、各分组、隐私书架，按书架页的 key 分开记）每一层放了什么，一层是一串件的 key
  *   （书、分组同上，摆件 `d:<kind>`）。没记过的页按 order 自动装层。
+ * - gaps：手动摆过的页每件左边多空出的宽度（件 key → vp），拖到空处松手就停在那里；没记过的页按层号自动散开。
  * - poses：每本书单独定的摆放（stand 竖放、lean 斜靠、lie 平放），没有就是“自动”。跟着书走，任何排序都有效。
  *
  * 读到内存里用；改了以后合并成一次写盘。整份随“导出到本地文件”备份（AppDataBackupService 已登记）。
@@ -15,6 +16,7 @@ export class ShelfCaseArrangeStore {
   private static readonly KEY_ORDER: string = 'order';
   private static readonly KEY_PAGES: string = 'pages';
   private static readonly KEY_POSES: string = 'poses';
+  private static readonly KEY_GAPS: string = 'gaps';
   static readonly POSES: string[] = ['stand', 'lean', 'lie'];
   /** 在别的页面（书架设置）改了摆放时写进 AppStorage 的修订号。 */
   static readonly REVISION_KEY: string = 'shelfCaseArrangeRevision';
@@ -22,6 +24,7 @@ export class ShelfCaseArrangeStore {
   private static order: string[] = [];
   private static pages: Map<string, string[][]> = new Map<string, string[][]>();
   private static poses: Map<string, string> = new Map<string, string>();
+  private static gaps: Map<string, Map<string, number>> = new Map<string, Map<string, number>>();
   private static loaded: boolean = false;
   private static saveTimer: number = -1;
   private static rankCache: Map<string, number> | null = null;
@@ -40,6 +43,8 @@ export class ShelfCaseArrangeStore {
         await store.get(ShelfCaseArrangeStore.KEY_PAGES, '{}') as string);
       ShelfCaseArrangeStore.poses = ShelfCaseArrangeStore.parsePoses(
         await store.get(ShelfCaseArrangeStore.KEY_POSES, '{}') as string);
+      ShelfCaseArrangeStore.gaps = ShelfCaseArrangeStore.parseGaps(
+        await store.get(ShelfCaseArrangeStore.KEY_GAPS, '{}') as string);
     } catch (e) {
       console.warn('读取书柜摆放失败:', e);
     }
@@ -81,6 +86,11 @@ export class ShelfCaseArrangeStore {
     return rows ? rows.map((row: string[]): string[] => row.slice()) : null;
   }
 
+  /** 这一页记下的空位；没记过返回 null（按层号自动散开）。 */
+  static gapsOf(pageKey: string): Map<string, number> | null {
+    return ShelfCaseArrangeStore.gaps.get(pageKey) ?? null;
+  }
+
   static poseOf(bookUrl: string): string {
     return ShelfCaseArrangeStore.poses.get(bookUrl) ?? '';
   }
@@ -106,10 +116,17 @@ export class ShelfCaseArrangeStore {
    * 一页书柜摆好了：记下这一页每层放什么，再把这一页的先后并进 order——这一页的书原来在 order 里占的那些位置，
    * 按新的先后重新填一遍（别的书不动）；order 里还没有的放到这一页第一件原来的位置上。
    */
-  static saveRows(context: Context, pageKey: string, rows: string[][]): void {
+  static saveRows(context: Context, pageKey: string, rows: string[][], gaps?: Map<string, number>): void {
     const clean = rows.map((row: string[]): string[] => row.filter((key: string): boolean => key.length > 0))
       .filter((row: string[]): boolean => row.length > 0);
     ShelfCaseArrangeStore.pages.set(pageKey, clean);
+    if (gaps) {
+      const kept = new Map<string, number>();
+      gaps.forEach((gap: number, key: string): void => {
+        if (key && gap > 0) kept.set(key, Math.round(gap));
+      });
+      ShelfCaseArrangeStore.gaps.set(pageKey, kept);
+    }
     const seq: string[] = [];
     clean.forEach((row: string[]): void => row.forEach((key: string): void => {
       if (!key.startsWith('d:')) seq.push(key);
@@ -141,6 +158,7 @@ export class ShelfCaseArrangeStore {
     ShelfCaseArrangeStore.order = [];
     ShelfCaseArrangeStore.pages.clear();
     ShelfCaseArrangeStore.poses.clear();
+    ShelfCaseArrangeStore.gaps.clear();
     ShelfCaseArrangeStore.rankCache = null;
     ShelfCaseArrangeStore.scheduleSave(context);
     AppStorage.setOrCreate<number>(ShelfCaseArrangeStore.REVISION_KEY, Date.now());
@@ -148,7 +166,7 @@ export class ShelfCaseArrangeStore {
 
   static isCustomized(): boolean {
     return ShelfCaseArrangeStore.order.length > 0 || ShelfCaseArrangeStore.pages.size > 0 ||
-      ShelfCaseArrangeStore.poses.size > 0;
+      ShelfCaseArrangeStore.poses.size > 0 || ShelfCaseArrangeStore.gaps.size > 0;
   }
 
   private static scheduleSave(context: Context): void {
@@ -172,6 +190,15 @@ export class ShelfCaseArrangeStore {
       poses[key] = pose;
     });
     await store.put(ShelfCaseArrangeStore.KEY_POSES, JSON.stringify(poses));
+    const gaps: Record<string, Record<string, number>> = {};
+    ShelfCaseArrangeStore.gaps.forEach((map: Map<string, number>, key: string): void => {
+      const page: Record<string, number> = {};
+      map.forEach((gap: number, piece: string): void => {
+        page[piece] = gap;
+      });
+      gaps[key] = page;
+    });
+    await store.put(ShelfCaseArrangeStore.KEY_GAPS, JSON.stringify(gaps));
     await store.flush();
   }
 
@@ -214,6 +241,27 @@ export class ShelfCaseArrangeStore {
       });
     } catch (_) {
       // 坏数据当没记过。
+    }
+    return out;
+  }
+
+  private static parseGaps(raw: string): Map<string, Map<string, number>> {
+    const out = new Map<string, Map<string, number>>();
+    try {
+      const value = JSON.parse(raw || '{}') as Record<string, Object>;
+      if (!value || typeof value !== 'object') return out;
+      Object.keys(value).forEach((key: string): void => {
+        const page = value[key] as Record<string, Object>;
+        if (!page || typeof page !== 'object' || Array.isArray(page)) return;
+        const map = new Map<string, number>();
+        Object.keys(page).forEach((piece: string): void => {
+          const gap = page[piece];
+          if (typeof gap === 'number' && isFinite(gap) && gap > 0) map.set(piece, Math.round(gap));
+        });
+        out.set(key, map);
+      });
+    } catch (_) {
+      // 坏数据当没摆过。
     }
     return out;
   }

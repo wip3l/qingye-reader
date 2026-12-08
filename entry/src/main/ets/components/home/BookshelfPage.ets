@@ -5,7 +5,7 @@ import { SharedElementMotion } from '../../utils/SharedElementMotion';
 import { ShelfCoverLocator, ShelfCoverLook } from '../../utils/ShelfCoverLocator';
 import { ShelfBookPerspective, ShelfBookShape, ShelfPulledFlatShape, ShelfPulledShape } from '../../utils/ShelfBookPerspective';
 import {
-  ShelfBookcaseLayout, ShelfCaseDrag, ShelfCaseItem, ShelfCaseOptions, ShelfCasePlanResult, ShelfCaseRow,
+  ShelfBookcaseLayout, ShelfCaseDrag, ShelfCaseItem, ShelfCaseOptions, ShelfCasePlanner, ShelfCasePlanResult, ShelfCaseRow,
   ShelfCaseRowDataSource, ShelfCaseSpot
 } from '../../utils/ShelfBookcaseLayout';
 import { ShelfCaseArrangeStore } from '../../utils/ShelfCaseArrangeStore';
@@ -800,11 +800,13 @@ export struct BookshelfPage {
   bookshelfBookcaseDecorPlaces: string = '';
   /** 摆件的互动开关：长按拖动、闹钟走时、点按动效、点收音机开关背景声。 */
   @StorageLink('bookshelfBookcaseDecorDrag') bookshelfBookcaseDecorDrag: boolean = true;
-  /** 书柜的“书的摆放”（整齐时都竖放）、“每层留白”、“没放满的层放书挡”：改了重新排书。 */
+  /** 书柜的“书的摆放”（整齐时都竖放）、“每层留白”、“每层空位”、“没放满的层放书挡”：改了重新排书。 */
   @StorageLink('bookshelfBookcaseTidy') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseTidy: boolean = false;
   @StorageLink('bookshelfBookcaseSlack') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseSlack: string = 'some';
+  @StorageLink('bookshelfBookcaseSpacing') @Watch('onCompanionStaggerChanged')
+  bookshelfBookcaseSpacing: string = 'scatter';
   @StorageLink('bookshelfBookcaseEnds') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseEnds: boolean = true;
   /** 书挡样式（board 同材板挡、metal 拉丝金属、acrylic 磨砂亚克力）：只换画法，不用重新排书。 */
@@ -3569,7 +3571,7 @@ export struct BookshelfPage {
             if (pageKey === this.shelfPageKey()) this.onShelfPullRefresh();
           })
           // 长按书与书之间的空白处：书、文件夹、问候语各自的长按在子组件上，先于这里响应。
-          .gesture(LongPressGesture({ repeat: false }).onAction(() => this.onShelfBlankLongPress()))
+          .gesture(LongPressGesture({ repeat: false }).onAction((event: GestureEvent) => this.onShelfBlankLongPress(event)))
         }
   }
 
@@ -3577,24 +3579,93 @@ export struct BookshelfPage {
    * 外层的长按：书柜里书、书盒、摆件的长按是“拿起再拖”的连续手势，拿起以后要等拖动或松手才算完，
    * 外层这个 500ms 的长按照样会到点触发。刚在一件东西上长按过（或正拖着）就不是长按空白处。
    */
-  onShelfBlankLongPress(): void {
+  onShelfBlankLongPress(event?: GestureEvent): void {
     if (this.shelfCaseDrag || this.shelfDecoDrag || this.shelfCaseDragPiece || this.shelfDecoDragKind) return;
     if (Date.now() - this.shelfPiecePressAt < 1500) return;
-    this.showShelfBlankMenu();
+    this.showShelfBlankMenu(event);
   }
 
-  /** 书架空白处长按：换书架背景、进书架设置。 */
-  async showShelfBlankMenu(): Promise<void> {
+  /**
+   * 书架空白处长按：换书架背景、进书架设置。书柜每层空位散开、按在某一层上时，再多两项：这一层靠左收拢、重新散开
+   * （每点一次换一种散法）。
+   */
+  async showShelfBlankMenu(event?: GestureEvent): Promise<void> {
     if (this.isBookMultiSelect || this.tileGroupAnimating) return;
+    const pageKey = this.shelfPageKey();
+    const row = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(this.bookshelfBookcaseSpacing) !== 'left' &&
+      this.shelfCaseCanArrange(pageKey) ? this.shelfCaseRowAt(event, pageKey) : -1;
+    const color = this.primaryTextColor();
     try {
-      const result = await ThemedDialog.showActionMenu(this.getUIContext(), {
+      const result = row >= 0 ? await ThemedDialog.showActionMenu(this.getUIContext(), {
         title: '书架',
-        buttons: [{ text: '更换书架背景', color: this.primaryTextColor() },
-          { text: '书架设置', color: this.primaryTextColor() }]
+        buttons: [{ text: '更换书架背景', color: color }, { text: '书架设置', color: color },
+          { text: '这一层靠左收拢', color: color }, { text: '这一层重新散开', color: color }]
+      }) : await ThemedDialog.showActionMenu(this.getUIContext(), {
+        title: '书架',
+        buttons: [{ text: '更换书架背景', color: color }, { text: '书架设置', color: color }]
       });
+      if (result.index >= 2) {
+        this.respaceShelfCaseRow(pageKey, row, result.index === 3);
+        return;
+      }
       router.pushUrl({ url: result.index === 0 ? 'pages/ShelfBackdropSettings' : 'pages/BookshelfSettings' });
     } catch (_) {
     }
+  }
+
+  /** 长按处是书柜的哪一层（拿手指的窗口坐标比各层的位置，层上方的空隙也算这一层）；没按在层上返回 -1。 */
+  shelfCaseRowAt(event: GestureEvent | undefined, pageKey: string): number {
+    const finger = event && event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+    if (!finger || !this.isBookcaseLayout()) return -1;
+    const ui = this.getUIContext();
+    const count = this.shelfCaseRowDataSource(pageKey).shelfCount();
+    for (let row = 0; row < count; row++) {
+      try {
+        const rect = ui.getComponentUtils().getRectangleById(this.shelfCaseRowId(row, pageKey));
+        if (rect.size.width <= 0 || rect.size.height <= 0) continue;
+        const top = ui.px2vp(rect.windowOffset.y);
+        if (finger.globalY >= top - ShelfBookcaseLayout.ROW_GAP && finger.globalY <= top + ui.px2vp(rect.size.height)) {
+          return row;
+        }
+      } catch (_) {
+        // 这一层没建出来（滚出了屏幕）。
+      }
+    }
+    return -1;
+  }
+
+  /**
+   * 一层靠左收拢（scatter 为 false）或重新散开：这一页记下的空位里只换这一层的，其余各层照眼前的位置记下。
+   * 不在手动排序时和拖动一样先改成手动排序。
+   */
+  respaceShelfCaseRow(pageKey: string, row: number, scatter: boolean): void {
+    const source = this.shelfCaseRowDataSource(pageKey);
+    const planner = source.planner;
+    const rows = source.keyRows();
+    if (!planner || row < 0 || row >= rows.length) return;
+    const gaps = source.gapMap();
+    rows[row].forEach((key: string): void => {
+      gaps.delete(key);
+    });
+    if (scatter) {
+      planner.scatterGaps(rows[row], row, undefined, Date.now() % 100000 + 1).forEach((gap: number, key: string): void => {
+        gaps.set(key, gap);
+      });
+    }
+    const switched = this.sortMode !== 'manual';
+    if (switched) this.seedShelfManualOrder();
+    ShelfCaseArrangeStore.saveRows(getContext(this), pageKey, rows, gaps);
+    if (switched) {
+      this.persistShelfSortMode('manual');
+      this.reorderShelfForSortMode('manual');
+      HdsFeedback.showToast('已改为手动排序');
+    } else {
+      this.shelfCategoryRevision++;
+    }
+    this.getUIContext().animateTo({ duration: 320, curve: curves.springMotion(0.36, 0.9) }, (): void => {
+      this.shelfCategoryPage(pageKey);
+    });
+    ReaderHaptics.uiTick();
   }
 
   @Builder
@@ -7427,8 +7498,9 @@ export struct BookshelfPage {
       .width(24)
       .height(ShelfBookcaseLayout.END_HEIGHT)
       .position({ x: ShelfBookcaseLayout.PAD + item.x, y: ShelfBookcaseLayout.WALL_HEIGHT - ShelfBookcaseLayout.END_HEIGHT })
-      .translate({ x: this.shelfCaseShiftX(`end:${item.row}`, pageKey), y: this.shelfCaseShiftY(`end:${item.row}`, pageKey) })
-      .opacity(this.shelfCaseEndHidden(item.row, pageKey) ? 0 : 1)
+      .translate({ x: this.shelfCaseShiftX(this.shelfCaseEndKey(item.row, item), pageKey),
+        y: this.shelfCaseShiftY(this.shelfCaseEndKey(item.row, item), pageKey) })
+      .opacity(this.shelfCaseEndHidden(this.shelfCaseEndKey(item.row, item), pageKey) ? 0 : 1)
       .hitTestBehavior(HitTestMode.None)
     }
   }
@@ -7720,6 +7792,8 @@ export struct BookshelfPage {
     options.ends = this.bookshelfBookcaseEnds;
     options.poses = ShelfCaseArrangeStore.posesMap();
     options.rows = this.shelfCaseManualRows(pageKey);
+    options.spacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(this.bookshelfBookcaseSpacing);
+    options.gaps = options.rows ? ShelfCaseArrangeStore.gapsOf(pageKey) : null;
     return options;
   }
 
@@ -7743,9 +7817,14 @@ export struct BookshelfPage {
     return shift ? shift.y : 0;
   }
 
-  /** 预排里这一层没有书挡了：原来的书挡先藏起来。 */
-  shelfCaseEndHidden(row: number, pageKey: string): boolean {
-    const shift = this.shelfCaseShift(`end:${row}`, pageKey);
+  /** 一层上的书挡在让位表里的 key（一层可以有好几个）。 */
+  shelfCaseEndKey(row: number, item: ShelfCaseItem): string {
+    return `end:${row}:${item.key}`;
+  }
+
+  /** 预排里这个书挡没有了：原来的先藏起来。 */
+  shelfCaseEndHidden(key: string, pageKey: string): boolean {
+    const shift = this.shelfCaseShift(key, pageKey);
     return !!shift && shift.row < 0;
   }
 
@@ -7767,7 +7846,7 @@ export struct BookshelfPage {
     return spot;
   }
 
-  /** 一层层排好的东西里，每一件（和每层的书挡 end:层）画在哪。 */
+  /** 一层层排好的东西里，每一件（和每个书挡 end:层:序号）画在哪。 */
   shelfCaseSpots(rows: ShelfCaseItem[][]): Map<string, ShelfCaseSpot> {
     const spots = new Map<string, ShelfCaseSpot>();
     rows.forEach((items: ShelfCaseItem[], row: number): void => {
@@ -7776,7 +7855,7 @@ export struct BookshelfPage {
           const spot = new ShelfCaseSpot();
           spot.row = row;
           spot.x = ShelfBookcaseLayout.PAD + item.x;
-          spots.set(`end:${row}`, spot);
+          spots.set(this.shelfCaseEndKey(row, item), spot);
           continue;
         }
         for (const piece of item.pieces) {
@@ -7828,6 +7907,11 @@ export struct BookshelfPage {
     drag.base = drag.start.map((keys: string[]): string[] => keys.filter((key: string): boolean => key !== piece));
     drag.startRow = item.row;
     drag.startX = spot.x - ShelfBookcaseLayout.PAD;
+    for (const items of this.shelfCaseCurrentItems(pageKey)) {
+      for (const one of items) if (one.kind !== 'end' && one.pieces.length > 0) drag.lefts.set(one.pieces[0], one.x);
+    }
+    // 从一摞里抽出一本：剩下的那摞留在原处（它的第一件可能换了）。
+    if (item.kind === 'lie' && item.pieces[0] === piece && item.pieces.length > 1) drag.lefts.set(item.pieces[1], item.x);
     if (item.kind === 'lie') {
       const layer = Math.max(0, item.pieces.indexOf(piece));
       drag.width = item.lengths[layer];
@@ -7956,17 +8040,41 @@ export struct BookshelfPage {
     const row = Math.max(0, Math.min(drag.base.length,
       drag.startRow + Math.round((drag.offsetY + scrolled) / ShelfBookcaseLayout.ROW_PITCH)));
     const center = drag.startX + drag.offsetX + drag.width / 2;
-    const index = row < drag.base.length ? planner.dropIndex(drag.base[row], center, row) : 0;
-    if (row === drag.targetRow && index === drag.targetIndex) return;
+    // 空位散开时拖到哪停哪：别的东西尽量留在拿起时的位置，拿着的这件落在松手的地方，压到的往右推。
+    const free = planner.options.spacing !== 'left';
+    const left = Math.max(0, Math.round(drag.startX + drag.offsetX));
+    const index = row < drag.base.length ? planner.dropIndex(drag.base[row], center, row,
+      free ? planner.gapsFromLefts(drag.base[row], row, drag.lefts) : undefined) : 0;
+    if (row === drag.targetRow && index === drag.targetIndex &&
+      (!free || Math.abs(left - drag.lastLeft) < 2)) {
+      return;
+    }
     drag.targetRow = row;
     drag.targetIndex = index;
+    drag.lastLeft = left;
     const preview = drag.base.map((keys: string[]): string[] => keys.slice());
     if (row >= preview.length) preview.push([drag.piece]);
     else preview[row].splice(index, 0, drag.piece);
     drag.preview = planner.cascade(preview, row);
-    const now = this.shelfCaseSpots(this.shelfCaseCurrentItems(drag.pageKey));
-    const next = this.shelfCaseSpots(drag.preview.map((keys: string[], at: number): ShelfCaseItem[] =>
-      planner.layoutRow(keys, planner.options.ends, at).items));
+    const lefts = new Map<string, number>(drag.lefts);
+    lefts.set(drag.piece, left);
+    const current = this.shelfCaseCurrentItems(drag.pageKey);
+    const laid: ShelfCaseItem[][] = drag.preview.map((keys: string[], at: number): ShelfCaseItem[] => {
+      // 没动过的层（和拿起时一样、又不是拿起或放下的那层）照眼前的摆，不用重排。
+      if (free && at !== row && at < current.length && at < drag.start.length &&
+        keys.join('|') === drag.start[at].join('|')) {
+        return current[at];
+      }
+      const rowGaps = free ? planner.gapsFromLefts(keys, at, lefts) : ShelfCasePlanner.PACKED;
+      return planner.layoutRow(keys, planner.options.ends, at, rowGaps).items;
+    });
+    // 实际排出来的空位（放不下时收过）才是松手后记下的。
+    drag.previewGaps = new Map<string, number>();
+    laid.forEach((items: ShelfCaseItem[]): void => items.forEach((item: ShelfCaseItem): void => {
+      if (item.gap > 0 && item.pieces.length > 0) drag.previewGaps.set(item.pieces[0], item.gap);
+    }));
+    const now = this.shelfCaseSpots(current);
+    const next = this.shelfCaseSpots(laid);
     const shifts = new Map<string, ShelfCaseSpot>();
     now.forEach((spot: ShelfCaseSpot, key: string): void => {
       if (key === drag.piece) return;
@@ -8040,7 +8148,11 @@ export struct BookshelfPage {
       return;
     }
     const rows = drag.preview.filter((keys: string[]): boolean => keys.length > 0);
-    const changed = !cancelled && drag.targetRow >= 0 && JSON.stringify(rows) !== JSON.stringify(drag.start);
+    const planner = this.shelfCaseRowDataSource(drag.pageKey).planner;
+    const free = !!planner && planner.options.spacing !== 'left';
+    const moved = free && drag.moved && Math.abs(drag.offsetX) >= 3;
+    const changed = !cancelled && drag.targetRow >= 0 &&
+      (moved || JSON.stringify(rows) !== JSON.stringify(drag.start));
     if (!changed) {
       this.flyShelfCasePieceTo(drag.rectX, drag.rectY - scrolled);
       if (!drag.moved) {
@@ -8052,7 +8164,7 @@ export struct BookshelfPage {
     const context = getContext(this);
     const switched = this.sortMode !== 'manual';
     if (switched) this.seedShelfManualOrder();
-    ShelfCaseArrangeStore.saveRows(context, drag.pageKey, rows);
+    ShelfCaseArrangeStore.saveRows(context, drag.pageKey, rows, free ? drag.previewGaps : undefined);
     // 马上按新的各层重排：层重建在新位置上，让位的平移同时清掉；浮着的那件飞到它落下的地方再现身。
     this.shelfCaseShifts = new Map<string, ShelfCaseSpot>();
     this.shelfCaseShiftRevision++;

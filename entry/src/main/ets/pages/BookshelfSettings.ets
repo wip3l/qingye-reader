@@ -74,6 +74,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
   @StorageLink('bookshelfBookcaseTidy') bookshelfBookcaseTidy: boolean = false;
   @StorageLink('bookshelfBookcaseSlack') bookshelfBookcaseSlack: string = 'some';
+  @StorageLink('bookshelfBookcaseSpacing') bookshelfBookcaseSpacing: string = 'scatter';
   @StorageLink('bookshelfBookcaseEnds') bookshelfBookcaseEnds: boolean = true;
   @StorageLink('bookshelfBookcaseEndStyle') bookshelfBookcaseEndStyle: string = 'board';
   @StorageLink('bookshelfBookcaseFolderStyle') bookshelfBookcaseFolderStyle: string = 'filebox';
@@ -290,9 +291,17 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         })
       this.itemDivider()
+      this.selectItem('每层空位', '散开时空位分到书与书、书与摆件之间，每层不一样，拖到空处松手就停在那里；靠左时都挤在左边',
+        [{ value: '散开' }, { value: '靠左' }],
+        BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(this.bookshelfBookcaseSpacing) === 'left' ? 1 : 0,
+        (index: number) => {
+          this.bookshelfBookcaseSpacing = index === 1 ? 'left' : 'scatter';
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
       SettingSwitchRow({
         title: '没放满的层放书挡',
-        description: '空出来的那一截立一个书挡，最后一本书可以斜靠在上面',
+        description: '书右边空出来的地方立一个书挡，斜靠的书可以靠在上面',
         isOn: this.bookshelfBookcaseEnds,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -693,6 +702,7 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseHints = settings.bookcaseHints;
       this.bookshelfBookcaseTidy = settings.bookcaseTidy;
       this.bookshelfBookcaseSlack = settings.bookcaseSlack;
+      this.bookshelfBookcaseSpacing = settings.bookcaseSpacing;
       this.bookshelfBookcaseEnds = settings.bookcaseEnds;
       this.bookshelfBookcaseEndStyle = settings.bookcaseEndStyle;
       this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
@@ -925,6 +935,7 @@ struct BookshelfSettingsPage {
     settings.bookcaseHints = this.bookshelfBookcaseHints;
     settings.bookcaseTidy = this.bookshelfBookcaseTidy;
     settings.bookcaseSlack = this.bookshelfBookcaseSlack;
+    settings.bookcaseSpacing = this.bookshelfBookcaseSpacing;
     settings.bookcaseEnds = this.bookshelfBookcaseEnds;
     settings.bookcaseEndStyle = this.bookshelfBookcaseEndStyle;
     settings.bookcaseFolderStyle = this.bookshelfBookcaseFolderStyle;

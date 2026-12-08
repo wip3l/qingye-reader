@@ -52,6 +52,8 @@ export class BookshelfDisplaySettings {
   bookcaseTidy: boolean = false;
   // 书柜每层末尾留多少空：full 铺满、some 少量、loose 宽松（手动排序时每层按用户摆的，不看这一项）。
   bookcaseSlack: string = 'some';
+  // 书柜每层没放满时空位放在哪：scatter 散开（自动错落，手动时拖到哪停哪）、left 靠左（都挤在左边）。
+  bookcaseSpacing: string = 'scatter';
   // 书柜没放满的层末尾放一个书挡；样式 board 同材板挡（跟搁板同色）、metal 拉丝金属、acrylic 磨砂亚克力（染主题色）。
   bookcaseEnds: boolean = true;
   bookcaseEndStyle: string = 'board';
@@ -130,6 +132,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_FOLDER_THEME_IMAGE: string = 'bookshelfBookcaseFolderThemeImage';
   private static readonly KEY_BOOKCASE_TIDY: string = 'bookshelfBookcaseTidy';
   private static readonly KEY_BOOKCASE_SLACK: string = 'bookshelfBookcaseSlack';
+  private static readonly KEY_BOOKCASE_SPACING: string = 'bookshelfBookcaseSpacing';
   private static readonly KEY_BOOKCASE_ENDS: string = 'bookshelfBookcaseEnds';
   private static readonly KEY_BOOKCASE_END_STYLE: string = 'bookshelfBookcaseEndStyle';
   private static readonly KEY_AMBIENT_SOUND_STYLE: string = 'ambientSoundStyle';
@@ -231,6 +234,8 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TIDY, false);
     settings.bookcaseSlack = BookshelfDisplaySettingsStore.normalizeBookcaseSlack(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_SLACK, 'some'));
+    settings.bookcaseSpacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(await BookshelfDisplaySettingsStore
+      .getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_SPACING, 'scatter'));
     settings.bookcaseEnds = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, true);
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(
@@ -328,6 +333,7 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_FOLDER_THEME_IMAGE, settings.bookcaseFolderThemeImage);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TIDY, settings.bookcaseTidy);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SLACK, settings.bookcaseSlack);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SPACING, settings.bookcaseSpacing);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, settings.bookcaseEnds);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, settings.bookcaseEndStyle);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
@@ -427,6 +433,7 @@ export class BookshelfDisplaySettingsStore {
       settings.bookcaseFolderThemeImage);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TIDY, settings.bookcaseTidy);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SLACK, settings.bookcaseSlack);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SPACING, settings.bookcaseSpacing);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, settings.bookcaseEnds);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, settings.bookcaseEndStyle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
@@ -510,6 +517,8 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseTidy = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TIDY) ?? false;
     settings.bookcaseSlack = BookshelfDisplaySettingsStore.normalizeBookcaseSlack(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SLACK) ?? 'some');
+    settings.bookcaseSpacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SPACING) ?? 'scatter');
     settings.bookcaseEnds = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS) ?? true;
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE) ?? 'board');
@@ -599,6 +608,10 @@ export class BookshelfDisplaySettingsStore {
     return value === 'full' || value === 'loose' ? value : 'some';
   }
 
+  static normalizeBookcaseSpacing(value: string): string {
+    return value === 'left' ? 'left' : 'scatter';
+  }
+
   static normalizeBookcaseEndStyle(value: string): string {
     return value === 'metal' || value === 'acrylic' ? value : 'board';
   }
@@ -665,6 +678,7 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseFolderThemeImage = source.bookcaseFolderThemeImage !== false;
     settings.bookcaseTidy = source.bookcaseTidy === true;
     settings.bookcaseSlack = BookshelfDisplaySettingsStore.normalizeBookcaseSlack(source.bookcaseSlack);
+    settings.bookcaseSpacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(source.bookcaseSpacing);
     settings.bookcaseEnds = source.bookcaseEnds !== false;
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(source.bookcaseEndStyle);
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(source.ambientSoundStyle);
