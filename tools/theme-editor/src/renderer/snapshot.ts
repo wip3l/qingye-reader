@@ -1,4 +1,4 @@
-// 一键导出预览截图：每个画面（书架四种布局、发现、我的、阅读、朗读、启动、主题卡片）浅色、深色各画一台手机，
+// 一键导出预览截图：每个画面（书架各种布局、发现、我的、阅读、朗读、启动、主题卡片）浅色、深色各画一台手机，
 // 栅格化后拼成一张带标题的 PNG。桌面版和网页版走同一条路：克隆预览 DOM 放进 SVG foreignObject，带上页面样式表，
 // 素材的 blob 地址换成 data 地址（SVG 图片里取不到外部资源），包内字体写成 @font-face，再画到画布上。
 import { assetFontFamily, assetUrl, project, S, type Mode } from './state.ts';

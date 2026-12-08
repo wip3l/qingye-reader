@@ -285,6 +285,62 @@ function shelfList(loose: boolean): HTMLElement[] {
   return [...shelfHeader(), rows];
 }
 
+/** 书柜的示例书：书名、书脊宽、书高（应用里宽 27–38、高为最高 138 的 78%–100%，按书散列）。 */
+const CASE_BOOKS: [string, number, number][] = [
+  ['山海拾遗', 31, 128], ['夜航船', 28, 116], ['长安客', 35, 134], ['北窗', 27, 108], ['雾港来信', 33, 124],
+  ['松风阁笔谈', 30, 119], ['青灯志异', 36, 131], ['旧城往事', 29, 112], ['星海归航', 34, 126], ['长夜渡', 32, 121],
+  ['半窗明月', 28, 114], ['远客', 37, 133]
+];
+const CASE_SPINE_COLORS = ['#5B4A3F', '#2F4858', '#6B3E3E', '#3E5641', '#4A4063', '#7A6145', '#34495E', '#5E3A50'];
+// 尺寸同应用 ShelfBookcaseLayout：一层放书高 148，书底压进搁板上表面 6，搁板上表面 8、前沿 9。
+const CASE_WALL = 148;
+const CASE_PAD = 10;
+const CASE_END_W = 20;
+
+/** 一本书的书脊：封面按 cover 裁进书脊，叠圆柱明暗和两道压槽，书名写在题签上（应用里书名样式由用户在书架设置里选）。 */
+function caseSpine(index: number, title: string, x: number, y: number, w: number, hgt: number, lying = false): HTMLElement {
+  const { covers } = coversFor(project().parts.book || {}, screenMode);
+  const spine = h('div', { class: `sp${lying ? ' lying' : ''}`, 'data-sec': 'book',
+    style: `left:${x}px;top:${y}px;width:${w}px;height:${hgt}px;background-color:${CASE_SPINE_COLORS[index % CASE_SPINE_COLORS.length]}` });
+  if (covers.length) spine.append(h('img', { src: assetUrl(covers[index % covers.length]), alt: '' }));
+  spine.append(h('i', { class: 'groove' }), h('span', { class: 'slip' }, lying ? title : title.slice(0, Math.max(2, Math.floor((hgt - 28) / 11)))));
+  return spine;
+}
+
+/**
+ * 书柜：白搁板（上表面一条、前沿一条）上立着书脊，第二层开头平放一摞，每层末尾立一块书挡，和应用 BookshelfPage 的书柜布局
+ * 同一套层次。主题的封面贴在书脊上；摆件、书名样式、羊皮纸是用户在书架设置里选的，不归主题包，这里只画默认样子。
+ */
+function shelfBookcase(): HTMLElement[] {
+  const limit = PHONE_W - 24 - CASE_PAD;
+  const rows: HTMLElement[] = [];
+  let next = 0;
+  for (let r = 0; r < 3; r++) {
+    const row = h('div', { class: 'case-row' }, h('i', { class: 'lt' }), h('i', { class: 'lf' }));
+    let x = CASE_PAD;
+    if (r === 1) {
+      const a = CASE_BOOKS[next % CASE_BOOKS.length];
+      row.append(caseSpine(next, a[0], x, CASE_WALL - 24, 112, 24, true));
+      next++;
+      const b = CASE_BOOKS[next % CASE_BOOKS.length];
+      row.append(caseSpine(next, b[0], x + 5, CASE_WALL - 45, 102, 21, true));
+      next++;
+      x += 112 + 7;
+    }
+    const slack = r === 2 ? 46 : 12;
+    for (let guard = 0; guard < 20; guard++) {
+      const [title, w, hgt] = CASE_BOOKS[next % CASE_BOOKS.length];
+      if (x + w > limit - CASE_END_W - 2 - slack) break;
+      row.append(caseSpine(next, title, x, CASE_WALL - hgt, w, hgt));
+      next++;
+      x += w + 2;
+    }
+    row.append(h('i', { class: 'case-end', style: `left:${x}px` }));
+    rows.push(row);
+  }
+  return [...shelfHeader(), h('div', { class: 'case' }, ...rows)];
+}
+
 /** 精装书：深色底板 + 书页 + 封面压槽，和应用陪伴布局的 shelfHardcoverBook 同一套层次。 */
 function hardcover(index: number, title: string, scale = 1, lean = 0, art?: HTMLElement): HTMLElement {
   const book = h('div', { class: 'hc', 'data-sec': 'book', style: `--s:${scale};transform:rotate(${lean}deg)` });
@@ -328,7 +384,8 @@ function shelfCompanion(): HTMLElement[] {
 
 function screenShelf(mode: Mode, e: Effective): HTMLElement {
   const layout = S.ui.shelfLayout;
-  const content = layout === 'companion' ? shelfCompanion() : layout === 'tile' ? shelfTile() : shelfList(layout === 'loose');
+  const content = layout === 'companion' ? shelfCompanion() : layout === 'tile' ? shelfTile() :
+    layout === 'bookcase' ? shelfBookcase() : shelfList(layout === 'loose');
   return homeScreen(mode, e, 0, `shelf shelf-${layout}`, homeBackdrop(mode, e, 0, 1, layout), ...content);
 }
 

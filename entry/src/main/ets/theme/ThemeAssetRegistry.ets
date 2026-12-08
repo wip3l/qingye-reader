@@ -590,7 +590,7 @@ export class ThemeAssetRegistry {
   /**
    * 首页三个页签顶部的主题背景图（宽高比 HOME_BACKDROP_ASPECT，画面集中在上部、向下淡成纯底色）；没有的主题返回 null。
    * 主题包只取对应模式那一张，深浅色不互相借用：浅色图放进深色模式会是一大块亮斑。
-   * 主题包还可以按书架布局分别给图（parts.shelfBackdrop）；内置主题四种布局共用一张。
+   * 主题包还可以按书架布局分别给图（parts.shelfBackdrop）；内置主题所有布局共用一张。
    */
   /** 主题包设的书架背景全屏显示方式；内置主题、没设或设成顶部淡出时为 null。 */
   static shelfBackdropDisplay(themeId: string): ThemePackageShelfBackdropDisplay | null {
@@ -607,7 +607,7 @@ export class ThemeAssetRegistry {
   }
 
   /**
-   * 主题包设的页签顶部纯色背景。shelfLayout 只有书架页会传：这种布局（或四种布局通用）有专属的书架图时
+   * 主题包设的页签顶部纯色背景。shelfLayout 只有书架页会传：这种布局（或所有布局通用）有专属的书架图时
    * 书架照样用图，返回 null。
    */
   static homeBackdropFill(themeId: string, darkMode: boolean, shelfLayout: string = ''): ThemePackageBackdropFill | null {

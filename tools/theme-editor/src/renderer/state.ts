@@ -19,7 +19,7 @@ export interface UiState {
   screen: string;
   layout: 'both' | 'one';
   /** 书架画面按哪种布局画，与应用“书架布局”设置的四个值一致。 */
-  shelfLayout: 'companion' | 'tile' | 'loose' | 'compact';
+  shelfLayout: 'companion' | 'tile' | 'loose' | 'compact' | 'bookcase';
   /** 首页画面底栏的第四个页签，与应用“外观 › 底栏”一致。 */
   extraTab: 'none' | 'listen' | 'footprint';
 }

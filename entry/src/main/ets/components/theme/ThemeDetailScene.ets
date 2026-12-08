@@ -14,6 +14,11 @@ import { BookTileLayout } from '../../utils/BookTileLayout';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ShelfCustomBackdrop } from '../home/ShelfCustomBackdrop';
 import { BackdropFillFade } from '../home/BackdropFillLayer';
+import { ShelfParchment } from '../../utils/ShelfParchment';
+import { shelfSpineSurface, shelfSpineTitle } from '../home/ShelfCaseSpineArt';
+import { ShelfOrnaments } from '../../utils/ShelfOrnaments';
+import { ShelfOrnamentView } from '../home/ShelfOrnamentView';
+import { BookshelfDisplaySettingsStore } from '../../utils/BookshelfDisplaySettingsStore';
 
 /** 实景预览里的示例书：固定内容，不读用户书架，没拥有的主题也能看。 */
 class SceneBook {
@@ -52,8 +57,41 @@ const SCENE_BOOKS: SceneBook[] = [
 const SCENE_CONTROL_SIZE: number = 40;
 const SCENE_TILE_RATIO: number = 0.735;
 
+// 书柜布局的尺寸，同 utils/ShelfBookcaseLayout（那个文件带着书架数据源，这里不引）。
+const CASE_PAD: number = 10;
+const CASE_WALL: number = 148;
+const CASE_BOOK_MAX: number = 138;
+const CASE_LEDGE_TOP: number = 8;
+const CASE_LEDGE_FRONT: number = 9;
+const CASE_LEDGE_OVERLAP: number = 6;
+const CASE_ROW_GAP: number = 20;
+const CASE_GAP: number = 2;
+const CASE_OBJECT_GAP: number = 7;
+const CASE_END_WIDTH: number = 20;
+const CASE_END_HEIGHT: number = 96;
+/** 没有主题封面时书脊的底色（书架上是各书自己的封面）。 */
+const CASE_SPINE_COLORS: string[] = ['#5B4A3F', '#2F4858', '#6B3E3E', '#3E5641', '#4A4063', '#7A6145', '#34495E',
+  '#5E3A50', '#44525C'];
+/** 摆件挑哪一件放进预览：按这个顺序取用户摆出来的第一件。 */
+const CASE_DECO_ORDER: string[] = ['vase', 'clock', 'candle', 'frame', 'radio', 'globe'];
+
+/** 书柜预览里的一件东西：立着的书 book、平放的书 lying、摆件 deco、书挡 end；x、y 相对这一层的左上角。 */
+class SceneCaseItem {
+  kind: string = 'book';
+  index: number = 0;
+  x: number = 0;
+  y: number = 0;
+  width: number = 0;
+  height: number = 0;
+}
+
+class SceneCaseRow {
+  index: number = 0;
+  items: SceneCaseItem[] = [];
+}
+
 /**
- * 主题详情里的实景预览：书架（四种布局）和听书面板，按真实页面的结构、字号与间距画，内容是固定示例。
+ * 主题详情里的实景预览：书架（各种布局）和听书面板，按真实页面的结构、字号与间距画，内容是固定示例。
  * 真实页面改了版式，这里要跟着改：书架见 components/home/BookshelfPage，听书面板见 components/ReaderTtsPlayerPanel。
  */
 @Component
@@ -73,6 +111,15 @@ export struct ThemeDetailScene {
   @Prop bottomInset: number = 0;
   // 底栏按“外观 › 底栏”里选的第四个页签画，和首页一致。
   @StorageProp('homeExtraTab') homeExtraTab: string = 'none';
+  // 书柜布局按书架设置里的书名样式、羊皮纸、摆件、书挡画，和书架一致。
+  @StorageProp('bookshelfBookcaseTitleSlip') caseTitleSlip: boolean = true;
+  @StorageProp('bookshelfBookcaseTitleStyle') caseTitleStyle: string = 'slip';
+  @StorageProp('bookshelfBookcaseParchment') caseParchment: boolean = false;
+  @StorageProp('bookshelfBookcaseDecor') caseDecor: boolean = true;
+  @StorageProp('bookshelfBookcaseDecorPieces') caseDecorPieces: string = ShelfOrnaments.ALL;
+  @StorageProp('bookshelfBookcaseEnds') caseEnds: boolean = true;
+  @StorageProp('bookshelfBookcaseEndStyle') caseEndStyle: string = 'board';
+  @StorageProp('readerActiveFontFamily') caseFontFamily: string = '';
   // 画面自己的宽度：平铺网格和书架一样按宽度定列数，宽屏多排几列而不是把封面放大。
   @State sceneWidth: number = 360;
 
@@ -164,6 +211,8 @@ export struct ThemeDetailScene {
             }, (book: SceneBook) => `loose_${book.name}`)
           } else if (this.shelfLayout === 'tile') {
             this.tileGrid(0, 3)
+          } else if (this.shelfLayout === 'bookcase') {
+            this.bookcaseRows()
           } else {
             this.companionGreeting()
             this.companionHero(SCENE_BOOKS[0])
@@ -545,6 +594,313 @@ export struct ThemeDetailScene {
     .scrollBar(BarState.Off)
     .enableScrollInteraction(false)
     .hitTestBehavior(HitTestMode.None)
+  }
+
+  // ---------- 书柜 ----------
+
+  /** 示例书的书脊宽高：按书名散列，和书架按书取宽高一个算法（宽 27–38、高为最高的 78%–100%）。 */
+  caseHash(text: string): number {
+    let value = 2166136261;
+    for (let index = 0; index < text.length; index++) {
+      value ^= text.charCodeAt(index);
+      value = Math.imul(value, 16777619);
+    }
+    return value >>> 0;
+  }
+
+  caseDecoKind(): string {
+    if (!this.caseDecor) return '';
+    const shown = ShelfOrnaments.shown(this.caseDecorPieces);
+    for (const kind of CASE_DECO_ORDER) {
+      if (shown.includes(kind)) return kind;
+    }
+    return '';
+  }
+
+  /**
+   * 三层书：第一层末尾放一件摆件，第二层开头平放一摞两本，每层书后留一点空、末尾立书挡（书架设置里关了就不立）。
+   * 书按示例书轮流取，封面序号接着往下数，主题封面也跟着轮换。
+   */
+  caseRows(): SceneCaseRow[] {
+    const ledge = Math.max(200, this.sceneWidth - AppSpacing.XL * 2);
+    const limit = ledge - CASE_PAD;
+    const decoKind = this.caseDecoKind();
+    const rows: SceneCaseRow[] = [];
+    let next = 0;
+    for (let r = 0; r < 3; r++) {
+      const row = new SceneCaseRow();
+      row.index = r;
+      let x = CASE_PAD;
+      if (r === 1) {
+        const lengths = [112, 102];
+        const thickness = [24, 21];
+        let top = CASE_WALL;
+        for (let k = 0; k < 2; k++) {
+          const item = new SceneCaseItem();
+          item.kind = 'lying';
+          item.index = next++;
+          item.width = lengths[k];
+          item.height = thickness[k];
+          top -= thickness[k];
+          item.x = x + k * 5;
+          item.y = top;
+          row.items.push(item);
+        }
+        x += lengths[0] + CASE_OBJECT_GAP;
+      }
+      const decoRoom = r === 0 && decoKind ? ShelfOrnaments.width(decoKind) + CASE_OBJECT_GAP : 0;
+      const endRoom = this.caseEnds ? CASE_END_WIDTH + CASE_GAP : 0;
+      const slack = r === 2 ? 46 : 12;
+      for (let guard = 0; guard < 20; guard++) {
+        const book = SCENE_BOOKS[next % SCENE_BOOKS.length];
+        const hash = this.caseHash(`${book.name}${next}`);
+        const width = 27 + hash % 12;
+        const height = Math.round(CASE_BOOK_MAX * (0.78 + ((hash >>> 8) % 23) / 100));
+        if (x + width > limit - decoRoom - endRoom - slack) break;
+        const item = new SceneCaseItem();
+        item.kind = 'book';
+        item.index = next++;
+        item.x = x;
+        item.y = CASE_WALL - height;
+        item.width = width;
+        item.height = height;
+        row.items.push(item);
+        x += width + CASE_GAP;
+      }
+      if (decoRoom > 0) {
+        const deco = new SceneCaseItem();
+        deco.kind = 'deco';
+        deco.x = x + CASE_OBJECT_GAP - CASE_GAP;
+        deco.width = ShelfOrnaments.width(decoKind);
+        deco.height = ShelfOrnaments.height(decoKind);
+        deco.y = CASE_WALL - deco.height;
+        row.items.push(deco);
+        x = deco.x + deco.width + CASE_GAP;
+      }
+      if (this.caseEnds) {
+        const end = new SceneCaseItem();
+        end.kind = 'end';
+        end.x = x;
+        end.y = CASE_WALL - CASE_END_HEIGHT;
+        end.width = CASE_END_WIDTH;
+        end.height = CASE_END_HEIGHT;
+        row.items.push(end);
+      }
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  caseRowKey(row: SceneCaseRow): string {
+    const items = row.items.map((item: SceneCaseItem) => `${item.kind}${item.x}`).join('_');
+    return `case_${row.index}_${items}_${this.caseTitleSlip}${this.caseTitleStyle}${this.caseParchment}` +
+      `${this.caseEndStyle}${this.previewDark}${this.themePack.id}${this.themePack.book.coverAssetId}`;
+  }
+
+  @Builder
+  bookcaseRows() {
+    Column({ space: CASE_ROW_GAP }) {
+      ForEach(this.caseRows(), (row: SceneCaseRow) => {
+        this.caseRow(row)
+      }, (row: SceneCaseRow) => this.caseRowKey(row))
+    }
+    .width('100%')
+    .padding({ top: AppSpacing.SM })
+  }
+
+  /** 一层：白搁板（上表面一条、前沿一条，颜色同书架），上面摆书、摆件和书挡。 */
+  @Builder
+  caseRow(row: SceneCaseRow) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column() {
+        Row()
+          .width('100%')
+          .height(CASE_LEDGE_TOP)
+          .linearGradient({ angle: 180, colors: this.previewDark ? [['#303238', 0], ['#45474E', 1]] :
+            [['#EFEAE1', 0], ['#FEFDFB', 1]] })
+      }
+      .width('100%')
+      .padding({ left: 4, right: 4 })
+      .position({ x: 0, y: CASE_WALL - CASE_LEDGE_OVERLAP })
+      Row()
+        .width('100%')
+        .height(CASE_LEDGE_FRONT)
+        .position({ x: 0, y: CASE_WALL - CASE_LEDGE_OVERLAP + CASE_LEDGE_TOP })
+        .borderRadius({ bottomLeft: 3, bottomRight: 3 })
+        .linearGradient({ angle: 180, colors: this.previewDark ?
+          [['#5A5C64', 0], ['#5A5C64', 0.11], ['#3A3C43', 0.12], ['#202226', 1]] :
+          [['#FFFFFF', 0], ['#FFFFFF', 0.11], ['#F5F2EC', 0.12], ['#D9D2C6', 1]] })
+        .shadow({ radius: 14, color: this.previewDark ? '#B3000000' : '#5C463624', offsetY: 8 })
+      ForEach(row.items, (item: SceneCaseItem) => {
+        Stack({ alignContent: Alignment.TopStart }) {
+          if (item.kind === 'book' || item.kind === 'lying') {
+            this.caseSpine(SCENE_BOOKS[item.index % SCENE_BOOKS.length], item.index, item.width, item.height,
+              item.kind === 'lying')
+          } else if (item.kind === 'deco') {
+            ShelfOrnamentView({ kind: this.caseDecoKind(), dark: this.previewDark, still: true,
+              accent: this.variant().colors.accentColor })
+          } else {
+            this.caseBookend()
+          }
+        }
+        .width(item.width)
+        .height(item.height)
+        .position({ x: item.x, y: item.y })
+      }, (item: SceneCaseItem) => `${item.kind}_${item.index}_${item.x}`)
+    }
+    .width('100%')
+    .height(CASE_WALL - CASE_LEDGE_OVERLAP + CASE_LEDGE_TOP + CASE_LEDGE_FRONT)
+  }
+
+  casePaper(book: SceneBook): string {
+    return ShelfParchment.paletteColor(book.name);
+  }
+
+  caseSpineColor(index: number): string {
+    return CASE_SPINE_COLORS[index % CASE_SPINE_COLORS.length];
+  }
+
+  /**
+   * 一本书的书脊，画法同书架：包封面时封面按 Cover 裁进书脊，叠圆柱明暗、两道压槽和书脚暗角；
+   * 羊皮纸时是纯色纸面。书名按书架设置的样式写，“书脊显示书名”关了就不写。平放时 width 是书长。
+   */
+  @Builder
+  caseSpine(book: SceneBook, index: number, width: number, height: number, lying: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        if (this.caseParchment) {
+          shelfSpineSurface({ width: width, height: height, lying: lying, look: ShelfParchment.look(this.casePaper(book)),
+            bands: this.caseTitleStyle !== ShelfParchment.STYLE_GILT })
+        } else {
+          if (this.coverResource(index)) {
+            Image(this.coverResource(index))
+              .width(width)
+              .height(height)
+              .objectFit(ImageFit.Cover)
+              .draggable(false)
+          } else {
+            Column()
+              .width(width)
+              .height(height)
+              .backgroundColor(this.caseSpineColor(index))
+          }
+          Column()
+            .width(width)
+            .height(height)
+            .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
+              ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
+          Row()
+            .width(lying ? width : Math.max(0.6, width * 0.02))
+            .height(lying ? Math.max(0.6, height * 0.02) : height)
+            .position({ x: lying ? 0 : width * 0.12, y: lying ? height * 0.12 : 0 })
+            .backgroundColor('#29000000')
+          Row()
+            .width(lying ? width : Math.max(0.6, width * 0.02))
+            .height(lying ? Math.max(0.6, height * 0.02) : height)
+            .position({ x: lying ? 0 : width * 0.86, y: lying ? height * 0.86 : 0 })
+            .backgroundColor('#2E000000')
+          if (!lying) {
+            Column()
+              .width(width)
+              .height(height * 0.14)
+              .position({ x: 0, y: height * 0.86 })
+              .linearGradient({ angle: 180, colors: [['#00000000', 0], ['#57000000', 1]] })
+          }
+        }
+        if (this.caseTitleSlip) {
+          shelfSpineTitle({ title: book.name, style: this.caseTitleStyle, width: width, height: height, lying: lying,
+            look: ShelfParchment.look(this.caseParchment ? this.casePaper(book) :
+              (this.coverResource(index) ? '#3A342E' : this.caseSpineColor(index))),
+            paper: this.caseParchment, fontFamily: this.caseFontFamily })
+        }
+      }
+      .width(width)
+      .height(height)
+      .borderRadius(2)
+      .clip(true)
+    }
+    .width(width)
+    .height(height)
+    .shadow({ radius: 7, color: this.caseCastColor(), offsetX: 4, offsetY: 2 })
+  }
+
+  caseCastColor(): string {
+    return this.previewDark ? '#9E000000' : '#5C302418';
+  }
+
+  caseTint(alpha: number): string {
+    return HexColor.withOpacity(this.variant().colors.accentColor, alpha);
+  }
+
+  /** 层末书挡，三种样式同书架（BookshelfPage.shelfCaseBookend）。 */
+  @Builder
+  caseBookend() {
+    if (BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(this.caseEndStyle) === 'metal') {
+      Row()
+        .width(7)
+        .height(CASE_END_HEIGHT)
+        .borderRadius({ topLeft: 3.5, topRight: 3.5 })
+        .linearGradient({ angle: 90, colors: this.previewDark ?
+          [['#2F3236', 0], ['#8C9298', 0.3], ['#5D6268', 0.6], ['#3D4146', 1]] :
+          [['#8B9095', 0], ['#E9ECEE', 0.3], ['#C3C8CC', 0.6], ['#9EA3A8', 1]] })
+        .shadow({ radius: 4, color: this.caseCastColor(), offsetX: 3, offsetY: 2 })
+      Row()
+        .width(1)
+        .height(CASE_END_HEIGHT - 4)
+        .borderRadius(0.5)
+        .backgroundColor(this.previewDark ? '#A9AFB5' : '#F7F8F9')
+        .opacity(0.8)
+        .position({ x: 1, y: 2 })
+      Row()
+        .width(18)
+        .height(2.5)
+        .borderRadius({ topRight: 1.25, bottomRight: 1.25 })
+        .linearGradient({ angle: 180, colors: this.previewDark ? [['#8C9298', 0], ['#3D4146', 1]] :
+          [['#E9ECEE', 0], ['#9EA3A8', 1]] })
+        .position({ x: 5, y: CASE_END_HEIGHT - 2.5 })
+    } else if (BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(this.caseEndStyle) === 'acrylic') {
+      Row()
+        .width(16)
+        .height(CASE_END_HEIGHT)
+        .borderRadius({ topLeft: 4, topRight: 4, bottomLeft: 1, bottomRight: 1 })
+        .linearGradient({ angle: 90, colors: [[this.caseTint(this.previewDark ? 0.6 : 0.55), 0],
+          [this.caseTint(this.previewDark ? 0.18 : 0.2), 0.22], [this.caseTint(this.previewDark ? 0.18 : 0.2), 0.78],
+          [this.caseTint(this.previewDark ? 0.6 : 0.55), 1]] })
+        .border({ width: { left: 1, top: 1 }, color: this.previewDark ? '#59FFFFFF' : '#D9FFFFFF',
+          radius: { topLeft: 4, topRight: 4, bottomLeft: 1, bottomRight: 1 } })
+        .shadow({ radius: 6, color: this.caseCastColor(), offsetX: 3, offsetY: 2 })
+      Row()
+        .width(2)
+        .height(CASE_END_HEIGHT * 0.4)
+        .borderRadius(1)
+        .linearGradient({ angle: 180, colors: [[this.previewDark ? '#59FFFFFF' : '#D9FFFFFF', 0], ['#00FFFFFF', 1]] })
+        .position({ x: 3, y: 4 })
+    } else {
+      Row()
+        .width(4)
+        .height(CASE_END_HEIGHT - 3)
+        .borderRadius({ topRight: 3 })
+        .linearGradient({ angle: 90, colors: this.previewDark ? [['#2A2C31', 0], ['#1F2125', 1]] :
+          [['#D8D0C3', 0], ['#C7BEAF', 1]] })
+        .position({ x: 11, y: 3 })
+        .shadow({ radius: 5, color: this.caseCastColor(), offsetX: 3, offsetY: 2 })
+      Row()
+        .width(12)
+        .height(CASE_END_HEIGHT)
+        .borderRadius({ topLeft: 6, topRight: 3 })
+        .linearGradient({ angle: 90, colors: this.previewDark ?
+          [['#2E3036', 0], ['#5C5F67', 0.18], ['#45484F', 0.62], ['#2E3036', 1]] :
+          [['#E2DBCF', 0], ['#FFFFFF', 0.18], ['#F4F1EB', 0.62], ['#E2DBCF', 1]] })
+        .border({ width: { top: 1 }, color: this.previewDark ? '#6E717A' : '#FFFFFF',
+          radius: { topLeft: 6, topRight: 3 } })
+      Row()
+        .width(14)
+        .height(4)
+        .borderRadius({ topRight: 2 })
+        .linearGradient({ angle: 180, colors: this.previewDark ? [['#5C5F67', 0], ['#2E3036', 1]] :
+          [['#FFFFFF', 0], ['#E2DBCF', 1]] })
+        .position({ x: 10, y: CASE_END_HEIGHT - 4 })
+    }
   }
 
   @Builder

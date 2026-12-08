@@ -293,7 +293,7 @@ function renderPreview(): void {
   $('#screens').replaceChildren(...SCREENS.map(([id, label]) => h('button', {
     'aria-pressed': S.ui.screen === id ? 'true' : 'false', onclick: () => { S.ui.screen = id; renderPreview(); }
   }, label)));
-  // 书架画面才有布局切换；应用里四种布局对主题素材的用法不同（陪伴用精装书，紧凑和宽松是列表）。
+  // 书架画面才有布局切换；应用里各种布局对主题素材的用法不同（陪伴用精装书，紧凑和宽松是列表，书柜把封面贴在书脊上）。
   const layouts = $('#shelf-layouts');
   layouts.hidden = S.ui.screen !== 'shelf';
   layouts.replaceChildren(...SHELF_LAYOUTS.map(([id, label]) => h('button', {

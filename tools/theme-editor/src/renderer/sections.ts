@@ -44,8 +44,8 @@ export interface Field {
   when?: (mode: Mode) => boolean;
 }
 
-/** 应用“书架布局”的四个选项（键同应用的 bookshelfLayoutMode）；陪伴是新装应用的默认值。预览的布局切换和按布局的书架背景都用它。 */
-export const SHELF_LAYOUTS: [string, string][] = [['companion', '陪伴'], ['tile', '平铺'], ['loose', '宽松'], ['compact', '紧凑']];
+/** 应用“书架布局”的各个选项（键同应用的 bookshelfLayoutMode）；陪伴是新装应用的默认值。预览的布局切换和按布局的书架背景都用它。 */
+export const SHELF_LAYOUTS: [string, string][] = [['companion', '陪伴'], ['tile', '平铺'], ['loose', '宽松'], ['compact', '紧凑'], ['bookcase', '书柜']];
 
 export interface Section {
   id: string;
@@ -322,7 +322,7 @@ export const SECTIONS: Section[] = [
   },
   {
     id: 'shelfBackdrop', group: '素材', name: '书架背景', screen: 'shelf', modal: true,
-    desc: '只在书架页显示，四种布局和分组页共用；发现、我的页用“页签顶部背景”。没做时书架也用页签顶部那张。浅色、深色各做一张，互不借用。', fields: [
+    desc: '只在书架页显示，所有布局和分组页共用；发现、我的页用“页签顶部背景”。没做时书架也用页签顶部那张。浅色、深色各做一张，互不借用。', fields: [
       { g: '背景图' },
       { k: 'shelfBackdrop.all.{m}', label: '书架背景', type: 'asset', kinds: ['image'], target: [1080, 1350],
         spec: '顶部淡出用 1080 × 1350（4:5），画面放在上半部分；全屏用竖图（约 9 : 20）',
@@ -347,7 +347,8 @@ export const SECTIONS: Section[] = [
       ...SHELF_LAYOUTS.map(([key, label]): Field => ({
         k: `shelfBackdrop.${key}.{m}`, label, type: 'asset', kinds: ['image'], target: [1080, 1350],
         spec: '空着时沿用上面的书架背景',
-        hint: key === 'compact' ? '只在书架用这种布局时显示' : undefined
+        hint: key === 'bookcase' ? '只在书架用这种布局时显示；旧版本应用没有书柜布局，不认这一张' :
+          key === 'compact' ? '只在书架用这种布局时显示' : undefined
       })),
       ...backdropFillFields('shelfBackdropFill',
         '设了底色就不用上面的图，铺满整个书架页；只设一种模式时另一种也用它。旧版本应用照旧用图片')

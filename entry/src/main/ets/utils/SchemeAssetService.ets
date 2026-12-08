@@ -986,7 +986,7 @@ export class SchemeAssetService {
   }
 
   /**
-   * 首页背景：浅色、深色各一张，互不借用。shelfLayout 给了 all 时设的是书架背景（四种布局共用，只在书架页显示）；
+   * 首页背景：浅色、深色各一张，互不借用。shelfLayout 给了 all 时设的是书架背景（所有布局共用，只在书架页显示）；
    * 给了书架布局（companion / tile / loose / compact）时，设的是那种布局专属的那张；不给就是页签顶部的通用背景。
    */
   static async setHomeBackdrop(context: Context, schemeId: string, uri: string, darkMode: boolean,
@@ -1040,7 +1040,7 @@ export class SchemeAssetService {
     });
   }
 
-  /** 书架背景的显示方式：null 是顶部淡出，否则书架页铺满整屏（整个方案一份，四种布局共用）。 */
+  /** 书架背景的显示方式：null 是顶部淡出，否则书架页铺满整屏（整个方案一份，所有布局共用）。 */
   static async setShelfBackdropDisplay(context: Context, schemeId: string,
     display: ThemePackageShelfBackdropDisplay | null): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {

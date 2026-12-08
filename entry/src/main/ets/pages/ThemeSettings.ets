@@ -110,12 +110,13 @@ const DETAIL_READER_BAR_HEIGHT = 28;
 const DETAIL_READER_TITLE_SIZE = 24;
 const DETAIL_READER_TITLE_HEIGHT = 72;
 const DETAIL_FULL_SCENES: string[] = ['shelf', 'reader', 'listen'];
-const DETAIL_SHELF_LAYOUTS: string[] = ['compact', 'loose', 'tile', 'companion'];
+const DETAIL_SHELF_LAYOUTS: string[] = ['compact', 'loose', 'tile', 'companion', 'bookcase'];
 
 function detailShelfLayoutLabel(layout: string): string {
   if (layout === 'compact') return '紧凑';
   if (layout === 'loose') return '宽松';
   if (layout === 'tile') return '平铺';
+  if (layout === 'bookcase') return '书柜';
   return '陪伴';
 }
 const DETAIL_SCRIM = '#59000000';
@@ -2525,7 +2526,8 @@ struct ThemeSettingsPage {
             .fontColor(this.detailShelfLayout === layout ? this.activeVariant(theme).colors.accentColor :
               this.activeVariant(theme).colors.subTextColor)
             .height(28)
-            .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
+            // 五种布局一排放下：左右各留 MD，窄屏上不挤掉左边的小标题。
+            .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
             .borderRadius(14)
             .backgroundColor(this.detailShelfLayout === layout ? this.activeVariant(theme).colors.inputColor :
               Color.Transparent)

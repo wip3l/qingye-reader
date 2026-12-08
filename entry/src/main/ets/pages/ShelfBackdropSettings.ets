@@ -99,7 +99,7 @@ struct ShelfBackdropSettingsPage {
         subTextColor: this.subTextColor(),
         onSelect: (index: number): void => { this.previewLayout = SHELF_BACKDROP_LAYOUTS[index]; }
       })
-        .width(264)
+        .width(300)
         .accessibilityText('预览用的书架布局')
     }
     .width('100%')
@@ -228,7 +228,7 @@ struct ShelfBackdropSettingsPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    Text('只在书架和书架分组页显示，四种书架布局共用；发现、我的页仍用主题背景。图片和颜色只存本机，不跟主题走。')
+    Text('只在书架和书架分组页显示，所有书架布局共用；发现、我的页仍用主题背景。图片和颜色只存本机，不跟主题走。')
       .fontSize(AppFontSize.CAPTION)
       .fontColor(this.subTextColor())
       .width('100%')

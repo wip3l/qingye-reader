@@ -5270,7 +5270,7 @@ struct ThemeColorSettingsPage {
         }
       })
       if (this.fillActive(key)) {
-        Text(key === 'shelf' ? '铺满整个书架页，四种布局和分组页共用。上传过的图片留着，切回“图片”就恢复' :
+        Text(key === 'shelf' ? '铺满整个书架页，所有布局和分组页共用。上传过的图片留着，切回“图片”就恢复' :
           '铺在发现、我的页顶部，往下淡成页面底色；书架没设背景时也用它。上传过的图片留着')
           .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
@@ -5334,7 +5334,7 @@ struct ThemeColorSettingsPage {
       'homeBackdrop', true, true, '');
   }
 
-  // ---- 书架背景（parts.shelfBackdrop.all，四种布局共用）----
+  // ---- 书架背景（parts.shelfBackdrop.all，所有布局共用）----
 
   /** 书架背景这个模式实际显示的图：方案的书架背景，没有就是页签顶部那张。 */
   shelfAllImage(): ResourceStr {
@@ -5412,7 +5412,7 @@ struct ThemeColorSettingsPage {
             '顶部淡出：按 4 : 5 取景，铺在书架顶部往下淡出')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
-          Text('四种书架布局和分组页共用；发现、我的页不受影响，用“页签顶部背景”。没传时书架也用那张')
+          Text('所有书架布局和分组页共用；发现、我的页不受影响，用“页签顶部背景”。没传时书架也用那张')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.subTextColor())
         }
@@ -5448,6 +5448,7 @@ struct ThemeColorSettingsPage {
           this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[1], SHELF_BACKDROP_LAYOUT_NAMES[1])
           this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[2], SHELF_BACKDROP_LAYOUT_NAMES[2])
           this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[3], SHELF_BACKDROP_LAYOUT_NAMES[3])
+          this.shelfBackdropSlot(SHELF_BACKDROP_LAYOUTS[4], SHELF_BACKDROP_LAYOUT_NAMES[4])
         }
         .width('100%')
         .justifyContent(FlexAlign.SpaceBetween)
@@ -5696,7 +5697,7 @@ struct ThemeColorSettingsPage {
     } else if (choice === 1) {
       await this.runAssetUpload((): Promise<SchemeAssetResult> =>
         SchemeAssetService.copyShelfBackdropToOtherLayouts(getContext(this), this.schemeId, layout, dark),
-        'homeBackdrop', !dark, dark, `四种布局的${dark ? '深色' : '浅色'}书架背景已换成同一张`);
+        'homeBackdrop', !dark, dark, `所有布局的${dark ? '深色' : '浅色'}书架背景已换成同一张`);
     } else if (choice === 2) {
       await this.clearHomeBackdrop(layout, dark);
     }
@@ -7911,10 +7912,11 @@ struct ThemeColorSettingsPage {
     if (layout === 'tile') return '平铺';
     if (layout === 'loose') return '宽松';
     if (layout === 'compact') return '紧凑';
+    if (layout === 'bookcase') return '书柜';
     return '陪伴';
   }
 
-  /** 放大预览底部画面格里的布局切换：点开弹出菜单选四种书架布局。 */
+  /** 放大预览底部画面格里的布局切换：点开弹出菜单选书架布局。 */
   @Builder
   shelfLayoutCell() {
     Column({ space: AppSpacing.XXS }) {
@@ -7947,7 +7949,7 @@ struct ThemeColorSettingsPage {
     }))
   }
 
-  /** 预览标题行里的布局按钮（不盖在画面上）：沉浸光感胶囊，点开弹出菜单选四种书架布局。 */
+  /** 预览标题行里的布局按钮（不盖在画面上）：沉浸光感胶囊，点开弹出菜单选书架布局。 */
   @Builder
   shelfLayoutButton(expanded: boolean) {
     Column() {
@@ -7989,7 +7991,7 @@ struct ThemeColorSettingsPage {
   @Builder
   shelfLayoutMenuContent() {
     Column() {
-      ForEach(['companion', 'tile', 'loose', 'compact'], (layout: string) => {
+      ForEach(SHELF_BACKDROP_LAYOUTS, (layout: string) => {
         PopupMenuAction(undefined, this.shelfLayoutLabel(layout), layout === this.previewShelfLayout ?
           ThemeRuntime.accentColor(this.appDarkMode) : this.primaryTextColor(), () => {
           this.showShelfLayoutMenu = false;

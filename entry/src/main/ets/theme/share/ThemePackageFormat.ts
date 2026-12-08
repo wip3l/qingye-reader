@@ -776,11 +776,14 @@ export function bookIsEmpty(book: ThemePackageBook | null | undefined): boolean 
     !book.shelfFolderDark && !bookHasOffParts(book));
 }
 
-/** 书架的四种布局，取值同应用的 bookshelfLayoutMode。 */
-export const SHELF_BACKDROP_LAYOUTS: string[] = ['companion', 'tile', 'loose', 'compact'];
+/**
+ * 书架的各种布局，取值同应用的 bookshelfLayoutMode。bookcase（书柜）是后加的：只认前四种的旧版本应用解码时
+ * 只读认得的键，会忽略 shelfBackdrop.bookcase，书柜照旧用 all 或 homeBackdrop，所以不用加 requires。
+ */
+export const SHELF_BACKDROP_LAYOUTS: string[] = ['companion', 'tile', 'loose', 'compact', 'bookcase'];
 
 /**
- * 书架通用背景的键（包里写在 shelfBackdrop.all）：四种布局共用，只在书架页显示，发现、我的页不用。
+ * 书架通用背景的键（包里写在 shelfBackdrop.all）：各种布局共用，只在书架页显示，发现、我的页不用。
  * 书架页取图顺序：这种布局专属的 → all → 通用首页背景。旧版本应用不认 all，书架照旧显示通用首页背景。
  */
 export const SHELF_BACKDROP_ALL: string = 'all';
@@ -789,7 +792,7 @@ export const SHELF_BACKDROP_ALL: string = 'all';
 export const SHELF_BACKDROP_KEYS: string[] = [SHELF_BACKDROP_ALL, ...SHELF_BACKDROP_LAYOUTS];
 
 /**
- * 书架专属的背景（包里写在 shelfBackdrop.<键>）：layout 是 all（四种布局共用）或某种布局，只在书架页显示，
+ * 书架专属的背景（包里写在 shelfBackdrop.<键>）：layout 是 all（各种布局共用）或某种布局，只在书架页显示，
  * 没写的模式沿用下一级（布局 → all → 通用首页背景）。浅色、深色互不借用。旧版本应用不认这一节，书架照旧显示通用那张。
  */
 export class ThemePackageShelfBackdrop {
@@ -801,7 +804,7 @@ export class ThemePackageShelfBackdrop {
 }
 
 /** 与 SHELF_BACKDROP_LAYOUTS 一一对应的名称。 */
-export const SHELF_BACKDROP_LAYOUT_NAMES: string[] = ['陪伴', '平铺', '宽松', '紧凑'];
+export const SHELF_BACKDROP_LAYOUT_NAMES: string[] = ['陪伴', '平铺', '宽松', '紧凑', '书柜'];
 
 /** 认得的书架布局原样返回，其余（含空）返回空串。 */
 export function normalizeShelfBackdropLayout(layout: string | null | undefined): string {
