@@ -31,6 +31,7 @@ struct AppearanceSettingsPage {
   @StorageLink('homeBackdropEnabled') homeBackdropEnabled: boolean = true;
   @StorageProp('headerFrosted') headerFrosted: boolean = true;
   @StorageProp('mineSearchEntryVisible') mineSearchEntryVisible: boolean = true;
+  @StorageProp('mineMeetInfoVisible') mineMeetInfoVisible: boolean = false;
   @StorageProp('immersiveThemeTint') immersiveThemeTint: boolean = false;
   @StorageProp('animatedImagesEnabled') animatedImagesEnabled: boolean = true;
   @StorageProp('homeTabBarStyle') homeTabBarStyle: string = 'floating';
@@ -93,8 +94,14 @@ struct AppearanceSettingsPage {
         title: '显示设置项搜索框',
         description: '在“我的”页顶部显示，可搜设置项和常见问题',
         isOn: this.mineSearchEntryVisible,
-        showDivider: false,
         onChange: (value: boolean) => { this.setMineSearchEntryVisible(value); }
+      })
+      SettingSwitchRow({
+        title: '在“我的”页显示 ID 与相遇天数',
+        description: '账号卡上显示用户编号、注册时间和相遇天数；“会员与账号”页始终显示',
+        isOn: this.mineMeetInfoVisible,
+        showDivider: false,
+        onChange: (value: boolean) => { this.setMineMeetInfoVisible(value); }
       })
     }
     .width('calc(100% - 24vp)')
@@ -330,6 +337,14 @@ struct AppearanceSettingsPage {
     if (this.mineSearchEntryVisible === visible) return;
     HomeBackdropSettingsStore.saveMineSearchEntry(getContext(this), visible).catch((error: Error) => {
       console.warn('保存设置项搜索框开关失败:', error);
+      HdsFeedback.showToast('保存失败，请重试');
+    });
+  }
+
+  setMineMeetInfoVisible(visible: boolean): void {
+    if (this.mineMeetInfoVisible === visible) return;
+    HomeBackdropSettingsStore.saveMineMeetInfo(getContext(this), visible).catch((error: Error) => {
+      console.warn('保存相遇信息开关失败:', error);
       HdsFeedback.showToast('保存失败，请重试');
     });
   }

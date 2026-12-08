@@ -20,7 +20,7 @@ test('AI color and translation require active membership, including expiry, rest
     ComicTextRecognizer: { supported: () => true },
     canIUse: () => true
   });
-  for (const file of ['account/AccountCommerceModels.ets', 'account/AccountSessionStore.ets',
+  for (const file of ['account/AccountCommerceModels.ets', 'account/AccountIdentity.ets', 'account/AccountSessionStore.ets',
     'account/AiAccessPolicy.ets', 'runtime/AiRuntime.ets', 'core/book/ReaderCacheCoordinator.ts',
     'utils/AppAiHost.ets', 'core/reader/ReaderComicComputeQueue.ts',
     'core/reader/ComicColorizer.ets', 'core/reader/ComicChineseConverter.ets']) {

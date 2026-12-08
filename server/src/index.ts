@@ -1182,6 +1182,8 @@ async function snapshot(db: Queryable, userId: string) {
     promo_balance: string;
     welcome_granted: boolean;
     iap_debt_points: string;
+    user_no: string | null;
+    created_at_ms: string;
   }>(
     `SELECT
        u.id,
@@ -1189,6 +1191,8 @@ async function snapshot(db: Queryable, userId: string) {
        u.avatar_url,
        u.avatar_data IS NOT NULL AS has_custom_avatar,
        (extract(epoch FROM u.updated_at) * 1000)::bigint AS updated_at_ms,
+       u.user_no,
+       (extract(epoch FROM u.created_at) * 1000)::bigint AS created_at_ms,
        w.balance,
        w.paid_balance,
        w.promo_balance,
@@ -1219,6 +1223,9 @@ async function snapshot(db: Queryable, userId: string) {
     "SELECT theme_id FROM theme_catalog WHERE member_included = TRUE AND acquisition = 'POINTS'") : null;
   return {
     userId: row.id,
+    // 按注册先后从 0 起的编号（迁移 039），客户端补零到五位显示；registeredAt 是账号创建时间，用来算相遇天数。
+    userNo: row.user_no === null ? null : Number(row.user_no),
+    registeredAt: Number(row.created_at_ms),
     displayName: row.display_name,
     avatarUrl: row.has_custom_avatar
       ? `${config.publicBaseUrl}/v1/avatars/${row.id}?v=${row.updated_at_ms}&a=${membership?.benefits.animatedAvatar ? 1 : 0}`

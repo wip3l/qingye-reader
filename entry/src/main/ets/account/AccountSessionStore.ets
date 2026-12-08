@@ -7,6 +7,7 @@ import {
   ThemeEntitlement
 } from './AccountCommerceModels';
 import { SuperExclusiveThemes } from '../theme/ThemeModels';
+import { AccountIdentity } from './AccountIdentity';
 
 export class AccountSessionStore {
   static readonly STORAGE_LOGGED_IN: string = 'accountLoggedIn';
@@ -17,6 +18,9 @@ export class AccountSessionStore {
   static readonly STORAGE_PAID_POINTS: string = 'accountPaidPoints';
   static readonly STORAGE_PROMO_POINTS: string = 'accountPromoPoints';
   static readonly STORAGE_ENTITLEMENTS_REVISION: string = 'accountEntitlementsRevision';
+  /** 用户编号，-1 表示未登录或服务端还没返回。 */
+  static readonly STORAGE_USER_NO: string = 'accountUserNo';
+  static readonly STORAGE_REGISTERED_AT: string = 'accountRegisteredAt';
 
   private static readonly STORE_NAME: string = 'account_commerce_session';
   private static readonly KEY_SESSION_TOKEN: string = 'session_token';
@@ -33,6 +37,8 @@ export class AccountSessionStore {
     AppStorage.setOrCreate(AccountSessionStore.STORAGE_PAID_POINTS, 0);
     AppStorage.setOrCreate(AccountSessionStore.STORAGE_PROMO_POINTS, 0);
     AppStorage.setOrCreate(AccountSessionStore.STORAGE_ENTITLEMENTS_REVISION, 0);
+    AppStorage.setOrCreate(AccountSessionStore.STORAGE_USER_NO, -1);
+    AppStorage.setOrCreate(AccountSessionStore.STORAGE_REGISTERED_AT, 0);
   }
 
   static async load(context: Context): Promise<void> {
@@ -184,6 +190,10 @@ export class AccountSessionStore {
       AccountSessionStore.isLoggedIn() ? AccountSessionStore.snapshot.displayName : '');
     AppStorage.setOrCreate(AccountSessionStore.STORAGE_AVATAR_URL,
       AccountSessionStore.isLoggedIn() ? AccountSessionStore.snapshot.avatarUrl : '');
+    AppStorage.setOrCreate(AccountSessionStore.STORAGE_USER_NO,
+      AccountSessionStore.isLoggedIn() ? AccountSessionStore.snapshot.userNo : -1);
+    AppStorage.setOrCreate(AccountSessionStore.STORAGE_REGISTERED_AT,
+      AccountSessionStore.isLoggedIn() ? AccountSessionStore.snapshot.registeredAt : 0);
     AppStorage.setOrCreate(AccountSessionStore.STORAGE_POINTS,
       AccountSessionStore.isLoggedIn() ? AccountSessionStore.snapshot.points : 0);
     AppStorage.setOrCreate(AccountSessionStore.STORAGE_PAID_POINTS,
@@ -211,6 +221,8 @@ export class AccountSessionStore {
       return result;
     }
     result.userId = source.userId || '';
+    result.userNo = AccountIdentity.normalizeUserNo(source.userNo);
+    result.registeredAt = AccountIdentity.normalizeTime(source.registeredAt);
     result.displayName = source.displayName || '华为用户';
     result.avatarUrl = source.avatarUrl || '';
     result.points = Math.max(0, Math.floor(Number(source.points) || 0));

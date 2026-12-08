@@ -2,6 +2,7 @@ import http from '@ohos.net.http';
 import { ReadStatsSyncRequest, ReadStatsSyncResponse } from '../core/stats/ReadStatsSyncModels';
 import { util } from '@kit.ArkTS';
 import { AccountCommerceConfig } from './AccountCommerceConfig';
+import { AccountIdentity } from './AccountIdentity';
 import {
   HuaweiMemberConfig, MembershipCatalog, MembershipQuote, MembershipSnapshot, MembershipOrderList
 } from './MembershipModels';
@@ -465,6 +466,8 @@ export class AccountCommerceApi {
   private static normalizeAccount(account: AccountSnapshot): AccountSnapshot {
     const result = new AccountSnapshot();
     result.userId = account?.userId || '';
+    result.userNo = AccountIdentity.normalizeUserNo(account?.userNo);
+    result.registeredAt = AccountIdentity.normalizeTime(account?.registeredAt);
     result.displayName = account?.displayName || '华为用户';
     result.avatarUrl = account?.avatarUrl || '';
     result.points = Math.max(0, Math.floor(Number(account?.points) || 0));

@@ -41,6 +41,10 @@ export class AccountSnapshot {
   memberThemeIds: string[] = [];
   memberVerifiedAt: number = 0;
   userId: string = '';
+  /** 按注册先后从 0 起的用户编号；服务端还没返回（未部署编号更新）时为 -1。 */
+  userNo: number = -1;
+  /** 账号创建时间（毫秒），用来显示注册日期和相遇天数；未知时为 0。 */
+  registeredAt: number = 0;
   displayName: string = '华为用户';
   avatarUrl: string = '';
   points: number = 0;

@@ -9,6 +9,8 @@ import { CollapsingHeader } from '../../utils/CollapsingHeader';
 import { HeaderBackdrop } from '../common/HeaderBackdrop';
 import { HomeThemeBackdrop } from './HomeThemeBackdrop';
 import { MembershipIcons } from '../../account/MembershipIcons';
+import { AccountIdentity } from '../../account/AccountIdentity';
+import { copyUserNo } from '../../account/AccountIdentityCopy';
 import { AppThemeModeStore } from '../../utils/AppThemeModeStore';
 import { AppColorModeApplier } from '../../utils/AppColorModeApplier';
 import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
@@ -51,6 +53,12 @@ export struct SettingsPage {
   @StorageLink('mineSearchActive') mineSearchActive: boolean = false;
   /** 外观设置里的“显示设置项搜索框”；关闭后标题下不放搜索栏。 */
   @StorageProp('mineSearchEntryVisible') mineSearchEntryVisible: boolean = true;
+  /** 外观设置里的“在‘我的’页显示 ID 与相遇天数”，默认关闭。 */
+  @StorageProp('mineMeetInfoVisible') mineMeetInfoVisible: boolean = false;
+  @StorageProp('accountUserNo') accountUserNo: number = -1;
+  @StorageProp('accountRegisteredAt') accountRegisteredAt: number = 0;
+  /** 回前台时更新；相遇天数读它，过了零点回到应用会加一天。 */
+  @StorageProp('appLifecycleForegroundRevision') foregroundAt: number = 0;
   @State showThemeModeMenu: boolean = false;
   /** 搜索栏的实测宽度；沉浸光感底板要具体数值。 */
   @State searchEntryWidth: number = 0;
@@ -402,10 +410,29 @@ export struct SettingsPage {
           }
           .alignItems(VerticalAlign.Center)
 
-          Text(this.accountSubtitle())
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.subTextColor())
-            .maxLines(1)
+          if (this.showMeetInfo() && this.accountUserNo >= 0) {
+            // 打开相遇信息后副标题换成“ID 00549 · 820 点”：会员档位已由徽章和昵称颜色表示。点 ID 复制。
+            Row({ space: AppSpacing.XS }) {
+              Text(AccountIdentity.userNoLabel(this.accountUserNo))
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+                .fontFeature('"tnum" on')
+                .letterSpacing(0.5)
+                .accessibilityText(`用户编号 ${AccountIdentity.userNoDigits(this.accountUserNo)}，点按复制`)
+                .onClick(() => {
+                  copyUserNo(this.accountUserNo);
+                })
+              Text(`· ${this.accountPoints} 点`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor())
+                .maxLines(1)
+            }
+          } else {
+            Text(this.accountSubtitle())
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.subTextColor())
+              .maxLines(1)
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
@@ -420,6 +447,14 @@ export struct SettingsPage {
         .strokeWidth(0.5)
         .color(this.dividerColor())
         .margin({ top: AppSpacing.LG, bottom: AppSpacing.LG })
+
+      if (this.showMeetInfo() && this.accountRegisteredAt > 0) {
+        this.meetInfoRow()
+        Divider()
+          .strokeWidth(0.5)
+          .color(this.dividerColor())
+          .margin({ top: AppSpacing.LG, bottom: AppSpacing.LG })
+      }
 
       Row({ space: AppSpacing.MD }) {
         Text(this.membershipSlogan())
@@ -446,6 +481,56 @@ export struct SettingsPage {
     .onClick(() => {
       router.pushUrl({ url: 'pages/AccountCenter' });
     })
+  }
+
+  showMeetInfo(): boolean {
+    return this.mineMeetInfoVisible && this.accountLoggedIn;
+  }
+
+  /** 注册时间 | 相遇天数两栏；天数用会员档位色，普通用户用香槟金。注册当天算第 1 天。 */
+  @Builder
+  meetInfoRow() {
+    Row() {
+      Column({ space: AppSpacing.XS }) {
+        Text('注册时间')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+        Text(AccountIdentity.registeredDate(this.accountRegisteredAt))
+          .fontSize(AppFontSize.TITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+          .fontFeature('"tnum" on')
+          .maxLines(1)
+      }
+      .layoutWeight(1)
+
+      Divider()
+        .vertical(true)
+        .strokeWidth(0.5)
+        .height(36)
+        .color(this.dividerColor())
+
+      Column({ space: AppSpacing.XS }) {
+        Text('相遇')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+        Text() {
+          Span(AccountIdentity.groupDigits(
+            AccountIdentity.meetDays(this.accountRegisteredAt, Math.max(this.foregroundAt, Date.now()))))
+            .fontSize(AppFontSize.TITLE)
+            .fontWeight(FontWeight.Bold)
+          Span(' 天')
+            .fontSize(AppFontSize.BODY)
+            .fontWeight(FontWeight.Medium)
+        }
+        .fontColor(MembershipIcons.accent(this.membershipSku, this.appDarkMode))
+        .fontFeature('"tnum" on')
+        .maxLines(1)
+      }
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   nameColor(): string {

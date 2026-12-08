@@ -18,6 +18,8 @@ import {
 } from '../account/AccountCommerceModels';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { MembershipIcons } from '../account/MembershipIcons';
+import { AccountIdentity } from '../account/AccountIdentity';
+import { copyUserNo } from '../account/AccountIdentityCopy';
 import { MembershipCommerceService } from '../account/MembershipCommerceService';
 import { MembershipGiftRules } from '../account/MembershipGiftRules';
 import { MembershipTopUp, TopUpPlan } from '../account/MembershipTopUp';
@@ -87,6 +89,10 @@ struct AccountCenterPage {
   @StorageLink('accountPaidPoints') paidPoints: number = 0;
   @StorageLink('accountPromoPoints') promoPoints: number = 0;
   @StorageLink('accountEntitlementsRevision') entitlementsRevision: number = 0;
+  @StorageProp('accountUserNo') userNo: number = -1;
+  @StorageProp('accountRegisteredAt') registeredAt: number = 0;
+  /** 相遇天数按这个时间算；每次回到本页刷新，过了零点会加一天。 */
+  @State meetNow: number = Date.now();
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @State loading: boolean = false;
   @State purchasingProductId: string = '';
@@ -174,6 +180,7 @@ struct AccountCenterPage {
 
   onPageShow(): void {
     this.syncBars();
+    this.meetNow = Date.now();
     const loggedIn = AccountSessionStore.isLoggedIn();
     if (loggedIn && !this.shownLoggedIn) {
       this.shownLoggedIn = true;
@@ -1739,12 +1746,29 @@ struct AccountCenterPage {
           // 不限宽时 Row 按昵称全长排开，会越过右侧“编辑资料”；限宽后昵称先省略，徽章始终完整。
           .width('100%')
           .alignItems(VerticalAlign.Center)
-          // 新用户赠点只发给华为账号，安卓上只能用户名注册，不提赠点。
-          Text(this.membershipSku ? MembershipIcons.label(this.membershipSku) :
-            (this.accountLoggedIn ? '普通用户' :
-              (this.huaweiServicesAvailable() ? '登录后新用户免费获得 300 点' : '注册或登录后，点数和会员随账号同步')))
-            .fontSize(AppFontSize.CAPTION)
-            .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+          Row({ space: AppSpacing.XS }) {
+            // 新用户赠点只发给华为账号，安卓上只能用户名注册，不提赠点。
+            Text(this.membershipSku ? MembershipIcons.label(this.membershipSku) :
+              (this.accountLoggedIn ? '普通用户' :
+                (this.huaweiServicesAvailable() ? '登录后新用户免费获得 300 点' : '注册或登录后，点数和会员随账号同步')))
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+            // 编号由服务端下发；旧服务器没有这个字段时不显示。点一下复制。
+            if (this.accountLoggedIn && this.userNo >= 0) {
+              Text('·')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+              Text(AccountIdentity.userNoLabel(this.userNo))
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+                .fontFeature('"tnum" on')
+                .letterSpacing(0.5)
+                .accessibilityText(`用户编号 ${AccountIdentity.userNoDigits(this.userNo)}，点按复制`)
+                .onClick(() => {
+                  copyUserNo(this.userNo);
+                })
+            }
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
@@ -1857,12 +1881,33 @@ struct AccountCenterPage {
       if (this.accountLoggedIn && this.membershipSku) {
         this.benefitsEntry()
       }
+      if (this.accountLoggedIn && this.registeredAt > 0) {
+        this.meetFootnote()
+      }
     }
     .width('100%')
     .padding(AppSpacing.XL)
     .borderRadius(ThemeRuntime.cardRadius())
     .linearGradient({ angle: 135, colors: MembershipIcons.cardGradient(this.membershipSku, this.appDarkMode) })
     .shadow({ radius: 12, color: this.appDarkMode ? '#33000000' : '#1A6E5F48', offsetY: 4 })
+  }
+
+  /** 会员卡最底下一行浅色小字：注册日期与相遇天数（注册当天算第 1 天）。 */
+  @Builder
+  meetFootnote() {
+    Column() {
+      Divider()
+        .strokeWidth(0.5)
+        .color(this.appDarkMode ? '#24FFFFFF' : '#1F000000')
+      Text(`${AccountIdentity.registeredDate(this.registeredAt)} 注册 · 相遇 ${
+        AccountIdentity.groupDigits(AccountIdentity.meetDays(this.registeredAt, this.meetNow))} 天`)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
+        .fontFeature('"tnum" on')
+        .margin({ top: AppSpacing.MD })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
