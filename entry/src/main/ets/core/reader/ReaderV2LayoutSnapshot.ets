@@ -35,10 +35,16 @@ export class ReaderV2ChapterHeadStyle {
   image: string = '';
   /** 原图宽 / 高。 */
   aspect: number = 1;
-  /** 'side'（贴版心左边、上下居中于整组标题）、'top'、'bottom'（单独占一行，跟着标题的对齐方式）。 */
+  /** 'side'（紧贴标题文字、上下居中于整组标题）、'top'、'bottom'（单独占一行，横向按 align 摆）。 */
   placement: string = 'side';
-  /** 0.5–2。 */
+  /** 0.5–10。 */
   scale: number = 1;
+  /** 上方、下方时的横向对齐：''（跟着标题对齐）、'left'、'center'、'right'。 */
+  align: string = '';
+  /** 上方、下方时在对齐位置上再挪：-1–1，单位半个版心宽，正数向右。 */
+  offset: number = 0;
+  /** 与标题文字的间距，单位标题字号；负数用默认（上方、下方 0.3，左侧 0.35）。 */
+  gap: number = -1;
   /** 分段标题第一段的颜色（ARGB）；0 表示和标题同色。 */
   numberColor: number = 0;
   /** 首字装饰占几行：0 不处理，2–4。放大样式时是首字方框高几行。 */
@@ -53,7 +59,8 @@ export class ReaderV2ChapterHeadStyle {
   capRatio: number = 0.62;
 
   identity(): string {
-    return `${this.image}_${Math.round(this.aspect * 1000)}_${this.placement}_${this.scale}_${this.numberColor}_` +
+    return `${this.image}_${Math.round(this.aspect * 1000)}_${this.placement}_${this.scale}_${this.align}_` +
+      `${this.offset}_${this.gap}_${this.numberColor}_` +
       `${this.capLines}_${this.capRaise ? 1 : 0}_${this.capImage}_${this.capColor}_${this.capRatio}`;
   }
 }

@@ -13,7 +13,7 @@ import type { Zippable } from 'fflate';
 import {
   QYTHEME_ASSET_PREFIX, ThemePackageAsset, ThemePackageAssetKinds, ThemePackageFeatures, ThemePackageLimits,
   ThemePackageManifest, ThemePackageTheme, IMAGE_SETTING_KEYS, assetPathExtension, checkSvgSource, decodeManifest,
-  bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, maxBytesForKind,
+  bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, assetFeaturesFor, maxBytesForKind,
   packThemeId, partsUseBitmapCapOrShelfFrame, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
   normalizeShelfBackdropDisplay, normalizeBackdropFillPair
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
@@ -695,12 +695,16 @@ export function normalizedParts(parts: Json): Json {
       if (backdrop[key] && backdrop[key].image !== backdrop[mode]) delete backdrop[key];
     }
   }
-  // 章首装饰：位置和大小只跟着饰图走；标题左侧、1 倍是缺省值，不写。
+  // 章首装饰：位置、大小、间距只跟着饰图走，对齐和微调只在上方、下方时有；标题左侧、1 倍、跟随标题、不偏移、默认间距不写。
   for (const mode of ['light', 'dark']) {
     const head = copy[mode] && copy[mode].chapterHead;
     if (!head || typeof head !== 'object') continue;
     if (!head.image || (head.placement !== 'top' && head.placement !== 'bottom')) delete head.placement;
     if (!head.image || typeof head.scale !== 'number' || head.scale === 1) delete head.scale;
+    const stacked = !!head.image && (head.placement === 'top' || head.placement === 'bottom');
+    if (!stacked || !['left', 'center', 'right'].includes(head.align)) delete head.align;
+    if (!stacked || typeof head.offset !== 'number' || head.offset === 0) delete head.offset;
+    if (!head.image || typeof head.gap !== 'number' || head.gap < 0) delete head.gap;
     // 首字：不处理时印章图、字占比不写；字占比只跟着印章图走，0.62 是缺省值。
     // 编辑器里下拉存的是字符串，写进包时换回数字。
     const capLines = [2, 3, 4].includes(Number(head.dropCapLines)) ? Number(head.dropCapLines) : 0;
@@ -796,6 +800,13 @@ function usesManyCovers(parts: Json): boolean {
   return Array.isArray(covers) && covers.length > ThemePackageLimits.LEGACY_MAX_COVERS;
 }
 
+/** covers 或 coversDark 超过 16 张：要声明 book-covers-32-v1（只认得 16 张的版本两套都查）。 */
+function usesCovers32(parts: Json): boolean {
+  const book = parts.book || {};
+  const count = (list: unknown): number => (Array.isArray(list) ? list.length : 0);
+  return Math.max(count(book.covers), count(book.coversDark)) > ThemePackageLimits.MID_MAX_COVERS;
+}
+
 export async function buildFiles(project: EditorProject): Promise<FileMap> {
   const parts = normalizedParts(project.parts);
   const used = usedAssetPaths(project);
@@ -813,10 +824,11 @@ export async function buildFiles(project: EditorProject): Promise<FileMap> {
   if (Object.keys(parts).length) requires.add(ThemePackageFeatures.THEME_PARTS);
   if (usesSingleCorner(parts)) requires.add(ThemePackageFeatures.READER_SINGLE_CORNER);
   if (usesManyCovers(parts)) requires.add(ThemePackageFeatures.BOOK_COVERS_16);
+  if (usesCovers32(parts)) requires.add(ThemePackageFeatures.BOOK_COVERS_32);
   if (partsUseBubbleFrameFeature(parts)) requires.add(ThemePackageFeatures.BUBBLE_FRAME);
   if (partsUseBitmapCapOrShelfFrame(parts)) requires.add(ThemePackageFeatures.BITMAP_CAP_SHELF_FRAME);
   if (partsUseColorAlpha(parts) || settingsUseColorAlpha(project.settings)) requires.add(ThemePackageFeatures.COLOR_ALPHA);
-  if (assets.length > ThemePackageLimits.LEGACY_MAX_ASSETS) requires.add(ThemePackageFeatures.ASSETS_128);
+  for (const feature of assetFeaturesFor(assets.length)) requires.add(feature);
   if (project.layout) requires.add(ThemePackageFeatures.READER_LAYOUT);
   if (project.emphasis) requires.add(ThemePackageFeatures.EMPHASIS_RULES);
   if (hasFont) requires.add(ThemePackageFeatures.FONTS);

@@ -194,10 +194,10 @@ test('a package with only dark covers is written as plain covers for older apps'
 
 test('more than 8 covers export with the feature flag older apps need to see', async () => {
   const entries = handWritten();
-  for (let i = 0; i < 16; i++) entries[`night-garden/assets/k${i}.jpg`] = jpg(450, 660, 20 + i);
+  for (let i = 0; i < 32; i++) entries[`night-garden/assets/k${i}.jpg`] = jpg(450, 660, 20 + i);
   const { project } = await io.loadProject(io.readZip(zipSync(entries)));
   const requiresOf = async () => JSON.parse(strFromU8((await io.exportFiles(project)).get('manifest.json'))).requires;
-  assert.equal(io.MAX_COVERS, 16);
+  assert.equal(io.MAX_COVERS, 32);
   // 8 张以内和以前一样，不多声明；深色那套旧版本应用不读，放满也不用声明。
   project.parts.book.covers = Array.from({ length: 8 }, (_, i) => `assets/k${i}.jpg`);
   project.parts.book.coversDark = Array.from({ length: 16 }, (_, i) => `assets/k${i}.jpg`);
@@ -210,9 +210,22 @@ test('more than 8 covers export with the feature flag older apps need to see', a
   // 只填了深色那套时它会写成 covers，超过 8 张同样要声明。
   project.parts.book.covers = [];
   assert.equal((await requiresOf()).includes('book-covers-16-v1'), true);
-  // 一套超过 16 张导出时由格式层拦下。
-  project.parts.book.covers = Array.from({ length: 17 }, (_, i) => `assets/k${i % 16}.jpg`);
-  await assert.rejects(io.exportFiles(project).then((files) => io.verifyFiles(files)), /最多 16 张/);
+  assert.equal((await requiresOf()).includes('book-covers-32-v1'), false);
+  // 任一套超过 16 张要多声明 book-covers-32-v1（只认得 16 张的版本两套都查），深色那套也算。
+  project.parts.book.covers = Array.from({ length: 8 }, (_, i) => `assets/k${i}.jpg`);
+  project.parts.book.coversDark = Array.from({ length: 17 }, (_, i) => `assets/k${i}.jpg`);
+  assert.equal((await requiresOf()).includes('book-covers-32-v1'), true);
+  project.parts.book.covers = Array.from({ length: 32 }, (_, i) => `assets/k${i}.jpg`);
+  project.parts.book.coversDark = Array.from({ length: 32 }, (_, i) => `assets/k${31 - i}.jpg`);
+  const requires32 = await requiresOf();
+  assert.equal(requires32.includes('book-covers-16-v1') && requires32.includes('book-covers-32-v1'), true);
+  const full = await io.loadProject(io.readZip(await io.exportZip(project)));
+  assert.deepEqual(full.problems, []);
+  assert.equal(full.project.parts.book.covers.length, 32);
+  assert.equal(full.project.parts.book.coversDark.length, 32);
+  // 一套超过 32 张导出时由格式层拦下。
+  project.parts.book.covers = Array.from({ length: 33 }, (_, i) => `assets/k${i % 32}.jpg`);
+  await assert.rejects(io.exportFiles(project).then((files) => io.verifyFiles(files)), /最多 32 张/);
 });
 
 test('the dark folder illustration is optional and keeps its own display area', async () => {
@@ -658,6 +671,17 @@ test('chapter head exports only what is set and round-trips', async () => {
   assert.equal(again.project.parts.light.chapterHead.image, 'assets/staff.png');
   assert.equal(again.project.parts.light.chapterHead.placement, 'bottom');
   assert.equal(again.project.parts.light.chapterHead.scale, 1.4);
+  // 横向对齐、左右微调只在上方、下方时写；间距跟着饰图走，0 是紧贴要保留，没设不写。
+  project.parts.light.chapterHead = { image: 'assets/staff.png', placement: 'top', align: 'right', offset: -0.3, gap: 0 };
+  parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.deepEqual(parts.light.chapterHead, { image: 'assets/staff.png', placement: 'top', align: 'right', offset: -0.3, gap: 0 });
+  const placed = await io.loadProject(io.readZip(await io.exportZip(project)));
+  assert.deepEqual(placed.problems, []);
+  assert.deepEqual([placed.project.parts.light.chapterHead.align, placed.project.parts.light.chapterHead.offset,
+    placed.project.parts.light.chapterHead.gap], ['right', -0.3, 0]);
+  project.parts.light.chapterHead = { image: 'assets/staff.png', placement: '', align: 'center', offset: 0.5, gap: 1.2 };
+  parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.deepEqual(parts.light.chapterHead, { image: 'assets/staff.png', gap: 1.2 }, 'side ornaments drop align and offset');
   // 首字：行数在编辑器里是字符串，写进包是数字；不处理时印章图不写，字占比只跟着印章图、缺省值不写。
   project.assets.set('assets/seal.png', { path: 'assets/seal.png', bytes: png(200, 200), kind: 'image', ext: 'png', width: 200, height: 200 });
   project.parts.light.chapterHead = { dropCapLines: '3', dropCapImage: 'assets/seal.png', dropCapColor: '#B5402F', dropCapRatio: 0.7 };

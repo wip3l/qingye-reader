@@ -30,6 +30,9 @@ export class ThemePackageFeatures {
   static readonly READER_SINGLE_CORNER: string = 'reader-single-corner-v1';
   // covers 超过 8 张（现在最多 16 张）；老版本最多收 8 张，多了导入直接报错，所以只在用到时写进 requires。
   static readonly BOOK_COVERS_16: string = 'book-covers-16-v1';
+  // covers 或 coversDark 超过 16 张（现在各最多 32 张）；只认得 16 张的版本两套都按 16 张查，多了导入直接报错，
+  // 所以只在用到时写进 requires。
+  static readonly BOOK_COVERS_32: string = 'book-covers-32-v1';
   // 气泡边框用了位图（PNG / WebP / JPG），或只有边框没有端饰；老版本只收 SVG 边框且要求端饰，导入会直接报错，
   // 所以只在用到时写进 requires。拉伸设置（frameSlice 等）老版本会忽略，不用声明。
   static readonly BUBBLE_FRAME: string = 'bubble-frame-v1';
@@ -38,6 +41,8 @@ export class ThemePackageFeatures {
   static readonly BITMAP_CAP_SHELF_FRAME: string = 'bitmap-cap-shelf-frame-v1';
   // 素材超过 64 个（现在最多 128 个）；老版本最多收 64 个，多了导入直接报错，所以只在用到时写进 requires。
   static readonly ASSETS_128: string = 'assets-128-v1';
+  // 素材超过 128 个（现在最多 192 个）；只认得 128 个的版本多了导入直接报错，所以只在用到时写进 requires。
+  static readonly ASSETS_192: string = 'assets-192-v1';
   // 卡片、输入框、文字、分割线、强调、按钮、危险色，阅读正文与页眉页脚色，听书天空色与面板底色，
   // 或方案里的这些颜色、启动文案颜色用了 #AARRGGBB；老版本这些只收六位，导入会报错或丢掉颜色，所以只在用到时写进 requires。
   static readonly COLOR_ALPHA: string = 'color-alpha-v1';
@@ -53,7 +58,9 @@ export class ThemePackageFeatures {
     ThemePackageFeatures.BUBBLE_FRAME,
     ThemePackageFeatures.BITMAP_CAP_SHELF_FRAME,
     ThemePackageFeatures.ASSETS_128,
-    ThemePackageFeatures.COLOR_ALPHA
+    ThemePackageFeatures.COLOR_ALPHA,
+    ThemePackageFeatures.BOOK_COVERS_32,
+    ThemePackageFeatures.ASSETS_192
   ];
 }
 
@@ -65,36 +72,54 @@ export class ThemePackageLimits {
   static readonly MAX_FONT_BYTES: number = 40 * 1024 * 1024;
   static readonly MAX_VECTOR_BYTES: number = 5 * 1024 * 1024;
   static readonly MAX_JSON_BYTES: number = 1024 * 1024;
-  // 素材总数上限。超过 LEGACY_MAX_ASSETS 时清单要声明 assets-128-v1。
-  static readonly MAX_ASSETS: number = 128;
+  // 素材总数上限。超过 MID_MAX_ASSETS 时清单要声明 assets-192-v1，超过 LEGACY_MAX_ASSETS 时要声明 assets-128-v1。
+  static readonly MAX_ASSETS: number = 192;
+  // 只认得 assets-128-v1 的版本的素材上限。
+  static readonly MID_MAX_ASSETS: number = 128;
   // 老版本应用的素材上限。
   static readonly LEGACY_MAX_ASSETS: number = 64;
   // 素材之外还有 manifest.json、theme.json 和目录条目，留出余量。
-  static readonly MAX_ZIP_ENTRIES: number = 144;
+  static readonly MAX_ZIP_ENTRIES: number = 208;
   static readonly MAX_RULES: number = 200;
   static readonly MAX_NAME_LENGTH: number = 24;
   static readonly MAX_AUTHOR_LENGTH: number = 24;
   static readonly MAX_DESCRIPTION_LENGTH: number = 120;
   static readonly MAX_VERSION_LENGTH: number = 32;
   // 浅色（covers）和深色（coversDark）各自的上限。
-  static readonly MAX_COVERS: number = 16;
+  static readonly MAX_COVERS: number = 32;
+  // 只认得 book-covers-16-v1 的版本的上限（两套都查）：任一套超过它时清单要声明 book-covers-32-v1。
+  static readonly MID_MAX_COVERS: number = 16;
   // 老版本应用的封面上限：covers 超过它时清单要声明 book-covers-16-v1。
   static readonly LEGACY_MAX_COVERS: number = 8;
   static readonly MAX_STARTUP_TEXT_LENGTH: number = 40;
 }
 
-/** 这份清单允许的素材个数：声明了 assets-128-v1 才放到 128 个，否则按老版本的 64 个。 */
+/** 这份清单允许的素材个数：声明了 assets-192-v1 放到 192 个，assets-128-v1 放到 128 个，否则按老版本的 64 个。 */
 export function maxAssetsFor(requires: string[]): number {
-  return requires.includes(ThemePackageFeatures.ASSETS_128) ? ThemePackageLimits.MAX_ASSETS :
+  if (requires.includes(ThemePackageFeatures.ASSETS_192)) return ThemePackageLimits.MAX_ASSETS;
+  return requires.includes(ThemePackageFeatures.ASSETS_128) ? ThemePackageLimits.MID_MAX_ASSETS :
     ThemePackageLimits.LEGACY_MAX_ASSETS;
 }
 
-/** 素材数量超出时的提示：超过 64 个没声明 assets-128-v1 要单独说明。 */
+/** 素材数量超出时的提示：没超总上限、只是少声明了功能时说明要声明哪个。 */
 export function tooManyAssetsMessage(count: number, requires: string[]): string {
-  if (count <= ThemePackageLimits.MAX_ASSETS && !requires.includes(ThemePackageFeatures.ASSETS_128)) {
-    return `主题包素材超过 ${ThemePackageLimits.LEGACY_MAX_ASSETS} 个时 requires 要包含 ${ThemePackageFeatures.ASSETS_128}`;
+  if (count <= ThemePackageLimits.MAX_ASSETS && !requires.includes(ThemePackageFeatures.ASSETS_192)) {
+    if (count > ThemePackageLimits.MID_MAX_ASSETS) {
+      return `主题包素材超过 ${ThemePackageLimits.MID_MAX_ASSETS} 个时 requires 要包含 ${ThemePackageFeatures.ASSETS_192}`;
+    }
+    if (!requires.includes(ThemePackageFeatures.ASSETS_128)) {
+      return `主题包素材超过 ${ThemePackageLimits.LEGACY_MAX_ASSETS} 个时 requires 要包含 ${ThemePackageFeatures.ASSETS_128}`;
+    }
   }
   return '主题包素材数量超出上限';
+}
+
+/** 导出时按素材个数要声明的功能（超过 64 个要 assets-128-v1，再超过 128 个还要 assets-192-v1）。 */
+export function assetFeaturesFor(count: number): string[] {
+  const features: string[] = [];
+  if (count > ThemePackageLimits.LEGACY_MAX_ASSETS) features.push(ThemePackageFeatures.ASSETS_128);
+  if (count > ThemePackageLimits.MID_MAX_ASSETS) features.push(ThemePackageFeatures.ASSETS_192);
+  return features;
 }
 
 export class ThemePackageAssetKinds {
@@ -515,6 +540,18 @@ export class ThemePackageChapterHead {
   placement: string = '';
   /** 饰图大小倍数 0.5–10。左侧时 1 表示和整组标题一样高，上方、下方时 1 表示约一个标题字高。 */
   scale: number = 1;
+  /**
+   * 上方、下方时饰图的横向对齐：CHAPTER_HEAD_ALIGNS 之一，空串跟着读者的标题对齐。左侧时不用（饰图紧贴标题，
+   * 整组跟标题对齐）。旧版本应用不认，按跟随标题显示。
+   */
+  align: string = '';
+  /** 上方、下方时在对齐位置上再左右挪：-1–1，单位是半个版心宽，正数向右；挪不出版心。旧版本应用不认，按 0 显示。 */
+  offset: number = 0;
+  /**
+   * 饰图与标题文字的间距，单位是标题字号，0–CHAPTER_HEAD_GAP_MAX；-1 用默认（上方、下方 0.3，左侧 0.35）。
+   * 留给饰图的空白跟着变，不会压到正文。旧版本应用不认，按默认显示。
+   */
+  gap: number = -1;
   /** 分段标题第一段的颜色（可带透明度）；空串和标题同色。读者没开标题分段时不生效。 */
   numberColor: string = '';
   /**
@@ -557,9 +594,34 @@ export function normalizeDropCapRatio(value: number | null | undefined): number 
   return Math.round(Math.max(DROP_CAP_RATIO_MIN, Math.min(DROP_CAP_RATIO_MAX, value)) * 100) / 100;
 }
 
-/** side：贴版心左边、上下居中于整组标题；top / bottom：在标题上方、下方单独占一行，跟着标题的对齐方式。 */
+/** side：紧贴标题文字、上下居中于整组标题；top / bottom：在标题上方、下方单独占一行，横向按 align 摆。 */
 export const CHAPTER_HEAD_PLACEMENTS: string[] = ['side', 'top', 'bottom'];
 export const CHAPTER_HEAD_PLACEMENT_NAMES: string[] = ['标题左侧', '标题上方', '标题下方'];
+/** 上方、下方饰图的横向对齐；空串跟着读者的标题对齐。 */
+export const CHAPTER_HEAD_ALIGNS: string[] = ['', 'left', 'center', 'right'];
+export const CHAPTER_HEAD_ALIGN_NAMES: string[] = ['跟随标题', '靠左', '居中', '靠右'];
+export const CHAPTER_HEAD_GAP_MAX: number = 2;
+
+export function normalizeChapterHeadAlign(value: string | null | undefined): string {
+  return value === 'left' || value === 'center' || value === 'right' ? value : '';
+}
+
+/** 左右微调：缺省或非法值当 0，夹在 -1–1，保留两位小数。 */
+export function normalizeChapterHeadOffset(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value)) return 0;
+  return Math.round(Math.max(-1, Math.min(1, value)) * 100) / 100;
+}
+
+/** 与标题的间距：缺省、负数或非法值当 -1（用默认），其余夹在 0–CHAPTER_HEAD_GAP_MAX，保留两位小数。 */
+export function normalizeChapterHeadGap(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value) || value < 0) return -1;
+  return Math.round(Math.min(CHAPTER_HEAD_GAP_MAX, value) * 100) / 100;
+}
+
+/** 间距没设时的默认值（单位标题字号）：左侧略宽一点，竖向排列的标题和图之间不显挤。 */
+export function chapterHeadDefaultGap(placement: string): number {
+  return placement === 'top' || placement === 'bottom' ? 0.3 : 0.35;
+}
 /** 方案覆盖里表示“不用章首装饰”（来源主题带了也不显示）。 */
 export const CHAPTER_HEAD_NONE: string = 'none';
 
@@ -569,6 +631,10 @@ export function normalizeChapterHead(value: ThemePackageChapterHead | null | und
   result.image = typeof value.image === 'string' ? value.image : '';
   result.placement = value.placement === 'top' || value.placement === 'bottom' ? value.placement : '';
   result.scale = normalizeChapterHeadScale(value.scale);
+  // 本机旧记录里没有这三项。
+  result.align = normalizeChapterHeadAlign(value.align);
+  result.offset = normalizeChapterHeadOffset(value.offset);
+  result.gap = normalizeChapterHeadGap(value.gap);
   result.numberColor = typeof value.numberColor === 'string' && HEX_COLOR.test(value.numberColor) ?
     value.numberColor.toUpperCase() : '';
   // 本机旧记录里没有首字这几项。只写了印章图没写行数时按 2 行。
@@ -587,7 +653,7 @@ export function chapterHeadIsEmpty(value: ThemePackageChapterHead | null | undef
 }
 
 /**
- * 某个模式下实际用的章首装饰：饰图取这个模式的，没有就用另一种模式的（位置、大小跟着那张图）；
+ * 某个模式下实际用的章首装饰：饰图取这个模式的，没有就用另一种模式的（位置、大小、对齐、微调、间距跟着那张图）；
  * 序号行颜色各模式用各的。什么都没有时返回 null。
  */
 export function chapterHeadFor(parts: ThemePackageParts | null | undefined, dark: boolean): ThemePackageChapterHead | null {
@@ -602,6 +668,9 @@ export function chapterHeadFor(parts: ThemePackageParts | null | undefined, dark
     result.image = imageSource.image;
     result.placement = imageSource.placement;
     result.scale = imageSource.scale;
+    result.align = imageSource.align;
+    result.offset = imageSource.offset;
+    result.gap = imageSource.gap;
   }
   result.numberColor = own.numberColor;
   const capSource = own.dropCapLines > 0 ? own : (other.dropCapLines > 0 ? other : null);
@@ -720,6 +789,17 @@ export function bookHasNoCovers(book: ThemePackageBook | null | undefined): bool
  */
 export function partsUseManyCovers(parts: ThemePackageParts | null | undefined): boolean {
   return !!parts && !!parts.book && bookCoversFor(parts.book, false).length > ThemePackageLimits.LEGACY_MAX_COVERS;
+}
+
+/**
+ * 写进包的 covers 或 coversDark 超过 16 张：导出时清单要声明 book-covers-32-v1（只认得 16 张的版本两套都查）。
+ * 只有深色那套时它写成 covers、不再写 coversDark，和 encodeParts 一致。
+ */
+export function partsUseCovers32(parts: ThemePackageParts | null | undefined): boolean {
+  if (!parts || !parts.book) return false;
+  const light = bookCoversFor(parts.book, false).length;
+  const dark = parts.book.covers.length > 0 && Array.isArray(parts.book.coversDark) ? parts.book.coversDark.length : 0;
+  return Math.max(light, dark) > ThemePackageLimits.MID_MAX_COVERS;
 }
 
 /**
@@ -1981,6 +2061,10 @@ function decodeVariantParts(record: Record<string, Object>, manifest: ThemePacka
     const placement = stringField(head, 'placement').trim();
     parsed.placement = placement === 'top' || placement === 'bottom' ? placement : '';
     parsed.scale = normalizeChapterHeadScale(numberField(head, 'scale'));
+    // 对齐不认得时按跟随标题（以后的版本可能加新值）；没写间距时用默认。
+    parsed.align = normalizeChapterHeadAlign(stringField(head, 'align').trim());
+    parsed.offset = normalizeChapterHeadOffset(numberField(head, 'offset'));
+    parsed.gap = typeof head['gap'] === 'number' ? normalizeChapterHeadGap(numberField(head, 'gap')) : -1;
     parsed.numberColor = colorField(head, 'numberColor', headLabel, true);
     parsed.dropCapImage = partAssetRef(head, 'dropCapImage', manifest,
       [ThemePackageAssetKinds.VECTOR, ThemePackageAssetKinds.IMAGE], headLabel);
@@ -2276,8 +2360,14 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
     };
     parts.book.covers = decodeCovers('covers');
     parts.book.coversDark = decodeCovers('coversDark');
+    if (Math.max(parts.book.covers.length, parts.book.coversDark.length) > ThemePackageLimits.MID_MAX_COVERS &&
+      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_32)) {
+      throw new Error(`主题包的 parts.book.covers、coversDark 超过 ${ThemePackageLimits.MID_MAX_COVERS} 张时 requires 要包含 ` +
+        ThemePackageFeatures.BOOK_COVERS_32);
+    }
     if (parts.book.covers.length > ThemePackageLimits.LEGACY_MAX_COVERS &&
-      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_16)) {
+      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_16) &&
+      !manifest.requires.includes(ThemePackageFeatures.BOOK_COVERS_32)) {
       throw new Error(`主题包的 parts.book.covers 超过 ${ThemePackageLimits.LEGACY_MAX_COVERS} 张时 requires 要包含 ` +
         ThemePackageFeatures.BOOK_COVERS_16);
     }
@@ -2421,6 +2511,9 @@ function encodeVariantParts(variant: ThemePackageVariantParts): Record<string, O
       headRecord['image'] = head.image;
       if (head.placement) headRecord['placement'] = head.placement;
       if (head.scale !== 1) headRecord['scale'] = head.scale;
+      if (head.align) headRecord['align'] = head.align;
+      if (head.offset !== 0) headRecord['offset'] = head.offset;
+      if (head.gap >= 0) headRecord['gap'] = head.gap;
     }
     if (head.numberColor) headRecord['numberColor'] = head.numberColor;
     if (head.dropCapLines > 0) {

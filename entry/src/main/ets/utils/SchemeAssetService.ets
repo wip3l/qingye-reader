@@ -675,17 +675,14 @@ export class SchemeAssetService {
 
   // ---- 章首装饰：写在素材包这个模式的 chapterHead 里，方案覆盖用 pack:<id> 指过来 ----
 
-  /** 上传标题饰图。这个模式原来沿用另一模式那张时，位置和大小接着用那张的。 */
+  /** 上传标题饰图。这个模式原来沿用另一模式那张时，位置、大小、对齐、微调和间距接着用那张的。 */
   static async setChapterHeadImage(context: Context, schemeId: string, uri: string, baseTheme: string,
     dark: boolean): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
       const head = SchemeAssetService.chapterHeadOf(record, dark);
       if (!head.image) {
         const other = SchemeAssetService.chapterHeadOf(record, !dark);
-        if (other.image) {
-          head.placement = other.placement;
-          head.scale = other.scale;
-        }
+        if (other.image) SchemeAssetService.copyChapterHeadLayout(other, head);
       }
       head.image = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.ARTWORK,
         '标题饰图');
@@ -694,11 +691,11 @@ export class SchemeAssetService {
   }
 
   /**
-   * 改饰图的位置和大小。这个模式没有自己的图（沿用另一模式那张）时，先把那张记到这个模式，
-   * 这样改动只影响这个模式。
+   * 改饰图的位置、大小、横向对齐、左右微调和间距（取 layout 里这几项）。这个模式没有自己的图（沿用另一模式那张）时，
+   * 先把那张记到这个模式，这样改动只影响这个模式。
    */
-  static async setChapterHeadLayout(context: Context, schemeId: string, dark: boolean, placement: string,
-    scale: number): Promise<SchemeAssetResult> {
+  static async setChapterHeadLayout(context: Context, schemeId: string, dark: boolean,
+    layout: ThemePackageChapterHead): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       const head = SchemeAssetService.chapterHeadOf(record, dark);
       if (!head.image) {
@@ -706,10 +703,17 @@ export class SchemeAssetService {
         if (!other.image) throw new Error('标题饰图已不存在');
         head.image = other.image;
       }
-      head.placement = placement;
-      head.scale = scale;
+      SchemeAssetService.copyChapterHeadLayout(layout, head);
       SchemeAssetService.storeChapterHead(record, dark, head);
     });
+  }
+
+  private static copyChapterHeadLayout(from: ThemePackageChapterHead, to: ThemePackageChapterHead): void {
+    to.placement = from.placement;
+    to.scale = from.scale;
+    to.align = from.align;
+    to.offset = from.offset;
+    to.gap = from.gap;
   }
 
   /** 序号行颜色；空串改回和标题同色。 */
@@ -727,8 +731,7 @@ export class SchemeAssetService {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       const head = SchemeAssetService.chapterHeadOf(record, dark);
       head.image = '';
-      head.placement = '';
-      head.scale = 1;
+      SchemeAssetService.copyChapterHeadLayout(new ThemePackageChapterHead(), head);
       SchemeAssetService.storeChapterHead(record, dark, head);
     });
   }

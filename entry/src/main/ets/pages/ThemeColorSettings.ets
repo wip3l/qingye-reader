@@ -72,8 +72,14 @@ import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderBackgroundDisplay } from '../utils/ReaderBackgroundDisplay';
 import {
+  CHAPTER_HEAD_ALIGN_NAMES,
+  CHAPTER_HEAD_ALIGNS,
+  CHAPTER_HEAD_GAP_MAX,
   CHAPTER_HEAD_NONE,
   CHAPTER_HEAD_PLACEMENT_NAMES,
+  chapterHeadDefaultGap,
+  normalizeChapterHeadGap,
+  normalizeChapterHeadOffset,
   CHAPTER_HEAD_PLACEMENTS,
   chapterHeadIsEmpty,
   normalizeChapterHead,
@@ -99,6 +105,7 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingNavRow, SettingRow, SettingSwitchRow } from '../components/common/SettingRow';
+import { SettingSegment } from '../components/common/SettingSegment';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { ThemeModeSwitch } from '../components/theme/ThemeModeSwitch';
 import { ImmersiveMaterialSurface } from '../components/ImmersiveMaterialSurface';
@@ -314,6 +321,9 @@ struct ThemeColorSettingsPage {
   @State leadingInsetDrag: number = -1;
   @State trailingInsetDrag: number = -1;
   @State chapterHeadScaleDrag: number = -1;
+  // 拖动左右微调、间距滑块时的临时值（百分数）；NaN 表示没在拖，显示存下来的值。
+  @State chapterHeadOffsetDrag: number = NaN;
+  @State chapterHeadGapDrag: number = NaN;
   @State dropCapRatioDrag: number = -1;
   @State appFontFamily: string = '';
   @State fontLibrary: SchemeFontOption[] = [];
@@ -2654,7 +2664,7 @@ struct ThemeColorSettingsPage {
     .alignItems(VerticalAlign.Top)
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
     if (this.chapterHeadAdjustable()) {
-      SettingRow({ title: '饰图位置', description: '左侧时贴版心左边并对齐标题；上方、下方时单独一行' }) {
+      SettingRow({ title: '饰图位置', description: '左侧时紧贴标题，跟标题一起对齐；上方、下方时单独一行' }) {
         Select(this.chapterHeadPlacementOptions())
           .id('theme_editor_chapter_head_placement')
           .width('44%')
@@ -2678,6 +2688,56 @@ struct ThemeColorSettingsPage {
           .menuBackgroundBlurStyle(BlurStyle.NONE)
           .attributeModifier(ImmersiveMaterialRuntime.selectMenuModifier(this.immersiveLightLevel))
           .onSelect((index: number) => this.setChapterHeadPlacement(index))
+      }
+      if (this.chapterHeadStacked()) {
+        SettingRow({ title: '横向对齐', description: this.chapterHeadAlignHint(), showDivider: false })
+        SettingSegment({
+          labels: CHAPTER_HEAD_ALIGN_NAMES,
+          selected: this.chapterHeadAlignIndex(),
+          onSelect: (index: number) => {
+            this.setChapterHeadAlign(index);
+          }
+        })
+        Column({ space: AppSpacing.XS }) {
+          Row({ space: AppSpacing.MD }) {
+            Text('左右微调')
+              .fontSize(AppFontSize.BODY)
+              .fontColor(this.primaryTextColor())
+              .layoutWeight(1)
+            Text(this.chapterHeadOffsetLabel())
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.subTextColor())
+            if (this.chapterHeadOffsetPercent() !== 0) {
+              Text('归位')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+                .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
+                .accessibilityText('标题饰图左右微调归位')
+                .onClick(() => {
+                  this.setChapterHeadOffset(0);
+                })
+            }
+          }
+          .width('100%')
+          Slider({ value: this.chapterHeadOffsetPercent(), min: -100, max: 100, step: 2, style: SliderStyle.OutSet })
+            .id('theme_editor_chapter_head_offset')
+            .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
+            .width('100%')
+            .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .accessibilityText('标题饰图左右微调')
+            .onChange((value: number, mode: SliderChangeMode) => {
+              if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+                this.setChapterHeadOffset(value);
+              } else {
+                this.chapterHeadOffsetDrag = Math.round(value);
+              }
+            })
+          Text('在对齐位置上再挪，挪不出版心')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
       }
       Column({ space: AppSpacing.XS }) {
         Row() {
@@ -2703,6 +2763,47 @@ struct ThemeColorSettingsPage {
               this.chapterHeadScaleDrag = Math.round(value);
             }
           })
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
+      Column({ space: AppSpacing.XS }) {
+        Row({ space: AppSpacing.MD }) {
+          Text('与标题间距')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(this.primaryTextColor())
+            .layoutWeight(1)
+          Text(this.chapterHeadGapLabel())
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+          if (this.ownChapterHead().gap >= 0) {
+            Text('默认')
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+              .padding({ top: AppSpacing.XS, bottom: AppSpacing.XS })
+              .accessibilityText('标题饰图间距恢复默认')
+              .onClick(() => {
+                this.setChapterHeadGap(-1);
+              })
+          }
+        }
+        .width('100%')
+        Slider({ value: this.chapterHeadGapPercent(), min: 0, max: CHAPTER_HEAD_GAP_MAX * 100, step: 5,
+          style: SliderStyle.OutSet })
+          .id('theme_editor_chapter_head_gap')
+          .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
+          .width('100%')
+          .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .accessibilityText('标题饰图与标题间距')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              this.setChapterHeadGap(value);
+            } else {
+              this.chapterHeadGapDrag = Math.round(value);
+            }
+          })
+        Text('按标题字高计；留白跟着变，不会压到正文')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
       }
       .width('100%')
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.SM })
@@ -7256,6 +7357,48 @@ struct ThemeColorSettingsPage {
     return Math.round(this.ownChapterHead().scale * 100);
   }
 
+  /** 上方、下方才有横向对齐和左右微调；左侧时饰图紧贴标题、跟标题一起对齐。 */
+  chapterHeadStacked(): boolean {
+    const placement = this.ownChapterHead().placement;
+    return placement === 'top' || placement === 'bottom';
+  }
+
+  chapterHeadAlignIndex(): number {
+    return Math.max(0, CHAPTER_HEAD_ALIGNS.indexOf(this.ownChapterHead().align));
+  }
+
+  chapterHeadAlignHint(): string {
+    return this.ownChapterHead().align ? '固定在这一侧，不管读者的标题怎么对齐' : '跟着读者的标题对齐走';
+  }
+
+  chapterHeadOffsetPercent(): number {
+    if (!Number.isNaN(this.chapterHeadOffsetDrag)) return this.chapterHeadOffsetDrag;
+    return Math.round(this.ownChapterHead().offset * 100);
+  }
+
+  chapterHeadOffsetLabel(): string {
+    const percent = this.chapterHeadOffsetPercent();
+    if (percent === 0) return '不偏移';
+    return `${percent > 0 ? '向右' : '向左'} ${Math.abs(percent)}%`;
+  }
+
+  /** 间距没设时滑块停在默认值上。 */
+  chapterHeadGapPercent(): number {
+    if (!Number.isNaN(this.chapterHeadGapDrag)) return this.chapterHeadGapDrag;
+    const head = this.ownChapterHead();
+    return Math.round((head.gap >= 0 ? head.gap : chapterHeadDefaultGap(head.placement)) * 100);
+  }
+
+  chapterHeadGapLabel(): string {
+    const value = `${Math.round(this.chapterHeadGapPercent()) / 100} 字`;
+    return Number.isNaN(this.chapterHeadGapDrag) && this.ownChapterHead().gap < 0 ? `默认 ${value}` : value;
+  }
+
+  /** 这个模式饰图的位置设置副本，改一项后交给 setChapterHeadLayout。 */
+  chapterHeadLayoutCopy(dark: boolean): ThemePackageChapterHead {
+    return normalizeChapterHead(this.ownChapterHead(dark));
+  }
+
   ownChapterHeadNumberColor(): string {
     return this.chapterHeadFromOwnPack() ? this.ownChapterHead().numberColor : '';
   }
@@ -7449,13 +7592,57 @@ struct ThemeColorSettingsPage {
     if (index < 0 || index >= CHAPTER_HEAD_PLACEMENTS.length || index === this.chapterHeadPlacementIndex()) return;
     if (!(await this.ensureAdvanced())) return;
     const dark = this.selectedMode === 'dark';
-    const placement = index === 0 ? '' : CHAPTER_HEAD_PLACEMENTS[index];
-    const scale = this.ownChapterHead(dark).scale;
+    const layout = this.chapterHeadLayoutCopy(dark);
+    layout.placement = index === 0 ? '' : CHAPTER_HEAD_PLACEMENTS[index];
+    await this.saveChapterHeadLayout(dark, layout);
+  }
+
+  private async saveChapterHeadLayout(dark: boolean, layout: ThemePackageChapterHead): Promise<void> {
     const previous = this.ownThemeId();
     await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-      SchemeAssetService.setChapterHeadLayout(getContext(this), this.schemeId, dark, placement, scale),
+      SchemeAssetService.setChapterHeadLayout(getContext(this), this.schemeId, dark, layout),
       '', false, false, '');
     this.syncChapterHeadOverride(previous);
+  }
+
+  async setChapterHeadAlign(index: number): Promise<void> {
+    if (index < 0 || index >= CHAPTER_HEAD_ALIGNS.length || index === this.chapterHeadAlignIndex()) return;
+    if (!(await this.ensureAdvanced())) return;
+    const dark = this.selectedMode === 'dark';
+    const layout = this.chapterHeadLayoutCopy(dark);
+    layout.align = CHAPTER_HEAD_ALIGNS[index];
+    await this.saveChapterHeadLayout(dark, layout);
+  }
+
+  async setChapterHeadOffset(percent: number): Promise<void> {
+    this.chapterHeadOffsetDrag = Math.round(percent);
+    try {
+      if (!(await this.ensureAdvanced())) return;
+      const dark = this.selectedMode === 'dark';
+      const layout = this.chapterHeadLayoutCopy(dark);
+      const offset = normalizeChapterHeadOffset(percent / 100);
+      if (offset === layout.offset) return;
+      layout.offset = offset;
+      await this.saveChapterHeadLayout(dark, layout);
+    } finally {
+      this.chapterHeadOffsetDrag = NaN;
+    }
+  }
+
+  /** 负数改回默认间距。 */
+  async setChapterHeadGap(percent: number): Promise<void> {
+    if (percent >= 0) this.chapterHeadGapDrag = Math.round(percent);
+    try {
+      if (!(await this.ensureAdvanced())) return;
+      const dark = this.selectedMode === 'dark';
+      const layout = this.chapterHeadLayoutCopy(dark);
+      const gap = percent < 0 ? -1 : normalizeChapterHeadGap(percent / 100);
+      if (gap === layout.gap) return;
+      layout.gap = gap;
+      await this.saveChapterHeadLayout(dark, layout);
+    } finally {
+      this.chapterHeadGapDrag = NaN;
+    }
   }
 
   async setChapterHeadScale(percent: number): Promise<void> {
@@ -7463,12 +7650,9 @@ struct ThemeColorSettingsPage {
     try {
       if (!(await this.ensureAdvanced())) return;
       const dark = this.selectedMode === 'dark';
-      const placement = this.ownChapterHead(dark).placement;
-      const previous = this.ownThemeId();
-      await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-        SchemeAssetService.setChapterHeadLayout(getContext(this), this.schemeId, dark, placement,
-          normalizeChapterHeadScale(percent / 100)), '', false, false, '');
-      this.syncChapterHeadOverride(previous);
+      const layout = this.chapterHeadLayoutCopy(dark);
+      layout.scale = normalizeChapterHeadScale(percent / 100);
+      await this.saveChapterHeadLayout(dark, layout);
     } finally {
       this.chapterHeadScaleDrag = -1;
     }

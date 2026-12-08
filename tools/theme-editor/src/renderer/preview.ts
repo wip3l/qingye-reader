@@ -563,9 +563,16 @@ function chapterTitle(e: Effective, fontPx: number, columnWidth: number): HTMLEl
   const url = head ? assetUrl(head.image) : '';
   if (!head || !url) return title;
   const scale = head.scale > 0 ? head.scale : 1;
-  const wrap = h('div', { class: `chapter-head ${head.placement || 'side'}`, 'data-sec': 'chapterHead' });
-  if (head.placement === 'top' || head.placement === 'bottom') {
-    const img = h('img', { src: url, alt: '', style: `height:${fontPx * 0.9 * scale}px;max-width:100%` });
+  const stacked = head.placement === 'top' || head.placement === 'bottom';
+  const gap = head.gap >= 0 ? head.gap : (stacked ? 0.3 : 0.35);
+  const wrap = h('div', { class: `chapter-head ${head.placement || 'side'}`, 'data-sec': 'chapterHead',
+    style: `gap:${fontPx * gap}px` });
+  if (stacked) {
+    // 横向对齐（预览里标题靠左，跟随标题按靠左），再按微调平移半个版心宽的若干倍；预览不夹到版心里。
+    const self = head.align === 'center' ? 'center' : (head.align === 'right' ? 'flex-end' : 'flex-start');
+    const shift = (head.offset || 0) * columnWidth / 2;
+    const img = h('img', { src: url, alt: '', style: `height:${fontPx * 0.9 * scale}px;max-width:100%;` +
+      `align-self:${self};transform:translateX(${shift}px)` });
     if (head.placement === 'top') wrap.append(img, title);
     else wrap.append(title, img);
     return wrap;

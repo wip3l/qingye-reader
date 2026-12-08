@@ -18,9 +18,11 @@ export class ReaderV2ChapterHeadMetrics {
  * 章首饰图的尺寸与位置。尺寸只由标题字号、分段与否和主题设置决定，不依赖标题实际排出几行，
  * 这样先定下留给饰图的宽度再排标题，不会互相影响。
  *
- * - side：高 = 整组标题按每块一行估出的高度 × 倍数，贴版心左边，上下居中于实际的标题组；
+ * - side：高 = 整组标题按每块一行估出的高度 × 倍数，紧贴标题文字，上下居中于实际的标题组；
  *   比标题组高出的部分平分到标题上下边距里。宽度最多占版心的 30%。
- * - top / bottom：高 = 标题字号 × 0.9 × 倍数，单独占一行（算进标题上 / 下边距），左右跟标题的对齐方式。
+ * - top / bottom：高 = 标题字号 × 0.9 × 倍数，单独占一行（算进标题上 / 下边距）。横向按主题的 align 摆
+ *   （空串跟着标题的对齐方式），再按 offset 挪（单位半个版心宽），始终留在版心里。
+ * 饰图与标题文字的间距 = 标题字号 × gap，留位跟着变，所以调大间距也不会压到相邻内容。
  */
 export class ReaderV2ChapterHeadLayout {
   /** 一行标题的行框高相对字号的估计值（含字体自带的上下留白）。 */
@@ -34,6 +36,9 @@ export class ReaderV2ChapterHeadLayout {
     const font = snapshot.titleFontSizePx;
     const aspect = Math.max(0.05, Math.min(20, head.aspect > 0 ? head.aspect : 1));
     const scale = Math.max(0.5, Math.min(10, head.scale > 0 ? head.scale : 1));
+    const stacked = head.placement === 'top' || head.placement === 'bottom';
+    // 与 ThemePackageFormat.chapterHeadDefaultGap 一致；这里不引用格式层，排版模块保持只依赖阅读器自己的类型。
+    const gap = Math.min(2, head.gap >= 0 ? head.gap : (stacked ? 0.3 : 0.35));
     if (head.placement === 'top' || head.placement === 'bottom') {
       // 按标题里最大那一行的字号算：分段时第二行（章名）常被放大，只按第一行（序号）算会出现“章名大、饰图小”。
       const largest = titleBlocks > 1 ? font * Math.max(1, snapshot.titleSecondaryScale) : font;
@@ -45,7 +50,7 @@ export class ReaderV2ChapterHeadLayout {
       }
       result.widthPx = width;
       result.heightPx = height;
-      result.gapPx = font * 0.3;
+      result.gapPx = font * gap;
       if (head.placement === 'top') result.extraTopPx = height + result.gapPx;
       else result.extraBottomPx = height + result.gapPx;
       return result;
@@ -61,7 +66,7 @@ export class ReaderV2ChapterHeadLayout {
     }
     result.widthPx = width;
     result.heightPx = height;
-    result.gapPx = font * 0.35;
+    result.gapPx = font * gap;
     result.reservePx = width + result.gapPx;
     const overflow = Math.max(0, (height - nominal) / 2);
     result.extraTopPx = overflow;
@@ -86,8 +91,11 @@ export class ReaderV2ChapterHeadLayout {
     }
     let left = column.left;
     if (head.placement === 'top' || head.placement === 'bottom') {
-      if (snapshot.titleAlignment === 'center') left = column.left + (column.width() - metrics.widthPx) / 2;
-      else if (snapshot.titleAlignment === 'right') left = column.right - metrics.widthPx;
+      const free = Math.max(0, column.width() - metrics.widthPx);
+      const align = head.align || snapshot.titleAlignment;
+      let offsetPx = align === 'center' ? free / 2 : (align === 'right' ? free : 0);
+      offsetPx += Math.max(-1, Math.min(1, head.offset)) * column.width() / 2;
+      left = column.left + Math.max(0, Math.min(free, offsetPx));
     }
     let top = 0;
     if (head.placement === 'top') {

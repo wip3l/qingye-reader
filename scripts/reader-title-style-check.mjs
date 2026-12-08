@@ -344,9 +344,9 @@ try {
 
   // 章首饰图：左侧时标题每行让出饰图的宽度、饰图上下居中于标题组；上方、下方时算进标题的上、下边距。
   const HeadStyle = sandbox.titleApi.ReaderV2ChapterHeadStyle;
-  const withHead = (placement, scale) => {
+  const withHead = (placement, scale, extra = {}) => {
     input.chapterHead = Object.assign(new HeadStyle(), { image: 'file://head.png', aspect: 0.5, placement, scale,
-      numberColor: 0xFF8D8478 });
+      numberColor: 0xFF8D8478 }, extra);
     const headSnapshot = Snapshot.create(input);
     input.chapterHead = new HeadStyle();
     return [headSnapshot, Paginator.layoutContinuous(document, headSnapshot, [])];
@@ -381,6 +381,22 @@ try {
   assert(bottom.fragments[2].paragraphY - bottomTitleEnd >=
     continuous.fragments[2].paragraphY - (second.paragraphY + second.paragraphHeight) + 22 * 1.5 * 0.9 + topGap - 0.01,
     'body starts below a bottom ornament');
+  // 主题设了横向对齐、左右微调和间距：上方饰图按对齐摆、再挪半个版心宽的若干倍，留在版心里；间距决定留位。
+  const column = sideSnapshot.columnRects[0];
+  const topWidth = topHeight * 0.5;
+  const [rightSnapshot, right] = withHead('top', 2, { align: 'right' });
+  assert.notEqual(rightSnapshot.identity, sideSnapshot.identity, 'alignment is part of the layout identity');
+  assert(Math.abs(right.decorations[0].rect.right - column.right) < 0.01, 'right-aligned ornament ends at the column edge');
+  const [, centred] = withHead('top', 2, { align: 'center', offset: -0.25 });
+  const centredLeft = column.left + (column.width() - topWidth) / 2 - column.width() * 0.125;
+  assert(Math.abs(centred.decorations[0].rect.left - centredLeft) < 0.01, 'offset moves the ornament by half-column units');
+  const [, pushed] = withHead('top', 2, { align: 'left', offset: -1 });
+  assert(Math.abs(pushed.decorations[0].rect.left - column.left) < 0.01, 'offset never leaves the column');
+  const [, spaced] = withHead('top', 2, { gap: 1 });
+  assert(Math.abs(spaced.fragments[0].paragraphY - first.paragraphY - topHeight - 22) < 0.01, 'a wider gap reserves more room');
+  assert(Math.abs(spaced.decorations[0].rect.bottom - (spaced.fragments[0].paragraphY - 22)) < 0.01);
+  const [, sideSpaced] = withHead('side', 1, { gap: 0 });
+  assert(Math.abs(sideSpaced.fragments[0].paragraphX - first.paragraphX - sideWidth) < 0.01, 'zero gap hugs the title');
   console.log('PASS: chapter-head ornament reserves its space beside, above or below the title and tints the number line');
 
   // 首字装饰：首字单独画，首段拆成绕着它的前几行和回到整行的其余部分；两截之间没有段间距，也不多出换行。

@@ -1,4 +1,10 @@
-import { DROP_CAP_STYLE_RAISE, ThemePackageChapterHead } from '../../theme/share/ThemePackageFormat';
+import {
+  DROP_CAP_STYLE_RAISE,
+  normalizeChapterHeadAlign,
+  normalizeChapterHeadGap,
+  normalizeChapterHeadOffset,
+  ThemePackageChapterHead
+} from '../../theme/share/ThemePackageFormat';
 import { ReaderV2ChapterHeadStyle } from '../../core/reader/ReaderV2LayoutSnapshot';
 import { ReaderV2Color } from '../../core/reader/ReaderV2Style';
 import { ReaderRasterAssets } from '../../core/reader/ReaderRasterAssets';
@@ -21,6 +27,9 @@ export class ReaderChapterHead {
         style.aspect = aspect;
         style.placement = tokens.placement === 'top' || tokens.placement === 'bottom' ? tokens.placement : 'side';
         style.scale = tokens.scale > 0 ? tokens.scale : 1;
+        style.align = normalizeChapterHeadAlign(tokens.align);
+        style.offset = normalizeChapterHeadOffset(tokens.offset);
+        style.gap = normalizeChapterHeadGap(tokens.gap);
       }
     }
     if (tokens && titleOn && tokens.numberColor) style.numberColor = ReaderV2Color.parse(tokens.numberColor, 0);

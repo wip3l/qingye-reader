@@ -335,7 +335,7 @@ test('v2 manifest: assets optional, packageId charset, credits and description k
   assert.throws(() => format.decodeManifest(JSON.stringify(manifestV2({ assets: [{ path: 'assets/a.png', kind: 'font' }] }))), /损坏/);
   assert.throws(() => format.decodeManifest(JSON.stringify(manifestV2({ assets: [{ path: 'assets/f.ttf' }] }))), /损坏/,
     'fonts need the fonts-v1 feature');
-  // 素材最多 128 个；超过老版本的 64 个要声明 assets-128-v1，老版本不认得这个功能会提示先更新。
+  // 素材最多 192 个；超过老版本的 64 个要声明 assets-128-v1，再超过 128 个要声明 assets-192-v1，老版本不认得会提示先更新。
   const manyAssets = (count) => Array.from({ length: count }, (_, i) => ({ path: `assets/a${i}.png` }));
   const v2Base = manifestV2().requires;
   assert.equal(format.decodeManifest(JSON.stringify(manifestV2({ assets: manyAssets(64) }))).assets.length, 64);
@@ -343,9 +343,17 @@ test('v2 manifest: assets optional, packageId charset, credits and description k
   const v2Many = manifestV2({ requires: [...v2Base, 'assets-128-v1'], assets: manyAssets(128) });
   assert.equal(format.decodeManifest(JSON.stringify(v2Many)).assets.length, 128);
   assert.throws(() => format.decodeManifest(JSON.stringify(manifestV2({ requires: [...v2Base, 'assets-128-v1'],
-    assets: manyAssets(129) }))), /数量超出上限/);
-  assert.equal(format.ThemePackageLimits.MAX_ASSETS, 128);
+    assets: manyAssets(129) }))), /assets-192-v1/);
+  const v2Most = manifestV2({ requires: [...v2Base, 'assets-128-v1', 'assets-192-v1'], assets: manyAssets(192) });
+  assert.equal(format.decodeManifest(JSON.stringify(v2Most)).assets.length, 192);
+  assert.throws(() => format.decodeManifest(JSON.stringify(manifestV2({ requires: [...v2Base, 'assets-128-v1', 'assets-192-v1'],
+    assets: manyAssets(193) }))), /数量超出上限/);
+  assert.equal(format.ThemePackageLimits.MAX_ASSETS, 192);
+  assert.deepEqual(format.assetFeaturesFor(64), []);
+  assert.deepEqual(format.assetFeaturesFor(65), ['assets-128-v1']);
+  assert.deepEqual(format.assetFeaturesFor(129), ['assets-128-v1', 'assets-192-v1']);
   assert.equal(format.ThemePackageFeatures.KNOWN.includes('assets-128-v1'), true);
+  assert.equal(format.ThemePackageFeatures.KNOWN.includes('assets-192-v1'), true);
   assert.equal(format.assetPathExtension('assets/Cover_01.jpeg'), 'jpg');
   assert.equal(format.assetPathExtension('assets/sub/a.png'), '');
 });
@@ -480,7 +488,10 @@ test('v2 theme: parts resolve by path, settings optional, kinds and required fie
   assert.equal(format.normalizeOrnamentInset(undefined), 1);
   broken(j => { j.ttsPanel.light.glowColor = ''; }, /artwork、skyColor/);
   broken(j => { j.radius.card = 99; }, /0 到 48/);
-  broken(j => { j.book.covers = Array(17).fill('assets/cover_01.jpg'); }, /最多 16 张/);
+  broken(j => { j.book.covers = Array(33).fill('assets/cover_01.jpg'); }, /最多 32 张/);
+  // 任一套超过 16 张要声明 book-covers-32-v1：只认得 16 张的版本两套都查，不认得这个功能会提示先更新。
+  broken(j => { j.book.covers = Array(17).fill('assets/cover_01.jpg'); }, /book-covers-32-v1/);
+  broken(j => { j.book.coversDark = Array(17).fill('assets/cover_02.jpg'); }, /book-covers-32-v1/);
   // 超过老版本的 8 张要声明 book-covers-16-v1，老版本不认得这个功能会提示先更新。
   broken(j => { j.book.covers = Array(9).fill('assets/cover_01.jpg'); }, /book-covers-16-v1/);
   const manyCoversManifest = withAssets(manifestV2({ requires: ['custom-scheme-v1', 'theme-parts-v1', 'book-covers-16-v1'] }), PARTS_FILES);
@@ -497,8 +508,22 @@ test('v2 theme: parts resolve by path, settings optional, kinds and required fie
   assert.equal(format.partsUseManyCovers(decodedManyDark), false);
   decodedManyDark.book.covers = [];
   assert.equal(format.partsUseManyCovers(decodedManyDark), true);
-  assert.equal(format.ThemePackageLimits.MAX_COVERS, 16);
+  assert.equal(format.partsUseCovers32(decodedManyDark), false);
+  const covers32Manifest = withAssets(manifestV2({ requires: ['custom-scheme-v1', 'theme-parts-v1', 'book-covers-32-v1'] }), PARTS_FILES);
+  const covers32 = partsJson();
+  covers32.book.covers = Array(32).fill('assets/cover_01.jpg');
+  covers32.book.coversDark = Array(32).fill('assets/cover_02.jpg');
+  const decoded32 = format.decodeTheme(JSON.stringify({ parts: covers32 }), covers32Manifest).parts;
+  assert.equal(decoded32.book.covers.length, 32);
+  assert.equal(decoded32.book.coversDark.length, 32);
+  assert.equal(format.partsUseCovers32(decoded32), true);
+  decoded32.book.covers = Array(8).fill('assets/cover_01.jpg');
+  assert.equal(format.partsUseCovers32(decoded32), true, 'a full dark set alone needs the feature');
+  decoded32.book.coversDark = Array(16).fill('assets/cover_02.jpg');
+  assert.equal(format.partsUseCovers32(decoded32), false);
+  assert.equal(format.ThemePackageLimits.MAX_COVERS, 32);
   assert.equal(format.ThemePackageFeatures.KNOWN.includes('book-covers-16-v1'), true);
+  assert.equal(format.ThemePackageFeatures.KNOWN.includes('book-covers-32-v1'), true);
   broken(j => { j.logo = 'assets/missing.svg'; }, /不存在/);
   broken(j => { j.bubble = { frame: 'assets/frame.svg' }; }, /需要 cap/);
   // 位图边框、只有边框没有端饰都要声明 bubble-frame-v1；拉伸设置原样读写，越界的夹住、不认得的丢掉。
@@ -659,8 +684,8 @@ test('v2 theme: dark covers are optional, fall back both ways and stay readable 
   assert.equal(decode({ book: bare, logo: 'assets/logo.svg' }).book.coversDark.length, 1);
 
   const bad = partsJson();
-  bad.book.coversDark = Array(17).fill('assets/cover_01.jpg');
-  assert.throws(() => decode(bad), /coversDark 最多 16 张/);
+  bad.book.coversDark = Array(33).fill('assets/cover_01.jpg');
+  assert.throws(() => decode(bad), /coversDark 最多 32 张/);
 });
 
 test('v2 theme: the dark folder illustration follows the same rules as dark covers', () => {
@@ -884,29 +909,44 @@ test('chapter head: decode, per-mode fallback, refs, encode, pack:self', () => {
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;
   const byPath = parts => format.mapPartsAssetRefs(parts, ref => format.findAsset(manifest, format.assetIdFromRef(ref)).path);
   const json = partsJson();
-  json.light.chapterHead = { image: 'assets/logo.svg', placement: 'top', scale: 1.5, numberColor: '#8d8478' };
+  json.light.chapterHead = { image: 'assets/logo.svg', placement: 'top', scale: 1.5, numberColor: '#8d8478',
+    align: 'right', offset: -0.256, gap: 0.8 };
   json.dark.chapterHead = { numberColor: '#99FFFFFF', placement: 'bottom' };
   const parts = byPath(decode(json));
   const noCap = { dropCapLines: 0, dropCapStyle: '', dropCapImage: '', dropCapColor: '', dropCapRatio: 0.62 };
+  const placed = { align: 'right', offset: -0.26, gap: 0.8 };
   assert.deepEqual({ ...parts.light.chapterHead },
-    { image: 'assets/logo.svg', placement: 'top', scale: 1.5, numberColor: '#8D8478', ...noCap });
-  // 深色没写饰图：沿用浅色那张和它的位置、大小，颜色用自己的；自己写的位置没有图可跟，不生效。
+    { image: 'assets/logo.svg', placement: 'top', scale: 1.5, ...placed, numberColor: '#8D8478', ...noCap });
+  // 深色没写饰图：沿用浅色那张和它的位置、大小、对齐、微调、间距，颜色用自己的；自己写的位置没有图可跟，不生效。
   const night = format.chapterHeadFor(parts, true);
-  assert.deepEqual({ ...night }, { image: 'assets/logo.svg', placement: 'top', scale: 1.5, numberColor: '#99FFFFFF', ...noCap });
+  assert.deepEqual({ ...night }, { image: 'assets/logo.svg', placement: 'top', scale: 1.5, ...placed,
+    numberColor: '#99FFFFFF', ...noCap });
   assert.equal(format.partsAssetRefs(parts).includes('assets/logo.svg'), true);
   assert.equal(format.describeParts(parts).includes('章首装饰（标题饰图、序号行颜色）'), true);
   const encoded = format.encodeParts(parts);
-  assert.deepEqual(encoded.light.chapterHead, { image: 'assets/logo.svg', placement: 'top', scale: 1.5, numberColor: '#8D8478' });
+  assert.deepEqual(encoded.light.chapterHead, { image: 'assets/logo.svg', placement: 'top', scale: 1.5, ...placed,
+    numberColor: '#8D8478' });
   assert.deepEqual(encoded.dark.chapterHead, { numberColor: '#99FFFFFF' });
   const exported = new format.ThemePackageTheme();
   exported.parts = parts;
   const again = byPath(format.decodeTheme(format.encodeTheme(exported), manifest).parts);
   assert.equal(again.light.chapterHead.image, 'assets/logo.svg');
+  assert.deepEqual([again.light.chapterHead.align, again.light.chapterHead.offset, again.light.chapterHead.gap], ['right', -0.26, 0.8]);
   assert.equal(again.dark.chapterHead.numberColor, '#99FFFFFF');
   // 缺省值不写；不认得的位置按标题左侧；大小夹在 0.5–10（比正文角饰的 0.5–3 宽）。
   const plain = decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg', placement: 'corner', scale: 12 } } });
   assert.equal(plain.light.chapterHead.placement, '');
   assert.equal(plain.light.chapterHead.scale, 10);
+  // 对齐不认得时跟随标题；微调夹在 -1–1；间距 0 要保留（紧贴），负数或没写用默认（-1），超过 2 夹到 2。
+  assert.deepEqual([plain.light.chapterHead.align, plain.light.chapterHead.offset, plain.light.chapterHead.gap], ['', 0, -1]);
+  const odd = decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg', align: 'middle', offset: 3, gap: 0 } } });
+  assert.deepEqual([odd.light.chapterHead.align, odd.light.chapterHead.offset, odd.light.chapterHead.gap], ['', 1, 0]);
+  assert.equal(format.encodeParts(byPath(odd)).light.chapterHead.gap, 0);
+  assert.equal(decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg', gap: 5 } } }).light.chapterHead.gap, 2);
+  assert.equal(decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg', gap: -3 } } }).light.chapterHead.gap, -1);
+  assert.equal(format.normalizeChapterHead({ image: 'x' }).gap, -1, 'old local records have no gap');
+  assert.equal(format.chapterHeadDefaultGap('top'), 0.3);
+  assert.equal(format.chapterHeadDefaultGap(''), 0.35);
   assert.equal(decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg', scale: 9 } } }).light.chapterHead.scale, 9);
   assert.deepEqual(format.encodeParts(byPath(decode({ ...partsJson(), light: { chapterHead: { image: 'assets/logo.svg' } } }))).light.chapterHead,
     { image: 'assets/logo.svg' });
@@ -1071,7 +1111,7 @@ test('comment bubble image and custom ornament: decode, per-mode fallback, refs,
 test('installed pack record keeps every parts field when read back', async () => {
   // 本机记录读回时逐个字段拷贝：ThemePackageParts 加了字段而这里没跟上，装好的包重启后就丢那一部分。
   const { readFileSync } = await import('node:fs');
-  const store = readFileSync(path.join(projectRoot, 'entry', 'src', 'main', 'ets', 'utils', 'ThemePackStore.ets'), 'utf8');
+  const store = readFileSync(path.join(projectRoot, 'entry', 'src', 'main', 'ets', 'utils', 'ThemePackStore.ets'), 'utf8').replace(/\r\n/g, '\n');
   const start = store.indexOf('private static normalizeParts(');
   assert(start >= 0);
   const body = store.substring(start, store.indexOf('\n  }\n', start));

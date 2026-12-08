@@ -44,6 +44,7 @@ import {
   kindForExtension,
   mapPartsAssetRefs,
   maxAssetsFor,
+  assetFeaturesFor,
   maxBytesForKind,
   mergeRules,
   navigationIsEmpty,
@@ -52,6 +53,7 @@ import {
   packThemeId,
   partsAssetRefs,
   partsUseManyCovers,
+  partsUseCovers32,
   partsUseBubbleFrameFeature,
   partsUseBitmapCapOrShelfFrame,
   partsUseColorAlpha,
@@ -327,6 +329,9 @@ export class ThemePackageService {
         if (partsUseManyCovers(bundled.record.parts)) {
           manifest.requires.push(ThemePackageFeatures.BOOK_COVERS_16);
         }
+        if (partsUseCovers32(bundled.record.parts)) {
+          manifest.requires.push(ThemePackageFeatures.BOOK_COVERS_32);
+        }
         if (partsUseBubbleFrameFeature(bundled.record.parts)) {
           manifest.requires.push(ThemePackageFeatures.BUBBLE_FRAME);
         }
@@ -438,8 +443,8 @@ export class ThemePackageService {
       if (manifest.assets.length > ThemePackageLimits.MAX_ASSETS) {
         throw new Error('主题素材过多，无法导出');
       }
-      if (manifest.assets.length > ThemePackageLimits.LEGACY_MAX_ASSETS) {
-        manifest.requires.push(ThemePackageFeatures.ASSETS_128);
+      for (const feature of assetFeaturesFor(manifest.assets.length)) {
+        manifest.requires.push(feature);
       }
 
       ThemePackageService.writeText(`${pkgDir}/manifest.json`, encodeManifest(manifest));

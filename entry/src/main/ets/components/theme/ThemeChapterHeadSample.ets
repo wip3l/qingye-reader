@@ -1,14 +1,20 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { text } from '@kit.ArkGraphics2D';
 import { image } from '@kit.ImageKit';
-import { DROP_CAP_STYLE_RAISE, ThemePackageChapterHead } from '../../theme/share/ThemePackageFormat';
+import {
+  chapterHeadDefaultGap,
+  DROP_CAP_STYLE_RAISE,
+  normalizeChapterHeadGap,
+  ThemePackageChapterHead
+} from '../../theme/share/ThemePackageFormat';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
 import { ReaderRasterAssets } from '../../core/reader/ReaderRasterAssets';
 
 /**
  * 主题预览（编辑器预览、主题详情的阅读页）里的章首装饰：标题饰图、序号行颜色、首字装饰。
  * 阅读页用自绘排版（ReaderV2ChapterHeadLayout、ReaderV2Paginator 的首字），这里用 ArkUI 组件按同一套比例画个样子：
- * - 饰图左侧时高 = 整组标题按每块一行估出的高度 × 倍数，宽最多占 30%；上方、下方时高 = 最大那行（标题名）的字号 × 0.9 × 倍数。
+ * - 饰图左侧时高 = 整组标题按每块一行估出的高度 × 倍数，宽最多占 30%；上方、下方时高 = 最大那行（标题名）的字号 × 0.9 × 倍数，
+ *   横向按主题的对齐和微调摆（预览里标题靠左，“跟随标题”按靠左）；与标题的间距 = 标题字号 × gap。
  * - 有序号行颜色时把标题画成分段的样子：序号一行用这个颜色、字号是标题名的 1/1.4（阅读页分段标题的默认比例）。
  * - 首字方框 = (行数 − 1) × 行距 + 首行文字高 − 0.1 字号，首段前几行让出方框宽 + 0.3 字号。
  *   放大样式方框一样大，段落整体下移 (行数 − 1) 行，方框底边对齐第一行文字，只有第一行让出位置。
@@ -53,6 +59,12 @@ export class ThemeChapterHeadSampleMetrics {
     return head.placement !== 'top' && head.placement !== 'bottom';
   }
 
+  /** 与标题的间距（单位标题字号），没设时用默认。 */
+  static gap(head: ThemePackageChapterHead): number {
+    const gap = normalizeChapterHeadGap(head.gap);
+    return gap >= 0 ? gap : chapterHeadDefaultGap(head.placement);
+  }
+
   /** 标题区（含饰图）的高度上限；左侧饰图被 30% 宽度限住时实际会矮一些。 */
   static estimateHeight(head: ThemePackageChapterHead, titleSize: number, numberText: string): number {
     const number = ThemeChapterHeadSampleMetrics.showsNumber(head, numberText);
@@ -61,7 +73,7 @@ export class ThemeChapterHeadSampleMetrics {
     const scale = ThemeChapterHeadSampleMetrics.scale(head);
     if (ThemeChapterHeadSampleMetrics.side(head)) return Math.max(textHeight, textHeight * scale);
     const base = ThemeChapterHeadSampleMetrics.baseSize(titleSize, number);
-    return textHeight + titleSize * 0.9 * scale + base * 0.3;
+    return textHeight + titleSize * 0.9 * scale + base * ThemeChapterHeadSampleMetrics.gap(head);
   }
 
   /** 正文第一个字能不能做首字（和阅读页一样只认汉字）。 */
@@ -140,7 +152,8 @@ export struct ThemeChapterHeadTitle {
       .margin({
         bottom: edge === 'top' ? this.artworkGap() : 0,
         right: edge === 'side' ? this.artworkGap() : 0,
-        top: edge === 'bottom' ? this.artworkGap() : 0
+        top: edge === 'bottom' ? this.artworkGap() : 0,
+        left: edge === 'side' ? 0 : this.artworkLeft()
       })
       .objectFit(ImageFit.Contain)
       .draggable(false)
@@ -159,7 +172,17 @@ export struct ThemeChapterHeadTitle {
   }
 
   artworkGap(): number {
-    return this.base() * (ThemeChapterHeadSampleMetrics.side(this.head) ? 0.35 : 0.3);
+    return this.base() * ThemeChapterHeadSampleMetrics.gap(this.head);
+  }
+
+  /** 上方、下方饰图离左边的距离：按对齐（跟随标题按靠左）定位置，再挪 offset 个半宽，留在宽度里。 */
+  artworkLeft(): number {
+    if (this.boxWidth <= 0) return 0;
+    const free = Math.max(0, this.boxWidth - this.artworkWidth());
+    const align = this.head.align;
+    let left = align === 'center' ? free / 2 : (align === 'right' ? free : 0);
+    left += Math.max(-1, Math.min(1, this.head.offset || 0)) * this.boxWidth / 2;
+    return Math.max(0, Math.min(free, left));
   }
 
   /** 先按高度定尺寸，超出可用宽度（左侧时 30%）再按宽度缩。 */

@@ -48,7 +48,7 @@ my-theme/
 | `description` | 否 | 一句话说明，最多 120 个字符，显示在主题详情。 |
 | `baseTheme` | 否 | 包里没写的部件回退到哪个内置主题，默认 `plain-default`。内置主题 ID 见主题开发指南。选付费主题时，导入的人没有那套主题，基底会换成 `plain-default`（导入预览里会列出）；要所有人看到一样的效果，就用 `plain-default` 或把部件都写进包里。`obsidian-archive`、`celestial-vault` 这类专属主题不要作基底。 |
 | `baseRevision` | 否 | `baseTheme` 里 `plain-default` 指哪一版默认主题。写 `2` 表示现在的默认主题“素笺”；不写时按改版前的“原默认主题”（`plain-base`：灰白、没有封面边框和章首饰图）补齐没写的部件，旧包导入后样子不变。想让没写的部件跟随素笺就写 `2`。 |
-| `requires` | 是 | 至少包含 `custom-scheme-v1`；带 `parts` 时必须包含 `theme-parts-v1`；带字体文件时包含 `fonts-v1`；带 `layout` 时包含 `reader-layout-v1`；带 `emphasis` 时包含 `emphasis-rules-v3`；阅读页角饰只有左上或右下一张时包含 `reader-single-corner-v1`；`covers` 超过 8 张时包含 `book-covers-16-v1`；气泡边框是位图或只有边框没有端饰时包含 `bubble-frame-v1`；气泡端饰或书架边框是位图时（深色那张也算）包含 `bitmap-cap-shelf-frame-v1`；素材超过 64 个时包含 `assets-128-v1`（旧版本应用最多只收 64 个）；界面配色、阅读文字色、朗读面板颜色或方案设置里的这些颜色用了 `#AARRGGBB` 时包含 `color-alpha-v1`（旧版本应用这些颜色只收六位）。 |
+| `requires` | 是 | 至少包含 `custom-scheme-v1`；带 `parts` 时必须包含 `theme-parts-v1`；带字体文件时包含 `fonts-v1`；带 `layout` 时包含 `reader-layout-v1`；带 `emphasis` 时包含 `emphasis-rules-v3`；阅读页角饰只有左上或右下一张时包含 `reader-single-corner-v1`；`covers` 超过 8 张时包含 `book-covers-16-v1`；`covers` 或 `coversDark` 超过 16 张时包含 `book-covers-32-v1`；气泡边框是位图或只有边框没有端饰时包含 `bubble-frame-v1`；气泡端饰或书架边框是位图时（深色那张也算）包含 `bitmap-cap-shelf-frame-v1`；素材超过 64 个时包含 `assets-128-v1`（旧版本应用最多只收 64 个），超过 128 个时再包含 `assets-192-v1`；界面配色、阅读文字色、朗读面板颜色或方案设置里的这些颜色用了 `#AARRGGBB` 时包含 `color-alpha-v1`（旧版本应用这些颜色只收六位）。 |
 | `assets` | 否 | 可以不写：应用导入时枚举 `assets/` 目录。写了就按 `[{ "path": "assets/x.png", "sha256": "...", "size": 123 }]` 登记，`sha256` 和 `size` 可省略，写了会核对。 |
 | `credits` | 否 | 再导出的混搭方案记录原主题包：`{ "packageId", "name", "author" }`。手写包不用填。 |
 
@@ -87,8 +87,8 @@ my-theme/
 | | `search`、`searchSelected` | 旧版本应用底栏“搜索”页签的图标。本应用读包时照收但不显示；旧版本应用要求有 `search` 才肯导入，应用和桌面编辑器导出时缺了就用 `explore`（与 `exploreSelected`）的图标补上。 |
 | | `labels` | 写 `hidden` 时底栏只显示图标，不显示“书架”等文字。 |
 | `navigationDark` | 同 `navigation` 的图标字段 | 可选：深色模式单独的图标，每一项都可以不写，没写的沿用 `navigation`；给了深色普通图标却没给深色选中态时，选中也用深色普通图标。没有 `navigation` 时整节不读，`labels` 只看 `navigation`。SVG 图标本来就按主题色着色，一般只有彩色位图才需要另给。旧版本应用会忽略。 |
-| `book` | `covers`、`shelfFrame`、`shelfFolder` | 书籍封面数组（最多 16 张，书架按书轮播；超过 8 张时 `requires` 要包含 `book-covers-16-v1`，旧版本应用最多只收 8 张）、书架边框（SVG 或透明底位图；用位图时 `requires` 要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新）、分组文件夹插画。 |
-| | `coversDark` | 可选：深色模式单独的一套封面（最多 16 张）。不写时深色模式也用 `covers`。和 `covers` 张数相同、顺序对应时，同一本书切换深浅色落在同一序号上，适合放同一幅画的两个版本。旧版本应用会忽略，两种模式都显示 `covers`，所以 `covers` 要始终写。 |
+| `book` | `covers`、`shelfFrame`、`shelfFolder` | 书籍封面数组（最多 32 张，书架按书轮播；超过 8 张时 `requires` 要包含 `book-covers-16-v1`，超过 16 张时还要包含 `book-covers-32-v1`，旧版本应用最多只收 8 张或 16 张）、书架边框（SVG 或透明底位图；用位图时 `requires` 要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新）、分组文件夹插画。 |
+| | `coversDark` | 可选：深色模式单独的一套封面（最多 32 张；超过 16 张时 `requires` 要包含 `book-covers-32-v1`）。不写时深色模式也用 `covers`。和 `covers` 张数相同、顺序对应时，同一本书切换深浅色落在同一序号上，适合放同一幅画的两个版本。旧版本应用会忽略，两种模式都显示 `covers`，所以 `covers` 要始终写。 |
 | | `shelfFrameDark` | 可选：深色模式单独的书架边框，格式要求同 `shelfFrame`（这张是位图也要声明 `bitmap-cap-shelf-frame-v1`）。边框按原色显示，深色描边在深色书架上看不清时再给。不写时深色模式也用 `shelfFrame`。旧版本应用会忽略，两种模式都显示 `shelfFrame`。 |
 | | `shelfFolderDark` | 可选：深色模式单独的文件夹插画。不写时深色模式也用 `shelfFolder`。旧版本应用会忽略，两种模式都显示 `shelfFolder`。 |
 | | `noShelfFrame`、`noShelfFrameDark`、`noShelfFolder`、`noShelfFolderDark` | 可选，写 `true`：这个模式不画书架边框 / 分组不用文件夹插画（照普通分组样式画），而不是沿用基底主题的那张。只在同一模式没有对应图片时起作用；深色既没图又没写 `…Dark` 时跟着浅色。浅色写了 `noShelfFrame` 又给了 `shelfFrameDark` 时，深色那张照样写在 `shelfFrameDark`，不并到 `shelfFrame`（文件夹同理）。旧版本应用会忽略，显示基底主题的那张。 |
@@ -218,9 +218,12 @@ my-theme/
 
 `light.chapterHead`、`dark.chapterHead` 给每章的标题加一张饰图，可以单独给序号行上色，还可以把正文第一个字放大。字段都可以不写：
 
-- `image`：饰图，SVG 或透明底位图。只写了一种模式时另一种模式沿用它（连同 `placement`、`scale`）。
-- `placement`：`side`（缺省，标题左侧）、`top`（标题上方）、`bottom`（标题下方）。左侧时饰图贴版心左边、上下居中于整组标题，标题在剩下的宽度里按读者设的对齐方式排；上方、下方时饰图单独占一行，左右跟着标题的对齐方式。
-- `scale`：大小倍数 0.5–2，缺省 1。左侧时 1 表示和整组标题一样高（按每段标题一行估算，宽度最多占版心的 30%）；上方、下方时 1 表示约 0.9 个标题字高。
+- `image`：饰图，SVG 或透明底位图。只写了一种模式时另一种模式沿用它（连同 `placement`、`scale`、`align`、`offset`、`gap`）。
+- `placement`：`side`（缺省，标题左侧）、`top`（标题上方）、`bottom`（标题下方）。左侧时饰图紧贴标题文字、上下居中于整组标题，和标题一起按读者设的对齐方式排；上方、下方时饰图单独占一行，横向按 `align` 摆。
+- `scale`：大小倍数 0.5–10，缺省 1。左侧时 1 表示和整组标题一样高（按每段标题一行估算，宽度最多占版心的 30%）；上方、下方时 1 表示约 0.9 个标题字高。
+- `align`：上方、下方时饰图的横向对齐，`left`、`center` 或 `right`；不写时跟着读者的标题对齐。左侧时不生效。旧版本应用不认，按跟随标题显示。
+- `offset`：上方、下方时在对齐位置上再左右挪，-1–1，单位是半个版心宽，正数向右；缺省 0。饰图始终留在版心里。左侧时不生效。
+- `gap`：饰图与标题文字的间距，单位是标题字号，0–2；不写时上方、下方 0.3，左侧 0.35。给饰图留的空白跟着变，不会压到正文。
 - `numberColor`：分段标题第一段（“第十二章”那一行）的颜色，可带透明度；不写时和标题同色。读者在阅读设置里开了标题分段才生效，各模式写各的。
 
 - `dropCapLines`：首字装饰占几行，`2`、`3` 或 `4`；不写表示不处理。这个模式没写时沿用另一种模式的整套首字设置。
@@ -307,7 +310,7 @@ my-theme/
 限制：
 
 - SVG 必须自包含：不得出现 `<script>`、`<image>`、`<use>`、`<filter>`、`<foreignObject>`、`href=`、`url(`，单个不超过 5 MB。
-- 位图单个不超过 25 MB，字体单个不超过 40 MB，素材总数不超过 128 个（超过 64 个时 `requires` 要包含 `assets-128-v1`），整包不超过 80 MB，解压后不超过 160 MB。
+- 位图单个不超过 25 MB，字体单个不超过 40 MB，素材总数不超过 192 个（超过 64 个时 `requires` 要包含 `assets-128-v1`，超过 128 个时还要包含 `assets-192-v1`），整包不超过 80 MB，解压后不超过 160 MB。
 - 文件扩展名必须与实际格式一致（按文件头识别），`jpeg` 按 `jpg` 处理。
 - 素材只能放在 `assets/` 一层，文件名 `[A-Za-z0-9][A-Za-z0-9_-]*`。
 
