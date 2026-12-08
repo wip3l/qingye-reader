@@ -71,8 +71,6 @@ struct MimoVoicesPage {
   @State roleLocked: boolean = true;
   @State rolePresetId: string = '';
   @State rolePresetName: string = '';
-  @State roleVersion: number = 1;
-  @State roleHasUpdate: boolean = false;
   @State roleEvidence: string = '';
   @State schemeIds: string[] = [];
   @State previewName: string = '';
@@ -311,13 +309,10 @@ struct MimoVoicesPage {
     if (!role) { this.error = '人物档案不存在'; return; }
     this.editName = role.name; this.editAge = role.age || 'unknown'; this.editGender = role.gender || 'unknown';
     this.roleLocked = role.locked; this.roleEvidence = role.ageEvidence || '暂无可靠年龄依据，可手动纠正';
-    this.chooseRolePreset(MimoVoicePolicy.rolePreset(role)); this.dirty = false;
+    this.chooseRolePreset(MimoVoicePolicy.rolePreset(role, MimoStore.library())); this.dirty = false;
   }
   private chooseRolePreset(preset: MimoVoicePreset): void {
     this.selectedRolePreset = MimoVoicePolicy.clone(preset); this.rolePresetId = preset.id; this.rolePresetName = preset.name;
-    this.roleVersion = preset.revision;
-    const latest = this.presets.find((p: MimoVoicePreset): boolean => p.id === preset.id);
-    this.roleHasUpdate = !!latest && latest.revision !== preset.revision;
     this.dirty = true;
   }
   private matchRole(): void {
@@ -479,7 +474,7 @@ struct MimoVoicesPage {
         }
         if (!this.presetEnabled(preset)) { this.presetMeta('已禁用', ThemeRuntime.dangerColor(this.dark)) }
       }.width('100%')
-      Text(preset.prompt || '无额外提示词').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark))
+      Text(preset.prompt || '未填写，按默认有声书讲述').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark))
         .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
     }
     .alignItems(HorizontalAlign.Start).width('100%').padding(AppSpacing.LG)
@@ -559,7 +554,7 @@ struct MimoVoicesPage {
         onSelect: (i: number) => { this.editAge = MIMO_AGES[i]; this.dirty = true; } })
       MimoVoiceSelectRow({ title: '适用性别', choices: MIMO_GENDER_LABELS, selection: MimoVoicePolicy.genderLabel(this.editGender),
         onSelect: (i: number) => { this.editGender = MIMO_GENDERS[i]; this.dirty = true; } })
-      TextArea({ text: this.editPrompt, placeholder: '描述声音与表达习惯，不放入待朗读正文' }).height(180).maxLength(1200)
+      TextArea({ text: this.editPrompt, placeholder: '写这个人怎么说话：性格、语气、节奏、停顿。嗓音由上面的音色决定，写年龄性别换不了嗓子' }).height(180).maxLength(1200)
         .fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.primaryTextColor(this.dark)).backgroundColor(ThemeRuntime.inputColor(this.dark))
         .onChange((text: string) => { if (text !== this.editPrompt) { this.editPrompt = text; this.dirty = true; } })
       this.hint('最多 1200 字。年龄标签用于匹配，儿童演绎效果需试听确认。朗读倍速仍由播放器统一管理。')
@@ -686,15 +681,7 @@ struct MimoVoicesPage {
         isOn: this.roleLocked, showDivider: false, onChange: (flag: boolean) => { this.roleLocked = flag; this.dirty = true; } })
     }.backgroundColor(ThemeRuntime.cardColor(this.dark)).borderRadius(ThemeRuntime.cardRadius())
     this.hint(this.editName + ' · ' + this.roleEvidence)
-    this.hint('当前绑定使用第 ' + this.roleVersion + ' 版提示词；修改预设不会自动改变已有绑定。')
-    if (this.roleHasUpdate) {
-      Button('使用该预设最新版本').fontSize(AppFontSize.BODY).width('100%')
-        .backgroundColor(ThemeRuntime.softFillColor(this.dark)).fontColor(ThemeRuntime.primaryTextColor(this.dark))
-        .onClick(() => {
-          const latest = this.presets.find((p: MimoVoicePreset): boolean => p.id === this.rolePresetId);
-          if (latest) this.chooseRolePreset(latest);
-        })
-    }
+    this.hint('修改预设的提示词后，绑定它的人物会一起使用新版本。')
     Button('按当前方案匹配一次').fontSize(AppFontSize.BODY).width('100%').backgroundColor(ThemeRuntime.softFillColor(this.dark))
       .fontColor(ThemeRuntime.primaryTextColor(this.dark)).onClick(() => this.matchRole())
     Button('试听当前声音').fontSize(AppFontSize.BODY).width('100%').backgroundColor(ThemeRuntime.softFillColor(this.dark))

@@ -18,7 +18,8 @@ export class MimoPreviewSession {
     if (!text.trim() || text.length > 300) throw new Error('请输入 1～300 字的试听文字');
     const snapshot = MimoVoicePolicy.clone(preset);
     if (original) snapshot.prompt = '';
-    const style = MimoVoicePolicy.prompt(snapshot, '平静', '自然', 1);
+    // “原声对比”不带任何风格指令，听的是音色本身；其余试听与朗读用同一套指令。
+    const style = original ? '' : MimoVoicePolicy.prompt(snapshot, '自然', 1);
     const cancel = (): void => { if (generation === this.generation) this.stop(); };
     MimoStore.onCredentialsChanged.push(cancel);
     try {
@@ -28,7 +29,7 @@ export class MimoPreviewSession {
       if (!key) throw new Error('请先配置 MiMo API Key');
       const dir = (AppStorage.get<string>('appCacheDir') || '') + '/mimo_preview';
       if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
-      const path = dir + '/' + MimoStore.hash('pcm24-preview-v1:' + MimoStore.load().namespace + snapshot.voice + style + text) + '.pcm';
+      const path = dir + '/' + MimoStore.hash('pcm24-preview-v2:' + MimoStore.load().namespace + snapshot.voice + style + text) + '.pcm';
       let pcm: ArrayBuffer | null = null;
       try {
         const size = fs.statSync(path).size;

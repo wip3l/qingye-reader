@@ -3,7 +3,7 @@ import { MimoAnalysis, MimoAssignment, MimoRole, MimoUnit, MimoPolicy, MIMO_VOIC
 import { AnalysisTruncatedError, MimoAnalysisTarget, MimoClient } from './MimoClient';
 import { TtsAudioDecodeTask } from '../../core/concurrency/TtsAudioDecodeTask';
 import { MimoBookCast, MimoStore } from './MimoStore';
-import { MimoVoicePolicy, MimoVoicePreset, MIMO_AGES, MIMO_GENDERS } from '../../core/mimo/MimoVoicePolicy';
+import { MimoVoiceLibrary, MimoVoicePolicy, MIMO_AGES, MIMO_GENDERS } from '../../core/mimo/MimoVoicePolicy';
 import { TtsPcmAudioPlayer } from '../TtsPcmAudioPlayer';
 import { CastVoicePolicy, CastVoiceRef } from '../../core/mimo/CastVoicePolicy';
 import { CastVoiceStore } from './CastVoiceStore';
@@ -401,7 +401,7 @@ export class MimoReadingSession {
   private readAudio(path: string): ArrayBuffer | null {
     try {
       const size = fs.statSync(path).size;
-      if (size <= 0 || size > 4 * 1024 * 1024 || size % 2 !== 0) return null;
+      if (size <= 0 || size > 8 * 1024 * 1024 || size % 2 !== 0) return null;
       const file = fs.openSync(path, fs.OpenMode.READ_ONLY);
       try { const data = new ArrayBuffer(size); return fs.readSync(file.fd, data) === size ? data : null; }
       finally { fs.closeSync(file); }
@@ -627,10 +627,10 @@ export class MimoReadingSession {
 
   /** Builds the request starting at `index`, merging following units up to `limit` (exclusive). */
   private segment(units: MimoUnit[], index: number, limit: number, options: MimoReadingOptions,
-    cast: MimoBookCast, multi: boolean, configuredPreset: MimoVoicePreset, namespace: string, audioDir: string,
+    cast: MimoBookCast, multi: boolean, library: MimoVoiceLibrary, namespace: string, audioDir: string,
     castOn: boolean = false): MimoSegment {
     const defaultPreset = multi || cast.roles[0].manual === true ?
-      MimoVoicePolicy.rolePreset(cast.roles[0]) : configuredPreset;
+      MimoVoicePolicy.rolePreset(cast.roles[0], library) : MimoVoicePolicy.latest(library, library.defaultPreset);
     const roleOf = (unit: MimoUnit, key: string): MimoRole => {
       let corrected = multi ? cast.corrections.find((item): boolean => item.key === key) : undefined;
       const utterance = unit.utterance;
@@ -645,13 +645,14 @@ export class MimoReadingSession {
       const roleId = multi ? (corrected?.roleId || unit.roleId) : 'narrator';
       return cast.roles.find((item: MimoRole): boolean => item.id === roleId) || cast.roles[0];
     };
+    // 风格指令只描述这个人怎么说话（同一人物各句相同，才合得进同一次请求）；每句的情绪改用正文开头的音频标签。
     const styleOf = (unit: MimoUnit): string => {
       if (castOn) return '';
-      const emotion = cast.emotion === '克制' ? '平静' : unit.emotion;
       const role = roleOf(unit, MimoReadingSession.correctionKey(options.chapter, options.sourceOffset + unit.start, unit.text));
-      const preset = multi ? MimoVoicePolicy.rolePreset(role) : defaultPreset;
-      return MimoVoicePolicy.prompt(preset, multi ? emotion : '平静', cast.emotion, options.speed);
+      const preset = multi ? MimoVoicePolicy.rolePreset(role, library) : defaultPreset;
+      return MimoVoicePolicy.prompt(preset, cast.emotion, options.speed);
     };
+    const tagOf = (unit: MimoUnit): string => multi ? MimoVoicePolicy.emotionTag(unit.emotion, cast.emotion) : '';
     const keyOf = (unit: MimoUnit): string =>
       MimoReadingSession.correctionKey(options.chapter, options.sourceOffset + unit.start, unit.text);
     const head = units[index];
@@ -660,16 +661,18 @@ export class MimoReadingSession {
     segment.last = index;
     segment.keys = [keyOf(head)];
     segment.role = roleOf(head, segment.keys[0]);
-    segment.voice = multi ? segment.role.voice : defaultPreset.voice;
-    const spokenPreset = multi ? MimoVoicePolicy.rolePreset(segment.role) : defaultPreset;
+    const spokenPreset = multi ? MimoVoicePolicy.rolePreset(segment.role, library) : defaultPreset;
+    // 音色跟着预设走：编辑预设换了基础音色时，绑定它的人物也换（role.voice 是绑定那一刻的副本）。
+    segment.voice = spokenPreset.voice;
     segment.presetName = spokenPreset.id ? spokenPreset.name : '';
     segment.style = styleOf(head);
+    const tag = tagOf(head);
     let text = head.text;
     for (let next = index + 1; next < limit; next++) {
       const unit = units[next];
       const key = keyOf(unit);
-      if (roleOf(unit, key).id !== segment.role.id || styleOf(unit) !== segment.style ||
-        !MimoPolicy.canMerge(text, unit.text)) break;
+      if (roleOf(unit, key).id !== segment.role.id || styleOf(unit) !== segment.style || tagOf(unit) !== tag ||
+        !MimoPolicy.canMerge(text, unit.text, !castOn && segment.role.id === 'narrator')) break;
       text += unit.text;
       segment.keys.push(key);
       segment.last = next;
@@ -688,10 +691,12 @@ export class MimoReadingSession {
       return segment;
     }
     // 和其他朗读方式一样先整理再送：原文段首的缩进空格、换行等直接送给 MiMo 时，它偶尔会在正文前念出
-    // “点号井号斜杠”之类的杂音。v3：整理后的文本与新的风格提示；v2 时期念错的缓存不再取用。
-    segment.speech = options.speakText ? options.speakText(text) : text.trim();
+    // “点号井号斜杠”之类的杂音。情绪标签是官方的音频标签写法，加在整理后的正文前面。
+    // v4：新的风格指令、情绪标签与按段合并；v3 时期合成的缓存不再取用。
+    const speech = options.speakText ? options.speakText(text) : text.trim();
+    segment.speech = speech && tag ? tag + speech : speech;
     segment.speed = options.speed;
-    segment.cachePath = audioDir + '/' + MimoStore.hash('pcm24-voice-v3:mimo-v2.5-tts:' + namespace + segment.voice + segment.style + segment.speech) + '.pcm';
+    segment.cachePath = audioDir + '/' + MimoStore.hash('pcm24-voice-v4:mimo-v2.5-tts:' + namespace + segment.voice + segment.style + segment.speech) + '.pcm';
     return segment;
   }
 
@@ -783,7 +788,7 @@ export class MimoReadingSession {
     let seconds = 0;
     while (index < limit && this.live(generation) && !ahead.adopted) {
       if (!/[\p{L}\p{N}]/u.test(units[index].text)) { index++; continue; }
-      const segment = this.segment(units, index, limit, options, cast, multi, library.defaultPreset, settings.namespace,
+      const segment = this.segment(units, index, limit, options, cast, multi, library, settings.namespace,
         audioDir, castOn);
       index = segment.last + 1;
       if (castOn) {
@@ -994,7 +999,7 @@ export class MimoReadingSession {
           if (assigned) MimoStore.saveCast(options.book, cast, options.bookName || '');
         }
         const revision = MimoStore.voiceRevision;
-        const segment = this.segment(units, index, limit, options, cast, multi, voiceLibrary.defaultPreset, settings.namespace, audioDir, castOn);
+        const segment = this.segment(units, index, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);
         const spoken = castOn ? speak(segment.unit.text) : segment.speech;
         if (!/[\p{L}\p{N}]/u.test(spoken)) { index = segment.last + 1; continue; }
         let ahead = segment.last + 1;
@@ -1007,7 +1012,7 @@ export class MimoReadingSession {
           for (let count = 0; count < MimoReadingSession.CAST_LOCAL_AHEAD && ahead < limit; count++) {
             while (ahead < limit && !/[\p{L}\p{N}]/u.test(units[ahead].text)) ahead++;
             if (ahead >= limit) break;
-            const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary.defaultPreset, settings.namespace, audioDir, castOn);
+            const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);
             queueRefs.push(upcoming.ref);
             queueTexts.push(speak(upcoming.unit.text));
             ahead = upcoming.last + 1;
@@ -1031,7 +1036,7 @@ export class MimoReadingSession {
           for (let count = 0; count < 2 && ahead < limit; count++) {
             while (ahead < limit && !/[\p{L}\p{N}]/u.test(units[ahead].text)) ahead++;
             if (ahead >= limit) break;
-            const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary.defaultPreset, settings.namespace, audioDir, castOn);
+            const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);
             prefetch(upcoming);
             ahead = upcoming.last + 1;
           }

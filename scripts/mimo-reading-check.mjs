@@ -15,9 +15,23 @@ const voicePolicy=vm.runInNewContext(stripTypeScriptTypes(voiceSource+'\n({MimoV
 // 风格提示拼成一行、句号不重复，不夹带“照原文读”这类指令（模型偶尔会把它们念出来）。
 {
   const { MimoVoicePolicy } = voicePolicy;
-  const style = MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', '清亮、天真；\n  短句自然。\n'), '平静', '自然', 1);
+  const style = MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', '清亮、天真；\n  短句自然。\n'), '自然', 1);
   assert.ok(!/\n/.test(style) && !/。。/.test(style) && !/朗读原文/.test(style), style);
-  assert.ok(style.includes('清亮、天真；短句自然。本段情绪'), style);
+  // 用户的提示词就是整条指令，不再被“保持音色稳定”“平静克制”之类的固定句压住；1 倍速不写语速。
+  assert.equal(style, '清亮、天真；短句自然。');
+  assert.ok(!/音色稳定|自然克制|本段情绪/.test(MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', ''), '生动', 1.25)));
+  assert.match(MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', ''), '自然', 1.25), /^有声书主播.*1\.25 倍/,
+    'an empty prompt falls back to the audiobook narration directive');
+  assert.match(MimoVoicePolicy.prompt(MimoVoicePolicy.preset('t', '测试', '冰糖', 'x'), '克制', 1), /克制/);
+  assert.equal(MimoVoicePolicy.emotionTag('悲伤', '自然'), '(悲伤)');
+  assert.equal(MimoVoicePolicy.emotionTag('平静', '生动'), '');
+  assert.equal(MimoVoicePolicy.emotionTag('悲伤', '克制'), '', 'restrained books never tag emotions');
+  // 旁白同一自然段合成一次（不跨段、不超过上限），人物对白仍按短句规则。
+  const sentence = '雨落在青石板上，溅起细碎的水花。';
+  assert.equal(MimoPolicy.canMerge(sentence, sentence), false);
+  assert.equal(MimoPolicy.canMerge(sentence, sentence, true), true);
+  assert.equal(MimoPolicy.canMerge(sentence + '\n', sentence, true), false, 'narration never crosses a paragraph');
+  assert.equal(MimoPolicy.canMerge('甲'.repeat(210), sentence, true), false);
   // 24 kHz PCM16：10 个字正常 2～3 秒；把一百多字的提示念出来要二三十秒。
   assert.equal(MimoPolicy.audioTooLong(48000 * 3, '荆雨脑中闪过劫运天尊的', 1), false);
   assert.equal(MimoPolicy.audioTooLong(48000 * 25, '荆雨脑中闪过劫运天尊的', 1), true);
@@ -478,10 +492,15 @@ files.clear();focus.length=0;
 await session.read('他说：“好。”她把这封信又仔细读了一遍才放下。',options);
 assert.deepEqual(focus,['他说：“好。”她把这封信又仔细读了一遍才放下。']);
 assert.equal(storage.get('mimoCorrectionKey').split(',').length,3,'a correction covers every merged unit');
+// 旁白同一自然段的几句合成一次请求，换段才分开。
+files.clear();focus.length=0;
+await session.read('第一句话足够长不会被合并到别处。第二句话也足够长。\n第三句话另起一段，也足够长不会被合并。',options);
+assert.deepEqual(focus,['第一句话足够长不会被合并到别处。第二句话也足够长。\n','第三句话另起一段，也足够长不会被合并。']);
 
 // The next segment is synthesised while the current one plays, at most two requests at once.
 files.clear();focus.length=0;slowSynth=true;maxInFlight=0;
-const longText='第一句话足够长不会被合并到别处。第二句话也足够长不会被合并。第三句话同样足够长不会合并。第四句话同样足够长不会合并。';
+// 旁白同段会合成一次，这里每句单独成段。
+const longText='第一句话足够长不会被合并到别处。\n第二句话也足够长不会被合并。\n第三句话同样足够长不会合并。\n第四句话同样足够长不会合并。';
 await session.read(longText,options);slowSynth=false;
 assert.equal(focus.join(''),longText,'prefetched audio plays in order');
 assert.equal(focus.length,4);
@@ -489,7 +508,7 @@ assert.equal(maxInFlight,2,'one prefetch overlaps the current stream');
 
 // Multi-role: the next analysis batch is requested before the current batch finishes playing.
 files.clear();events.length=0;focus.length=0;settings.multi=true;
-const many=Array.from({length:9},(_,i)=>'这是第'+i+'句足够长的叙述内容不会被合并。').join('');
+const many=Array.from({length:9},(_,i)=>'这是第'+i+'句足够长的叙述内容不会被合并。').join('\n');
 await session.read(many,options);settings.multi=false;
 assert.equal(focus.join(''),many);
 const analyzeNext=events.indexOf('analyze:5');

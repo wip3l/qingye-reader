@@ -640,9 +640,14 @@ export class MimoPolicy {
    * Short pieces such as a speech tag ("林晚答：") get their own request only at the cost of a gap;
    * merge them into a neighbour that shares the same voice and style instead.
    */
-  static canMerge(group: string, next: string): boolean {
-    return group.length + next.length <= 120 && (MimoPolicy.letters(group) < 12 || MimoPolicy.letters(next) < 12);
+  static canMerge(group: string, next: string, narration: boolean = false): boolean {
+    const length = group.length + next.length;
+    if (length <= 120 && (MimoPolicy.letters(group) < 12 || MimoPolicy.letters(next) < 12)) return true;
+    // 旁白按自然段合成：一句一请求时每句各自起调收尾，听起来像在念句子；同一段放进一次请求，语气才连得上。
+    // 不跨段（段末带换行），也不超过 220 字，免得高亮和跟读翻页落后太多。
+    return narration && length <= MimoPolicy.NARRATION_MERGE && !/\n\s*$/.test(group);
   }
+  static readonly NARRATION_MERGE: number = 220;
 
   /**
    * 合成音频（24 kHz 单声道 PCM16，每秒 48000 字节）是否明显比正文该有的长：按每个非空白字符 0.5 秒再加 3 秒，

@@ -64,12 +64,13 @@ manager.book='book';await manager.activate({id:'new',name:'新方案'});assert.e
 answer=0;await manager.activate({id:'canceled',name:'取消'});assert.equal(bookScheme.schemeId,'new');
 manager.getUIContext=()=>({getPromptAction:()=>({showDialog:async()=>{throw Error('dismissed')}})});
 await manager.activate({id:'dismissed',name:'返回取消'});assert.equal(bookScheme.schemeId,'new','native Back dismissal must cancel without an unhandled rejection');
-manager.presets=[{id:'p',name:'声音',revision:2,prompt:'新版'}];manager.chooseRolePreset({id:'p',name:'声音',revision:1,prompt:'旧版'});
-assert.equal(manager.roleHasUpdate,true);assert.equal(manager.selectedRolePreset.prompt,'旧版','version notice must not silently update a bound prompt');
-manager.chooseRolePreset(manager.presets[0]);assert.equal(manager.roleHasUpdate,false);assert.equal(manager.roleVersion,2);
-managerContext.MimoVoicePolicy.rolePreset=role=>role.preset;
-bookScheme.roles=[{id:'child',name:'小禾',age:'child',gender:'unknown',locked:false,preset:manager.presets[0]}];
-manager.roleId='child';manager.loadRole();assert.equal(manager.roleLocked,false,'opening the editor preserves an unlocked character');
+manager.presets=[{id:'p',name:'声音',revision:2,prompt:'新版'}];
+manager.chooseRolePreset(manager.presets[0]);assert.equal(manager.selectedRolePreset.prompt,'新版');assert.equal(manager.rolePresetId,'p');
+// 打开人物编辑时按预设 id 取音色库里的最新版本，编辑过的提示词不会停在旧副本上。
+managerContext.MimoVoicePolicy.rolePreset=(role,library)=>library.presets.find(p=>p.id===role.preset.id)||role.preset;
+globalScheme.presets=manager.presets;
+bookScheme.roles=[{id:'child',name:'小禾',age:'child',gender:'unknown',locked:false,preset:{id:'p',name:'声音',revision:1,prompt:'旧版'}}];
+manager.roleId='child';manager.loadRole();assert.equal(manager.selectedRolePreset.prompt,'新版','a bound role follows the edited preset');assert.equal(manager.roleLocked,false,'opening the editor preserves an unlocked character');
 bookScheme.roles[0].locked=true;manager.loadRole();assert.equal(manager.roleLocked,true);
 globalScheme.defaultPreset={name:'儿童·清亮'};
 const SettingsSync=vm.runInContext(stripTypeScriptTypes('class SettingsSync {'+privateMethod(read('pages/MimoSettings.ets'),'syncSettings')+'}; SettingsSync'),managerContext);

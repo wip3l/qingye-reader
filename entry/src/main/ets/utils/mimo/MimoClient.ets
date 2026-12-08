@@ -509,7 +509,8 @@ export class MimoClient {
         if (!encoded) continue;
         const pcm = new util.Base64Helper().decodeSync(encoded);
         bytes += pcm.byteLength;
-        if (bytes > 4 * 1024 * 1024) throw new Error('MiMo 音频过长，已停止本段');
+        // 旁白按段合成，一段最多 220 字；0.5 倍速时约两分钟，8 MB（约 175 秒）留足余量。
+        if (bytes > 8 * 1024 * 1024) throw new Error('MiMo 音频过长，已停止本段');
         chunks.push(pcm);
         chain = chain.then(async (): Promise<void> => {
           if (generation !== this.generation || failure) throw new Error('MiMo 请求已停止');
@@ -523,7 +524,7 @@ export class MimoClient {
       if (generation !== this.generation || failure) return;
       try {
         receivedBytes += data.byteLength;
-        if (receivedBytes > 8 * 1024 * 1024) throw new Error('MiMo 响应过大，已停止');
+        if (receivedBytes > 16 * 1024 * 1024) throw new Error('MiMo 响应过大，已停止');
         const text = decoder.decodeWithStream(new Uint8Array(data), { stream: true });
         if (head.length < 4096) head += text.slice(0, 4096 - head.length);
         consume(parser.push(text));

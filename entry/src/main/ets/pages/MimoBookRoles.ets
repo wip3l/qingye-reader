@@ -138,8 +138,8 @@ struct MimoBookRolesPage {
       if (!key) throw new Error('请先配置 MiMo API Key');
       let write: Promise<void> = Promise.resolve();
       let failure: Error | null = null;
-      await this.client.synthesize(key, '雨停了，我们一起出发吧。', role.voice,
-        MimoVoicePolicy.prompt(MimoVoicePolicy.rolePreset(role), '平静', '自然', 1),
+      const preset = MimoVoicePolicy.rolePreset(role, MimoStore.library());
+      await this.client.synthesize(key, '雨停了，我们一起出发吧。', preset.voice, MimoVoicePolicy.prompt(preset, '自然', 1),
         async (pcm: ArrayBuffer): Promise<void> => {
           if (serial !== this.serial) throw new Error('试听已停止');
           if (failure) throw failure;

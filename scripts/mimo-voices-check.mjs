@@ -32,8 +32,17 @@ library.presets.find(p => p.id === 'child').prompt = '新版提示词';
 assert.notEqual(snapshot.prompt, '新版提示词', 'role presets are snapshots');
 assert.throws(() => policy.normalize({presets:[{...snapshot,voice:'invented'}],schemes:[]}, '白桦'), /格式无效/);
 assert.throws(() => policy.normalize({presets:[{...snapshot,prompt:'字'.repeat(1201)}],schemes:[]}, '白桦'), /格式无效/);
-assert.match(policy.prompt(snapshot, '开心', '克制', 1.5), /本段情绪：平静/);
-assert.match(policy.prompt(snapshot, '开心', '自然', 1.5), /1.5 倍/);
+assert.match(policy.prompt(snapshot, '克制', 1.5), /克制/);
+assert.match(policy.prompt(snapshot, '自然', 1.5), /1.5 倍/);
+assert.equal(policy.latest(library, snapshot).prompt, '新版提示词', 'a binding resolves to the edited library preset');
+assert.equal(policy.latest(library, {...snapshot, id: 'gone'}).prompt, snapshot.prompt, 'a removed preset keeps its saved copy');
+// 用户没改过的旧出厂提示词升级成新文本；改过的（版本号大于 1）或自己写的原样保留。
+const legacy = {...policy.clone(snapshot), id: 'male', prompt: '成年男性的沉着表达，咬字清晰，句尾自然收束。', revision: 1};
+const upgraded = policy.normalize({presets: [legacy, {...legacy, id: 'teen', prompt: '我自己写的'},
+  {...legacy, id: 'female', prompt: '成年女性的温和表达，亲近自然，避免过度气声。', revision: 3}], schemes: []}, '白桦');
+assert.match(upgraded.presets[0].prompt, /^沉稳可靠/);
+assert.equal(upgraded.presets[1].prompt, '我自己写的');
+assert.equal(upgraded.presets[2].prompt, '成年女性的温和表达，亲近自然，避免过度气声。');
 const choices = policy.choices(library, true);
 assert.equal(choices.filter(c=>c.multi).length,1);
 assert.ok(choices.some(c=>c.presetId==='extra-child'), 'manual selection includes presets outside the automatic scheme');
@@ -107,11 +116,12 @@ assert.equal(store.selectedVoiceKey('test-book'),'mimo_preset:female','book-spec
 assert.equal(store.selectedVoiceTitle('test-book'),'MiMo · 温柔女声');
 assert.equal(store.selectedVoiceTitle(),'MiMo · 儿童·清亮');
 const editedFemale=policy.clone(store.library().presets.find(p=>p.id==='female'));editedFemale.prompt='已编辑的新版本';store.savePreset(editedFemale);
-assert.equal(store.selectedVoiceKey('test-book'),'mimo_book_current','old bound snapshots remain selectable');
-assert.match(store.selectedVoiceTitle('test-book'),/本书.*已保存版本/);
-const savedPrompt=store.cast('test-book').roles[0].preset.prompt;
-store.selectVoice(store.voiceChoices('test-book').find(c=>c.key==='mimo_book_current'),'test-book');
-assert.equal(store.cast('test-book').roles[0].preset.prompt,savedPrompt,'reselecting a saved book version does not replace it with the global voice');
+assert.equal(store.selectedVoiceKey('test-book'),'mimo_preset:female','an edited preset stays the same selection');
+assert.equal(store.selectedVoiceTitle('test-book'),'MiMo · 温柔女声');
+assert.equal(store.cast('test-book').roles[0].preset.prompt,'已编辑的新版本','book narrators bound to the preset take the edit');
+const lockedGlobal=store.library();lockedGlobal.defaultPreset=policy.clone(lockedGlobal.presets.find(p=>p.id==='female'));store.saveLibrary(lockedGlobal);
+editedFemale.prompt='第三版';store.savePreset(editedFemale);
+assert.equal(store.library().defaultPreset.prompt,'第三版','the default voice takes the edit too');
 const schemeLibrary = store.library();
 schemeLibrary.schemes.push({ id: 'new-plan', name: '新建方案', presetIds: ['child'] });
 store.saveLibrary(schemeLibrary);

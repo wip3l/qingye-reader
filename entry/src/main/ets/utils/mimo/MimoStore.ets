@@ -150,7 +150,19 @@ export class MimoStore {
     const saved = MimoVoicePolicy.clone(preset); saved.name = saved.name.trim();
     if (index >= 0) { saved.revision = library.presets[index].revision + 1; library.presets[index] = saved; }
     else { if (library.presets.length >= 500) throw new Error('音色库最多保存 500 个预设'); library.presets.push(saved); }
+    // 改了提示词就要听得出来：默认声音和各书里绑着这个预设的人物（含锁定的）一起换成新版本。
+    // 锁定只表示“重新分配时别换掉这个预设”，不表示冻结预设内容。
+    if (index >= 0 && library.defaultPreset.id === saved.id) library.defaultPreset = MimoVoicePolicy.clone(saved);
     MimoStore.saveLibrary(library);
+    if (index < 0) return;
+    for (const summary of MimoStore.castSummaries()) {
+      if (!summary.book) continue;
+      const cast = MimoStore.cast(summary.book);
+      const bound = cast.roles.filter((r: MimoRole): boolean => r.preset?.id === saved.id);
+      if (!bound.length) continue;
+      for (const role of bound) MimoVoicePolicy.bind(role, saved);
+      MimoStore.saveCast(summary.book, cast);
+    }
   }
   static deletePreset(id: string): void {
     const library = MimoStore.library();
