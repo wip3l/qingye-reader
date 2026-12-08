@@ -648,15 +648,49 @@ export class MimoPolicy {
     return narration && length <= MimoPolicy.NARRATION_MERGE && !/\n\s*$/.test(group);
   }
   static readonly NARRATION_MERGE: number = 220;
+  /**
+   * 合成是非流式的，一段要整段合成完才出声（约 3.5 倍实时）。从开始朗读处起，第一段不超过 40 字（短的说话提示仍能并进去），
+   * 之后按已读过的字数逐段放宽到旁白上限：后一段在前一段播放期间就能合成好，首段等待约 3 秒。
+   * 只看这段在本次正文里的起点，播放与提前合成算出的分段一致，缓存命中不受影响。
+   */
+  static segmentCap(start: number): number {
+    return start <= 0 ? 40 : Math.min(MimoPolicy.NARRATION_MERGE, 60 + start);
+  }
+  /** 非流式返回的 wav 里取出 PCM；只接受 24 kHz 单声道 16 位，其他格式报错而不是放出杂音。 */
+  static wavPcm(bytes: Uint8Array): Uint8Array {
+    const tag = (o: number): string => String.fromCharCode(bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]);
+    const u16 = (o: number): number => bytes[o] | (bytes[o + 1] << 8);
+    const u32 = (o: number): number => (bytes[o] | (bytes[o + 1] << 8) | (bytes[o + 2] << 16) | (bytes[o + 3] << 24)) >>> 0;
+    if (bytes.length < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') throw new Error('MiMo 返回的音频格式无效');
+    let offset = 12;
+    let format = false;
+    while (offset + 8 <= bytes.length) {
+      const id = tag(offset);
+      const size = u32(offset + 4);
+      const start = offset + 8;
+      if (id === 'fmt ') {
+        if (start + 16 > bytes.length || u16(start) !== 1 || u16(start + 2) !== 1 || u32(start + 4) !== 24000 ||
+          u16(start + 14) !== 16) throw new Error('MiMo 返回的音频不是 24 kHz 单声道 16 位');
+        format = true;
+      } else if (id === 'data') {
+        if (!format) throw new Error('MiMo 返回的音频格式无效');
+        // 边写边出的 wav 可能把长度写成 0 或 0xFFFFFFFF：取到文件末尾。
+        const end = size === 0 || size === 0xFFFFFFFF || start + size > bytes.length ? bytes.length : start + size;
+        return bytes.subarray(start, end - (end - start) % 2);
+      }
+      offset = start + size + (size % 2);
+    }
+    throw new Error('MiMo 返回的音频缺少数据段');
+  }
 
   /**
-   * 合成音频（24 kHz 单声道 PCM16，每秒 48000 字节）是否明显比正文该有的长：按每个非空白字符 0.5 秒再加 3 秒，
-   * 按风格提示里要求的倍速折算。正常朗读约每字 0.2～0.3 秒，这个上限只拦把提示词整段念出来这类多念。
+   * 合成音频（24 kHz 单声道 PCM16，每秒 48000 字节）是否明显比正文该有的长：按每个非空白字符 0.7 秒再加 3 秒，
+   * 按风格提示里要求的倍速折算。正常朗读约每字 0.2～0.3 秒，提示词要求放慢时可到 0.45 秒；这个上限只拦把提示词整段念出来这类多念。
    */
   static audioTooLong(bytes: number, text: string, speed: number): boolean {
     const rate = Math.max(0.5, Math.min(3, speed || 1));
     const chars = text.replace(/\s+/g, '').length;
-    return bytes / 48000 > (chars * 0.5 + 3) / rate;
+    return bytes / 48000 > (chars * 0.7 + 3) / rate;
   }
 
   static emotion(value: string): string {

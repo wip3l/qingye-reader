@@ -667,11 +667,13 @@ export class MimoReadingSession {
     segment.presetName = spokenPreset.id ? spokenPreset.name : '';
     segment.style = styleOf(head);
     const tag = tagOf(head);
+    // MiMo 是非流式合成：开头几段由短到长，首段不超过 40 字（见 MimoPolicy.segmentCap）。
+    const cap = castOn ? Number.MAX_SAFE_INTEGER : MimoPolicy.segmentCap(head.start);
     let text = head.text;
     for (let next = index + 1; next < limit; next++) {
       const unit = units[next];
       const key = keyOf(unit);
-      if (roleOf(unit, key).id !== segment.role.id || styleOf(unit) !== segment.style || tagOf(unit) !== tag ||
+      if (text.length + unit.text.length > cap || roleOf(unit, key).id !== segment.role.id || styleOf(unit) !== segment.style || tagOf(unit) !== tag ||
         !MimoPolicy.canMerge(text, unit.text, !castOn && segment.role.id === 'narrator')) break;
       text += unit.text;
       segment.keys.push(key);

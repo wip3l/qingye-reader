@@ -95,6 +95,10 @@ const FakeClient=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\nMimoCli
   util:{TextDecoder:{create:()=>{const d=new TextDecoder();return {decodeWithStream:(b,o)=>d.decode(b,o)}}},
     Base64Helper:class {decodeSync(s){return new Uint8Array(Buffer.from(s,'base64'));}}},
 });
+function wavOf(pcm,rate=24000){const h=Buffer.alloc(44);h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVE',8);
+  h.write('fmt ',12);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(rate,24);h.writeUInt32LE(rate*2,28);
+  h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(pcm.length,40);return Buffer.concat([h,Buffer.from(pcm)]);}
+let pcmBytes=[1,2,3,4];
 function fakeStream({status=200,complete=true,stall=false,errorBody='',url='https://api.xiaomimimo.com/v1/chat/completions'}={}){
   const events={};let reject;
   return {
@@ -103,12 +107,12 @@ function fakeStream({status=200,complete=true,stall=false,errorBody='',url='http
     requestInStream:async(requestUrl,options)=>{
       assert.equal(requestUrl,url);assert.equal(options.usingProxy,false);
       const body=JSON.parse(options.extraData);assert.equal(body.messages[1].role,'assistant');
-      assert.equal(body.audio.format,'pcm16');
+      // 非流式：整段合成完一次返回 wav（流式接口不理会 user 里的风格指令）。
+      assert.equal(body.stream,false);assert.equal(body.audio.format,'wav');
       if(stall)return new Promise((_,r)=>reject=r);
       if(status!==200){if(errorBody)events.dataReceive(Uint8Array.from(Buffer.from(errorBody)).buffer);events.dataEnd();return status;}
-      const content='data: '+JSON.stringify({choices:[{delta:{audio:{data:Buffer.from([1,2,3,4]).toString('base64')}}}]})+'\n\n'+
-        (complete?'data: [DONE]\n\n':'');
-      const data=Buffer.from(content);
+      const json=JSON.stringify({choices:[{message:{audio:{data:wavOf(pcmBytes).toString('base64')}}}]});
+      const data=Buffer.from(complete?json:json.slice(0,json.length>>1));
       for(let i=0;i<data.length;i+=7){const part=Uint8Array.from(data.subarray(i,i+7));events.dataReceive(part.buffer);}
       events.dataEnd();return 200;
     },
@@ -117,7 +121,18 @@ function fakeStream({status=200,complete=true,stall=false,errorBody='',url='http
 transport=fakeStream();const client=new FakeClient();const received=[];
 const audio=await client.synthesize('test-key','你好。','白桦','平静',async pcm=>received.push(...new Uint8Array(pcm)));
 assert.deepEqual(received,[1,2,3,4]);assert.equal(audio.byteLength,4);
-transport=fakeStream({complete:false});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/不完整/);
+transport=fakeStream({complete:false});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/格式无效/);
+// 整段音频按约半秒（24000 字节）一块交给播放器，拼起来与原样一致。
+pcmBytes=Array.from({length:50000},(_,i)=>i%251);transport=fakeStream();const pieces=[];
+const whole=await client.synthesize('test','x','白桦','',async pcm=>pieces.push(pcm.byteLength));
+assert.deepEqual(pieces,[24000,24000,2000]);assert.equal(whole.byteLength,50000);pcmBytes=[1,2,3,4];
+assert.throws(()=>MimoPolicy.wavPcm(new Uint8Array(wavOf([1,2],48000))),/24 kHz/);
+assert.throws(()=>MimoPolicy.wavPcm(new Uint8Array(Buffer.from('not a wav file'))),/格式无效/);
+{ const streamed=wavOf([5,6,7,8]);streamed.writeUInt32LE(0xFFFFFFFF,40);
+  assert.deepEqual(Array.from(MimoPolicy.wavPcm(new Uint8Array(streamed))),[5,6,7,8],'unknown data length reads to the end'); }
+// 开头几段由短到长：首段不超过 40 字，之后按读过的字数放宽，最长到旁白上限。
+assert.equal(MimoPolicy.segmentCap(0),40);assert.equal(MimoPolicy.segmentCap(20),80);
+assert.equal(MimoPolicy.segmentCap(400),MimoPolicy.NARRATION_MERGE);
 transport=fakeStream({status:401});await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/Key 无效/);
 transport=fakeStream({stall:true});const pending=client.synthesize('test','x','白桦','',async()=>{});client.stop();await assert.rejects(pending,/已停止/);
 let retryRequests=0;const waits=[];
@@ -368,7 +383,8 @@ transport=fakeStream({status:401,url:'https://token-plan-cn.xiaomimimo.com/v1/ch
 await assert.rejects(client.synthesize('tp-a','x','白桦','',async()=>{}),/Token Plan/);
 transport=fakeStream({status:401,url:'https://token-plan-cn.xiaomimimo.com/v1/chat/completions'});
 await assert.rejects(client.synthesize('ttp-a','x','白桦','',async()=>{}),/Token Plan/);
-const sseError='data: '+JSON.stringify({error:{message:'voice not found'}})+'\n\n';
+// 状态 200 但回复里带 error：照实报出小米的说明。
+const sseError=JSON.stringify({error:{message:'voice not found'}});
 {
   const events={};
   transport={on:(n,f)=>events[n]=f,destroy:()=>{},requestInStream:async()=>{
