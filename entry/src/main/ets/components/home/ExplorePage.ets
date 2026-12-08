@@ -1527,6 +1527,7 @@ export struct ExplorePage {
         claimArrival: (book: SearchBook): number => this.claimExploreResultArrival(key, book),
         onResultReady: (book: SearchBook): void => this.onExploreResultReady(key, book),
         orderedReveal: true,
+        newCoverAsyncDecode: true,
         layoutMode: this.exploreListLayoutMode(key),
         showRankNumbers: this.exploreShowsRankNumbers(key),
         gridViewportWidth: this.exploreViewportWidth,

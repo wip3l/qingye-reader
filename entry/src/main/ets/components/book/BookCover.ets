@@ -29,7 +29,7 @@ export struct BookCover {
   @Prop decodeWidth: number = 360;
   @Prop decodeHeight: number = 480;
   /**
-   * 已准备好的封面（preparedSelection）是否同步解码。默认同步，第一帧就带图；列表滑动中新建的格子传 false，
+   * 已准备好的封面（preparedSelection）是否同步解码。默认同步，第一帧就带图；列表滑动中新建的格子、发现页新到的结果传 false，
    * 解码放到后台线程，不占滑动的帧，图到了再淡入（预加载的格子在滑进屏幕前通常已经解码完）。
    */
   @Prop syncDecode: boolean = true;

@@ -108,7 +108,7 @@ Object.assign(list, { books: [], resultBooks: new Map(), readyCoverUrls: new Map
   preparedCovers: new Map(), preparedSignatures: new Map(), pendingCovers: new Map(), runningCovers: new Set(),
   activeCoverTasks: 0, coverGeneration: 0, coverMounted: true, gridPageActive: true, layoutMode: 'grid', podiumKeys: [],
   shelfBookKeys: [], gridAlignTimer: -1, coverCache: { covers: new Map(), signatures: new Map() },
-  orderedReveal: false, resultSeenAt: new Map(), revealedKeys: new Set(), revealTimer: -1,
+  orderedReveal: false, resultSeenAt: new Map(), revealedKeys: new Set(), shownBeforeMount: new Set(), revealTimer: -1,
   dataSource: { replace: keys => { visible = Array.from(keys); } },
   onResultReady: b => admitted.push(b.bookUrl),
   prepareResultCover: b => new Promise((resolve, reject) => tasks.set(b.bookUrl, { resolve, reject })) });
@@ -158,7 +158,7 @@ Object.assign(ordered, { books: [], resultBooks: new Map(), readyCoverUrls: new 
   preparedCovers: new Map(), preparedSignatures: new Map(), pendingCovers: new Map(), runningCovers: new Set(),
   activeCoverTasks: 0, coverGeneration: 0, coverMounted: true, gridPageActive: true, layoutMode: 'grid', podiumKeys: [],
   shelfBookKeys: [], coverCache: null,
-  orderedReveal: true, resultSeenAt: new Map(), revealedKeys: new Set(), revealTimer: -1,
+  orderedReveal: true, resultSeenAt: new Map(), revealedKeys: new Set(), shownBeforeMount: new Set(), revealTimer: -1,
   dataSource: { replace: keys => { visible = Array.from(keys); } },
   onResultReady: b => admitted.push(b.bookUrl),
   prepareResultCover: b => new Promise((resolve, reject) => tasks.set(b.bookUrl, { resolve, reject })) });

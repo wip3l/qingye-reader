@@ -174,6 +174,13 @@ export struct SearchBookResultList {
    * 否则先到的排在前面、慢的随后插到它们中间，列表看起来在不停插队。
    */
   @Prop orderedReveal: boolean = false;
+  /**
+   * 新到结果的封面放后台解码，图到了再淡入（发现页）。第一屏十几张封面同步解码会挤进同一帧，主线程停约 80ms，
+   * 加载圈停转、列表淡入从一半开始。回到保留的分类时那些项早已显示过，照旧同步解码，第一帧就带图。
+   */
+  @Prop newCoverAsyncDecode: boolean = false;
+  /** 本次挂载前就显示过的结果（保留的分类缓存里带回来的）。 */
+  private shownBeforeMount: Set<string> = new Set<string>();
   private resultSeenAt: Map<string, number> = new Map<string, number>();
   private revealedKeys: Set<string> = new Set<string>();
   private revealTimer: number = -1;
@@ -198,6 +205,7 @@ export struct SearchBookResultList {
       // 回到保留的分类时这些项早已显示过，不再当新到结果播入场。
       this.preparedCovers.forEach((_cover: PreparedResultCover, key: string): void => {
         this.revealedKeys.add(key);
+        this.shownBeforeMount.add(key);
       });
     }
     this.onBooksChanged();
@@ -1216,6 +1224,12 @@ export struct SearchBookResultList {
       .margin({ right: AppSpacing.SM, bottom: AppSpacing.XS })
   }
 
+  /** 封面是否同步解码：滑动中新建的格子、发现页新到的结果都放后台（见 newCoverAsyncDecode）。 */
+  coverSyncDecode(key: string): boolean {
+    if (this.listScrolling) return false;
+    return !this.newCoverAsyncDecode || this.shownBeforeMount.has(key);
+  }
+
   @Builder
   resultCover(key: string, radius: number, decodeWidth: number, decodeHeight: number) {
     BookCover({
@@ -1224,7 +1238,7 @@ export struct SearchBookResultList {
       coverUrl: this.resultBook(key).coverUrl, name: this.resultBook(key).name, author: this.resultBook(key).author,
       useBookshelfCover: this.useBookshelfCoverGallery,
       placeholderColor: this.cardColor, cornerRadius: radius, decodeWidth, decodeHeight,
-      syncDecode: !this.listScrolling,
+      syncDecode: this.coverSyncDecode(key),
       onReadyCover: (url: ResourceStr): void => {
         if (this.readyCoverUrls.get(key) !== url) this.readyCoverUrls.set(key, url);
       }
