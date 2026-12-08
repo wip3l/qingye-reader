@@ -54,6 +54,8 @@ import { BookReadStatsLoader, BookReadStatsSnapshot } from '../core/stats/BookRe
 import { NewBookGroup } from '../utils/NewBookGroup';
 import { NewBookGroupStore } from '../utils/NewBookGroupStore';
 import { DialogStyle } from '../theme/DialogStyle';
+import { PopupMenuAction } from '../components/common/PopupMenuAction';
+import { pasteboard } from '@kit.BasicServicesKit';
 
 @Entry
 @Component
@@ -730,33 +732,39 @@ struct SearchBookDetailPage {
       .shadow({ radius: 16, color: this.appDarkMode ? '#66000000' : '#33000000', offsetX: 0, offsetY: 6 })
 
       Column() {
-        Text(this.name || '未知书名')
-          .fontSize(AppFontSize.HEADLINE)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.primaryTextColor())
-          .maxLines(3)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-
-        Row({ space: AppSpacing.XXS }) {
-          Text(this.author || '作者未知')
-            .fontSize(AppFontSize.BODY_LARGE)
-            .fontColor(this.secondaryTextColor())
-            .maxLines(1)
+        // 书名与作者合成一块：长按弹出复制菜单；作者行单击仍是搜作者 / 作者主页。
+        Column() {
+          Text(this.name || '未知书名')
+            .fontSize(AppFontSize.HEADLINE)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.primaryTextColor())
+            .maxLines(3)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .flexShrink(1)
-          if (this.author) {
-            SymbolGlyph($r('sys.symbol.chevron_right'))
-              .fontSize(14)
-              .fontColor([this.subTextColor()])
+
+          Row({ space: AppSpacing.XXS }) {
+            Text(this.author || '作者未知')
+              .fontSize(AppFontSize.BODY_LARGE)
+              .fontColor(this.secondaryTextColor())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            if (this.author) {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(14)
+                .fontColor([this.subTextColor()])
+            }
           }
+          .alignItems(VerticalAlign.Center)
+          .margin({ top: AppSpacing.MD })
+          .onClick(() => {
+            if (this.author) {
+              this.showAuthorSearchPrompt();
+            }
+          })
         }
-        .alignItems(VerticalAlign.Center)
-        .margin({ top: AppSpacing.MD })
-        .onClick(() => {
-          if (this.author) {
-            this.showAuthorSearchPrompt();
-          }
-        })
+        .alignItems(HorizontalAlign.Start)
+        .bindContextMenu(this.titleCopyMenu(), ResponseType.LongPress,
+          ImmersiveMaterialRuntime.contextMenuOptions(this.immersiveLightLevel, this.accentColor(), () => {}))
 
         if (this.originName || this.origin) {
           Row({ space: AppSpacing.XS }) {
@@ -791,6 +799,52 @@ struct SearchBookDetailPage {
     .width('100%')
     .padding({ top: AppSpacing.LG })
     .alignItems(VerticalAlign.Center)
+  }
+
+  /** 长按书名 / 作者的复制菜单；右侧小字是将要复制的内容，太长截断。 */
+  @Builder
+  titleCopyMenu() {
+    Column({ space: AppSpacing.XXS }) {
+      if (this.name) {
+        PopupMenuAction($r('sys.symbol.rectangle_on_rectangle'), '复制书名', this.primaryTextColor(), () => {
+          ContextMenu.close();
+          this.copyToPasteboard(this.name, '书名');
+        }, true, SearchBookDetailPage.menuPreviewText(this.name), this.subTextColor())
+      }
+      if (this.author) {
+        PopupMenuAction($r('sys.symbol.person'), '复制作者', this.primaryTextColor(), () => {
+          ContextMenu.close();
+          this.copyToPasteboard(this.author, '作者');
+        }, true, SearchBookDetailPage.menuPreviewText(this.author), this.subTextColor())
+      }
+      if (this.name && this.author) {
+        PopupMenuAction($r('sys.symbol.book'), '复制书名和作者', this.primaryTextColor(), () => {
+          ContextMenu.close();
+          this.copyToPasteboard(`${this.name} ${this.author}`, '书名和作者');
+        })
+      }
+      if (!this.name && !this.author) {
+        PopupMenuAction(undefined, '暂无书名和作者', this.subTextColor(), () => {
+          ContextMenu.close();
+        }, false)
+      }
+    }
+    .width(240)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
+  private static menuPreviewText(text: string): string {
+    const chars = Array.from(text.trim());
+    return chars.length > 6 ? `${chars.slice(0, 5).join('')}…` : chars.join('');
+  }
+
+  private async copyToPasteboard(text: string, label: string): Promise<void> {
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+      HdsFeedback.showToast(`已复制${label}`);
+    } catch (_) {
+      HdsFeedback.showToast('复制失败，请重试');
+    }
   }
 
   private hasReadStats(): boolean {
