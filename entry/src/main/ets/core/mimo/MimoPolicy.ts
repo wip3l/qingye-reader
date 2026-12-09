@@ -657,6 +657,41 @@ export class MimoPolicy {
   static segmentCap(start: number): number {
     return start <= 0 ? 40 : Math.min(MimoPolicy.NARRATION_MERGE, 60 + start);
   }
+  /**
+   * 合成被限流（429）后等多久再发：服务端给了 Retry-After 就照它（最多 60 秒）；没给就按连续被限流的次数
+   * 2、4、8、16 秒…封顶 30 秒。strikes 从 1 起算。
+   */
+  static rateLimitDelay(retryAfter: number, strikes: number): number {
+    if (Number.isFinite(retryAfter) && retryAfter > 0) return Math.min(60000, Math.max(1000, retryAfter));
+    return Math.min(30000, 1000 * Math.pow(2, Math.max(1, Math.min(strikes, 6))));
+  }
+  /**
+   * 被限流过以后，两次合成请求的发出至少隔多久：连续被限流越多隔得越久（最多 6 秒）。
+   * 切换人物时一句一请求，短句合成快，几句连着发最容易撞上每分钟次数的上限。没被限流时不限。
+   */
+  static requestSpacing(strikes: number): number {
+    return strikes <= 0 ? 0 : Math.min(6000, 1500 * strikes);
+  }
+  /**
+   * 朗读暂停弹框里能不能直接“继续朗读”：限流、网络、超时、服务端出错这类，过一会儿再发多半就好；
+   * 余额不足、密钥无效、被拒绝或拦截、没配置、音色不可用这类，再试也一样，只给“稍后再试”。
+   */
+  static resumable(message: string): boolean {
+    return !/余额不足|Key 无效|密钥无效|拒绝访问|审核拦截|模型权限|模型可用性|请先|还没有|已不可用|无法解码|不支持此功能/.test(message || '');
+  }
+  /** 被限流多久不再自动重试：持续这么久都发不出去，多半是额度用完而不是请求太密，交给用户决定。 */
+  static readonly RATE_LIMIT_PATIENCE: number = 120000;
+  /** 连续这么久没再被限流，就当限流已经过去，请求间隔恢复不限。 */
+  static readonly RATE_LIMIT_FORGET: number = 180000;
+  /**
+   * MiMo 提前合成到“后面约这么多秒的内容已经在路上”为止，至少两段、最多 6 段。非流式合成整段完成才出声，
+   * 几句短对白后面接一段两百字的旁白时，只提前两段会追不上。按每字约 0.22 秒、再除以倍速估时长。
+   */
+  static readonly AHEAD_SECONDS: number = 40;
+  static readonly AHEAD_MAX_SEGMENTS: number = 6;
+  static aheadEnough(count: number, seconds: number): boolean {
+    return count >= MimoPolicy.AHEAD_MAX_SEGMENTS || (count >= 2 && seconds >= MimoPolicy.AHEAD_SECONDS);
+  }
   /** 预设里自己的嗓音（音色复刻样本）写成 clone:样本 id；预置音色返回空串。 */
   static cloneId(voice: string): string {
     const match = /^clone:([A-Za-z0-9_-]{1,40})$/.exec(voice || '');

@@ -89,6 +89,7 @@ import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
 import lazy { SystemTtsReader, TtsChunk } from '../utils/SystemTtsReader';
 import { TtsCustomVoices, TtsVoiceOption } from '../utils/TtsVoiceModels';
 import { MimoStore } from '../utils/mimo/MimoStore';
+import { MimoPolicy } from '../core/mimo/MimoPolicy';
 import { CastVoiceStore } from '../utils/mimo/CastVoiceStore';
 import { MimoVoiceChoice } from '../core/mimo/MimoVoicePolicy';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
@@ -18791,12 +18792,18 @@ struct ReadBookPage {
   async showMimoFailureRecovery(message: string): Promise<void> {
     if (!this.readerPageVisible) { HdsFeedback.showToast(message); return; }
     const failedToken = this.ttsReadToken;
+    // 限流、网络这类一会儿就好的失败，左边按钮直接从停下的位置接着读；余额、密钥这类再试也没用，只关掉弹框。
+    const resumable = MimoPolicy.resumable(message);
     const result = await ThemedDialog.showDialog(this.getUIContext(), {
       title: this.ttsReadUsesCast ? '多角色朗读已暂停' : 'MiMo 朗读已暂停',
       message: message + '\n已保留朗读位置，可改用常规音色继续。',
-      buttons: [{ text: '稍后再试', color: this.getSubTextColor() },
+      buttons: [{ text: resumable ? '继续朗读' : '稍后再试', color: this.getSubTextColor() },
         { text: '改用常规朗读', color: this.accentColor() }]
     });
+    if (result.index === 0 && resumable && failedToken === this.ttsReadToken && this.readerPageVisible) {
+      await this.startTtsReadingFromCurrentPosition(false);
+      return;
+    }
     if (result.index === 1 && failedToken === this.ttsReadToken && this.readerPageVisible) {
       if (this.ttsReadUsesCast) CastVoiceStore.setEnabled(false);
       else MimoStore.setEnabled(false);

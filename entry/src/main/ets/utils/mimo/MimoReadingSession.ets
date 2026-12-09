@@ -850,13 +850,37 @@ export class MimoReadingSession {
     const revision = MimoStore.voiceRevision;
     try {
       const pcm = await this.aheadClient.synthesize(key, segment.speech, segment.voice, segment.style,
-        async (_pcm: ArrayBuffer): Promise<void> => {});
+        async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true);
       if (this.live(generation) && revision === MimoStore.voiceRevision && this.audioPlausible(segment, pcm)) {
         await this.writeAudio(segment.cachePath, pcm, audioDir);
       }
     } catch (_) {
       // 轮到这一段时照常边合成边播。
     }
+  }
+
+  /**
+   * 正在播的那段还在等合成、而合成请求正因限流冷却时，每秒把“还要等几秒”写到朗读面板的状态行。
+   * 返回停止函数：停的时候把自己写上去的提示清掉。
+   */
+  private watchCooling(generation: number): () => void {
+    let shown = false;
+    const tick = (): void => {
+      const wait = MimoClient.coolingRemaining();
+      if (generation !== this.generation) return;
+      if (wait > 0) {
+        shown = true;
+        AppStorage.setOrCreate('mimoReadingStatus', `MiMo 请求过快，${Math.ceil(wait / 1000)} 秒后自动继续…`);
+      } else if (shown) {
+        shown = false;
+        AppStorage.setOrCreate('mimoReadingStatus', '正在生成语音…');
+      }
+    };
+    const timer = setInterval(tick, 1000);
+    return (): void => {
+      clearInterval(timer);
+      if (shown && generation === this.generation) AppStorage.setOrCreate('mimoReadingStatus', '');
+    };
   }
 
   async read(text: string, options: MimoReadingOptions): Promise<void> {
@@ -972,13 +996,14 @@ export class MimoReadingSession {
           if (generation !== this.generation || revision !== MimoStore.voiceRevision) return;
           try {
             const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style,
-              async (_pcm: ArrayBuffer): Promise<void> => {});
+              async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true);
             if (generation === this.generation && revision === MimoStore.voiceRevision &&
               this.audioPlausible(segment, pcm)) {
               await this.writeAudio(segment.cachePath, pcm, audioDir);
             }
-          } catch (_) {
-            // The segment is requested again, streaming, when its turn comes.
+          } catch (error) {
+            // 轮到这一段时再请求一次（被限流时客户端已经等过一轮冷却）。
+            console.warn(`[TTS] mimo prefetch failed: chars=${segment.speech.length},${(error as Error).message}`);
           }
         });
         prefetches.set(segment.cachePath, task);
@@ -1061,11 +1086,14 @@ export class MimoReadingSession {
             if (position > 0) aheadSeconds += queueTexts[position].length * 0.22;
           }
         } else {
-          for (let count = 0; count < 2 && ahead < limit; count++) {
+          // 按时长提前合成（MimoPolicy.aheadEnough）：至少两段，凑够约 40 秒的内容为止。
+          let aheadSeconds = 0;
+          for (let count = 0; !MimoPolicy.aheadEnough(count, aheadSeconds) && ahead < limit; count++) {
             while (ahead < limit && !/[\p{L}\p{N}]/u.test(units[ahead].text)) ahead++;
             if (ahead >= limit) break;
             const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);
             prefetch(upcoming);
+            aheadSeconds += upcoming.speech.length * 0.22 / Math.max(0.5, options.speed || 1);
             ahead = upcoming.last + 1;
           }
         }
@@ -1137,23 +1165,29 @@ export class MimoReadingSession {
         }
         // A request already under way for this segment beats starting a second one.
         const pending = prefetches.get(segment.cachePath);
-        if (pending) { await pending; await this.ready(generation); }
-        if (revision !== MimoStore.voiceRevision) continue;
-        const cached = this.readAudio(segment.cachePath);
-        if (cached) await receive(cached);
-        else {
-          try {
-            const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style, receive);
-            await this.ready(generation);
-            if (this.audioPlausible(segment, pcm)) {
-              // 写缓存失败不影响这一段已经播出去的声音。
-              await this.writeAudio(segment.cachePath, pcm, audioDir).catch((): void => {});
+        // 等这段合成期间若在被限流冷却，面板上说明在等什么，不让人以为卡住了；出声时 focus 会清掉。
+        const stopWatch = this.watchCooling(generation);
+        try {
+          if (pending) { await pending; await this.ready(generation); }
+          if (revision !== MimoStore.voiceRevision) continue;
+          const cached = this.readAudio(segment.cachePath);
+          if (cached) await receive(cached);
+          else {
+            try {
+              const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style, receive);
+              await this.ready(generation);
+              if (this.audioPlausible(segment, pcm)) {
+                // 写缓存失败不影响这一段已经播出去的声音。
+                await this.writeAudio(segment.cachePath, pcm, audioDir).catch((): void => {});
+              }
+            } catch (error) {
+              // A settings edit before the first audible buffer must not play a stale request or skip text.
+              if (!focused && generation === this.generation && revision !== MimoStore.voiceRevision) continue;
+              throw error as Error;
             }
-          } catch (error) {
-            // A settings edit before the first audible buffer must not play a stale request or skip text.
-            if (!focused && generation === this.generation && revision !== MimoStore.voiceRevision) continue;
-            throw error as Error;
           }
+        } finally {
+          stopWatch();
         }
         if (carry.length) throw new Error('MiMo 音频采样不完整');
         if (playbackError) throw playbackError as Error;
