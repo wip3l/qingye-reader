@@ -385,8 +385,25 @@ try {
   const noHot = Parser.parse(mixed, 0, '标题', [], null, show(false, false, true));
   assert.deepEqual(labels(noHot), ['本章说', '打开'], 'with hot cards off a hot entry counts as a bubble');
 
+  // 只有热评、没有条数的段落（原生书源只写 hot）：气泡开着也不画气泡，只挂卡片；关掉热评卡片时整个去掉。
+  const cardOnly = (text, url = Marker.HOT_CARD_URL) =>
+    `　　${text}${Marker.create('热评', url, '热评', `${text}的热评`, '9', '', [], {}, true)}`;
+  const hotOnly = ['　　开头。', cardOnly('只看'), cardOnly('能点', 'https://c.example/chapter')].join('\n');
+  const hotOnlyDoc = Parser.parse(hotOnly, 0, '标题', [], null, show(true, true, true));
+  assert.deepEqual(labels(hotOnlyDoc), ['', ''], 'card-only entries never show a bubble');
+  assert.equal(hotOnlyDoc.blocks.find(block => block.text.includes('只看')).trailingCard?.preview, '只看的热评');
+  assert.equal(Parser.parse(hotOnly, 0, '标题').actions.length, 2, 'no display settings: still card only');
+  assert.deepEqual(labels(Parser.parse(hotOnly, 0, '标题', [], null, show(true, false, true))), [],
+    'hot cards off drops them');
+  const hotOnlyPage = Paginator.paginate(hotOnlyDoc, Snapshot.create(input)).pages[0];
+  assert.equal(cardsOf(hotOnlyPage).length, 2, 'both cards are drawn');
+  const hitAt = area => hotOnlyPage.actionAt(area.rect.left + 1, area.rect.top + 1, 0, 0);
+  const areas = hotOnlyPage.actions;
+  assert.deepEqual(areas.map(area => !!hitAt(area) && hitAt(area).marker === area.marker),
+    areas.map(area => !Marker.isDisplayOnly(area.marker)), 'a display-only card takes no taps, the other opens');
+
   console.log('PASS: 本章说 blocks (count, hot list, shrink before moving), card paragraphs, off = unchanged layout, ' +
-    'three styles, per-page cap, card moved to the next page, ' +
+    'three styles, per-page cap, card moved to the next page, card-only hot entries, ' +
     'async parity, never spoken or copied');
 } finally {
   modules.cleanup();

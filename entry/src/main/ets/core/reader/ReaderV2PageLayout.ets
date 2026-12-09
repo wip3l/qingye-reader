@@ -1,4 +1,5 @@
 import graphicsText from '@ohos.graphics.text';
+import { ReaderActionMarker } from '@legado/sourceengine';
 import { ReaderPaginationBoundary } from './ReaderPaginationIndex';
 import { ReaderV2LayoutSnapshot, ReaderV2Rect } from './ReaderV2LayoutSnapshot';
 import { ReaderCommentBubbleStyle } from './ReaderCommentBubble';
@@ -232,7 +233,8 @@ export class ReaderV2PageLayout implements ReaderPaginationBoundary {
     // Later actions win where expanded hit slop overlaps, which matches visual painting order.
     for (let index = this.actions.length - 1; index >= 0; index--) {
       const action = this.actions[index];
-      if (action.rect.contains(x, y, slopX, slopY)) return action;
+      // 只看不点的热评卡（书源没有评论页）不接点按，点到它照常翻页或呼出菜单。
+      if (action.rect.contains(x, y, slopX, slopY) && !ReaderActionMarker.isDisplayOnly(action.marker)) return action;
     }
     return null;
   }

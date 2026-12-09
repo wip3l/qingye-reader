@@ -474,8 +474,11 @@ export class ReaderV2DocumentParser {
       const labelStart = displayCursor;
       const action = new ReaderV2InlineAction(`action_${chapterIndex}_${actionIndex++}`,
         actionMatch.marker, label, actionMatch.data, labelStart, labelStart + label.length, absoluteStart, absoluteEnd);
-      const hidden = comments ? ReaderV2DocumentParser.commentHidden(action, actionMatch.data, comments) :
-        ReaderV2DocumentParser.COMMENT_KEEP;
+      const hidden = actionMatch.data.cardOnly ?
+        // 只有热评、没有条数的段落：从不画气泡；不显示热评卡时整个去掉。
+        (comments && !comments.hotCards ? ReaderV2DocumentParser.COMMENT_DROP : ReaderV2DocumentParser.COMMENT_CARD_ONLY) :
+        (comments ? ReaderV2DocumentParser.commentHidden(action, actionMatch.data, comments) :
+          ReaderV2DocumentParser.COMMENT_KEEP);
       if (hidden !== ReaderV2DocumentParser.COMMENT_KEEP) {
         hiddenAt.push(labelStart);
         if (hidden === ReaderV2DocumentParser.COMMENT_CARD_ONLY) {
