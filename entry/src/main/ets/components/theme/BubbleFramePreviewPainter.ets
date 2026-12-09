@@ -93,6 +93,8 @@ export class BubbleFramePreviewPainter {
   static readonly LINE: number = 32;
   static readonly PADDING: number = 16;
   static readonly BAND_EM: number = 1.36;
+  /** 汉字字面中心在基线上方几个字号，同 ReaderV2BubbleFrame.INK_CENTER_EM。 */
+  static readonly INK_CENTER_EM: number = 0.38;
 
   /** 画到 context 上，返回小样需要的高度（vp）；画布还没尺寸时返回 0。 */
   static draw(context: CanvasRenderingContext2D, params: BubbleFramePreviewParams,
@@ -140,9 +142,12 @@ export class BubbleFramePreviewPainter {
       }
     }
     context.font = font;
-    context.textBaseline = 'middle';
+    // 与正文同一规则：汉字字面中心（基线上 INK_CENTER_EM 个字号）放在行中心，边框也以它为准再上下挪。
+    // 不用画布的 middle 对齐，它按字体的上升/下降量取中，换字体时会和正文差出一截。
+    context.textBaseline = 'alphabetic';
     for (let index = 0; index < lines.length; index++) {
       const centerY = BubbleFramePreviewPainter.lineCenter(params, index);
+      const baselineY = centerY + BubbleFramePreviewPainter.INK_CENTER_EM * params.fontSize;
       for (const glyph of lines[index].glyphs) {
         const image = glyph.image;
         if (image) {
@@ -151,7 +156,7 @@ export class BubbleFramePreviewPainter {
           continue;
         }
         context.fillStyle = glyph.emphasis ? params.textColor : params.normalTextColor;
-        context.fillText(glyph.text, params.paddingX + glyph.x, centerY);
+        context.fillText(glyph.text, params.paddingX + glyph.x, baselineY);
       }
     }
     return height;

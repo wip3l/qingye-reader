@@ -147,12 +147,12 @@ export struct ThemeBubbleFrameStretcher {
 
           if (this.pixelMap) {
             Column({ space: AppSpacing.MD }) {
-              this.sliderRow('气泡高度', `字号 × ${this.band.toFixed(2)}`, Math.round(this.band * 100),
+              this.sliderRow('气泡高度', (): string => `字号 × ${this.band.toFixed(2)}`, Math.round(this.band * 100),
                 Math.round(BUBBLE_FRAME_BAND_MIN * 100), Math.round(BUBBLE_FRAME_BAND_MAX * 100), 2, (value: number) => {
                   this.band = value / 100;
                   this.drawPreview();
                 })
-              this.sliderRow('上下位置', this.shiftLabel(), Math.round(this.shift * 100),
+              this.sliderRow('上下位置', (): string => this.shiftLabel(), Math.round(this.shift * 100),
                 -Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), 1, (value: number) => {
                   this.shift = value / 100;
                   this.drawPreview();
@@ -290,13 +290,14 @@ export struct ThemeBubbleFrameStretcher {
   }
 
   @Builder
-  sliderRow(label: string, valueText: string, value: number, min: number, max: number, step: number,
+  // 数值文字传取值函数：按值传进 @Builder 的字符串只取首次的值，拖动时不刷新。
+  sliderRow(label: string, valueText: () => string, value: number, min: number, max: number, step: number,
     onChange: (value: number) => void) {
     Column({ space: 2 }) {
       Row() {
         Text(label).fontSize(AppFontSize.CAPTION).fontColor('#C9CED4')
         Blank()
-        Text(valueText).fontSize(AppFontSize.CAPTION).fontColor('#9DA5AE')
+        Text(valueText()).fontSize(AppFontSize.CAPTION).fontColor('#9DA5AE')
       }
       .width('100%')
       Slider({ value: value, min: min, max: max, step: step, style: SliderStyle.OutSet })

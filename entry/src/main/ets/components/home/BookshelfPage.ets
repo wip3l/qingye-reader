@@ -4061,14 +4061,10 @@ export struct BookshelfPage {
         }
         if (this.pendingActionBook) {
           if (this.hasShelfRefreshError(this.pendingActionBook) && !LocalBookService.isLocalBook(this.pendingActionBook)) {
-            this.contextActionItem($r('sys.symbol.exclamationmark_circle'),
-              `检查失败：${this.shelfRefreshErrorReason(this.pendingActionBook)}，去换源`, SHELF_REFRESH_ERROR_COLOR, () => {
-                if (this.pendingActionBook) {
-                  const book = this.pendingActionBook;
-                  this.closeBookActions();
-                  this.openShelfChangeSource(book);
-                }
-              })
+            this.shelfRefreshErrorAction(this.shelfRefreshErrorReason(this.pendingActionBook))
+          }
+          if (!LocalBookService.isLocalBook(this.pendingActionBook)) {
+            this.shelfCheckUpdateAction(this.pendingActionBook.canUpdate)
           }
           this.contextActionItem($r('sys.symbol.info_circle'), '查看书籍详情', this.primaryTextColor(), () => {
             if (this.pendingActionBook) {
@@ -13240,6 +13236,120 @@ export struct BookshelfPage {
     PopupMenuAction(icon, label, color, action)
   }
 
+  /** 长按菜单第一行：检查失败的原因，点整行去换源，右侧“忽略”只清掉这次的标记（只有一个书源时换不了）。 */
+  @Builder
+  shelfRefreshErrorAction(reason: string) {
+    Row({ space: 10 }) {
+      SymbolGlyph($r('sys.symbol.exclamationmark_circle'))
+        .fontSize(18)
+        .fontColor([SHELF_REFRESH_ERROR_COLOR])
+        .width(22)
+      Text(`检查失败：${reason}，去换源`)
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontColor(SHELF_REFRESH_ERROR_COLOR)
+        .maxLines(2)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Text('忽略')
+        .fontSize(AppFontSize.CAPTION)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(SHELF_REFRESH_ERROR_COLOR)
+        .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+        .borderRadius(12)
+        .backgroundColor('#1FE5484D')
+        .onClick(() => {
+          if (!this.pendingActionBook) return;
+          const book = this.pendingActionBook;
+          this.closeBookActions();
+          this.clearShelfRefreshError(book.bookUrl);
+          this.shelfRefreshFailures = this.shelfRefreshFailures.filter((item: ShelfRefreshFailure): boolean =>
+            item.book.bookUrl !== book.bookUrl);
+          this.reloadShelfDataSources(true);
+        })
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: 12, right: 8 })
+    .borderRadius(ImmersiveMaterialRuntime.POPUP_MENU_RADIUS - ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+    .stateStyles({
+      normal: {
+        .backgroundColor(Color.Transparent)
+      },
+      pressed: {
+        .backgroundColor('#1A808080')
+      }
+    })
+    .onClick(() => {
+      if (!this.pendingActionBook) return;
+      const book = this.pendingActionBook;
+      this.closeBookActions();
+      this.openShelfChangeSource(book);
+    })
+  }
+
+  /** 长按菜单的“检查更新”开关：关掉后书架刷新跳过这本，也不再标检查失败。开关只做显示，点整行切换。 */
+  @Builder
+  shelfCheckUpdateAction(enabled: boolean) {
+    Row({ space: 10 }) {
+      SymbolGlyph($r('sys.symbol.bell_slash'))
+        .fontSize(18)
+        .fontColor([this.primaryTextColor()])
+        .width(22)
+      Text('检查更新')
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontColor(this.primaryTextColor())
+        .maxLines(1)
+        .layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: enabled })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height(44)
+    .padding({ left: 12, right: 8 })
+    .borderRadius(ImmersiveMaterialRuntime.POPUP_MENU_RADIUS - ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+    .stateStyles({
+      normal: {
+        .backgroundColor(Color.Transparent)
+      },
+      pressed: {
+        .backgroundColor('#1A808080')
+      }
+    })
+    .onClick(() => {
+      if (!this.pendingActionBook) return;
+      const book = this.pendingActionBook;
+      this.closeBookActions();
+      this.setBookCanUpdate(book, !book.canUpdate);
+    })
+  }
+
+  async setBookCanUpdate(book: Book, canUpdate: boolean): Promise<void> {
+    try {
+      const db = AppDatabase.getInstance();
+      await db.initWithContext(getContext(this));
+      const current = await db.getBook(book.bookUrl);
+      if (!current) return;
+      current.canUpdate = canUpdate;
+      current.shelfModifiedTime = Date.now();
+      if (!canUpdate) current.putVariable(SHELF_REFRESH_ERROR_VARIABLE, '');
+      await db.updateBook(current, true, 'shelf_can_update');
+      book.canUpdate = canUpdate;
+      book.shelfModifiedTime = current.shelfModifiedTime;
+      if (!canUpdate) {
+        book.putVariable(SHELF_REFRESH_ERROR_VARIABLE, '');
+        this.shelfRefreshFailedUrls = this.shelfRefreshFailedUrls.filter((url: string): boolean => url !== book.bookUrl);
+        this.shelfRefreshFailures = this.shelfRefreshFailures.filter((item: ShelfRefreshFailure): boolean =>
+          item.book.bookUrl !== book.bookUrl);
+      }
+      this.allBooks = this.allBooks.map((item: Book) => item.bookUrl === book.bookUrl ? book : item);
+      this.reloadShelfDataSources(true);
+      HdsFeedback.showToast(canUpdate ? `《${book.name}》会参与检查更新` : `刷新书架时将跳过《${book.name}》`);
+    } catch (e) {
+      console.error('更新书籍检查更新开关失败:', book.name, e);
+      HdsFeedback.showToast('设置失败');
+    }
+  }
+
   addEditingTag(): void {
     const tag = this.tagInput.trim();
     if (!tag || this.editingTags.includes(tag)) {
@@ -15488,6 +15598,8 @@ export struct BookshelfPage {
   }
 
   hasShelfRefreshError(book: Book): boolean {
+    // 关了“检查更新”的书不参与刷新，旧的失败标记也不再显示。
+    if (!book.canUpdate) return false;
     return this.shelfRefreshFailedUrls.includes(book.bookUrl) || !!book.getVariable(SHELF_REFRESH_ERROR_VARIABLE);
   }
 

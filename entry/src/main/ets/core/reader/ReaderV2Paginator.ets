@@ -2004,7 +2004,8 @@ export class ReaderV2Paginator {
     fragment.displayStart = current.block.displayStart + fragment.localStart;
     fragment.displayEnd = current.block.displayStart + fragment.localEnd;
     ReaderV2Paginator.appendRegexDecorations(fragment, regexStyles, snapshot.viewport.left,
-      snapshot.viewport.right);
+      snapshot.viewport.right, snapshot, (offset: number): graphicsText.TextStyle =>
+        ReaderV2Paginator.styleAt(document, current.block, offset, snapshot, regexStyles));
     if (!fragment.title) fragment.regexRanges = ReaderV2Paginator.regexRangesIn(fragment, regexStyles);
     return fragment;
   }
@@ -2033,7 +2034,8 @@ export class ReaderV2Paginator {
   }
 
   private static appendRegexDecorations(fragment: ReaderV2PageFragment,
-    regexStyles: ReaderV2SpanStyleRange[], viewportLeft: number, viewportRight: number): void {
+    regexStyles: ReaderV2SpanStyleRange[], viewportLeft: number, viewportRight: number,
+    snapshot: ReaderV2LayoutSnapshot, styleAt: (absoluteOffset: number) => graphicsText.TextStyle): void {
     if (!fragment.paragraph) return;
     for (const style of regexStyles) {
       if (!ReaderV2BubbleFrame.decorates(style) || !style.decorationStyleId ||
@@ -2089,9 +2091,13 @@ export class ReaderV2Paginator {
         const textLeft = fragment.paragraphX + boxLeft;
         const textRight = fragment.paragraphX + boxRight;
         if (style.frameAsset) {
-          // 边框按汉字字形中心对齐（见 INK_CENTER_EM），再按主题包设置上下挪。
-          const glyphCenterY = fragment.paragraphY + line.baseline +
-            (style.frameShift - ReaderV2BubbleFrame.INK_CENTER_EM) * style.fontSizePx;
+          // 边框按汉字字形中心对齐（见 INK_CENTER_EM），再按主题包设置上下挪。行距不为 0 时行度量里的基线不是字的
+          // 实际位置（按它放边框会整体偏低，和编辑器预览对不上），所以从这一行字的实际字框反推基线：同样的字和字体
+          // 在不带行距的段落里量出“字框中心到基线”的距离。
+          const boxCenterY = fragment.paragraphY + (boxTop + boxBottom) / 2;
+          const textStyle = styleAt(fragment.displayStart + segmentStart);
+          const baselineY = boxCenterY - ReaderV2Paginator.commentTextCenter(textStyle, segment.text, snapshot);
+          const glyphCenterY = baselineY + (style.frameShift - ReaderV2BubbleFrame.INK_CENTER_EM) * style.fontSizePx;
           ReaderV2Paginator.placeFramedSegment(segment, style, textLeft, textRight, glyphCenterY,
             viewportLeft + 1, viewportRight - 1);
           if (segment.rect.right > segment.rect.left) fragment.regexBubbleSegments.push(segment);
