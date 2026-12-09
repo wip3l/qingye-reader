@@ -151,7 +151,7 @@ struct ShelfOrnamentSettingsPage {
       })
       SettingSwitchRow({
         title: '点按动效',
-        description: '点干花会摇、烛台火苗会晃、地球仪会转，点相框换成最近读的书的封面；烛火平时也有轻微跳动',
+        description: '点摆件有小动作，点相框换成最近在读的封面',
         isOn: this.effects,
         showDivider: false,
         onChange: (value: boolean) => {

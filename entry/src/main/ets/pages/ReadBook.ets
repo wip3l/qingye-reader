@@ -17569,7 +17569,7 @@ struct ReadBookPage {
         if (LocalBookService.canUseEpubOriginalLayout(this.book)) {
           ReaderSettingSwitchRow({
             title: 'EPUB 使用文件排版',
-            description: '本地 EPUB 默认按书里自带的样式排版；单独切换过排版的书按各自的选择，本书可在“更多”里切换',
+            description: '按书里自带的样式排版；本书可在“更多”里单独切换',
             checked: this.readerEpubFileLayout, textColor: this.readerPanelTextColor(),
             subTextColor: this.readerPanelSubTextColor(),
             onChange: (checked: boolean) => {

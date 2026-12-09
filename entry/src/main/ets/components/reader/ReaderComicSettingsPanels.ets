@@ -260,7 +260,7 @@ export struct ReaderComicModeSettingsPanel {
       ReaderSettingSwitchRow({
         title: '使用双翻页',
         description: this.paged() ? '宽屏下并排显示两页，关闭后每次显示一页' :
-          '切换为从左往右或从右往左后，宽屏下并排显示两页；条漫不生效',
+          '左右翻页时宽屏并排显示两页，条漫不生效',
         checked: this.dualPage,
         textColor: this.colors.textColor,
         subTextColor: this.colors.subTextColor,
@@ -405,7 +405,7 @@ export struct ReaderComicDisplaySettingsPanel {
       ReaderSettingSwitchRow({
         title: 'AI超分',
         minimumMembership: this.trialOpen ? '' : 'MONTHLY',
-        description: this.aiDescription('借助AI把低清图片放大变清晰，处理好后自动替换；只处理正在看的图，会多耗一些电', this.superResolutionAccess),
+        description: this.aiDescription('借助AI把低清图放大变清晰，只处理正在看的图', this.superResolutionAccess),
         checked: this.superResolution,
         textColor: this.colors.textColor,
         subTextColor: this.colors.subTextColor,
@@ -441,7 +441,7 @@ export struct ReaderComicDisplaySettingsPanel {
       ReaderSettingSwitchRow({
         title: 'AI着色',
         minimumMembership: this.trialOpen ? '' : 'MONTHLY',
-        description: this.aiDescription('借助AI为黑白漫画着色，当前画面优先；单张超长图暂不支持。开启后暂停AI超分', this.colorAccess),
+        description: this.aiDescription('借助AI为黑白漫画着色，开启后暂停AI超分', this.colorAccess),
         checked: this.colorEnabled,
         textColor: this.colors.textColor,
         subTextColor: this.colors.subTextColor,

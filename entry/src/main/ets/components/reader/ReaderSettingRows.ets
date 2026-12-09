@@ -79,7 +79,7 @@ export struct ReaderNavIndicatorSwitchRow {
   build() {
     ReaderSettingSwitchRow({
       title: '隐藏底部小白条',
-      description: '阅读正文时收起底部导航条，呼出菜单时恢复；所有阅读页共用',
+      description: '阅读时收起，呼出菜单时恢复',
       checked: this.hideNavIndicator,
       textColor: this.textColor,
       subTextColor: this.subTextColor,

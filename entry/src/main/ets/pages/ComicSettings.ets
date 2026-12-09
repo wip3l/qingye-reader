@@ -279,7 +279,7 @@ struct ComicSettingsPage {
       SettingSwitchRow({
         title: 'AI着色',
         minimumMembership: 'MONTHLY',
-        description: '新打开的黑白漫画默认着色；首次需下载模型，开启后暂停AI超分',
+        description: '新打开的黑白漫画默认着色，开启后暂停AI超分',
         // 下载期间开关要保持“开”：禁用开关会让 Toggle 按 isOn 重建，若此时仍是 false
         // 会回弹并触发 onChange(false)，把刚开始的模型下载静默取消。
         isOn: this.settings.colorDefault || !!this.modelStatus,

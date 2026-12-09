@@ -57,8 +57,8 @@ struct WebParseSettingsPage {
     Column() {
       SettingSwitchRow({
         title: '网页解析',
-        description: this.webParseEnabled ? '用你自己添加的书源打开网页，并排成适合阅读的版式' :
-          '用你自己添加的规则打开网页，并排成适合阅读的版式。开启前请先看一下使用须知',
+        description: this.webParseEnabled ? '用自己添加的书源把网页排成阅读版式' :
+          '用自己添加的规则把网页排成阅读版式，开启前请看使用须知',
         isOn: this.webParseSwitchOn,
         switchEnabled: !this.webParseSwitching,
         onChange: (value: boolean) => { this.onWebParseSwitch(value); }

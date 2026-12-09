@@ -264,7 +264,7 @@ struct DataSyncPage {
       if (this.webParseEnabled) {
         SettingNavRow({
           title: '导入安卓阅读备份',
-          description: '导入安卓版阅读的 ZIP 备份，恢复书源、书架、进度和记录',
+          description: '从 ZIP 备份恢复书源、书架、进度和记录',
           showDivider: false,
           onTap: () => {
             router.pushUrl({ url: 'pages/DataBackup', params: { mode: 'import', sourceFormat: 'legado-android' } });

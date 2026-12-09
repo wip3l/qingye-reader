@@ -4858,7 +4858,7 @@ struct ThemeColorSettingsPage {
     }
     .width('100%')
     .opacity(this.ownNavigationActive() ? this.advancedOpacity() : 0.45)
-    SettingNavRow({ title: '一次选多个图标', description: '文件名含 bookshelf、explore、listen、footprint、mine 时自动对号',
+    SettingNavRow({ title: '一次选多个图标', description: '按文件名自动对号，如 bookshelf、mine',
       showDivider: this.ownNavigationActive(), onTap: () => {
         if (this.advancedLocked()) this.ensureAdvanced();
         else this.uploadNavigation();

@@ -79,7 +79,7 @@ struct LabSettingsPage {
       })
       SettingSwitchRow({
         title: '车机布局预览',
-        description: '横屏且窗口够宽时（平板、手机横屏）首页换成车机大屏的样子；在车机上全屏时会自动使用',
+        description: '横屏够宽时首页用车机布局，车机全屏自动使用',
         isOn: this.carLayoutPreview,
         showDivider: false,
         onChange: (value: boolean) => { this.saveCarPreview(value); }

@@ -603,7 +603,7 @@ struct SettingsPage {
     Column() {
       SettingSwitchRow({
         title: '与其他应用同时播放',
-        description: '不被游戏、视频的声音打断，也不暂停其他应用；来电时仍暂停',
+        description: '和其他声音互不打断，来电时仍暂停',
         isOn: this.audioMixWithOthers,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -677,7 +677,7 @@ struct SettingsPage {
       if (WATCH_TURN_AVAILABLE) {
         SettingScopeRow({
           title: '手表翻页',
-          description: '在手表上打开开源轻页，点屏幕或转表冠翻页，条漫为翻一屏',
+          description: '在手表上点屏幕或转表冠翻页',
           scope: this.readerWatchTurnScope,
           labels: ReaderInputKind.LABELS,
           values: ReaderInputKind.VALUES,
@@ -862,7 +862,7 @@ struct SettingsPage {
       }
       SettingSwitchRow({
         title: '书封扉页',
-        description: '第一章前加一页书封、书名和简介，新书第一次打开先停在这页',
+        description: '第一章前加一页封面、书名和简介',
         isOn: this.readerFrontPageEnabled,
         onChange: (value: boolean) => {
           this.setReaderFrontPageEnabled(value);
@@ -870,7 +870,7 @@ struct SettingsPage {
       })
       SettingSwitchRow({
         title: '章末卡片',
-        description: '一章最后一页的留白里显示本章字数、今天已读和下一章，放不下就不显示',
+        description: '章末留白处显示本章字数、今日已读和下一章',
         isOn: this.readerChapterEndEnabled,
         onChange: (value: boolean) => {
           this.setReaderChapterEndEnabled(value);
@@ -878,7 +878,7 @@ struct SettingsPage {
       })
       SettingSwitchRow({
         title: '阅读尺',
-        description: '突出正在读的几行，点翻页区域先移动尺、到页底再翻页；样式与行数在阅读页的阅读方式里调',
+        description: '突出正在读的几行，点翻页先挪尺、到底再翻页',
         isOn: this.readerRulerOn,
         onChange: (value: boolean) => {
           ReaderReadingRuler.setOn(value);
@@ -3308,7 +3308,7 @@ struct SettingsPage {
       SettingNavRow({ title: '恢复主题预设', description: '字号、间距、边距用主题预设，页眉页脚和字体等回到默认',
         onTap: () => { this.confirmRestoreThemePreset(); } })
       SettingRow({ title: '从其他主题复制排版', description: this.typographyCopySources.length > 0 ?
-        '把那套主题的排版（含页眉页脚与阅读字体）用到当前主题' : '还没有其他主题保存过排版' }) {
+        '把那套主题的排版连同页眉页脚和字体用过来' : '还没有其他主题保存过排版' }) {
         ForEach(this.typographyCopySources.length > 0 ? [this.typographyCopyRevision] : [], () => {
           Select(this.typographyCopySources.map((source: TypographyThemeOption): SelectOption => {
             const option: SelectOption = { value: source.name };
@@ -3343,7 +3343,7 @@ struct SettingsPage {
       }
       SettingSwitchRow({
         title: 'EPUB 使用文件排版',
-        description: '本地 EPUB 按书里自带的样式排版；在阅读页单独切换过排版的书按各自的选择',
+        description: '按书里自带的样式排版；单独切换过的书不变',
         isOn: this.readerEpubFileLayout,
         showDivider: false,
         onChange: (value: boolean) => {

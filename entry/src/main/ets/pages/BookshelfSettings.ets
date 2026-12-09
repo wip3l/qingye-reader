@@ -173,7 +173,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingNavRow({
       title: '书架背景',
-      description: '默认跟随主题；可单独上传一张铺在顶部或全屏，或只铺颜色加纹理',
+      description: '默认跟随主题，也可自选图片或纯色纹理',
       value: this.shelfBackdropSummary(),
       showDivider: false,
       onTap: () => {
@@ -268,7 +268,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '文件夹使用主题图片',
-        description: '主题带了文件夹图片时铺在盒面上；关闭后，或主题没有这张图时，按主题色取色',
+        description: '主题带文件夹图片时铺在盒面上，否则按主题色',
         isOn: this.bookshelfBookcaseFolderThemeImage,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -323,7 +323,7 @@ struct BookshelfSettingsPage {
           })
       }
       this.itemDivider()
-      SettingRow({ title: '恢复默认摆放', description: '清掉手动排的顺序、每层放了什么，以及每本书单独设的摆放' }) {
+      SettingRow({ title: '恢复默认摆放', description: '清掉手动排的顺序和每本书的单独摆放' }) {
         Text('恢复')
           .fontSize(AppFontSize.BODY)
           .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
@@ -333,7 +333,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '摆件',
-        description: '书架上摆闹钟、干花、收音机等小摆件，可以长按拖动摆放；文件夹里不摆',
+        description: '书架上摆闹钟、干花等小摆件，长按可拖动',
         isOn: this.bookshelfBookcaseDecor,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -355,7 +355,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       SettingSwitchRow({
         title: '操作提示',
-        description: '抽出一本书、点收音机时，在旁边出一个小气泡提示下一步；关闭后不再出现',
+        description: '抽书、点收音机时用小气泡提示下一步',
         isOn: this.bookshelfBookcaseHints,
         showDivider: false,
         onChange: (value: boolean) => {
@@ -511,7 +511,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingSwitchRow({
       title: '继续阅读',
-      description: '打开应用时直接进入上次阅读的书，返回即回到书架；隐私书架里的书不会自动打开',
+      description: '打开应用直接进入上次读的书，隐私书架除外',
       isOn: this.bookshelfContinueReadingOnLaunch,
       showDivider: false,
       onChange: (value: boolean) => {

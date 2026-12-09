@@ -268,7 +268,7 @@ struct AudioBookSettingsPage {
       SettingNavRow({
         title: '导入模型文件',
         minimumMembership: 'MONTHLY',
-        description: '网络不好时，选择在别处下载好的识别模型、tokens.txt 和标点模型（可多选）',
+        description: '网络不好时，选择已下载好的模型文件',
         value: '选择',
         showDivider: false,
         onTap: (): void => {
