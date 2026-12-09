@@ -90,6 +90,8 @@ struct AccountCenterPage {
   @StorageLink('accountPromoPoints') promoPoints: number = 0;
   @StorageLink('accountEntitlementsRevision') entitlementsRevision: number = 0;
   @StorageProp('accountUserNo') userNo: number = -1;
+  /** 外观设置里的 ID 显示开关（默认关）：关闭时本页也不显示用户编号。 */
+  @StorageProp('mineMeetInfoVisible') userNoVisible: boolean = false;
   @StorageProp('accountRegisteredAt') registeredAt: number = 0;
   /** 相遇天数按这个时间算；每次回到本页刷新，过了零点会加一天。 */
   @State meetNow: number = Date.now();
@@ -1753,8 +1755,8 @@ struct AccountCenterPage {
                 (this.huaweiServicesAvailable() ? '登录后新用户免费获得 300 点' : '注册或登录后，点数和会员随账号同步')))
               .fontSize(AppFontSize.CAPTION)
               .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))
-            // 编号由服务端下发；旧服务器没有这个字段时不显示。点一下复制。
-            if (this.accountLoggedIn && this.userNo >= 0) {
+            // 编号由服务端下发；旧服务器没有这个字段、或外观设置里关掉了 ID 显示时不显示。点一下复制。
+            if (this.accountLoggedIn && this.userNoVisible && this.userNo >= 0) {
               Text('·')
                 .fontSize(AppFontSize.CAPTION)
                 .fontColor(MembershipIcons.cardSubTextColor(this.appDarkMode))

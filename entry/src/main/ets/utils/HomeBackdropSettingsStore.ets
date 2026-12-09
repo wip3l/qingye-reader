@@ -12,7 +12,7 @@ export class HomeBackdropSettingsStore {
   static readonly KEY_HEADER_FROSTED: string = 'headerFrosted';
   /** “我的”页标题下的设置项搜索栏；关闭后不显示入口。 */
   static readonly KEY_MINE_SEARCH_ENTRY: string = 'mineSearchEntryVisible';
-  /** “我的”页账号卡上的用户编号、注册时间和相遇天数；默认关闭，只在“会员与账号”页显示。 */
+  /** “我的”页账号卡上的用户编号、注册时间和相遇天数，以及“会员与账号”页的用户编号；默认关闭。 */
   static readonly KEY_MINE_MEET_INFO: string = 'mineMeetInfoVisible';
   private static revision: number = 0;
   private static frostedRevision: number = 0;
