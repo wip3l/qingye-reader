@@ -1060,6 +1060,8 @@ struct OpdsBrowsePage {
   readDetailBook(): void {
     const book = this.detailImportedBook;
     if (!book) return;
+    // 详情弹窗盖在页面层之上，不收起会一直挡在阅读页上面。
+    this.showDetail = false;
     router.pushUrl({ url: 'pages/ReadBook', params: { bookUrl: book.bookUrl } })
       .catch((error: Error) => {
         HdsFeedback.showToast(`打开阅读失败：${OpdsError.message(error)}`);
@@ -1076,8 +1078,11 @@ struct OpdsBrowsePage {
         const row = this.detailBestRow;
         if (row) row.exists = false;
         this.refreshDownloadRows();
+        // 详情弹窗里的按钮不会跟着换回“加入书架”，收起来，再点开就是新的状态。
+        this.showDetail = false;
         HdsFeedback.showToast('已移出书架');
         this.loadShelfUrls();
+        this.notifyShelfChanged();
       } catch (error) {
         HdsFeedback.showToast(`移出失败：${OpdsError.message(error as Object)}`);
       }
@@ -1103,6 +1108,7 @@ struct OpdsBrowsePage {
           await LocalBookService.deleteBookWithFiles(getContext(this), book.bookUrl);
           HdsFeedback.showToast('已移出书架');
           this.loadShelfUrls();
+          this.notifyShelfChanged();
         } catch (error) {
           HdsFeedback.showToast(`移出失败：${OpdsError.message(error as Object)}`);
         }
@@ -1883,6 +1889,12 @@ struct OpdsBrowsePage {
       }
     };
     run();
+  }
+
+  /** 在这里把书移出了书架：让书架页重新读一遍，不然那本书还留在上面，点了打不开。 */
+  private notifyShelfChanged(): void {
+    const previous = AppStorage.get<number>('shelfUpdateTime') || 0;
+    AppStorage.setOrCreate('shelfUpdateTime', Math.max(Date.now(), previous + 1));
   }
 
   /** 任一获取链接对应的书已在书架即算。 */
