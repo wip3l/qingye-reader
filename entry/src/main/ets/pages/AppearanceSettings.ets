@@ -98,7 +98,7 @@ struct AppearanceSettingsPage {
       })
       SettingSwitchRow({
         title: '在“我的”页显示 ID 与相遇天数',
-        description: '打开后“我的”页显示编号、注册时间和相遇天数；关闭后“会员与账号”页也不显示编号',
+        description: '“我的”页和“会员与账号”页显示用户编号',
         isOn: this.mineMeetInfoVisible,
         showDivider: false,
         onChange: (value: boolean) => { this.setMineMeetInfoVisible(value); }
