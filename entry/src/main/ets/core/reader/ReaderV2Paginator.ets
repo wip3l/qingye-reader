@@ -1713,15 +1713,8 @@ export class ReaderV2Paginator {
       if ((style.colorEnabled || style.color !== 0) && !numberLead) {
         base.color = ReaderV2Paginator.graphicsColor(style.color);
       }
-      if (style.backgroundEnabled && !style.decorationEnabled) {
-        base.backgroundRect = {
-          color: ReaderV2Paginator.graphicsColor(style.backgroundColor),
-          leftTopRadius: style.radiusTopLeftPx,
-          rightTopRadius: style.radiusTopRightPx,
-          rightBottomRadius: style.radiusBottomRightPx,
-          leftBottomRadius: style.radiusBottomLeftPx
-        };
-      }
+      // 纯色气泡也由页面节点按字框画（appendRegexDecorations），不交给文字引擎的 backgroundRect：
+      // 引擎把段落行距算进文字背景、铺在字下方，行距一大气泡就整体往下错半行。
       if (style.shadowEnabled && !style.decorationEnabled) {
         base.textShadows = [{
           color: ReaderV2Paginator.graphicsColor(style.shadowColor),
@@ -2038,7 +2031,10 @@ export class ReaderV2Paginator {
     snapshot: ReaderV2LayoutSnapshot, styleAt: (absoluteOffset: number) => graphicsText.TextStyle): void {
     if (!fragment.paragraph) return;
     for (const style of regexStyles) {
-      if (!ReaderV2BubbleFrame.decorates(style) || !style.decorationStyleId ||
+      const decorated = ReaderV2BubbleFrame.decorates(style) && !!style.decorationStyleId;
+      // 没有端饰和边框的纯色气泡：只画圆角底色，每行两端都圆（与原先文字背景的样子一致），阴影仍是文字阴影。
+      const plain = !decorated && style.backgroundEnabled && !style.decorationEnabled && !style.overlay;
+      if ((!decorated && !plain) ||
         style.end <= fragment.displayStart || style.start >= fragment.displayEnd) continue;
       const localStart = Math.max(0, style.start - fragment.displayStart);
       const localEnd = Math.min(fragment.localEnd - fragment.localStart, style.end - fragment.displayStart);
@@ -2074,23 +2070,23 @@ export class ReaderV2Paginator {
         segment.text = fragmentText.substring(segmentStart, segmentEnd);
         segment.leading = style.repeatCaps || (style.start >= fragment.displayStart && segmentStart === localStart);
         segment.trailing = style.repeatCaps || (style.end <= fragment.displayEnd && segmentEnd === localEnd);
-        segment.capSizePx = style.decorationSizePx;
+        segment.capSizePx = plain ? 0 : style.decorationSizePx;
         segment.fontSizePx = style.fontSizePx;
         segment.fontFamily = style.fontFamily;
         segment.textColor = style.color;
         segment.backgroundColor = style.backgroundColor;
-        segment.radiusTopLeftPx = segment.leading ? style.radiusTopLeftPx : 0;
-        segment.radiusBottomLeftPx = segment.leading ? style.radiusBottomLeftPx : 0;
-        segment.radiusTopRightPx = segment.trailing ? style.radiusTopRightPx : 0;
-        segment.radiusBottomRightPx = segment.trailing ? style.radiusBottomRightPx : 0;
-        segment.shadowEnabled = style.shadowEnabled;
+        segment.radiusTopLeftPx = segment.leading || plain ? style.radiusTopLeftPx : 0;
+        segment.radiusBottomLeftPx = segment.leading || plain ? style.radiusBottomLeftPx : 0;
+        segment.radiusTopRightPx = segment.trailing || plain ? style.radiusTopRightPx : 0;
+        segment.radiusBottomRightPx = segment.trailing || plain ? style.radiusBottomRightPx : 0;
+        segment.shadowEnabled = style.shadowEnabled && !plain;
         segment.shadowColor = style.shadowColor;
         segment.shadowRadiusPx = style.shadowRadiusPx;
         segment.shadowOffsetXPx = style.shadowOffsetXPx;
         segment.shadowOffsetYPx = style.shadowOffsetYPx;
         const textLeft = fragment.paragraphX + boxLeft;
         const textRight = fragment.paragraphX + boxRight;
-        if (style.frameAsset) {
+        if (style.frameAsset && !plain) {
           // 边框按汉字字形中心对齐（见 INK_CENTER_EM），再按主题包设置上下挪。行距不为 0 时行度量里的基线不是字的
           // 实际位置（按它放边框会整体偏低，和编辑器预览对不上），所以从这一行字的实际字框反推基线：同样的字和字体
           // 在不带行距的段落里量出“字框中心到基线”的距离。
@@ -2108,13 +2104,14 @@ export class ReaderV2Paginator {
         // Leading space is reserved on the preceding glyph, while trailing space is part of the decorated run's
         // last glyph advance. Keep both caps inside that measured space and hard-clip them to the text column.
         // This prevents decorations from invading neighbouring text or crossing the user's left/right margins.
+        const capSize = segment.capSizePx;
         const left = Math.max(contentLeft,
-          textLeft - (segment.leading ? style.decorationSizePx : 0));
-        const right = Math.min(contentRight, textRight + (style.repeatCaps ? style.decorationSizePx : 0));
+          textLeft - (segment.leading ? capSize : 0));
+        const right = Math.min(contentRight, textRight + (style.repeatCaps ? capSize : 0));
         segment.leadingCapWidthPx = segment.leading ?
-          Math.max(0, Math.min(style.decorationSizePx, textLeft - left)) : 0;
+          Math.max(0, Math.min(capSize, textLeft - left)) : 0;
         segment.trailingCapWidthPx = segment.trailing ?
-          Math.max(0, Math.min(style.decorationSizePx, right - left - segment.leadingCapWidthPx)) : 0;
+          Math.max(0, Math.min(capSize, right - left - segment.leadingCapWidthPx)) : 0;
         // RectHeightStyle.TIGHT follows the actual native glyph run. Add a small deterministic cushion for the
         // bubble background and let the caps expand it when necessary. This keeps decoration geometry centred on
         // the already-laid-out text without introducing a second text baseline.
@@ -2122,7 +2119,7 @@ export class ReaderV2Paginator {
         const glyphBottom = fragment.paragraphY + boxBottom;
         const glyphCenter = (glyphTop + glyphBottom) / 2;
         const verticalPadding = Math.max(1, style.fontSizePx * 0.08);
-        const capHalf = style.decorationSizePx / 2;
+        const capHalf = capSize / 2;
         const top = Math.min(glyphTop - verticalPadding, glyphCenter - capHalf);
         const bottom = Math.max(glyphBottom + verticalPadding, glyphCenter + capHalf);
         if (right > left) {
