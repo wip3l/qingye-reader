@@ -310,6 +310,32 @@ export function opdsUsesWebLogin(server: OpdsServerConfig | null | undefined): b
   return !!server && server.kind === OPDS_KIND_BOOKORBIT && server.loginMode === OPDS_LOGIN_WEB;
 }
 
+/** 网址所在的站点：小写的主机加端口，没写端口按协议补上；认不出时返回空串。 */
+export function opdsSiteOf(url: string): string {
+  const match = (url || '').trim().match(/^(https?):\/\/([^\/?#]+)/i);
+  if (!match) return '';
+  const host = match[2].substring(match[2].lastIndexOf('@') + 1).toLowerCase();
+  if (!host) return '';
+  return /:\d+$/.test(host) ? host : `${host}:${match[1].toLowerCase() === 'https' ? 443 : 80}`;
+}
+
+/**
+ * 一本从书库下载的书可以跟哪些 BookOrbit 书库同步进度，按先后试。
+ * 下载它的就是 BookOrbit 书库时只认这一个，它关了同步或停用了就不同步。
+ * 否则（早先用通用 OPDS 入口连同一个站下载的，或那条书库记录已经删掉）找地址在同一个站、
+ * 开着同步的 BookOrbit 书库：书还是服务器上的那个文件，文件编号和指纹都对得上。
+ */
+export function bookOrbitSyncServers(servers: OpdsServerConfig[], serverId: string,
+  acquisitionUrl: string): OpdsServerConfig[] {
+  const syncing = (server: OpdsServerConfig): boolean =>
+    server.kind === OPDS_KIND_BOOKORBIT && server.syncEnabled && server.enabled;
+  const own = servers.find((server: OpdsServerConfig): boolean => server.id === serverId);
+  if (own && own.kind === OPDS_KIND_BOOKORBIT) return syncing(own) ? [own] : [];
+  const site = opdsSiteOf(acquisitionUrl);
+  if (!site) return [];
+  return servers.filter((server: OpdsServerConfig): boolean => syncing(server) && opdsSiteOf(server.baseUrl) === site);
+}
+
 export class OpdsFeedCacheEntry {
   feed: OpdsFeed = new OpdsFeed();
   fetchedAt: number = 0;

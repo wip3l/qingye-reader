@@ -17,19 +17,28 @@ export class OpdsSecretStore {
   private static readonly KEY_ALIAS: string = 'legado_harmony_opds_secret_v1';
   private static runtimePasswords: Record<string, string> = {};
   private static readonly cipher: KeystoreCipher = new KeystoreCipher(OpdsSecretStore.KEY_ALIAS);
-  // 最近一次读写凭据时的应用上下文。网页账号的令牌在请求途中换新，那时手上没有页面上下文，靠它落盘。
-  private static appContext: Context | null = null;
+  // 最近一次读写凭据时的上下文。网页账号的令牌在请求途中换新，那时手上没有页面上下文，靠它落盘。
+  // 必须原样留着调用方给的那个：首选项按上下文各自的目录存，换成应用级上下文（getApplicationContext）
+  // 就写到了另一个目录，下次启动读回来的还是旧令牌，而旧的续期令牌已经作废，登录就此失效。
+  private static lastContext: Context | null = null;
+  private static strayStoreChecked: boolean = false;
 
   /** 读写过凭据之后才有；没有时返回 null。 */
   static rememberedContext(): Context | null {
-    return OpdsSecretStore.appContext;
+    return OpdsSecretStore.lastContext;
   }
 
   private static remember(context: Context): void {
+    OpdsSecretStore.lastContext = context;
+    if (OpdsSecretStore.strayStoreChecked) return;
+    OpdsSecretStore.strayStoreChecked = true;
+    // 早先的版本把换新的令牌存进了应用级目录，那一份没人读，删掉。
     try {
-      OpdsSecretStore.appContext = context.getApplicationContext();
+      const app = context.getApplicationContext();
+      if (app && app.preferencesDir && app.preferencesDir !== context.preferencesDir) {
+        preferences.deletePreferences(app, OpdsSecretStore.STORE_NAME).catch((): void => {});
+      }
     } catch (_) {
-      OpdsSecretStore.appContext = context;
     }
   }
 

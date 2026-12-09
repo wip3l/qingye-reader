@@ -17,6 +17,9 @@ let opdsCatalogCandidates;
 let opdsIdentityHref;
 let bookOrbitFileKey;
 let bookOrbitFileId;
+let opdsSiteOf;
+let bookOrbitSyncServers;
+let OpdsServerConfig;
 let orbit;
 let orbitWeb;
 try {
@@ -40,6 +43,9 @@ try {
   opdsIdentityHref = models.opdsIdentityHref;
   bookOrbitFileKey = models.bookOrbitFileKey;
   bookOrbitFileId = models.bookOrbitFileId;
+  opdsSiteOf = models.opdsSiteOf;
+  bookOrbitSyncServers = models.bookOrbitSyncServers;
+  OpdsServerConfig = models.OpdsServerConfig;
   orbit = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitSync.ts')).href);
   orbitWeb = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitWeb.ts')).href);
 } finally {
@@ -439,6 +445,36 @@ function main() {
   assertEquals(bookOrbitFileId('https://b.example/api/v1/opds/7/download?fileId=11&variant=kepub'), '11',
     'file: 取文件编号');
   assertEquals(bookOrbitFileId('https://c.example/a.epub'), '', 'file: 认不出时为空');
+
+  // ---- BookOrbit：一本书跟哪个书库同步 ----
+  assertEquals(opdsSiteOf('https://Books.Example.com/api/v1/opds'), 'books.example.com:443', 'site: https 补 443');
+  assertEquals(opdsSiteOf('http://192.168.1.5:3000'), '192.168.1.5:3000', 'site: 保留写明的端口');
+  assertEquals(opdsSiteOf('http://user:pw@nas.local/opds'), 'nas.local:80', 'site: 去掉账号部分');
+  assertEquals(opdsSiteOf('/api/v1/opds/7/download'), '', 'site: 相对地址认不出');
+  const syncServer = (id, kind, baseUrl, syncEnabled = true, enabled = true) =>
+    Object.assign(new OpdsServerConfig(), { id, kind, baseUrl, syncEnabled, enabled });
+  const syncIds = (servers, serverId, href) =>
+    bookOrbitSyncServers(servers, serverId, href).map((server) => server.id).join(',');
+  const orbitHref = 'http://nas.local:3000/api/v1/opds/7/download?fileId=11';
+  const plainOpds = syncServer('plain', 'opds', 'http://nas.local:3000/api/v1/opds', false);
+  const orbitWebSide = syncServer('orbit-web', 'bookorbit', 'http://nas.local:3000');
+  const orbitOpdsSide = syncServer('orbit-opds', 'bookorbit', 'http://NAS.local:3000/');
+  const orbitElsewhere = syncServer('orbit-other', 'bookorbit', 'https://books.example.com');
+  assertEquals(syncIds([plainOpds, orbitElsewhere, orbitWebSide], 'orbit-web', orbitHref), 'orbit-web',
+    'sync: 认下载它的 BookOrbit 书库');
+  assertEquals(syncIds([syncServer('orbit-web', 'bookorbit', 'http://nas.local:3000', false), orbitOpdsSide],
+    'orbit-web', orbitHref), '', 'sync: 下载它的书库关了同步就不同步');
+  assertEquals(syncIds([syncServer('orbit-web', 'bookorbit', 'http://nas.local:3000', true, false), orbitOpdsSide],
+    'orbit-web', orbitHref), '', 'sync: 下载它的书库停用了就不同步');
+  assertEquals(syncIds([plainOpds, orbitElsewhere, orbitWebSide, orbitOpdsSide], 'plain', orbitHref),
+    'orbit-web,orbit-opds', 'sync: 通用 OPDS 入口下载的书找同一个站的 BookOrbit 书库');
+  assertEquals(syncIds([orbitElsewhere, orbitOpdsSide], 'deleted', orbitHref), 'orbit-opds',
+    'sync: 原来的书库记录删掉后按站点找');
+  assertEquals(syncIds([plainOpds, orbitElsewhere], 'plain', orbitHref), '', 'sync: 别的站的 BookOrbit 书库不认');
+  assertEquals(syncIds([plainOpds, syncServer('orbit-web', 'bookorbit', 'http://nas.local:3000', false)],
+    'plain', orbitHref), '', 'sync: 同站的 BookOrbit 书库没开同步不认');
+  assertEquals(syncIds([plainOpds, orbitWebSide], 'plain', 'http://nas.local/api/v1/opds/7/download?fileId=11'), '',
+    'sync: 端口不同不算同一个站');
 
   // ---- BookOrbit：网页账号的地址 ----
   assertEquals(orbit.bookOrbitSiteUrl('https://books.example.com/api/v1/libraries'),

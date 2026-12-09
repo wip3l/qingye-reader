@@ -3,7 +3,7 @@ import fs from '@ohos.file.fs';
 import deviceInfo from '@ohos.deviceInfo';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { Book, digestHashHex } from '@legado/sourceengine';
-import { OpdsServerConfig, OPDS_KIND_BOOKORBIT, bookOrbitFileId, opdsUsesWebLogin } from './OpdsModels';
+import { OpdsServerConfig, bookOrbitFileId, bookOrbitSyncServers, opdsUsesWebLogin } from './OpdsModels';
 import { OpdsSettingsStore } from './OpdsSettingsStore';
 import { OpdsSecretStore } from './OpdsSecretStore';
 import { OpdsError } from './OpdsError';
@@ -150,31 +150,39 @@ export class BookOrbitProgressSync {
       const format = (book.getVariable('localFormat') || '').toLowerCase();
       if (BookOrbitProgressSync.TEXT_FORMATS.indexOf(format) < 0) return null;
       const servers = await OpdsSettingsStore.loadServers(context);
-      const server = servers.find((item: OpdsServerConfig): boolean => item.id === serverId);
-      if (!server || server.kind !== OPDS_KIND_BOOKORBIT || !server.syncEnabled || !server.enabled) return null;
-      const deviceId = BookOrbitProgressSync.deviceIdOf(server.id);
-      if (opdsUsesWebLogin(server)) {
-        // 登录过期了就不同步，也不在读书时打扰；书库列表上会标出来。
-        const fileId = bookOrbitFileId(book.getVariable('opdsAcquisitionUrl') || '');
-        const session = BookOrbitSession.of(server, await OpdsSecretStore.password(context, server.id));
-        if (!fileId || !session.loggedIn()) return null;
-        return new BookOrbitProgressSync(context, server.id,
-          new BookOrbitWebChannel(session, bookOrbitProgressUrl(server.baseUrl, fileId)), deviceId);
+      for (const server of bookOrbitSyncServers(servers, serverId, book.getVariable('opdsAcquisitionUrl') || '')) {
+        const session = await BookOrbitProgressSync.openWith(context, book, server);
+        if (session) return session;
       }
-      const username = server.syncUsername || server.username;
-      const password = await OpdsSecretStore.password(context,
-        server.syncUsername ? OpdsSettingsStore.syncSecretId(server.id) : server.id);
-      if (!username || !password) return null;
-      const document = book.getVariable(BookOrbitProgressSync.HASH_VARIABLE) ||
-        BookOrbitProgressSync.documentHash(book.getVariable('localFilePath') || '');
-      if (!document) return null;
-      return new BookOrbitProgressSync(context, server.id,
-        new BookOrbitKosyncChannel(new BookOrbitSyncClient(server.baseUrl, username, password), document,
-          BookOrbitProgressSync.deviceName(), deviceId), deviceId);
+      return null;
     } catch (error) {
       console.warn('[BookOrbit] 准备进度同步失败:', OpdsError.message(error as Object));
       return null;
     }
+  }
+
+  /** 用这个书库的账号给这本书建同步会话；缺账号、登录过期或认不出文件时返回 null。 */
+  private static async openWith(context: Context, book: Book,
+    server: OpdsServerConfig): Promise<BookOrbitProgressSync | null> {
+    const deviceId = BookOrbitProgressSync.deviceIdOf(server.id);
+    if (opdsUsesWebLogin(server)) {
+      // 登录过期了就不同步，也不在读书时打扰；书库列表上会标出来。
+      const fileId = bookOrbitFileId(book.getVariable('opdsAcquisitionUrl') || '');
+      const session = BookOrbitSession.of(server, await OpdsSecretStore.password(context, server.id));
+      if (!fileId || !session.loggedIn()) return null;
+      return new BookOrbitProgressSync(context, server.id,
+        new BookOrbitWebChannel(session, bookOrbitProgressUrl(server.baseUrl, fileId)), deviceId);
+    }
+    const username = server.syncUsername || server.username;
+    const password = await OpdsSecretStore.password(context,
+      server.syncUsername ? OpdsSettingsStore.syncSecretId(server.id) : server.id);
+    if (!username || !password) return null;
+    const document = book.getVariable(BookOrbitProgressSync.HASH_VARIABLE) ||
+      BookOrbitProgressSync.documentHash(book.getVariable('localFilePath') || '');
+    if (!document) return null;
+    return new BookOrbitProgressSync(context, server.id,
+      new BookOrbitKosyncChannel(new BookOrbitSyncClient(server.baseUrl, username, password), document,
+        BookOrbitProgressSync.deviceName(), deviceId), deviceId);
   }
 
   /**
