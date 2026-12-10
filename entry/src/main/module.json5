@@ -85,6 +85,8 @@
             "actions": [
               "ohos.want.action.viewData"
             ],
+            // 万象轻页（io.qingye.modular）给 .qytheme/.qybook/.fb2/.fbz 定义了自己的类型名，两个应用都装时系统只认其中一个；
+            // 这里连同对方的类型名一起列出（utd.json5 里有对应的引用声明），保证两个应用都出现在“打开方式”里。
             "uris": [
               {
                 "scheme": "file",
@@ -174,6 +176,26 @@
               {
                 "scheme": "file",
                 "type": "io.legado.read.qybook",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.qytheme",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.qybook",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.fb2",
+                "linkFeature": "FileOpen"
+              },
+              {
+                "scheme": "file",
+                "type": "io.qingye.modular.fbz",
                 "linkFeature": "FileOpen"
               }
             ]

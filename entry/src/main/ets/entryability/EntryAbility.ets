@@ -888,8 +888,9 @@ export default class EntryAbility extends UIAbility {
     const extension = this.isSupportedExternalExtension(uriExtension) ? uriExtension : nameExtension;
     if (this.isSupportedExternalExtension(extension)) return extension;
     const type = (want.type || '').toLowerCase();
-    if (type === 'io.legado.read.qytheme') return 'qytheme';
-    if (type === QYBOOK_UTD) return 'qybook';
+    // 万象轻页（io.qingye.modular）给同样的扩展名定义了自己的类型名，两个应用都装时文件可能带对方的类型名进来
+    if (type === 'io.legado.read.qytheme' || type === 'io.qingye.modular.qytheme') return 'qytheme';
+    if (type === QYBOOK_UTD || type === 'io.qingye.modular.qybook') return 'qybook';
     if (type === 'application/json' || type === 'text/json' || type === 'application/x-json' ||
       type === 'general.json') return 'json';
     if (type === 'general.epub' || type === 'application/epub+zip' ||
@@ -898,9 +899,10 @@ export default class EntryAbility extends UIAbility {
     if (type === 'com.amazon.azw3' || type === 'application/vnd.amazon.mobi8-ebook' ||
       type === 'application/azw3') return 'azw3';
     if (type === 'com.amazon.azw') return 'azw';
-    if (type === 'io.legado.read.fb2' || type === 'application/x-fictionbook+xml' ||
+    if (type === 'io.legado.read.fb2' || type === 'io.qingye.modular.fb2' || type === 'application/x-fictionbook+xml' ||
       type === 'application/x-fictionbook' || type === 'text/fb2+xml') return 'fb2';
-    if (type === 'io.legado.read.fbz' || type === 'application/x-zip-compressed-fb2') return 'fbz';
+    if (type === 'io.legado.read.fbz' || type === 'io.qingye.modular.fbz' ||
+      type === 'application/x-zip-compressed-fb2') return 'fbz';
     if (type === 'com.adobe.pdf' || type === 'application/pdf') return 'pdf';
     const sniffed = this.sniffExternalFileFormat(uri);
     if (sniffed) return sniffed;
