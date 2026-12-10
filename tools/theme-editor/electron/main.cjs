@@ -5,7 +5,7 @@ const path = require('node:path');
 
 const ICON = app.isPackaged
   ? path.join(process.resourcesPath, 'icon.png')
-  : path.join(__dirname, '..', '..', '..', 'AppScope', 'resources', 'base', 'media', 'ic_app_theme_custom.png');
+  : path.join(__dirname, '..', 'icon', 'icon.png');
 const MAX_FOLDER_BYTES = 200 * 1024 * 1024;
 const PACKAGE_FILTERS = [{ name: '轻页主题包', extensions: ['qytheme', 'zip'] }];
 

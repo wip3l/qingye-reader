@@ -1,5 +1,5 @@
 // 开源轻页（legado-harmony）和万象轻页（qingye-plugin-reader）共用主题包格式层和桌面主题编辑器：
-// 下面列的文件两个仓库要逐字一致（只忽略换行符）。各仓库自己的只有编辑器的 package.json、package-lock.json。
+// 下面列的文件两个仓库要逐字一致（只忽略换行符），包括编辑器的 package.json：两个仓库打出的 exe 完全相同，只需打一个。
 //
 //   node scripts/sync-theme-shared.mjs --check          比对，有不同时列出来并以 1 退出；找不到另一个仓库时跳过
 //   node scripts/sync-theme-shared.mjs --push           把这个仓库的版本写到另一个仓库（只写不同的文件）
@@ -18,11 +18,14 @@ const FILES = [
   'scripts/sync-theme-shared.mjs',
   'tools/theme-editor/.gitignore',
   'tools/theme-editor/README.md',
+  'tools/theme-editor/package.json',
+  'tools/theme-editor/package-lock.json',
   'tools/theme-editor/tsconfig.json',
   'tools/theme-editor/vite.config.ts'
 ];
 /** 整个目录共用（递归）；EXCLUDED 里的是生成文件。 */
-const DIRS = ['tools/theme-editor/src', 'tools/theme-editor/test', 'tools/theme-editor/scripts', 'tools/theme-editor/electron'];
+const DIRS = ['tools/theme-editor/src', 'tools/theme-editor/test', 'tools/theme-editor/scripts', 'tools/theme-editor/electron',
+  'tools/theme-editor/icon'];
 const EXCLUDED = new Set(['tools/theme-editor/src/core/builtinThemes.json']);
 
 function bundleOf(root) {

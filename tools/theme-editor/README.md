@@ -66,7 +66,7 @@ npm run dist
 
 `npm run dist` 在 `release/` 下生成单文件便携版 `QingyeThemeEditor-<版本>.exe`。`.npmrc` 把 Electron 与 electron-builder 的二进制下载指向 npmmirror。
 
-编辑器和主题包格式层（`entry/src/main/ets/theme/share/` 里的 `ThemePackageFormat.ts`、`ZipEntryInspector.ts`）在开源轻页（legado-harmony）和万象轻页（qingye-plugin-reader）两个仓库里逐字一致，只有 `package.json`（名称、应用 ID、图标）各管各的。在哪个仓库改的，就在那个仓库根目录运行 `node scripts/sync-theme-shared.mjs --push` 同步到另一个（默认找同级目录，也可 `--other <路径>`），`--check` 只比对。
+编辑器和主题包格式层（`entry/src/main/ets/theme/share/` 里的 `ThemePackageFormat.ts`、`ZipEntryInspector.ts`）在开源轻页（legado-harmony）和万象轻页（qingye-plugin-reader）两个仓库里逐字一致，连 `package.json` 和图标（`icon/icon.png`）也一样，所以任一仓库打出的 exe 都相同，只需打一个。在哪个仓库改的，就在那个仓库根目录运行 `node scripts/sync-theme-shared.mjs --push` 同步到另一个（默认找同级目录，也可 `--other <路径>`），`--check` 只比对。
 
 内置主题：`npm run tokens`（`npm test`、`npm run build` 会先跑）从本仓库抽取，同级目录有另一个仓库时也抽它，各存一份快照 `src/core/builtin/oss.json`、`wanxiang.json`（进 git）；找不到另一个仓库时沿用它的快照。合并结果 `builtinThemes.json` 给每套主题标上在哪个应用里有。
 
