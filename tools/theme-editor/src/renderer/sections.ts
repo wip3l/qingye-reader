@@ -1,5 +1,6 @@
 // 左侧部件与检查器字段的定义，与 theme.json 的 parts 一一对应（见 docs/theme-package-format.md）。
-import { BUBBLES, baseThemeOptions } from './tokens.ts';
+import { baseThemeOptions, bubbleOptions } from './tokens.ts';
+import { targetIncludes, type AppId } from './target.ts';
 import {
   BACKDROP_FILL_TEXTURES,
   backdropFillTextureName,
@@ -16,8 +17,11 @@ export interface Field {
   /** 字段路径：m. 开头是清单；{m} 换成当前编辑的浅色/深色。 */
   k?: string;
   label?: string;
-  type?: 'text' | 'textarea' | 'select' | 'color' | 'range' | 'asset' | 'covers' | 'preserved';
-  options?: [string, string][];
+  type?: 'text' | 'textarea' | 'select' | 'color' | 'range' | 'asset' | 'covers' | 'preserved' | 'navPlugins';
+  /** 下拉选项；函数时每次画都重新取（随目标应用变）。 */
+  options?: [string, string][] | (() => [string, string][]);
+  /** 只在这些应用里有用：目标应用不包含它们时收起（分组标题上写时整组收起）。 */
+  apps?: AppId[];
   max?: number;
   min?: number;
   /** range：步长（默认 1）、没填时显示的值、清空按钮的字样（默认“沿用”）。 */
@@ -84,12 +88,35 @@ const ornamentsAllowed = (m: Mode): boolean => ['ornaments', 'image'].includes(m
 export const NAV_TABS: [string, string][] = [['bookshelf', '书架'], ['explore', '发现'], ['mine', '我的']];
 /** 应用“外观 › 底栏”可选的第四个页签，排在“我的”前面；图标可不给，应用用基底主题的。 */
 export const EXTRA_NAV_TABS: [string, string][] = [['listen', '听'], ['footprint', '足迹']];
+/** “轻应用”页签（万象轻页“外观 › 底栏”里加入）：图标可不给，应用用内置的轻应用图标；开源轻页没有这个页签，只原样保留。 */
+export const HUB_NAV_TAB: [string, string] = ['hub', '轻应用'];
 /** 编辑器里列图标格的顺序，和底栏一致。 */
-const NAV_ICON_TABS: [string, string][] = [NAV_TABS[0], NAV_TABS[1], ...EXTRA_NAV_TABS, NAV_TABS[2]];
+const NAV_ICON_TABS: [string, string][] = [NAV_TABS[0], NAV_TABS[1], ...EXTRA_NAV_TABS, HUB_NAV_TAB, NAV_TABS[2]];
 
-function navIconField(k: string, label: string): Field {
+export function navIconField(k: string, label: string): Field {
   return { k, label, type: 'asset', kinds: ['vector', 'image'], icon: true, square: true, viewBox: [24, 24], target: [96, 96],
-    spec: 'SVG：viewBox 0 0 24 24，单色纯黑；位图：96 × 96 透明底，原色显示' };
+    spec: 'SVG：viewBox 0 0 24 24，单色纯黑；位图：96 × 96 透明底，原色显示',
+    apps: k.endsWith('.hub') || k.endsWith('.hubSelected') ? ['wanxiang'] : undefined };
+}
+
+/** 只在万象轻页显示的导航图标（轻应用、插件页签）共有几张，浅色深色都算。 */
+export function wanxiangNavIconCount(): number {
+  let count = 0;
+  for (const owner of ['navigation', 'navigationDark']) {
+    const nav = getPath(owner) || {};
+    if (nav.hub) count++;
+    if (nav.hubSelected) count++;
+    for (const entry of Object.values(nav.plugins && typeof nav.plugins === 'object' ? nav.plugins : {}) as any[]) {
+      if (entry && entry.icon) count++;
+      if (entry && entry.iconSelected) count++;
+    }
+  }
+  return count;
+}
+
+/** 预览底栏第四个页签的选项，随目标应用变：开源轻页没有轻应用和插件页签。 */
+export function extraTabChoices(): [string, string][] {
+  return EXTRA_TAB_CHOICES.filter(([id]) => (id !== 'hub' && id !== 'plugin') || targetIncludes('wanxiang'));
 }
 
 export const SECTIONS: Section[] = [
@@ -103,8 +130,8 @@ export const SECTIONS: Section[] = [
       { k: 'm.version', label: '版本', type: 'text', max: 32 },
       { k: 'm.description', label: '说明', type: 'textarea', max: 120 },
       { g: '回退' },
-      { k: 'm.baseTheme', label: '基底主题', type: 'select', options: baseThemeOptions(),
-        hint: '包里没写的部件沿用它。选付费主题时，导入的人没有这套主题，这些部件会按默认主题显示。预览只显示基底的配色，它的图片在应用里才看得到' },
+      { k: 'm.baseTheme', label: '基底主题', type: 'select', options: baseThemeOptions,
+        hint: '包里没写的部件沿用它。选付费主题时，导入的人没有这套主题，这些部件会按默认主题显示。只列目标应用里有的主题（标题栏可切换目标应用）。预览只显示基底的配色，它的图片在应用里才看得到' },
       { g: '随包保留的方案内容' },
       { type: 'preserved' }
     ]
@@ -165,7 +192,7 @@ export const SECTIONS: Section[] = [
       { k: '{m}.emphasis.mode', label: '强调方式', type: 'select',
         options: [['', '沿用基底'], ['none', '无'], ['text', '仅文字色'], ['highlight', '高亮底色'], ['bubble', '气泡']] },
       { k: '{m}.emphasis.bubbleStyle', label: '气泡样式', type: 'select',
-        options: [['', '沿用基底'], ...BUBBLES.map((b) => [b.id, b.label] as [string, string])],
+        options: () => [['', '沿用基底'], ...bubbleOptions()],
         hint: '主题专属气泡要导入的人拥有那套主题才能用，否则应用换成通用样式',
         when: (m) => !packBubble() },
       { k: '{m}.emphasis.color', label: '底色', type: 'color', alpha: true,
@@ -217,7 +244,7 @@ export const SECTIONS: Section[] = [
         options: [['', '不设置'], ['none', '无'], ['text', '仅文字色'], ['highlight', '高亮底色'], ['bubble', '气泡']],
         hint: '不设置时主题不管标题；“无”表示主题明确不给标题加强调' },
       { k: '{m}.titleEmphasis.bubbleStyle', label: '气泡样式', type: 'select',
-        options: [['', '自动（有标题气泡用它，否则同强调气泡）'], ['emphasis', '同强调气泡'], ...BUBBLES.map((b) => [b.id, b.label] as [string, string])],
+        options: () => [['', '自动（有标题气泡用它，否则同强调气泡）'], ['emphasis', '同强调气泡'], ...bubbleOptions()],
         hint: '同强调气泡：和正文强调用同一套样式与素材。主题专属气泡要导入的人拥有那套主题才能用',
         when: (m) => mode(m, 'titleEmphasis.mode') === 'bubble' },
       { k: '{m}.titleEmphasis.color', label: '底色', type: 'color', alpha: true,
@@ -285,7 +312,7 @@ export const SECTIONS: Section[] = [
   },
   {
     id: 'nav', group: '素材', name: '导航图标', screen: 'shelf',
-    desc: '首页底栏。书架、发现、我的三个普通图标要么都给，要么都不给；“听”“足迹”是可选的第四个页签，可以不给（应用用基底主题的图标），旧版本应用会忽略。SVG 按主题色着色，位图（PNG / WebP）保持原色。选中态可选，没给的页签选中时仍用普通图标。', fields: [
+    desc: '首页底栏。书架、发现、我的三个普通图标要么都给，要么都不给（都不给时这三个用基底主题的图标，导出会声明 navigation-partial-v1，旧版本应用会提示先更新）；“听”“足迹”“轻应用”和插件页签都是可选的，没给的用应用自带的图标，旧版本应用会忽略。SVG 按主题色着色，位图（PNG / WebP）保持原色。选中态可选，没给的页签选中时仍用普通图标。', fields: [
       { g: '普通图标' },
       ...NAV_ICON_TABS.map(([key, label]): Field => navIconField(`navigation.${key}`, label)),
       { g: '选中态（可选）' },
@@ -299,7 +326,10 @@ export const SECTIONS: Section[] = [
       { g: '深色选中态（可选）' },
       ...NAV_ICON_TABS.map(([key, label]): Field => ({ ...navIconField(`navigationDark.${key}Selected`, label),
         spec: '给了深色普通图标却没给这张时，选中也用深色普通图标',
-        hint: key === 'mine' ? '旧版本应用只认上面那套' : undefined }))
+        hint: key === 'mine' ? '旧版本应用只认上面那套' : undefined })),
+      { g: '插件页签（可选）', apps: ['wanxiang'] },
+      { k: 'navigation.plugins', type: 'navPlugins',
+        hint: '万象轻页里放到底栏的插件页签。键填插件 ID（这个插件的所有底栏页签都用），或“插件 ID:页签 ID”只换这一个；没写的插件页签用插件自带的图标。开源轻页没有插件页签，只原样保留' }
     ]
   },
   {
@@ -415,8 +445,8 @@ export const SECTIONS: Section[] = [
 
 export const SCREENS: [string, string][] = [['shelf', '书架'], ['explore', '发现'], ['mine', '我的'],
   ['reader', '阅读'], ['tts', '朗读'], ['startup', '启动'], ['card', '主题卡片']];
-/** 预览底栏的第四个页签，与应用“外观 › 底栏”的三个值一致。 */
-export const EXTRA_TAB_CHOICES: [string, string][] = [['none', '三页签'], ...EXTRA_NAV_TABS];
+/** 预览底栏的第四个页签：应用“外观 › 底栏”里的听、足迹、轻应用，以及插件页签（画包里第一个插件图标）。 */
+export const EXTRA_TAB_CHOICES: [string, string][] = [['none', '三页签'], ...EXTRA_NAV_TABS, HUB_NAV_TAB, ['plugin', '插件']];
 
 export function section(id: string): Section {
   return SECTIONS.find((s) => s.id === id) || SECTIONS[0];

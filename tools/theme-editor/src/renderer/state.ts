@@ -20,8 +20,8 @@ export interface UiState {
   layout: 'both' | 'one';
   /** 书架画面按哪种布局画，与应用“书架布局”设置的四个值一致。 */
   shelfLayout: 'companion' | 'tile' | 'loose' | 'compact' | 'bookcase';
-  /** 首页画面底栏的第四个页签，与应用“外观 › 底栏”一致。 */
-  extraTab: 'none' | 'listen' | 'footprint';
+  /** 首页画面底栏的第四个页签，与应用“外观 › 底栏”一致；plugin 画包里第一个插件页签图标。 */
+  extraTab: 'none' | 'listen' | 'footprint' | 'hub' | 'plugin';
 }
 
 export const S: { project: EditorProject | null; doc: DocInfo; ui: UiState } = {
@@ -29,6 +29,12 @@ export const S: { project: EditorProject | null; doc: DocInfo; ui: UiState } = {
   doc: { filePath: null, fileName: '', dirty: false, problems: [] },
   ui: { section: 'meta', mode: 'light', screen: 'card', layout: 'both', shelfLayout: 'companion', extraTab: 'none' }
 };
+
+/**
+ * 从插件包读到的底栏页签（只在这次运行里，不进主题包），键同 navigation.plugins：“插件 ID:页签 ID”，
+ * 以及插件 ID 本身（指这个插件的第一个底栏页签）。预览拿它画插件自带的图标和页签名。
+ */
+export const PLUGIN_TABS: Map<string, { title: string; url: string; svg: boolean }> = new Map();
 
 export function project(): EditorProject {
   if (!S.project) throw new Error('没有打开的主题');

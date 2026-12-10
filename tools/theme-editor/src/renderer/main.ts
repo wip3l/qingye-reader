@@ -4,13 +4,20 @@ import {
   exportFiles, exportZip, formatSize, isAnimatedImage, loadProject, makeAsset, newProject, readZip, safeAssetPath, serializeDraft,
   deserializeDraft, usedAssetPaths, MAX_COVERS, type EditorAsset, type EditorProject, type FileMap
 } from '../core/packageIo.ts';
-import { $, assetUrl, getPath, h, mp, project, S, setPath, toast, type Mode } from './state.ts';
-import { SECTIONS, SCREENS, SHELF_LAYOUTS, EXTRA_TAB_CHOICES, section, assetFields, type Field } from './sections.ts';
+import { $, assetUrl, getPath, h, mp, PLUGIN_TABS, project, S, setPath, toast, type Mode } from './state.ts';
+import { readPluginTabs, type PluginTabInfo } from '../core/pluginTabs.ts';
+import {
+  SECTIONS, SCREENS, SHELF_LAYOUTS, extraTabChoices, section, assetFields, navIconField, wanxiangNavIconCount, type Field
+} from './sections.ts';
+import { APP_LABEL, TARGET_CHOICES, setTargetApp, targetApp, targetIncludes, type TargetApp } from './target.ts';
+import {
+  MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey
+} from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { renderScreen, PHONE_H, PHONE_W } from './preview.ts';
 import { exportScreenshotBoard } from './snapshot.ts';
 import { editorIssues, sizeWarning, strictIssue, type Issue } from './checks.ts';
 import { alphaOf, contrast, darkDraft, isColor, withAlpha } from './colors.ts';
-import { baseThemeOptions, baseValue, effective, themeName } from './tokens.ts';
+import { baseThemeOptions, baseValue, effective, optionFallbackLabel, themeName } from './tokens.ts';
 import { browserApi } from './browserApi.ts';
 import { clearFrameSettings, frameAspect, frameSettingsOf, openFrameStretch, setFrameReadyListener, writeFrameSettings } from './frameStretch.ts';
 import { clearCommentImageSettings, commentImageSettingsOf, commentOverhangWarning, openCommentStretch, writeCommentImageSettings } from './commentStretch.ts';
@@ -232,7 +239,13 @@ function selectSection(id: string, focus?: string | null): void {
   }
 }
 
+function renderTargetSelect(select: HTMLSelectElement, onChange: () => void): void {
+  select.replaceChildren(...TARGET_CHOICES.map(([id, label]) => h('option', { value: id, selected: targetApp() === id }, label)));
+  select.onchange = () => { setTargetApp(select.value as TargetApp); onChange(); };
+}
+
 function renderTitle(): void {
+  renderTargetSelect($('#target-app') as HTMLSelectElement, () => render());
   const name = S.doc.fileName || project().manifest.name || '未命名主题';
   $('#file-label').replaceChildren(name + (S.doc.dirty ? ' •' : ''), h('span', {}, `pack:${project().manifest.packageId}`));
   api.setTitle(`${name}${S.doc.dirty ? ' •' : ''} — 轻页主题编辑器`);
@@ -303,7 +316,9 @@ function renderPreview(): void {
   // 首页三个画面（书架、发现、我的）有底栏，可以切换第四个页签看“听”“足迹”的图标。
   const extraTab = $('#extra-tab');
   extraTab.hidden = !['shelf', 'explore', 'mine'].includes(S.ui.screen);
-  extraTab.replaceChildren(...EXTRA_TAB_CHOICES.map(([id, label]) => h('button', {
+  const tabChoices = extraTabChoices();
+  if (!tabChoices.some(([id]) => id === S.ui.extraTab)) S.ui.extraTab = 'none';
+  extraTab.replaceChildren(...tabChoices.map(([id, label]) => h('button', {
     'aria-pressed': S.ui.extraTab === id ? 'true' : 'false', title: id === 'none' ? '底栏只有三个页签' : `底栏第四个页签：${label}`,
     onclick: () => { S.ui.extraTab = id as typeof S.ui.extraTab; renderPreview(); }
   }, label)));
@@ -383,14 +398,19 @@ function renderInspector(): void {
     fields.append(renderAssetLibrary());
   } else {
     let group: HTMLElement | null = null;
+    let skipGroup = false;
     for (const f of s.fields) {
+      const hidden = !!f.apps && !f.apps.some((app) => targetIncludes(app));
       if (f.g) {
+        skipGroup = hidden;
         group = h('div', { class: 'group' }, h('h5', {}, f.g));
-        fields.append(group);
+        fields.append(hidden && s.id === 'nav' ? renderWanxiangNavNote('轻应用与插件页签图标') : group);
         continue;
       }
+      if (skipGroup || hidden) continue;
       if (f.when && !f.when(S.ui.mode)) continue;
-      (group || fields).append(f.type === 'preserved' ? renderPreserved() : renderField(f));
+      (group || fields).append(f.type === 'preserved' ? renderPreserved() :
+        (f.type === 'navPlugins' ? renderNavPlugins(f) : renderField(f)));
     }
   }
   fields.scrollTop = scroll;
@@ -418,9 +438,9 @@ function renderField(f: Field): HTMLElement {
     input.value = value || '';
     row.append(input);
   } else if (f.type === 'select') {
-    const options = [...(f.options || [])];
-    // 打开的包里是下拉不提供的值（例如不能作基底的主题）时照样显示出来，问题条会说明。
-    if (value && !options.some(([v]) => v === value)) options.unshift([value, `${themeName(value)}（不可选）`]);
+    const options = [...(typeof f.options === 'function' ? f.options() : (f.options || []))];
+    // 打开的包里是下拉不提供的值（例如不能作基底的主题、目标应用里没有的主题）时照样显示出来，问题条会说明。
+    if (value && !options.some(([v]) => v === value)) options.unshift([value, optionFallbackLabel(value)]);
     row.append(h('select', { id, onchange: (event: Event) => setField(key, (event.target as HTMLSelectElement).value) },
       ...options.map(([v, label]) => h('option', { value: v, selected: (value || '') === v }, label))));
   } else if (f.type === 'color') {
@@ -502,7 +522,176 @@ function assetThumb(asset: EditorAsset | undefined, ref: string, icon = false): 
   return thumb;
 }
 
-function renderSlot(f: Field, path: string, ref: string, id: string): HTMLElement {
+/** 目标应用不含万象轻页时，轻应用与插件页签图标收起成一句说明；包里已有的原样保留，也可以一键清掉。 */
+function renderWanxiangNavNote(title: string): HTMLElement {
+  const count = wanxiangNavIconCount();
+  const clear = (): void => commit(() => {
+    for (const owner of ['navigation', 'navigationDark']) {
+      const nav = getPath(owner);
+      if (!nav || typeof nav !== 'object') continue;
+      delete nav.hub;
+      delete nav.hubSelected;
+      delete nav.plugins;
+    }
+  });
+  return h('div', { class: 'group collapsed' }, h('h5', {}, title),
+    h('div', { class: 'hint' }, `只在${APP_LABEL.wanxiang}里显示；目标应用是${APP_LABEL.oss}，已收起。` +
+      (count ? `包里现有 ${count} 张，导出时原样保留。` : '包里没有。')),
+    count ? h('button', { class: 'tb small', onclick: clear }, '清除这些图标') : null);
+}
+
+/**
+ * 插件页签图标（navigation.plugins / navigationDark.plugins）：键是插件 ID，本身带点，不能走按点分隔的字段路径，
+ * 这里单独读写。每个键一张卡片：普通、选中、深色普通、深色选中四个格子。
+ */
+const NAV_PLUGIN_SLOTS: [string, string, string][] = [['navigation', 'icon', '普通'], ['navigation', 'iconSelected', '选中'],
+  ['navigationDark', 'icon', '深色普通'], ['navigationDark', 'iconSelected', '深色选中']];
+
+function navPluginTable(owner: string): Record<string, any> {
+  const section = getPath(owner);
+  return section && section.plugins && typeof section.plugins === 'object' ? section.plugins : {};
+}
+
+function navPluginKeys(): string[] {
+  return [...new Set([...Object.keys(navPluginTable('navigation')), ...Object.keys(navPluginTable('navigationDark'))])].sort();
+}
+
+function setNavPluginIcon(owner: string, key: string, field: string, ref: string): void {
+  commit(() => {
+    if (!getPath(owner) || typeof getPath(owner) !== 'object') setPath(owner, {});
+    const section = getPath(owner);
+    if (!section.plugins || typeof section.plugins !== 'object') section.plugins = {};
+    const entry = section.plugins[key] && typeof section.plugins[key] === 'object' ? section.plugins[key] : {};
+    if (ref) entry[field] = ref;
+    else delete entry[field];
+    section.plugins[key] = entry;
+  });
+}
+
+function removeNavPlugin(key: string): void {
+  commit(() => {
+    for (const owner of ['navigation', 'navigationDark']) {
+      const section = getPath(owner);
+      if (section && section.plugins) delete section.plugins[key];
+    }
+  });
+}
+
+function addNavPlugin(raw: string, quiet = false): boolean {
+  const key = raw.trim();
+  if (!isNavigationPluginKey(key)) {
+    toast('键要是插件 ID（3–64 个小写字母、数字、.-_，以字母或数字开头），或“插件 ID:页签 ID”', 'error');
+    return false;
+  }
+  const keys = navPluginKeys();
+  if (keys.includes(key)) { if (!quiet) toast(`已经有 ${key} 了`); return false; }
+  if (keys.length >= MAX_NAVIGATION_PLUGIN_ICONS) { toast(`插件页签图标最多 ${MAX_NAVIGATION_PLUGIN_ICONS} 个`, 'error'); return false; }
+  commit(() => {
+    if (!getPath('navigation') || typeof getPath('navigation') !== 'object') setPath('navigation', {});
+    const section = getPath('navigation');
+    if (!section.plugins || typeof section.plugins !== 'object') section.plugins = {};
+    section.plugins[key] = section.plugins[key] || {};
+  });
+  return true;
+}
+
+/** 插件自带图标的小图；没有时画个空格子。 */
+function pluginGlyph(icon: { url: string; svg: boolean } | null | undefined): HTMLElement {
+  if (!icon || !icon.url) return h('i', { class: 'ico none' });
+  return icon.svg ? h('i', { class: 'ico', style: `--m:url("${icon.url}")` }) : h('img', { class: 'ico', src: icon.url, alt: '' });
+}
+
+const pluginIconUrl = (tab: PluginTabInfo): { url: string; svg: boolean } | null => {
+  if (!tab.icon) return null;
+  const type = tab.icon.ext === 'svg' ? 'image/svg+xml' : `image/${tab.icon.ext === 'jpg' ? 'jpeg' : tab.icon.ext}`;
+  return { url: URL.createObjectURL(new Blob([tab.icon.bytes as BlobPart], { type })), svg: tab.icon.ext === 'svg' };
+};
+
+/** 读插件包（.qyplugin / .zip）或 manifest.json，列出底栏页签，点一下加对应的键；插件自带图标记下来给预览用。 */
+async function importPluginTabs(file: File): Promise<void> {
+  let result;
+  try {
+    result = readPluginTabs(new Uint8Array(await file.arrayBuffer()));
+  } catch (error) {
+    toast(`读不了插件：${(error as Error).message}`, 'error');
+    return;
+  }
+  for (const tab of result.tabs) {
+    const icon = pluginIconUrl(tab);
+    const entry = { title: tab.title, url: icon ? icon.url : '', svg: icon ? icon.svg : true };
+    if (!entry.url) continue;
+    PLUGIN_TABS.set(`${tab.pluginId}:${tab.tabId}`, entry);
+    if (!PLUGIN_TABS.has(tab.pluginId)) PLUGIN_TABS.set(tab.pluginId, entry);
+  }
+  if (!result.tabs.length) {
+    toast(`「${result.pluginName}」没有进底栏的页签${result.toolsOnly ? `（${result.toolsOnly} 个只进轻应用）` : ''}`, 'error');
+    return;
+  }
+  const list = h('div', { class: 'nav-plugin-pick' });
+  const addKey = (key: string, button: HTMLButtonElement): void => {
+    if (addNavPlugin(key, true) || navPluginKeys().includes(key)) { button.disabled = true; button.textContent = '已添加'; }
+  };
+  const row = (label: string, sub: string, key: string, icon: { url: string; svg: boolean } | null): HTMLElement => {
+    const button = h('button', { class: 'tb small' }, navPluginKeys().includes(key) ? '已添加' : '添加') as HTMLButtonElement;
+    button.disabled = navPluginKeys().includes(key);
+    button.onclick = () => addKey(key, button);
+    return h('div', { class: 'nav-plugin-row' }, pluginGlyph(icon), h('div', {}, h('b', {}, label), h('span', {}, sub)), button);
+  };
+  list.append(row(`${result.pluginName} 的所有底栏页签`, result.pluginId, result.pluginId,
+    PLUGIN_TABS.get(result.pluginId) || null));
+  for (const tab of result.tabs) {
+    const key = `${tab.pluginId}:${tab.tabId}`;
+    list.append(row(`「${tab.title}」页签`, key, key, PLUGIN_TABS.get(key) || null));
+  }
+  const close = modal(`从插件读取：${result.pluginName}`, h('div', { class: 'form' }, list,
+    h('div', { class: 'note' }, '一个插件只换一套图标时加第一行；某个页签要单独的图标时加它那一行。插件自带的图标只用于预览，不会放进主题包。' +
+      (result.toolsOnly ? `另有 ${result.toolsOnly} 个页签只进轻应用，不在底栏，不用配图标。` : ''))),
+  [['完成', () => { close(); render(); }, true]]);
+}
+
+function renderNavPlugins(f: Field): HTMLElement {
+  const box = h('div', { class: 'f wide nav-plugins', 'data-key': 'navigation.plugins' });
+  const keys = navPluginKeys();
+  for (const key of keys) {
+    const sep = key.indexOf(':');
+    const known = PLUGIN_TABS.get(key);
+    const tabName = sep < 0 ? '' : (known ? known.title : key.substring(sep + 1));
+    const title = sep < 0 ? `${key}（这个插件的所有底栏页签）` : `${key.substring(0, sep)} 的「${tabName}」页签`;
+    const card = h('div', { class: 'nav-plugin' },
+      h('div', { class: 'nav-plugin-head' }, known ? pluginGlyph(known) : null, h('b', {}, title),
+        h('button', { class: 'tb small', onclick: () => removeNavPlugin(key) }, '移除')));
+    for (const [owner, field, label] of NAV_PLUGIN_SLOTS) {
+      const slotField = { ...navIconField('', label),
+        spec: owner === 'navigationDark' ? '空着时深色沿用上面那张' : 'SVG：viewBox 0 0 24 24，单色纯黑；位图：96 × 96 透明底' };
+      const ref = (navPluginTable(owner)[key] || {})[field] || '';
+      const id = `f-navplugin-${key.replace(/\W/g, '-')}-${owner}-${field}`;
+      card.append(h('div', { class: 'f wide' }, h('label', { for: id }, label),
+        renderSlot(slotField, '', ref, id, (value: string) => setNavPluginIcon(owner, key, field, value))));
+    }
+    box.append(card);
+  }
+  const input = h('input', { type: 'text', spellcheck: 'false', placeholder: '插件 ID，或 插件 ID:页签 ID',
+    'aria-label': '插件页签图标的键',
+    onkeydown: (event: KeyboardEvent) => { if (event.key === 'Enter') addNavPlugin((event.target as HTMLInputElement).value); }
+  }) as HTMLInputElement;
+  if (keys.length < MAX_NAVIGATION_PLUGIN_ICONS) {
+    const pick = (): void => {
+      const chooser = h('input', { type: 'file', accept: '.qyplugin,.zip,.json' }) as HTMLInputElement;
+      chooser.onchange = () => { if (chooser.files && chooser.files[0]) void importPluginTabs(chooser.files[0]); };
+      chooser.click();
+    };
+    box.append(h('div', { class: 'nav-plugin-add' }, input,
+      h('button', { class: 'tb small', onclick: () => addNavPlugin(input.value) }, '添加'),
+      h('button', { class: 'tb small', title: '读 .qyplugin 插件包或它的 manifest.json，列出底栏页签，点一下就加上', onclick: pick }, '从插件包读取…')));
+    acceptDrop(box, (files) => { void importPluginTabs(files[0]); });
+  }
+  box.append(h('div', { class: 'hint' }, `${keys.length}/${MAX_NAVIGATION_PLUGIN_ICONS} 个`));
+  if (f.hint) box.append(h('div', { class: 'hint' }, f.hint));
+  return box;
+}
+
+/** setter 不为空时素材格不按 path 写，改用它（插件页签图标的键带点，走不了 setPath）。 */
+function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (ref: string) => void): HTMLElement {
   const p = project();
   const asset = ref ? p.assets.get(ref) : undefined;
   const warning = asset ? sizeWarning(f, asset) : '';
@@ -515,6 +704,7 @@ function renderSlot(f: Field, path: string, ref: string, id: string): HTMLElemen
   }
   // 气泡边框换图时拉伸线按新图重新给默认位置，随后弹出拉伸区域对话框。
   const assign = (newRef: string): void => {
+    if (setter) { setter(newRef); return; }
     if (f.commentStretch) {
       // 换图时文字区和拉伸线按新图重新给默认位置，随后弹出对话框。
       commit(() => {
@@ -543,7 +733,7 @@ function renderSlot(f: Field, path: string, ref: string, id: string): HTMLElemen
     actions.append(h('button', { title: `居中裁成 ${f.target[0]}×${f.target[1]}`, onclick: () => cropAsset(ref, f.target as [number, number]) }, '裁剪'));
   }
   if (ref) {
-    actions.append(h('button', { onclick: () => f.frameStretch ? commit(() => {
+    actions.append(h('button', { onclick: () => setter ? setter('') : f.frameStretch ? commit(() => {
       setPath(path, '');
       const bubble = getPath(frameOwner(path));
       if (bubble) clearFrameSettings(bubble);
@@ -1068,7 +1258,14 @@ async function exportScreenshots(): Promise<void> {
 
 async function newDocument(): Promise<void> {
   if (!(await confirmDiscard())) return;
-  const select = h('select', { id: 'new-base' }, ...baseThemeOptions().map(([id, label]) => h('option', { value: id }, label))) as HTMLSelectElement;
+  const select = h('select', { id: 'new-base' }) as HTMLSelectElement;
+  const fillBases = (): void => {
+    const keep = select.value;
+    select.replaceChildren(...baseThemeOptions().map(([id, label]) => h('option', { value: id, selected: id === keep }, label)));
+  };
+  fillBases();
+  const target = h('select', { id: 'new-target' }) as HTMLSelectElement;
+  renderTargetSelect(target, fillBases);
   const name = h('input', { id: 'new-name', type: 'text', maxlength: 24, placeholder: '例如：夜花园' }) as HTMLInputElement;
   const create = (): void => {
     close();
@@ -1078,6 +1275,7 @@ async function newDocument(): Promise<void> {
   };
   const close = modal('新建主题', h('div', { class: 'form' },
     h('div', { class: 'f' }, h('label', { for: 'new-name' }, '名称'), name),
+    h('div', { class: 'f' }, h('label', { for: 'new-target' }, '目标应用'), target),
     h('div', { class: 'f' }, h('label', { for: 'new-base' }, '基底主题'), select),
     h('div', { class: 'note' }, '所有部件先沿用基底主题，你改哪个部件就只有哪个部件进包。预览只显示基底主题的配色，它的图片在应用里才看得到。')),
   [['取消', () => close()], ['创建', create, true]]);
@@ -1112,7 +1310,7 @@ async function showWelcome(): Promise<void> {
     isWeb ? null : h('button', { onclick: () => openFromDialog(true) }, h('b', {}, '打开主题文件夹…'), h('span', {}, '含 manifest.json、theme.json 和 assets/ 的文件夹')));
   const body = h('div', { class: 'welcome-inner' },
     h('h1', {}, '轻页主题编辑器'),
-    h('p', { class: 'lead' }, '为开源轻页制作 .qytheme 主题包：上传素材、调配色，浅色和深色同时预览，导出后在手机上导入即可使用。'),
+    h('p', { class: 'lead' }, '为开源轻页和万象轻页制作 .qytheme 主题包：上传素材、调配色，浅色和深色同时预览，导出后在手机上导入即可使用。两个应用的包格式一样，新建时选好给哪个应用用（也可以两者通用）。'),
     actions,
     isWeb ? h('p', { class: 'lead small' }, '网页版：文件只在这台设备上处理，不会上传；没导出的编辑会自动存成草稿。') : null);
   try {

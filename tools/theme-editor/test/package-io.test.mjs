@@ -392,6 +392,57 @@ test('navigation keeps the optional listen and footprint tab icons', async () =>
   assert.equal(nav.footprint, undefined);
 });
 
+test('navigation with only hub and plugin tab icons exports as a partial navigation and round-trips', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  theme.parts.navigation = {
+    hub: 'assets/n5.svg',
+    plugins: { 'io.example.radio': { icon: 'assets/n6.png' }, 'io.example.radio:night': { iconSelected: 'assets/n5.svg' } }
+  };
+  theme.parts.navigationDark = { plugins: { 'io.example.radio': { icon: 'assets/n7.svg' } } };
+  entries['night-garden/theme.json'] = json(theme);
+  entries['night-garden/assets/n5.svg'] = svg('<path d="M4 4h16v16H4z"/>');
+  entries['night-garden/assets/n6.png'] = png(96, 96);
+  entries['night-garden/assets/n7.svg'] = svg('<path d="M5 5h14v14H5z"/>');
+  const { project, problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.deepEqual(problems, []);
+  assert.equal(project.parts.navigation.hub, 'assets/n5.svg');
+  assert.equal(project.parts.navigation.plugins['io.example.radio'].icon, 'assets/n6.png');
+
+  // 新加一个还没上传图标的键：导出时不写。
+  project.parts.navigation.plugins['io.example.empty'] = {};
+  const zip = await io.exportZip(project);
+  const files = io.readZip(zip);
+  const manifest = JSON.parse(strFromU8(files.get('manifest.json')));
+  assert.ok(manifest.requires.includes('navigation-partial-v1'), 'a navigation without the three base icons needs the feature');
+  const parts = JSON.parse(strFromU8(files.get('theme.json'))).parts;
+  assert.equal(parts.navigation.bookshelf, undefined);
+  assert.equal(parts.navigation.hub, 'assets/n5.svg');
+  assert.deepEqual(Object.keys(parts.navigation.plugins).sort(), ['io.example.radio', 'io.example.radio:night']);
+  assert.equal(parts.navigationDark.plugins['io.example.radio'].icon, 'assets/n7.svg');
+  for (const path of ['assets/n5.svg', 'assets/n6.png', 'assets/n7.svg']) assert.equal(files.has(path), true, path);
+
+  const again = await io.loadProject(files);
+  assert.deepEqual(again.problems, []);
+  assert.equal(again.project.parts.navigationDark.plugins['io.example.radio'].icon, 'assets/n7.svg');
+
+  // 补齐书架、发现、我的后不再需要声明。
+  project.parts.navigation.bookshelf = 'assets/n1.svg';
+  project.parts.navigation.explore = 'assets/n2.svg';
+  project.parts.navigation.mine = 'assets/n4.svg';
+  const full = JSON.parse(strFromU8((await io.exportFiles(project)).get('manifest.json')));
+  assert.ok(!full.requires.includes('navigation-partial-v1'));
+});
+
+test('navigation rejects malformed plugin tab icon keys', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  theme.parts.navigation.plugins = { 'Bad Key': { icon: 'assets/n1.svg' } };
+  entries['night-garden/theme.json'] = json(theme);
+  const { problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.ok(problems.length > 0, 'an invalid plugin key must be reported');
+});
+
 test('export fills the legacy search icon from explore for older apps', async () => {
   const { project } = await io.loadProject(io.readZip(zipSync(handWritten())));
   project.parts.navigation.search = '';
@@ -722,4 +773,40 @@ test('an empty comment-bubble override from the app does not count as a scheme o
   assert.ok(!(await requires()).includes('scheme-overrides-v1'));
   project.settings.customDarkEmphasis = { ...empty, comment: { ...empty.comment, shape: 'pill' } };
   assert.ok((await requires()).includes('scheme-overrides-v1'));
+});
+
+test('plugin packages list their bottom-bar tabs with icons for the plugin tab editor', async () => {
+  const { readPluginTabs } = await import('../src/core/pluginTabs.ts');
+  const manifest = {
+    id: 'io.example.radio', name: '电台', version: '1.0.0', icon: 'icon.png',
+    contributes: { homeTabs: [
+      { id: 'main', title: '电台', panel: 'panel/index.html', icon: 'tab.svg' },
+      { id: 'night', title: '夜听', panel: 'panel/night.html' },
+      { id: 'tools', title: '工具', panel: 'panel/tools.html', slot: 'toolsOnly' }
+    ] }
+  };
+  const zip = zipSync({ 'radio/manifest.json': json(manifest), 'radio/tab.svg': svg(), 'radio/icon.png': png(96, 96),
+    'radio/panel/index.html': strToU8('<p>x</p>') });
+  const result = readPluginTabs(zip);
+  assert.equal(result.pluginId, 'io.example.radio');
+  assert.equal(result.toolsOnly, 1);
+  assert.deepEqual(result.tabs.map((t) => t.tabId), ['main', 'night']);
+  assert.equal(result.tabs[0].icon.ext, 'svg');
+  assert.equal(result.tabs[1].icon.ext, 'png', 'a tab without its own icon falls back to the plugin icon');
+
+  const bare = readPluginTabs(json(manifest));
+  assert.equal(bare.tabs.length, 2);
+  assert.equal(bare.tabs[0].icon, null);
+  assert.throws(() => readPluginTabs(json({ ...manifest, id: 'Bad Id' })), /插件 ID/);
+  assert.throws(() => readPluginTabs(zipSync({ 'a.txt': strToU8('x') })), /manifest\.json/);
+});
+
+test('built-in themes are merged across both apps with the apps that ship each one', async () => {
+  const { default: data } = await import('../src/core/builtinThemes.json', { with: { type: 'json' } });
+  assert.ok(data.apps.length >= 1);
+  assert.equal(data.themes[0].id, 'plain-default');
+  for (const theme of data.themes) assert.ok(theme.apps.length >= 1 && theme.apps.every((app) => data.apps.includes(app)), theme.id);
+  if (data.apps.length === 2) {
+    assert.deepEqual(data.themes.find((t) => t.id === 'plain-default').apps, ['oss', 'wanxiang']);
+  }
 });

@@ -1,11 +1,15 @@
 // 编辑中的问题：先做编辑器自己的检查（能精确指到字段），没有错误时再把整包交给应用格式层严格校验。
 import { buildFiles, formatSize, isAnimatedImage, MAX_ASSETS, usedAssetPaths, verifyFiles } from '../core/packageIo.ts';
 import { getPath, mp, project, type Mode } from './state.ts';
-import { assetFields, SECTIONS, sectionOfPath, type Field } from './sections.ts';
+import { assetFields, SECTIONS, sectionOfPath, wanxiangNavIconCount, type Field } from './sections.ts';
 import { contrast, isColor, luminance } from './colors.ts';
 import { frameAspect, frameLuminance } from './frameStretch.ts';
 import { commentImageSettingsOf, commentOverhangWarning } from './commentStretch.ts';
-import { BASE_EXCLUDED, effective, themeName, THEMES, ttsComplete } from './tokens.ts';
+import {
+  MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey
+} from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
+import { BASE_EXCLUDED, bubbleMissingIn, effective, themeMissingIn, themeName, THEMES, ttsComplete } from './tokens.ts';
+import { APP_LABEL, targetApp } from './target.ts';
 
 export interface Issue {
   level: 'error' | 'warn';
@@ -58,6 +62,10 @@ export function editorIssues(): Issue[] {
   if (!PACKAGE_ID.test(m.packageId) || m.packageId.includes('..')) add('error', 'm.packageId', 'packageId 只能用字母、数字、点、连字符和下划线，且以字母或数字开头');
   if (!THEMES.some((t) => t.id === m.baseTheme)) add('warn', 'm.baseTheme', `基底主题 ${m.baseTheme} 不是内置主题，预览按默认主题显示`);
   else if (BASE_EXCLUDED.includes(m.baseTheme)) add('warn', 'm.baseTheme', `「${themeName(m.baseTheme)}」不能作基底，没拥有它的人导入时会换成默认主题，请改选别的基底`);
+  else if (themeMissingIn(m.baseTheme)) {
+    add('warn', 'm.baseTheme', `${themeMissingIn(m.baseTheme)}没有「${themeName(m.baseTheme)}」，在那边导入时基底会换成默认主题`);
+  }
+  targetIssues(p, add);
 
   for (const s of SECTIONS) {
     for (const f of s.fields) {
@@ -117,13 +125,35 @@ export function editorIssues(): Issue[] {
   const navKeys = ['bookshelf', 'explore', 'mine'];
   const navCount = navKeys.filter((k) => nav[k]).length;
   if (navCount > 0 && navCount < 3) add('error', `navigation.${navKeys.find((k) => !nav[k])}`, `导航图标要三个都有（现在 ${navCount} 个）`);
-  const selectedKey = [...navKeys, 'listen', 'footprint'].find((k) => nav[`${k}Selected`]);
-  if (navCount === 0 && (selectedKey || nav.labels || nav.listen || nav.footprint)) {
-    add('error', 'navigation.bookshelf', '给了“听”“足迹”、选中态图标或底栏文字设置，还需要书架、发现、我的三个普通图标');
+  const extraKeys = ['listen', 'footprint', 'hub'];
+  const extraLabel: Record<string, string> = { listen: '听', footprint: '足迹', hub: '轻应用' };
+  const plugins: Record<string, any> = nav.plugins && typeof nav.plugins === 'object' ? nav.plugins : {};
+  const darkPlugins: Record<string, any> = p.parts.navigationDark && p.parts.navigationDark.plugins &&
+    typeof p.parts.navigationDark.plugins === 'object' ? p.parts.navigationDark.plugins : {};
+  const pluginKeys = [...new Set([...Object.keys(plugins), ...Object.keys(darkPlugins)])];
+  const pluginIcons = Object.keys(plugins).filter((k) => plugins[k] && (plugins[k].icon || plugins[k].iconSelected));
+  const anyIcon = [...navKeys, ...extraKeys].some((k) => nav[k] || nav[`${k}Selected`]) || pluginIcons.length > 0;
+  if (navCount === 0 && anyIcon) {
+    add('warn', 'navigation.bookshelf', '没给书架、发现、我的三个普通图标：这三个页签用基底主题的图标，导出会声明 navigation-partial-v1，旧版本应用会提示先更新');
   }
-  for (const extra of ['listen', 'footprint']) {
-    if (nav[`${extra}Selected`] && !nav[extra]) {
-      add('warn', `navigation.${extra}`, `给了“${extra === 'listen' ? '听' : '足迹'}”的选中态，普通态会用基底主题的图标，两张可能对不上`);
+  if (!anyIcon && nav.labels) add('error', 'navigation.bookshelf', '只设了底栏文字，没有任何导航图标');
+  for (const extra of navKeys.concat(extraKeys)) {
+    if (nav[`${extra}Selected`] && !nav[extra] && (extraKeys.includes(extra) || navCount === 0)) {
+      add('warn', `navigation.${extra}Selected`, `给了“${extraLabel[extra] || extra}”的选中态，普通态会用${extra === 'hub' ? '应用自带' : '基底主题'}的图标，两张可能对不上`);
+    }
+  }
+  if (pluginKeys.length > MAX_NAVIGATION_PLUGIN_ICONS) {
+    add('error', 'navigation.plugins', `插件页签图标最多 ${MAX_NAVIGATION_PLUGIN_ICONS} 个（现在 ${pluginKeys.length} 个）`, 'nav');
+  }
+  for (const key of pluginKeys) {
+    if (!isNavigationPluginKey(key)) add('error', 'navigation.plugins', `插件页签图标的键“${key}”格式不对`, 'nav');
+    const entry = plugins[key] || {};
+    if (entry.iconSelected && !entry.icon) {
+      add('warn', 'navigation.plugins', `插件页签“${key}”只给了选中态，普通态会用插件自带的图标，两张可能对不上`, 'nav');
+    }
+    if (!entry.icon && !entry.iconSelected) {
+      add('warn', 'navigation.plugins', darkPlugins[key] && (darkPlugins[key].icon || darkPlugins[key].iconSelected)
+        ? `插件页签“${key}”只给了深色图标，浅色时用插件自带的图标` : `插件页签“${key}”还没有图标，导出时不写`, 'nav');
     }
   }
   for (const [owner, label] of [['bubble', '气泡边框'], ['bubbleDark', '深色气泡边框'], ['titleBubble', '标题气泡边框'],
@@ -225,5 +255,22 @@ export async function strictIssue(): Promise<Issue | null> {
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
     return { level: 'error', section: sectionOfMessage(text), text, focus: null };
+  }
+}
+
+/** 和目标应用有关的提示：两个应用的包格式一样，但内置主题、气泡样式和底栏页签不同。 */
+function targetIssues(p: any, add: (level: Issue['level'], focus: string | null, text: string, section?: string) => void): void {
+  for (const mode of MODES as Mode[]) {
+    for (const key of ['emphasis', 'titleEmphasis']) {
+      const style = p.parts[mode] && p.parts[mode][key] && p.parts[mode][key].bubbleStyle;
+      const missing = style && style !== 'emphasis' ? bubbleMissingIn(style) : '';
+      if (missing) {
+        add('warn', `${mode}.${key}.bubbleStyle`, `${mode === 'light' ? '浅色' : '深色'}${key === 'emphasis' ? '正文' : '标题'}强调的气泡样式在${missing}里没有，那边会换成通用样式`);
+      }
+    }
+  }
+  const wanxiangIcons = wanxiangNavIconCount();
+  if (targetApp() === 'oss' && wanxiangIcons > 0) {
+    add('warn', 'navigation.plugins', `包里有 ${wanxiangIcons} 张轻应用或插件页签图标，${APP_LABEL.oss}不显示，只原样保留`, 'nav');
   }
 }

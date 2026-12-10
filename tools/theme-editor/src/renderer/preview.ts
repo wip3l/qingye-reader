@@ -1,9 +1,9 @@
 // 实时预览：按应用的布局重画书架、阅读页、朗读面板、启动封面和主题卡片。手机按 360 × 780 vp 绘制再整体缩放。
 // 阅读角饰尺寸取 ReaderThemeDecorationLayout（短边 × 0.36，夹在 112–260），朗读面板的分层取 TtsPanelThemeBackground。
-import { assetFontFamily, assetUrl, h, project, S, type Mode } from './state.ts';
+import { assetFontFamily, assetUrl, h, PLUGIN_TABS, project, S, type Mode } from './state.ts';
 import { baseTheme, bubbleLabel, effective, GENERIC_BUBBLES, type Effective } from './tokens.ts';
 import { cssColor, luminance, over, withAlpha } from './colors.ts';
-import { NAV_TABS, EXTRA_NAV_TABS } from './sections.ts';
+import { NAV_TABS, EXTRA_NAV_TABS, HUB_NAV_TAB } from './sections.ts';
 import { frameAspect, frameSettingsOf, frameSpanStyle, tintedUrl } from './frameStretch.ts';
 import { commentImageSettingsOf, imageBubble } from './commentStretch.ts';
 import {
@@ -43,6 +43,8 @@ const DEFAULT_NAV: Record<string, string> = {
   explore: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.5 5.5-2.8 6.2-6.2 2.8 2.8-6.2z"/></svg>',
   mine: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM3 21c0-4.4 4-7 9-7s9 2.6 9 7z"/></svg>',
   listen: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 3.5A8.5 8.5 0 0 0 3.5 12v2.2h1.6V12a6.9 6.9 0 0 1 13.8 0v2.2h1.6V12A8.5 8.5 0 0 0 12 3.5zM5.5 13h1a2 2 0 0 1 2 2v3.5a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2V15a2 2 0 0 1 2-2zm12 0h1a2 2 0 0 1 2 2v3.5a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2V15a2 2 0 0 1 2-2z"/></svg>',
+  hub: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg>',
+  plugin: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 3a2 2 0 0 1 4 0v2h4a1 1 0 0 1 1 1v4h-2a2 2 0 0 0 0 4h2v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-4h2a2 2 0 0 0 0-4H5V6a1 1 0 0 1 1-1h4z"/></svg>',
   footprint: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4.7 11.5h2.6a1.2 1.2 0 0 1 1.2 1.2v6.6a1.2 1.2 0 0 1-1.2 1.2H4.7a1.2 1.2 0 0 1-1.2-1.2v-6.6a1.2 1.2 0 0 1 1.2-1.2zm6-8h2.6a1.2 1.2 0 0 1 1.2 1.2v14.6a1.2 1.2 0 0 1-1.2 1.2h-2.6a1.2 1.2 0 0 1-1.2-1.2V4.7a1.2 1.2 0 0 1 1.2-1.2zm6 4h2.6a1.2 1.2 0 0 1 1.2 1.2v10.6a1.2 1.2 0 0 1-1.2 1.2h-2.6a1.2 1.2 0 0 1-1.2-1.2V8.7a1.2 1.2 0 0 1 1.2-1.2z"/></svg>'
 };
 
@@ -140,22 +142,50 @@ function coverTile(index: number, title: string): HTMLElement {
   return tile;
 }
 
+/** 预览“插件”页签用的键：浅色或深色那套里排第一的插件页签图标键，没有时为空。 */
+function firstPluginKey(): string {
+  const keys = [project().parts.navigation, project().parts.navigationDark]
+    .flatMap((nav: any) => (nav && nav.plugins && typeof nav.plugins === 'object' ? Object.keys(nav.plugins) : []));
+  return [...new Set(keys)].sort()[0] || '';
+}
+
+/** 预览“插件”页签下面的字：键里的页签 ID，或插件 ID 的最后一段。 */
+function pluginTabLabel(): string {
+  const key = firstPluginKey();
+  if (!key) return '插件';
+  const known = PLUGIN_TABS.get(key);
+  if (known) return known.title.substring(0, 6);
+  const sep = key.indexOf(':');
+  const name = sep >= 0 ? key.substring(sep + 1) : key.substring(key.lastIndexOf('.') + 1);
+  return name.substring(0, 6) || '插件';
+}
+
 /** 底栏一个页签的图标：SVG 用遮罩按文字色着色，位图原样显示，和应用一致。 */
 function navIcon(key: string, selected: boolean): HTMLElement {
   const nav = project().parts.navigation || {};
-  let normal = nav[key] || '';
-  let active = nav[`${key}Selected`] || '';
+  const darkNav = screenMode === 'dark' ? project().parts.navigationDark || {} : {};
+  // 插件页签：画包里第一个插件键的图标（同应用 pluginTabIcon，没有时用插件自带的，这里画通用拼图）。
+  const pluginKey = key === 'plugin' ? firstPluginKey() : '';
+  const own = key === 'plugin' ? ((nav.plugins || {})[pluginKey] || {}) : nav;
+  const darkOwn = key === 'plugin' ? ((darkNav.plugins || {})[pluginKey] || {}) : darkNav;
+  const normalKey = key === 'plugin' ? 'icon' : key;
+  const selectedKey = key === 'plugin' ? 'iconSelected' : `${key}Selected`;
+  let normal = own[normalKey] || '';
+  let active = own[selectedKey] || '';
   // 深色那套优先；给了深色普通图标却没给深色选中态时，选中也用深色普通图标（同应用 navigationIcon）。
-  const dark = screenMode === 'dark' && nav.bookshelf ? project().parts.navigationDark || {} : {};
-  if (dark[key]) {
-    normal = dark[key];
-    active = dark[`${key}Selected`] || '';
-  } else if (dark[`${key}Selected`]) {
-    active = dark[`${key}Selected`];
+  if (darkOwn[normalKey]) {
+    normal = darkOwn[normalKey];
+    active = darkOwn[selectedKey] || '';
+  } else if (darkOwn[selectedKey]) {
+    active = darkOwn[selectedKey];
   }
   const ref = (selected && active) || normal || '';
   const url = assetUrl(ref);
   if (url && project().assets.get(ref)?.kind === 'image') return h('img', { class: 'ico', src: url, alt: '' });
+  // 主题没给这个插件页签图标时，读过插件包就画插件自带的（同应用：没有主题图标用插件的）。
+  const fromPlugin = !url && key === 'plugin' ? PLUGIN_TABS.get(pluginKey) : undefined;
+  if (fromPlugin && !fromPlugin.svg) return h('img', { class: 'ico', src: fromPlugin.url, alt: '' });
+  if (fromPlugin) return h('i', { class: 'ico', style: `--m:url("${fromPlugin.url}")` });
   return h('i', { class: 'ico', style: `--m:url("${url || svgUrl(DEFAULT_NAV[key])}")` });
 }
 
@@ -222,7 +252,8 @@ function homeScreen(mode: Mode, e: Effective, tab: number, cls: string, backdrop
   const bar = h('div', { class: `navbar${iconsOnly ? ' icons-only' : ''}`, 'data-sec': 'nav' });
   // 第四个页签排在“我的”前面；包里没给它的图标时应用用基底主题的，这里画默认图标。
   const selectedKey = NAV_TABS[tab][0];
-  const extra = EXTRA_NAV_TABS.find(([key]) => key === S.ui.extraTab);
+  const extra = [...EXTRA_NAV_TABS, HUB_NAV_TAB, ['plugin', pluginTabLabel()] as [string, string]]
+    .find(([key]) => key === S.ui.extraTab);
   const tabs = extra ? [NAV_TABS[0], NAV_TABS[1], extra, NAV_TABS[2]] : NAV_TABS;
   tabs.forEach(([key, label]) => {
     bar.append(h('div', { class: `it${key === selectedKey ? ' on' : ''}` }, navIcon(key, key === selectedKey), iconsOnly ? null : label));

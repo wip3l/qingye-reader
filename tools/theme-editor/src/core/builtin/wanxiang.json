@@ -1,0 +1,298 @@
+{
+  "themes": [
+    {
+      "id": "plain-default",
+      "name": "素笺",
+      "fontFamily": "sans-serif",
+      "iconPack": "classic",
+      "light": {
+        "colors": {
+          "pageColor": "#F5F3EE",
+          "cardColor": "#FFFFFF",
+          "inputColor": "#ECE8E0",
+          "primaryTextColor": "#1E2227",
+          "subTextColor": "#6A6E75",
+          "dividerColor": "#E3DED4",
+          "accentColor": "#2E5A88",
+          "buttonColor": "#2E5A88",
+          "dangerColor": "#C0433C"
+        },
+        "reader": {
+          "backgroundColor": "#F6F3EC",
+          "hasArtwork": false,
+          "textColor": "#2B2A28",
+          "subTextColor": "#8A867E",
+          "contentTone": "light"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "capsule",
+          "color": "#DCE5EF",
+          "textColor": "#1F3F63"
+        }
+      },
+      "dark": {
+        "colors": {
+          "pageColor": "#121316",
+          "cardColor": "#1B1D21",
+          "inputColor": "#25282D",
+          "primaryTextColor": "#ECEAE5",
+          "subTextColor": "#A3A19C",
+          "dividerColor": "#2E3036",
+          "accentColor": "#8DB0D9",
+          "buttonColor": "#4A73A3",
+          "dangerColor": "#E57A72"
+        },
+        "reader": {
+          "backgroundColor": "#17181A",
+          "hasArtwork": false,
+          "textColor": "#DCD9D2",
+          "subTextColor": "#8E8B85",
+          "contentTone": "dark"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "capsule",
+          "color": "#2A3644",
+          "textColor": "#E6EEF8"
+        }
+      },
+      "radius": {
+        "small": 6,
+        "medium": 12,
+        "large": 20,
+        "card": 16,
+        "button": 22,
+        "bubble": 7
+      }
+    },
+    {
+      "id": "plain-base",
+      "name": "原默认主题",
+      "fontFamily": "sans-serif",
+      "iconPack": "classic",
+      "light": {
+        "colors": {
+          "pageColor": "#F7F7F7",
+          "cardColor": "#FFFFFF",
+          "inputColor": "#F0F0F0",
+          "primaryTextColor": "#202124",
+          "subTextColor": "#73777F",
+          "dividerColor": "#E2E2E2",
+          "accentColor": "#4A5F7E",
+          "buttonColor": "#435673",
+          "dangerColor": "#C93F3F"
+        },
+        "reader": {
+          "backgroundColor": "#FAFAFA",
+          "hasArtwork": false,
+          "textColor": "#262626",
+          "subTextColor": "#777777",
+          "contentTone": "light"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "capsule",
+          "color": "#E7E9EC",
+          "textColor": "#34383D"
+        }
+      },
+      "dark": {
+        "colors": {
+          "pageColor": "#111111",
+          "cardColor": "#1B1B1B",
+          "inputColor": "#262626",
+          "primaryTextColor": "#F0F0F0",
+          "subTextColor": "#A0A0A0",
+          "dividerColor": "#343434",
+          "accentColor": "#9DB1CF",
+          "buttonColor": "#62748F",
+          "dangerColor": "#E86A6A"
+        },
+        "reader": {
+          "backgroundColor": "#161616",
+          "hasArtwork": false,
+          "textColor": "#E1E1E1",
+          "subTextColor": "#9A9A9A",
+          "contentTone": "dark"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "capsule",
+          "color": "#34383D",
+          "textColor": "#E4E7EB"
+        }
+      },
+      "radius": {
+        "small": 6,
+        "medium": 12,
+        "large": 20,
+        "card": 12,
+        "button": 24,
+        "bubble": 8
+      }
+    },
+    {
+      "id": "obsidian-archive",
+      "name": "曜金藏书",
+      "fontFamily": "serif",
+      "iconPack": "obsidian-archive",
+      "light": {
+        "colors": {
+          "pageColor": "#F3EFE7",
+          "cardColor": "#FFFCF6",
+          "inputColor": "#EAE3D7",
+          "primaryTextColor": "#242320",
+          "subTextColor": "#71685B",
+          "dividerColor": "#DCD2C0",
+          "accentColor": "#795A2F",
+          "buttonColor": "#75562D",
+          "dangerColor": "#A6423C"
+        },
+        "reader": {
+          "backgroundColor": "#F5EFE3",
+          "hasArtwork": true,
+          "textColor": "#302C26",
+          "subTextColor": "#746B5D",
+          "contentTone": "light"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "gilded-orbit",
+          "color": "#292620",
+          "textColor": "#F2DEAE"
+        }
+      },
+      "dark": {
+        "colors": {
+          "pageColor": "#121418",
+          "cardColor": "#1D2025",
+          "inputColor": "#272A30",
+          "primaryTextColor": "#EFE7D9",
+          "subTextColor": "#B4AA99",
+          "dividerColor": "#3A3731",
+          "accentColor": "#D6B878",
+          "buttonColor": "#80613C",
+          "dangerColor": "#E79086"
+        },
+        "reader": {
+          "backgroundColor": "#1C1C1B",
+          "hasArtwork": true,
+          "textColor": "#DED6C8",
+          "subTextColor": "#AEA492",
+          "contentTone": "dark"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "gilded-orbit",
+          "color": "#463B2A",
+          "textColor": "#F4E3BF"
+        }
+      },
+      "radius": {
+        "small": 6,
+        "medium": 12,
+        "large": 20,
+        "card": 14,
+        "button": 18,
+        "bubble": 7
+      }
+    },
+    {
+      "id": "celestial-vault",
+      "name": "星穹御藏",
+      "fontFamily": "serif",
+      "iconPack": "celestial-vault",
+      "light": {
+        "colors": {
+          "pageColor": "#F5F0E5",
+          "cardColor": "#FFFCF5",
+          "inputColor": "#EAE2D0",
+          "primaryTextColor": "#1B2340",
+          "subTextColor": "#6E6A60",
+          "dividerColor": "#DDD3BF",
+          "accentColor": "#8E6E33",
+          "buttonColor": "#1E2A4F",
+          "dangerColor": "#A6423C"
+        },
+        "reader": {
+          "backgroundColor": "#F6F1E6",
+          "hasArtwork": true,
+          "textColor": "#22283A",
+          "subTextColor": "#6F6B62",
+          "contentTone": "light"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "celestial-orbit",
+          "color": "#1E2A4F",
+          "textColor": "#F1E3BF"
+        }
+      },
+      "dark": {
+        "colors": {
+          "pageColor": "#0E1428",
+          "cardColor": "#161E38",
+          "inputColor": "#212A48",
+          "primaryTextColor": "#EFE6D2",
+          "subTextColor": "#A7A190",
+          "dividerColor": "#2A3352",
+          "accentColor": "#D8BB7A",
+          "buttonColor": "#8A6D38",
+          "dangerColor": "#E79086"
+        },
+        "reader": {
+          "backgroundColor": "#10162A",
+          "hasArtwork": true,
+          "textColor": "#DCD6C8",
+          "subTextColor": "#A39D8D",
+          "contentTone": "dark"
+        },
+        "emphasis": {
+          "mode": "bubble",
+          "bubbleStyle": "celestial-orbit",
+          "color": "#2C3866",
+          "textColor": "#F4E3BF"
+        }
+      },
+      "radius": {
+        "small": 6,
+        "medium": 12,
+        "large": 20,
+        "card": 14,
+        "button": 22,
+        "bubble": 9
+      }
+    }
+  ],
+  "bubbles": [
+    {
+      "id": "qq-soft",
+      "label": "柔和"
+    },
+    {
+      "id": "qq-solid",
+      "label": "实色"
+    },
+    {
+      "id": "capsule",
+      "label": "圆角胶囊"
+    },
+    {
+      "id": "paper",
+      "label": "纸笺"
+    },
+    {
+      "id": "neon",
+      "label": "霓虹"
+    },
+    {
+      "id": "gilded-orbit",
+      "label": "曜金藏签"
+    },
+    {
+      "id": "celestial-orbit",
+      "label": "星穹御签"
+    }
+  ]
+}

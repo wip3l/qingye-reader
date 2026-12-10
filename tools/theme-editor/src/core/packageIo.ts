@@ -14,7 +14,7 @@ import {
   QYTHEME_ASSET_PREFIX, ThemePackageAsset, ThemePackageAssetKinds, ThemePackageFeatures, ThemePackageLimits,
   ThemePackageManifest, ThemePackageTheme, IMAGE_SETTING_KEYS, assetPathExtension, checkSvgSource, decodeManifest,
   bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, assetFeaturesFor, maxBytesForKind,
-  packThemeId, partsUseBitmapCapOrShelfFrame, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
+  packThemeId, partsUseBitmapCapOrShelfFrame, partsUseNavigationPartial, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
   normalizeShelfBackdropDisplay, normalizeBackdropFillPair
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { ZipEntryInfo, ZipEntryInspector, ZipInspectLimits } from '../../../../entry/src/main/ets/theme/share/ZipEntryInspector.ts';
@@ -827,6 +827,8 @@ export async function buildFiles(project: EditorProject): Promise<FileMap> {
   if (usesCovers32(parts)) requires.add(ThemePackageFeatures.BOOK_COVERS_32);
   if (partsUseBubbleFrameFeature(parts)) requires.add(ThemePackageFeatures.BUBBLE_FRAME);
   if (partsUseBitmapCapOrShelfFrame(parts)) requires.add(ThemePackageFeatures.BITMAP_CAP_SHELF_FRAME);
+  // 只换轻应用、插件页签或“听”“足迹”的图标、没有书架发现我的三个：旧版本应用要求三个齐全，声明后会提示先更新。
+  if (partsUseNavigationPartial(parts)) requires.add(ThemePackageFeatures.NAVIGATION_PARTIAL);
   if (partsUseColorAlpha(parts) || settingsUseColorAlpha(project.settings)) requires.add(ThemePackageFeatures.COLOR_ALPHA);
   for (const feature of assetFeaturesFor(assets.length)) requires.add(feature);
   if (project.layout) requires.add(ThemePackageFeatures.READER_LAYOUT);
