@@ -1416,6 +1416,8 @@ struct ReadBookPage {
   @StorageLink('readerMarginBottom') @Watch('onReadLayoutChanged') readerMarginBottom: number = 18;
   @StorageLink('readerCommentBubbleSize') @Watch('onReadLayoutChanged') readerCommentBubbleSize: number = ReaderCommentBubbleSize.DEFAULT;
   @StorageLink('readerCommentCard') @Watch('onReadLayoutChanged') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
+  /** 热评卡片字体：空串没选过、system、body，或已上传字体的字体名（见 ReaderCommentCardSettings.FONT_KEY）。 */
+  @StorageProp('readerCommentCardFont') @Watch('onReaderCommentCardFontChanged') readerCommentCardFont: string = '';
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeightSetting: number = ReaderCommentCardSettings.PANEL_DEFAULT;
   @StorageLink('readerLightThemeIndex') @Watch('onReaderThemeChanged') readerLightThemeIndex: number = 0;
   @StorageLink('readerDarkThemeIndex') @Watch('onReaderThemeChanged') readerDarkThemeIndex: number = 0;
@@ -12437,6 +12439,7 @@ struct ReadBookPage {
     if (this.readerRegexFontMode === 'custom') {
       this.registerCustomReaderFontFamily(this.readerRegexFontFamily);
     }
+    this.registerCommentCardFont();
     const rules = this.getRegexRules().concat(this.getReaderNameRules());
     for (const rule of rules) {
       if (rule.fontMode === 'custom') {
@@ -13929,6 +13932,28 @@ struct ReadBookPage {
   onReadLayoutChanged(): void {
     if (this.readerEntryInitializing || this.readerLayoutCommitInProgress) return;
     this.scheduleReaderLayoutChange();
+  }
+
+  onReaderCommentCardFontChanged(): void {
+    this.registerCommentCardFont();
+    this.onReadLayoutChanged();
+  }
+
+  /** 热评卡片选了已上传字体：先注册给排版用（正文没在用它时还没注册过）。 */
+  registerCommentCardFont(): void {
+    const mode = this.readerCommentCardFont;
+    if (mode && mode !== ReaderCommentCardSettings.FONT_SYSTEM && mode !== ReaderCommentCardSettings.FONT_BODY) {
+      this.registerCustomReaderFontFamily(mode);
+    }
+  }
+
+  /** 热评卡片评论文字的字体；quote 为 true 时是引文样式的（没选过时跟正文，见 ReaderCommentCardSettings.FONT_KEY）。 */
+  readerCommentCardFontFamily(quote: boolean): string {
+    const mode = this.readerCommentCardFont;
+    if (!mode) return quote ? this.getBodyReaderFontFamily() : '';
+    if (mode === ReaderCommentCardSettings.FONT_SYSTEM) return '';
+    if (mode === ReaderCommentCardSettings.FONT_BODY) return this.getBodyReaderFontFamily();
+    return this.resolveCustomReaderFontFamily(mode);
   }
 
   onReaderChromeChanged(): void {
@@ -23340,6 +23365,8 @@ ${leading}` : leading;
     input.commentCardLines = ReaderCommentCardSettings.lines(this.readerCommentCard);
     input.commentCardFontSizePx = this.toMeasureFontPx(Math.max(11, Math.round(this.readerFontSize * 0.82)));
     input.commentCardTagColor = ReaderV2Color.isLight(input.textColor) ? 0xFFE48A7F : 0xFFC4473A;
+    input.commentCardFontFamily = this.readerCommentCardFontFamily(false);
+    input.commentQuoteFontFamily = this.readerCommentCardFontFamily(true);
     input.regexEnabled = this.readerRegexFontEnabled;
     input.imagePxPerVp = this.toMeasurePx(1);
     input.imageMinHeightPx = this.getReaderMixedImageMinHeightPx();

@@ -37,8 +37,17 @@ export class ReaderCommentCardSettings {
   static readonly PANEL_FULL: number = 95;
   static readonly PANEL_STEP: number = 5;
   static readonly PANEL_DEFAULT: number = 60;
+  /**
+   * 热评卡片（卡片、引文、挂件、本章说）里评论文字的字体，单独存一个键：空串是没选过（卡片、挂件用系统字体，
+   * 引文跟正文，和加这一项以前一样）；system 系统字体、body 跟随正文，其余是已上传字体的字体名。
+   * 标签、昵称、点赞数始终用系统字体。只对全局生效，不进主题包。
+   */
+  static readonly FONT_KEY: string = 'readerCommentCardFont';
+  static readonly FONT_SYSTEM: string = 'system';
+  static readonly FONT_BODY: string = 'body';
   private static revision: number = 0;
   private static panelRevision: number = 0;
+  private static fontRevision: number = 0;
   private static writes: Promise<void> = Promise.resolve();
 
   static normalizePanelHeight(value: number): number {
@@ -114,6 +123,29 @@ export class ReaderCommentCardSettings {
     if (revision !== ReaderCommentCardSettings.panelRevision) return;
     AppStorage.setOrCreate(ReaderCommentCardSettings.PANEL_HEIGHT_KEY,
       ReaderCommentCardSettings.normalizePanelHeight(typeof value === 'number' ? value : Number.NaN));
+  }
+
+  static async loadFont(context: Context): Promise<void> {
+    const revision = ReaderCommentCardSettings.fontRevision;
+    const store = await preferences.getPreferences(context, ReaderCommentCardSettings.STORE_NAME);
+    const value = await store.get(ReaderCommentCardSettings.FONT_KEY, '');
+    if (revision !== ReaderCommentCardSettings.fontRevision) return;
+    AppStorage.setOrCreate(ReaderCommentCardSettings.FONT_KEY, typeof value === 'string' ? value : '');
+  }
+
+  static saveFont(context: Context, value: string): Promise<void> {
+    const next = (value || '').trim();
+    ++ReaderCommentCardSettings.fontRevision;
+    AppStorage.setOrCreate(ReaderCommentCardSettings.FONT_KEY, next);
+    const write = ReaderCommentCardSettings.writes.then(async (): Promise<void> => {
+      const store = await preferences.getPreferences(context, ReaderCommentCardSettings.STORE_NAME);
+      await store.put(ReaderCommentCardSettings.FONT_KEY, next);
+      await store.flush();
+    });
+    ReaderCommentCardSettings.writes = write.catch((error: Error): void => {
+      console.warn('保存热评卡片字体失败:', error);
+    });
+    return write;
   }
 
   static savePanelHeight(context: Context, value: number): Promise<void> {

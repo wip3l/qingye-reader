@@ -112,6 +112,12 @@ export class ReaderV2LayoutInput {
   commentCardMaxPerPage: number = 0;
   commentCardLines: number = 1;
   commentCardFontSizePx: number = 30;
+  /**
+   * 热评卡片（卡片、挂件、本章说）与引文样式里评论文字的字体，空串为系统字体。见 ReaderCommentCardSettings.FONT_KEY。
+   * 引文的为 null 时跟正文（没选过卡片字体时的样子）。
+   */
+  commentCardFontFamily: string = '';
+  commentQuoteFontFamily: string | null = null;
   /** 卡片上“热评”标签的颜色。 */
   commentCardTagColor: number = 0xFFC4473A;
   regexEnabled: boolean = false;
@@ -161,6 +167,8 @@ export class ReaderV2LayoutSnapshot {
   commentCardMaxPerPage: number = 0;
   commentCardLines: number = 1;
   commentCardFontSizePx: number = 30;
+  commentCardFontFamily: string = '';
+  commentQuoteFontFamily: string = '';
   commentCardTagColor: number = 0xFFC4473A;
   regexEnabled: boolean = false;
   imagePxPerVp: number = 1;
@@ -225,6 +233,9 @@ export class ReaderV2LayoutSnapshot {
     snapshot.commentCardMaxPerPage = Math.max(0, Math.round(input.commentCardMaxPerPage));
     snapshot.commentCardLines = input.commentCardLines === 2 ? 2 : 1;
     snapshot.commentCardFontSizePx = Math.max(1, input.commentCardFontSizePx);
+    snapshot.commentCardFontFamily = input.commentCardFontFamily || '';
+    snapshot.commentQuoteFontFamily = input.commentQuoteFontFamily === null ? input.bodyFontFamily :
+      input.commentQuoteFontFamily;
     snapshot.commentCardTagColor = input.commentCardTagColor;
     snapshot.regexEnabled = input.regexEnabled;
     snapshot.imagePxPerVp = Math.max(0.01, input.imagePxPerVp);
@@ -250,6 +261,9 @@ export class ReaderV2LayoutSnapshot {
     ];
     const rounded = values.map((value: string | number): string =>
       typeof value === 'number' ? `${Math.round(value * 100) / 100}` : value).join('_');
-    return `reader_layout_v2_${rounded}_${input.bodyFontFamily}_${input.titleFontFamily}_${input.styleIdentity}`;
+    // 热评卡片换了字体才带上，没改过的分页结果照旧可用。
+    const cardFont = snapshot.commentCardFontFamily || snapshot.commentQuoteFontFamily !== snapshot.bodyFontFamily ?
+      `_cf${snapshot.commentCardFontFamily}_${snapshot.commentQuoteFontFamily}` : '';
+    return `reader_layout_v2_${rounded}_${input.bodyFontFamily}_${input.titleFontFamily}_${input.styleIdentity}${cardFont}`;
   }
 }

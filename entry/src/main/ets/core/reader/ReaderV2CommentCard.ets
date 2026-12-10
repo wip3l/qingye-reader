@@ -173,7 +173,8 @@ export class ReaderV2CommentCardLayout {
     const textRoom = Math.max(f * 2, maxBoxWidth - padX * 2 - chipWidth - gap - (metaWidth > 0 ? metaWidth + gap : 0));
     card.emojiPlaceholder = ReaderV2CommentCardLayout.withAlpha(ink, 0x14);
     const rich = ReaderV2CommentCardLayout.emojiParagraph(action.preview, action.emojis, f, ink,
-      graphicsText.FontWeight.W400, [], snapshot.commentCardLines, textRoom);
+      graphicsText.FontWeight.W400, ReaderV2CommentCardLayout.families(snapshot.commentCardFontFamily),
+      snapshot.commentCardLines, textRoom);
     card.text = rich.paragraph;
     card.textEmojis = rich.emojis;
     // 挂件按内容收窄；卡片始终占满版心宽度。
@@ -297,7 +298,7 @@ export class ReaderV2CommentCardLayout {
       }
       const textTop = rowHeight > 0 ? top + rowHeight + f * 0.12 : top;
       const rich = ReaderV2CommentCardLayout.emojiParagraph(hot.text, action.emojis, f, ink,
-        graphicsText.FontWeight.W400, [], 2, contentWidth);
+        graphicsText.FontWeight.W400, ReaderV2CommentCardLayout.families(snapshot.commentCardFontFamily), 2, contentWidth);
       row.text = rich.paragraph;
       row.textEmojis = rich.emojis;
       row.textX = contentX;
@@ -319,7 +320,7 @@ export class ReaderV2CommentCardLayout {
     const ink = snapshot.textColor;
     const muted = ReaderV2CommentCardLayout.withAlpha(ink, 0xA6);
     const f = snapshot.commentCardFontSizePx;
-    const family = snapshot.bodyFontFamily ? [snapshot.bodyFontFamily] : [];
+    const family = ReaderV2CommentCardLayout.families(snapshot.commentQuoteFontFamily);
     // 与正文段首缩进对齐，读起来像这一段的批注。
     const indent = Math.min(width * 0.25, snapshot.fontSizePx * 2);
     const quoteFontSize = f * 1.5;
@@ -394,6 +395,11 @@ export class ReaderV2CommentCardLayout {
       ReaderEmojiImages.prepare(urls[i], size);
     }
     return result;
+  }
+
+  /** 评论文字的字体：空串用系统字体。标签、昵称、点赞数不走这里，始终是系统字体。 */
+  private static families(family: string): string[] {
+    return family ? [family] : [];
   }
 
   private static paragraph(text: string, fontSize: number, color: number, weight: graphicsText.FontWeight,

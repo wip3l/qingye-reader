@@ -155,6 +155,7 @@ struct SettingsPage {
   @StorageProp('ttsSpeed') ttsSpeed: number = 1;
   @StorageLink('readerLongPressSelectText') readerLongPressSelectText: boolean = true;
   @StorageLink('readerCommentCard') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
+  @StorageProp('readerCommentCardFont') readerCommentCardFont: string = '';
   /** 评论面板高度；拖动滑块时只改本地值，松手才保存。 */
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeight: number = ReaderCommentCardSettings.PANEL_DEFAULT;
   @StorageLink('readerScreenTimeoutMinutes') readerScreenTimeoutMinutes: number =
@@ -811,6 +812,10 @@ struct SettingsPage {
             ReaderCommentCardSettings.lines(this.readerCommentCard) - 1, (index: number) => {
               this.setReaderCommentCard(-1, -1, index + 1, -1, -1);
             }, 'settings_comment_card_lines_select')
+        }
+        if (ReaderCommentCardSettings.style(this.readerCommentCard) !== ReaderCommentCardSettings.STYLE_OFF ||
+          ReaderCommentCardSettings.chapter(this.readerCommentCard) === ReaderCommentCardSettings.CHAPTER_CARD) {
+          this.commentCardFontItem()
         }
         this.selectItem('本章说', '章末的本章评论入口；选卡片时显示为整宽卡片',
           this.commentCardOptions(ReaderCommentCardSettings.CHAPTER_LABELS),
@@ -2314,6 +2319,72 @@ struct SettingsPage {
 
   commentCardOptions(labels: string[]): SelectOption[] {
     return labels.map((label: string): SelectOption => ({ value: label }));
+  }
+
+  /** 热评卡片字体的选项：系统字体、跟随正文，再是已上传的字体。 */
+  commentCardFontOptions(): SelectOption[] {
+    const options: SelectOption[] = [{ value: '系统字体' }, { value: '跟随正文' }];
+    this.customFonts.forEach((item: ReaderCustomFontItem): void => {
+      options.push({ value: (item.sourceName || '').trim() || this.fileNameFromUri(item.filePath) });
+    });
+    return options;
+  }
+
+  commentCardFontFamilyOf(item: ReaderCustomFontItem): string {
+    return item.familyName || ReaderFontHelper.normalizeFontFamily(item.filePath);
+  }
+
+  commentCardFontIndex(): number {
+    const mode = this.readerCommentCardFont;
+    if (!mode || mode === ReaderCommentCardSettings.FONT_SYSTEM) return 0;
+    if (mode === ReaderCommentCardSettings.FONT_BODY) return 1;
+    const index = this.customFonts.findIndex((item: ReaderCustomFontItem): boolean =>
+      this.commentCardFontFamilyOf(item) === mode || ReaderFontHelper.normalizeFontFamily(item.filePath) === mode);
+    // 选过的字体被删掉了：排版时按系统字体画，这里也显示系统字体。
+    return index >= 0 ? index + 2 : 0;
+  }
+
+  selectCommentCardFont(index: number): void {
+    const font = index >= 2 ? this.customFonts[index - 2] : undefined;
+    const next = index === 1 ? ReaderCommentCardSettings.FONT_BODY :
+      (font ? this.commentCardFontFamilyOf(font) : ReaderCommentCardSettings.FONT_SYSTEM);
+    if (next === this.readerCommentCardFont) return;
+    ReaderCommentCardSettings.saveFont(getContext(this), next).catch((error: Error) => {
+      console.warn('保存热评卡片字体失败:', error);
+    });
+  }
+
+  /**
+   * “卡片字体”行。已上传的字体在页面显示后才读出来，选项要在这里现取：按值传给 selectItem 会一直停在读出之前的空列表。
+   */
+  @Builder
+  commentCardFontItem() {
+    SettingRow({ title: '卡片字体', description: '热评文字的字体；标签、昵称和点赞数仍用系统字体', showDivider: true }) {
+      Select(this.commentCardFontOptions())
+        .id('settings_comment_card_font_select')
+        .selected(this.commentCardFontIndex())
+        .value(this.optionValue(this.commentCardFontOptions(), this.commentCardFontIndex()))
+        .font({ size: AppFontSize.BODY, family: this.applicationFontFamily })
+        .optionFont({ family: this.applicationFontFamily })
+        .selectedOptionFont({ family: this.applicationFontFamily })
+        .fontColor(this.subTextColor())
+        .backgroundColor(Color.Transparent)
+        .arrowPosition(ArrowPosition.END)
+        .padding({ left: 0, right: 0 })
+        .borderRadius(16)
+        .border({ width: 0 })
+        .optionBgColor(Color.Transparent)
+        .divider(null)
+        .optionFontColor(this.primaryTextColor())
+        .selectedOptionFontColor(this.accentColor())
+        .selectedOptionBgColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
+        .menuBackgroundColor(ThemeRuntime.dropdownPanelColor(this.appDarkMode))
+        .menuBackgroundBlurStyle(BlurStyle.NONE)
+        .attributeModifier(ImmersiveMaterialRuntime.selectMenuModifier(this.immersiveLightLevel))
+        .onSelect((index: number) => {
+          this.selectCommentCardFont(index);
+        })
+    }
   }
 
   /** 段评分组末尾的“面板高度”：标题行右侧是当前值，下面是小预览和滑块，拖到最右为铺满。 */
