@@ -99,13 +99,45 @@ export function frameLuminance(ref: string): number {
   return -1;
 }
 
-/** 染成气泡底色的图（只改不透明像素的颜色，保留透明度）；没读完时先用原图。 */
+/** 染色图最多留这么多张（每张是一段 PNG data 地址），超出时丢最久没用的。 */
+const TINT_LIMIT = 24;
+/** 拖取色器时同一张图两次染色至少隔这么久，中间先用上一张染好的。 */
+const LIVE_TINT_GAP_MS = 150;
+/** 每张原图最近染好的那张，拖动中和新颜色还没染好时先顶上，不闪回原图。 */
+const lastTint = new Map<string, string>();
+const lastTintStart = new Map<string, number>();
+let tintLive = false;
+
+/** 正在拖取色器、滑块：染色限速（一张图同时只染一份、隔 LIVE_TINT_GAP_MS），松手后按最终颜色补一次。 */
+export function setTintLive(live: boolean): void {
+  tintLive = live;
+}
+
+function rememberTint(key: string, url: string, value: string): void {
+  tinted.delete(key);
+  tinted.set(key, value);
+  lastTint.set(url, value);
+  while (tinted.size > TINT_LIMIT) tinted.delete(tinted.keys().next().value as string);
+}
+
+/** 染成气泡底色的图（只改不透明像素的颜色，保留透明度）；没读完时先用上一张染好的，没有就用原图。 */
 export function tintedUrl(url: string, color: string): string {
   const key = `${url}|${color}`;
   const done = tinted.get(key);
-  if (done) return done;
+  if (done) {
+    // 挪到最新，淘汰时留着常用的。
+    tinted.delete(key);
+    tinted.set(key, done);
+    return done;
+  }
+  const fallback = lastTint.get(url) || url;
+  if (tintLive) {
+    const busy = [...pending].some((item) => item.startsWith(`${url}|`));
+    if (busy || Date.now() - (lastTintStart.get(url) || 0) < LIVE_TINT_GAP_MS) return fallback;
+  }
   if (!pending.has(key)) {
     pending.add(key);
+    lastTintStart.set(url, Date.now());
     load(url).then((img) => {
       const w = Math.max(1, img.naturalWidth || 300);
       const hgt = Math.max(1, img.naturalHeight || 100);
@@ -118,11 +150,11 @@ export function tintedUrl(url: string, color: string): string {
       ctx.globalCompositeOperation = 'source-in';
       ctx.fillStyle = cssArgb(color);
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      tinted.set(key, canvas.toDataURL('image/png'));
+      rememberTint(key, url, canvas.toDataURL('image/png'));
       onReady();
-    }).catch(() => tinted.set(key, url)).finally(() => pending.delete(key));
+    }).catch(() => rememberTint(key, url, url)).finally(() => pending.delete(key));
   }
-  return url;
+  return fallback;
 }
 
 /** 应用的颜色是 #AARRGGBB（透明度在前）。 */

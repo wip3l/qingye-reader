@@ -287,12 +287,13 @@ export function readZip(bytes: Uint8Array): FileMap {
   return files;
 }
 
-export function writeZip(files: FileMap): Uint8Array {
+/** storeAll 时一律只存不压（草稿用：中文字体 deflate 一次要近一秒，草稿不在乎体积）。 */
+export function writeZip(files: FileMap, storeAll = false): Uint8Array {
   const zippable: Zippable = {};
   for (const [name, data] of files) {
     const ext = name.substring(name.lastIndexOf('.') + 1);
     // 位图本身已压缩，直接存储；JSON、SVG 和字体压一下。
-    const store = ext === 'png' || ext === 'jpg' || ext === 'webp' || ext === 'gif';
+    const store = storeAll || ext === 'png' || ext === 'jpg' || ext === 'webp' || ext === 'gif';
     zippable[name] = [data, { level: store ? 0 : 6 }];
   }
   return zipSync(zippable);
@@ -882,6 +883,11 @@ export async function exportZip(project: EditorProject): Promise<Uint8Array> {
 // ---- 草稿：编辑中的工程原样存下来（可以是还没通过校验的状态） ----
 
 export function serializeDraft(project: EditorProject, meta: Json): Uint8Array {
+  return writeZip(draftFiles(project, meta), true);
+}
+
+/** 草稿包里的文件：draft.json 加素材库全部素材（没被引用的也存，用户可能还要用）。 */
+export function draftFiles(project: EditorProject, meta: Json): FileMap {
   const files: FileMap = new Map();
   const state = {
     meta,
@@ -896,7 +902,7 @@ export function serializeDraft(project: EditorProject, meta: Json): Uint8Array {
   };
   files.set('draft.json', strToU8(JSON.stringify(state)));
   for (const [path, asset] of project.assets) files.set(path, asset.bytes);
-  return writeZip(files);
+  return files;
 }
 
 export function deserializeDraft(bytes: Uint8Array): { project: EditorProject; meta: Json } {

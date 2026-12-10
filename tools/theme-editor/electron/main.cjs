@@ -203,9 +203,12 @@ ipcMain.handle('recent', wrap(async () => readRecent().map((item) => ({ ...item,
 ipcMain.handle('forget-recent', wrap(async (_event, target) => {
   fs.writeFileSync(userFile('recent.json'), JSON.stringify(readRecent().filter((item) => item.path !== target)));
 }));
+// 草稿可达几十 MB：异步写，不卡主进程（主进程一卡窗口也跟着不响应）；先写临时文件再改名，写到一半退出不留坏草稿。
 ipcMain.handle('save-draft', wrap(async (_event, bytes) => {
-  fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  fs.writeFileSync(userFile('draft.zip'), Buffer.from(bytes));
+  await fs.promises.mkdir(app.getPath('userData'), { recursive: true });
+  const temp = userFile('draft.zip.tmp');
+  await fs.promises.writeFile(temp, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  await fs.promises.rename(temp, userFile('draft.zip'));
 }));
 ipcMain.handle('load-draft', wrap(async () => (fs.existsSync(userFile('draft.zip')) ? new Uint8Array(fs.readFileSync(userFile('draft.zip'))) : null)));
 ipcMain.handle('clear-draft', wrap(async () => fs.rmSync(userFile('draft.zip'), { force: true })));

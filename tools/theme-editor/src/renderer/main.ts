@@ -1,7 +1,7 @@
 // 编辑器窗口：部件树、检查器、实时预览、问题条，以及打开/保存/导出/草稿。
 import './styles.css';
 import {
-  exportFiles, exportZip, formatSize, isAnimatedImage, loadProject, makeAsset, newProject, readZip, safeAssetPath, serializeDraft,
+  exportFiles, exportZip, formatSize, isAnimatedImage, loadProject, makeAsset, newProject, readZip, safeAssetPath, draftFiles,
   deserializeDraft, usedAssetPaths, MAX_COVERS, type EditorAsset, type EditorProject, type FileMap
 } from '../core/packageIo.ts';
 import { $, assetUrl, getPath, h, mp, PLUGIN_TABS, project, S, setPath, toast, type Mode } from './state.ts';
@@ -19,7 +19,10 @@ import { editorIssues, sizeWarning, strictIssue, type Issue } from './checks.ts'
 import { alphaOf, contrast, darkDraft, isColor, withAlpha } from './colors.ts';
 import { baseThemeOptions, baseValue, effective, optionFallbackLabel, themeName } from './tokens.ts';
 import { browserApi } from './browserApi.ts';
-import { clearFrameSettings, frameAspect, frameSettingsOf, openFrameStretch, setFrameReadyListener, writeFrameSettings } from './frameStretch.ts';
+import {
+  clearFrameSettings, frameAspect, frameSettingsOf, openFrameStretch, setFrameReadyListener, setTintLive, writeFrameSettings
+} from './frameStretch.ts';
+import { zipDraft } from './draftZip.ts';
 import { clearCommentImageSettings, commentImageSettingsOf, commentOverhangWarning, openCommentStretch, writeCommentImageSettings } from './commentStretch.ts';
 
 interface Result<T> { ok: boolean; value?: T; error?: string }
@@ -103,7 +106,12 @@ function snapshot(): Snapshot {
   };
 }
 
+/** 工程每改一次加一；草稿记下存到第几次，没变就不再打包。 */
+let revision = 0;
+let draftRevision = 0;
+
 function markDirty(): void {
+  revision++;
   if (!S.doc.dirty) {
     S.doc.dirty = true;
     api.setDirty(true);
@@ -120,13 +128,20 @@ function commit(change: () => void): void {
 }
 
 let liveBase: Snapshot | null = null;
-/** 拖取色器、滑块时实时刷新预览，松手才记一次撤销。 */
+/**
+ * 拖取色器、滑块时实时刷新预览，松手才记一次撤销。输入事件比屏幕刷新密，预览按帧合并成一次重建；
+ * 标题栏只在开始拖时刷一次（标出未保存），松手时 render() 再整体刷新。
+ */
 function liveSet(path: string, value: any): void {
-  if (!liveBase) liveBase = snapshot();
+  const starting = !liveBase;
+  if (starting) {
+    liveBase = snapshot();
+    setTintLive(true);
+  }
   setPath(path, value);
   markDirty();
-  renderPreview();
-  renderTitle();
+  schedulePreview();
+  if (starting) renderTitle();
 }
 function finishLive(): void {
   if (liveBase) {
@@ -134,7 +149,36 @@ function finishLive(): void {
     redoStack.length = 0;
     liveBase = null;
   }
+  setTintLive(false);
   render();
+}
+
+let previewFrame = 0;
+let previewTimer = 0;
+let previewWithIssues = false;
+/**
+ * 下一帧重建预览（withIssues 时连问题条一起）；一帧里多次调用只建一次。窗口被挡住或在后台时不走帧回调，
+ * 另挂一个 100 ms 的定时器兜底，哪个先到用哪个。
+ */
+function schedulePreview(withIssues = false): void {
+  previewWithIssues = previewWithIssues || withIssues;
+  if (previewFrame) return;
+  const fire = (): void => {
+    const issuesToo = previewWithIssues;
+    cancelScheduledPreview();
+    if (!S.project) return;
+    renderPreview();
+    if (issuesToo) renderIssues();
+  };
+  previewFrame = requestAnimationFrame(fire);
+  previewTimer = window.setTimeout(fire, 100);
+}
+function cancelScheduledPreview(): void {
+  if (previewFrame) cancelAnimationFrame(previewFrame);
+  window.clearTimeout(previewTimer);
+  previewFrame = 0;
+  previewTimer = 0;
+  previewWithIssues = false;
 }
 
 function undo(from: Snapshot[], to: Snapshot[]): void {
@@ -172,6 +216,8 @@ function allIssues(): Issue[] {
 
 function render(): void {
   if (!S.project) return;
+  // 整体重画已含预览和问题条，排着的那一帧不用再画。
+  cancelScheduledPreview();
   issues = editorIssues();
   if (issues.some((i) => i.level === 'error')) strict = null;
   renderNav();
@@ -281,7 +327,8 @@ function renderIssues(): void {
 // ---- 预览 ----
 
 // 图片读完后预览和问题列表都可能变（边框比例、染色、深色下的对比度）。
-setFrameReadyListener(() => { if (S.project) { renderPreview(); renderIssues(); } });
+// 几张图先后读完时合并到同一帧重画。
+setFrameReadyListener(() => { if (S.project) schedulePreview(true); });
 
 function renderPreview(): void {
   const box = $('#phones');
@@ -980,6 +1027,8 @@ async function addAsset(file: File, kinds: string[]): Promise<string | null> {
   const path = safeAssetPath(file.name, probe.ext, (candidate) => p.assets.has(candidate));
   probe.path = path;
   p.assets.set(path, probe);
+  // 只进素材库、还没用到的素材也要进草稿。
+  markDirty();
   return path;
 }
 
@@ -1078,6 +1127,8 @@ function setProject(p: EditorProject, doc: Partial<typeof S.doc>): void {
   undoStack.length = 0;
   redoStack.length = 0;
   strict = null;
+  // 刚打开或刚从草稿恢复：草稿里已经是这份内容。
+  draftRevision = revision;
   S.ui.section = 'meta';
   S.ui.screen = 'card';
   api.setDirty(S.doc.dirty);
@@ -1149,7 +1200,9 @@ async function save(saveAs: boolean, how?: 'share' | 'download'): Promise<void> 
     S.doc.problems = [];
     project().sourceFormatVersion = 2;
     api.setDirty(false);
+    if (draftTask) await draftTask;
     await call(api.clearDraft());
+    draftRevision = revision;
     render();
     toast(`${isWeb ? (how === 'share' ? '已分享' : '已下载') : '已保存'} ${S.doc.fileName}（${formatSize(zip.length)}）`);
   } catch (error) {
@@ -1284,10 +1337,27 @@ async function newDocument(): Promise<void> {
 
 // ---- 草稿 ----
 
-async function saveDraft(): Promise<void> {
-  if (!S.project || !S.doc.dirty) return;
+/** 正在存的草稿；正式保存要等它写完再删草稿，否则晚到的写入会留下一份过期草稿。 */
+let draftTask: Promise<void> | null = null;
+
+function saveDraft(): Promise<void> {
+  if (!draftTask) draftTask = writeDraft().finally(() => { draftTask = null; });
+  return draftTask;
+}
+
+/**
+ * 有改动且和上次草稿不同时才存。文件清单当场取（之后的编辑不会混进这一份），打包在后台线程，
+ * 打完时如果已经正式保存或换了工程就作废。
+ */
+async function writeDraft(): Promise<void> {
+  if (!S.project || !S.doc.dirty || draftRevision === revision) return;
+  const p = S.project;
+  const at = revision;
   try {
-    await call(api.saveDraft(serializeDraft(project(), { fileName: S.doc.fileName, filePath: S.doc.filePath, time: Date.now() })));
+    const bytes = await zipDraft(draftFiles(p, { fileName: S.doc.fileName, filePath: S.doc.filePath, time: Date.now() }));
+    if (S.project !== p || !S.doc.dirty) return;
+    await call(api.saveDraft(bytes));
+    draftRevision = at;
   } catch (_) {
     // 草稿只是兜底，写不进去不打扰编辑。
   }
