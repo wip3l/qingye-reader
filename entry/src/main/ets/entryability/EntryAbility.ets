@@ -21,6 +21,7 @@ import { RecentReadShortcut, OPEN_BOOK_SHORTCUT_ACTION } from '../utils/RecentRe
 import { CoverGalleryStore } from '../utils/CoverGalleryStore';
 import { CoverFailureStore } from '../utils/CoverFailureStore';
 import { BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
+import { ShelfCustomOrnamentStore } from '../utils/ShelfCustomOrnamentStore';
 import { ShelfPreload } from '../utils/ShelfPreload';
 import { ContinueReadingLaunchGuard } from '../utils/ContinueReadingLaunchGuard';
 import { SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
@@ -416,6 +417,8 @@ export default class EntryAbility extends UIAbility {
     }).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Sync bookshelf display settings failed: %{public}s', JSON.stringify(e));
     });
+    // 用户上传的书柜摆件名单，排书要用它的尺寸；读完会加修订号让书柜重排。
+    ShelfCustomOrnamentStore.load(this.context);
     // 书架数据尽早开始读，启动页结束时多半已经读好。
     ShelfPreload.start(this.context);
     SearchExploreSettingsStore.load(this.context).then((settings) => {

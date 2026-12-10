@@ -800,6 +800,9 @@ export struct BookshelfPage {
   bookshelfBookcaseDecorPieces: string = ShelfOrnaments.ALL;
   @StorageLink('bookshelfBookcaseDecorPlaces') @Watch('onCompanionStaggerChanged')
   bookshelfBookcaseDecorPlaces: string = '';
+  /** 用户摆件的名单（ShelfCustomOrnamentStore）读进来或改了大小、删了：也要重新排书。 */
+  @StorageProp('shelfCustomOrnamentRevision') @Watch('onCompanionStaggerChanged')
+  shelfCustomOrnamentRevision: number = 0;
   /** 摆件的互动开关：长按拖动、闹钟走时、点按动效、点收音机开关背景声。 */
   @StorageLink('bookshelfBookcaseDecorDrag') bookshelfBookcaseDecorDrag: boolean = true;
   /** 书柜的“书的摆放”（整齐时都竖放）、“每层留白”、“每层空位”、“没放满的层放书挡”：改了重新排书。 */
@@ -14327,7 +14330,8 @@ export struct BookshelfPage {
     return ShelfBookcaseLayout.plan(entries, this.shelfTileViewportWidth,
       `case_${key}_${this.bookshelfBookcaseTitleSlip ? this.bookshelfBookcaseTitleStyle + this.shelfCaseRecordTitle() : 'n'}` +
         `${this.bookshelfBookcaseDecor ? 'd' : 'n'}${this.shelfCaseFolderStyle()}${this.bookshelfBookcaseFolderThemeImage ? 'i' : 'c'}${this.bookshelfBookcaseParchment ?
-          `p${this.bookshelfBookcaseParchmentTone}` : ''}`,
+          `p${this.bookshelfBookcaseParchmentTone}` : ''}` +
+        `${this.bookshelfBookcaseDecor ? `o${this.shelfCustomOrnamentRevision}` : ''}`,
       // 摆件只摆在书架上；文件夹页通常只有一两层书，不摆。
       (book: Book): string => this.shelfBookRenderKey(book, 'case'),
       this.bookshelfBookcaseDecor && !this.isTileGroupPageKey(key) ?

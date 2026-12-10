@@ -38,6 +38,7 @@
     "pages/BookshelfSettings",
     "pages/ShelfBackdropSettings",
     "pages/ShelfOrnamentSettings",
+    "pages/ShelfCustomOrnamentEdit",
     "pages/BookshelfCoverBadgeSettings",
     "pages/CoverSettings",
     "pages/LocalBookSettings",

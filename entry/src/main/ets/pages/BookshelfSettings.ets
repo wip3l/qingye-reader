@@ -360,7 +360,7 @@ struct BookshelfSettingsPage {
       if (this.bookshelfBookcaseDecor) {
         this.itemDivider()
         SettingNavRow({
-          title: '书架摆件',
+          title: '摆件设置',
           description: '摆哪几件、闹钟走时、点按动效、收音机背景声',
           showDivider: false,
           onTap: () => {

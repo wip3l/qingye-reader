@@ -45,7 +45,7 @@ const PDF: SettingsSearchPage = { key: 'PdfSettings', path: '阅读与收听 ›
 const AUDIO: SettingsSearchPage = { key: 'AudioBookSettings', path: '阅读与收听 › 有声书', url: 'pages/AudioBookSettings' };
 const TTS: SettingsSearchPage = { key: 'TtsSettings', path: '阅读与收听 › 朗读', url: 'pages/TtsSettings' };
 const SHELF: SettingsSearchPage = { key: 'BookshelfSettings', path: '书架设置', url: 'pages/BookshelfSettings' };
-const SHELF_ORNAMENTS: SettingsSearchPage = { key: 'ShelfOrnamentSettings', path: '书架设置 › 书架摆件',
+const SHELF_ORNAMENTS: SettingsSearchPage = { key: 'ShelfOrnamentSettings', path: '书架设置 › 摆件设置',
   url: 'pages/ShelfOrnamentSettings' };
 const COVER: SettingsSearchPage = { key: 'CoverSettings', path: '书架设置 › 封面设置', url: 'pages/CoverSettings' };
 const LOOK: SettingsSearchPage = { key: 'AppearanceSettings', path: '外观', url: 'pages/AppearanceSettings' };
@@ -169,7 +169,8 @@ const ROWS: Row[] = [
   [SHELF, '布局与分类', '恢复默认摆放', '清掉手动排的顺序和每本书的单独摆放', '书柜 手动排序 拖动 重置 摆放 恢复默认'],
   [SHELF, '布局与分类', '预先抽出最近阅读', '打开书柜时最近读的书已经抽出一半，点一下就打开', '书柜 抽出 最近阅读 预先 继续阅读'],
   [SHELF, '布局与分类', '操作提示', '书柜里抽出一本书、点收音机时旁边的小气泡提示', '书柜 提示 气泡 再点一下打开 背景声'],
-  [SHELF, '布局与分类', '书架摆件', '书柜摆哪几件、闹钟走时、点按动效、收音机背景声', '书柜 摆件 装饰 收音机 背景声'],
+  [SHELF, '布局与分类', '摆件设置', '书柜摆哪几件、自己上传的摆件、闹钟走时、点按动效、收音机背景声', '书架摆件 书柜 摆件 装饰 收音机 背景声 自定义 上传'],
+  [SHELF_ORNAMENTS, '我的摆件', '添加摆件', '上传透明底的 PNG、WebP、SVG，或从照片抠出主体当书柜摆件', '书柜 摆件 自定义 上传 图片 SVG 抠图 照片 自己的'],
   [SHELF_ORNAMENTS, '互动', '长按拖动摆放', '按住摆件拿起来，拖到任意一层放下', '书柜 摆件 拖动 位置'],
   [SHELF_ORNAMENTS, '互动', '恢复默认摆放', '书柜上的摆件回到最初的位置', '书柜 摆件 重置 位置'],
   [SHELF_ORNAMENTS, '互动', '闹钟显示当前时间', '书柜上的闹钟指针跟着系统时间走', '书柜 摆件 时钟 时间'],

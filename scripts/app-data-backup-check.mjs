@@ -153,6 +153,7 @@ function harness(t, nestedTarget = false) {
     ReaderReplaceRuleStore: { load: async () => [], save: async () => {} },
     TtsSettingsStore: { load: async () => ({ customVoices: '' }), save: async () => {} },
     MimoStore: { reloadVoices() {} },
+    ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', load: async () => [] },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },
     LocalBookService: {
       TYPE_EPUB: 1,

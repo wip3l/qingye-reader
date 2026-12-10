@@ -1,3 +1,4 @@
+import { ShelfCustomOrnamentStore } from './ShelfCustomOrnamentStore';
 import fs from '@ohos.file.fs';
 import { fileUri } from '../platform/FileUri';
 import zlib from '@ohos.zlib';
@@ -345,7 +346,9 @@ export class AppDataBackupService {
     'book_covers',
     'ticket_covers',
     // MiMo“我的嗓音”的样本录音；嗓音名单在音色库（mimo_voices.json）里。
-    'mimo_voice_samples'
+    'mimo_voice_samples',
+    // 用户上传的书柜摆件：名单 ornaments.json 和每件一张图。
+    'shelf_ornaments'
   ];
 
   /** 单独处理或有意不进备份的 filesDir 子目录。 */
@@ -878,6 +881,7 @@ export class AppDataBackupService {
         tracker.tick('设置与资源', ++settingsIndex, settingsCount, ImportProgressTracker.ASSET_DIR_WEIGHT);
         await AppDataBackupService.copyDirectory(`${assetsRoot}/${dirName}`, `${context.filesDir}/${dirName}`);
       }
+      if (assetDirs.includes(ShelfCustomOrnamentStore.DIR_NAME)) await ShelfCustomOrnamentStore.load(context);
       const stores = AppDataBackupService.restoreFontReferences(manifest.preferenceStores || {},
         manifest.sourceFilesDir, context.filesDir);
       for (const storeName of Object.keys(stores)) {

@@ -1,5 +1,5 @@
 import { AnimatorResult, curves } from '@kit.ArkUI';
-import { ShelfOrnaments } from '../../utils/ShelfOrnaments';
+import { ShelfCustomOrnament, ShelfOrnaments } from '../../utils/ShelfOrnaments';
 
 // 深色书架上把图压暗一成。用颜色矩阵而不是透明度：半透明的摆件拖过别的书时会透出后面的东西。
 const DIM_FILTER: number[] = [0.9, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 1, 0];
@@ -14,6 +14,7 @@ const PLAIN_FILTER: number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 
  * - 地球仪：支架是一张图，球面是按真实球面预先渲好的转一圈 120 帧（拼成一张图），点一下顺序放一遍，
  *   相邻两帧按进度叠化；不转的时候盖一张清晰的静止帧。
  * - 相框：点一下由外面换一张里面的画（最近读的书的封面），这里只管把传进来的那张画上去。
+ * - 用户摆件：一张裁好透明边的图，点一下按它自己选的效果轻轻晃（以底边为轴）、弹一下或不动。
  * 走时和常驻动画只在自己出现在屏幕里时运行，滚出去或页面被盖住就停。
  */
 @Component
@@ -33,6 +34,8 @@ export struct ShelfOrnamentView {
   private static readonly GLOBE_CELL: number = 48;
   /** 只画样子：不走时、没有常驻动画、点了没反应（设置页里的小图、多选时、被拿起来的那一件留在架上的本体）。 */
   @Prop @Watch('syncLive') still: boolean = false;
+  /** 用户摆件的名单换了（改大小、换图、删除）就加一，跟着重画。 */
+  @StorageProp('shelfCustomOrnamentRevision') customRevision: number = 0;
   onTap: (kind: string) => void = (_kind: string): void => {
   };
 
@@ -49,6 +52,9 @@ export struct ShelfOrnamentView {
   @State gustGlow: number = 1;
   @State wobble: number = 0;
   @State press: number = 1;
+  // 用户摆件：以底边为轴的摆角、往上弹起的距离。
+  @State swing: number = 0;
+  @State hopY: number = 0;
   // 球面现在露出的是第几帧（0–119），和下一帧叠上来的分量（0–1）；不转的时候停在第 0 帧。
   @State globeFrame: number = 0;
   @State globeBlend: number = 0;
@@ -258,8 +264,54 @@ export struct ShelfOrnamentView {
     }
   }
 
+  private swingPiece(): void {
+    const steps: number[] = [7, -5.5, 3.6, -2.2, 1, 0];
+    const times: number[] = [220, 320, 300, 280, 240, 200];
+    this.getUIContext().keyframeAnimateTo({ iterations: 1 }, steps.map((angle: number, index: number): KeyframeState => {
+      const state: KeyframeState = { duration: times[index], curve: Curve.EaseInOut,
+        event: (): void => { this.swing = angle; } };
+      return state;
+    }));
+  }
+
+  private hopPiece(): void {
+    this.getUIContext().keyframeAnimateTo({ iterations: 1 }, [
+      { duration: 90, curve: Curve.EaseOut, event: (): void => { this.press = 0.92; } },
+      { duration: 200, curve: Curve.EaseOut, event: (): void => {
+        this.press = 1.03;
+        this.hopY = -Math.min(18, ShelfOrnaments.height(this.kind) * 0.22);
+      } },
+      { duration: 180, curve: Curve.EaseIn, event: (): void => {
+        this.press = 1;
+        this.hopY = 0;
+      } },
+      { duration: 70, curve: Curve.EaseOut, event: (): void => { this.press = 0.95; } },
+      { duration: 260, curve: curves.springMotion(0.3, 0.55), event: (): void => { this.press = 1; } }
+    ]);
+  }
+
+  private customItem(): ShelfCustomOrnament | undefined {
+    return this.customRevision >= 0 ? ShelfOrnaments.custom(this.kind) : undefined;
+  }
+
+  private pieceWidth(): number {
+    return this.customRevision >= 0 ? ShelfOrnaments.width(this.kind) : 0;
+  }
+
+  private pieceHeight(): number {
+    return this.customRevision >= 0 ? ShelfOrnaments.height(this.kind) : 0;
+  }
+
   private tapped(): void {
     if (this.still) return;
+    if (ShelfOrnaments.isCustomId(this.kind)) {
+      const effect = this.customItem()?.effect ?? 'sway';
+      if (!this.effects) this.bounce();
+      else if (effect === 'sway') this.swingPiece();
+      else if (effect === 'hop') this.hopPiece();
+      this.onTap(this.kind);
+      return;
+    }
     if (this.kind === 'vase' && this.effects) this.swayStems();
     else if (this.kind === 'candle' && this.effects) this.gust();
     else if (this.kind === 'clock' && this.effects) this.shake();
@@ -497,9 +549,23 @@ export struct ShelfOrnamentView {
       .animation({ duration: 260, curve: Curve.EaseInOut })
   }
 
+  @Builder
+  customPiece() {
+    Image(this.customItem()?.uri ?? '')
+      .width(this.pieceWidth())
+      .height(this.pieceHeight())
+      .objectFit(ImageFit.Contain)
+      .draggable(false)
+      .colorFilter(this.dark && this.customItem()?.dimInDark !== false ? DIM_FILTER : PLAIN_FILTER)
+      .rotate({ angle: this.swing, centerX: '50%', centerY: '100%' })
+      .translate({ y: this.hopY })
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.kind === 'clock') {
+      if (ShelfOrnaments.isCustomId(this.kind)) {
+        this.customPiece()
+      } else if (this.kind === 'clock') {
         this.clock()
       } else if (this.kind === 'vase') {
         this.vase()
@@ -513,11 +579,11 @@ export struct ShelfOrnamentView {
         this.frame()
       }
     }
-    .width(ShelfOrnaments.width(this.kind))
-    .height(ShelfOrnaments.height(this.kind))
+    .width(this.pieceWidth())
+    .height(this.pieceHeight())
     .scale({ x: this.press, y: this.press, centerX: '50%', centerY: '100%' })
     .rotate({ angle: this.wobble, centerX: '50%', centerY: '92%' })
-    .accessibilityText(ShelfOrnaments.label(this.kind))
+    .accessibilityText(this.customRevision >= 0 ? ShelfOrnaments.label(this.kind) : '')
     .hitTestBehavior(this.still ? HitTestMode.None : HitTestMode.Default)
     .onClick((): void => this.tapped())
     .onVisibleAreaChange([0.0, 0.05], (visible: boolean, ratio: number): void => {
