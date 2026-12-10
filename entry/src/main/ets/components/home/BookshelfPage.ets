@@ -9,6 +9,7 @@ import {
   ShelfCaseRowDataSource, ShelfCaseSpot
 } from '../../utils/ShelfBookcaseLayout';
 import { ShelfCaseArrangeStore } from '../../utils/ShelfCaseArrangeStore';
+import { ShelfRefreshCheckStore } from '../../utils/ShelfRefreshCheckStore';
 import { ShelfHintBubble, ShelfOrnamentDrag, ShelfOrnaments } from '../../utils/ShelfOrnaments';
 import { ShelfOrnamentView } from './ShelfOrnamentView';
 import { AmbientSound } from '../../utils/AmbientSound';
@@ -130,6 +131,8 @@ const SHELF_REFRESH_CONCURRENCY: number = 6;
 const SHELF_REFRESH_PER_SOURCE: number = 2;
 /** 启动后的静默检查跳过这么久之内检查过的书；手动下拉仍全部检查。 */
 const SHELF_SILENT_REFRESH_RECHECK_MS: number = 6 * 60 * 60 * 1000;
+/** 回到前台时离上次书架检查超过这么久，再静默检查一次（冷启动那次之外）。 */
+const SHELF_FOREGROUND_REFRESH_MS: number = 2 * 60 * 60 * 1000;
 /** 首帧书架出来后至少等这么久才开始静默检查。 */
 const SHELF_SILENT_REFRESH_START_DELAY_MS: number = 3000;
 /** 手指离开、滚动停下满这么久才算书架静止；静默检查只在静止时派新书。 */
@@ -939,6 +942,8 @@ export struct BookshelfPage {
   @State shelfCase3dBoxH: number = 10;
   private shelfCase3d: ShelfBook3dStage = new ShelfBook3dStage();
   private shelfCase3dShift: number = 0;
+  /** 3D 书抽出到头时往右挪的距离（vp，往左为负）：接点按的区域要跟着挪，不然点在书上会点到后面的摆件。 */
+  @State shelfCase3dShiftVp: number = 0;
   private shelfCase3dLift: number = 0;
   private shelfCaseSpineShot: number = 0;
   private shelfCaseSpineFile: string = '';
@@ -1048,6 +1053,10 @@ export struct BookshelfPage {
   private fullTextCacheTasks: Map<string, ShelfFullTextCacheTask> = new Map();
   /** 清单按它分进行中/已结束两种排法，要能触发刷新。 */
   @State shelfRefreshRunning: boolean = false;
+  /** 上一次书架检查（静默或下拉）结束的时间。 */
+  private shelfLastRefreshAt: number = 0;
+  private shelfForegroundRefreshTimer: number = -1;
+  @StorageProp('appLifecycleForegroundRevision') @Watch('onShelfAppForeground') shelfForegroundRevision: number = 0;
   private fullTextCacheTaskId: number = 0;
   private fullTextCacheCancelRequested: boolean = false;
   private fullTextCacheCancelSeenNonce: number = 0;
@@ -1648,6 +1657,32 @@ export struct BookshelfPage {
         console.info('[ShelfRefresh] cold-start silent refresh finished');
       }).catch((e: Error) => {
         console.error('[ShelfRefresh] cold-start silent refresh failed:', e);
+      });
+    }, SHELF_SILENT_REFRESH_START_DELAY_MS);
+  }
+
+  /**
+   * 回到前台：冷启动那次检查已经跑过、离上次检查超过 SHELF_FOREGROUND_REFRESH_MS、停在书架这一页（没开着书）时，
+   * 再静默检查一次。条件和冷启动那次一样：等几秒、等书架静止、看“自动获取更新”。
+   */
+  onShelfAppForeground(): void {
+    if (!bookshelfColdStartRefreshStarted || this.shelfLastRefreshAt <= 0) return;
+    if (this.shelfForegroundRefreshTimer >= 0 || this.shelfRefreshRunning) return;
+    if (Date.now() - this.shelfLastRefreshAt < SHELF_FOREGROUND_REFRESH_MS) return;
+    this.shelfForegroundRefreshTimer = setTimeout(async (): Promise<void> => {
+      await this.waitForShelfIdle();
+      this.shelfForegroundRefreshTimer = -1;
+      if (!this.shelfComponentActive || this.shelfRefreshRunning || Number(router.getLength()) > 1) return;
+      if (Date.now() - this.shelfLastRefreshAt < SHELF_FOREGROUND_REFRESH_MS) return;
+      try {
+        const settings = await BookshelfDisplaySettingsStore.load(getContext(this));
+        if (!settings.autoRefresh) return;
+      } catch (e) {
+        console.warn('[ShelfRefresh] read auto refresh setting failed:', e);
+      }
+      console.info('[ShelfRefresh] foreground silent refresh started');
+      this.refreshBookshelfToc(true).catch((e: Error) => {
+        console.error('[ShelfRefresh] foreground silent refresh failed:', e);
       });
     }, SHELF_SILENT_REFRESH_START_DELAY_MS);
   }
@@ -7572,9 +7607,9 @@ export struct BookshelfPage {
       .opacity(this.shelfCasePieceHidden(item.pieces[0] ?? '', pageKey) ? 0 : 1)
     } else if (item.kind === 'box' && item.group) {
       Stack() {
-        this.shelfCaseBox(item.group, pageKey)
+        this.shelfCaseBox(item.group, pageKey, item.width)
       }
-      .width(ShelfBookcaseLayout.BOX_WIDTH)
+      .width(item.width)
       .height(ShelfBookcaseLayout.BOX_HEIGHT)
       // 拿着书在书盒上停够了时间：书盒微微放大、描一圈强调色，松手就放进去。
       .scale({ x: this.shelfCaseDropGroup === item.group.groupId ? 1.08 : 1,
@@ -7933,6 +7968,10 @@ export struct BookshelfPage {
     options.rows = this.shelfCaseManualRows(pageKey);
     options.spacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(this.bookshelfBookcaseSpacing);
     options.gaps = options.rows ? ShelfCaseArrangeStore.gapsOf(pageKey) : null;
+    if (this.shelfCaseFolderStyle() === 'band') {
+      options.boxWidth = (group: BookGroup): number =>
+        this.shelfCaseBandSlot(this.shelfCaseFolderPreview(group, pageKey).length);
+    }
     return options;
   }
 
@@ -8136,7 +8175,7 @@ export struct BookshelfPage {
         const x = drag.originX + ShelfBookcaseLayout.PAD + item.x + this.shelfCaseShiftX(key, drag.pageKey);
         const y = drag.originY + (item.row - drag.startRow) * ShelfBookcaseLayout.ROW_PITCH - scrolled +
           ShelfBookcaseLayout.WALL_HEIGHT - ShelfBookcaseLayout.BOX_HEIGHT + this.shelfCaseShiftY(key, drag.pageKey);
-        if (centerX > x - 6 && centerX < x + ShelfBookcaseLayout.BOX_WIDTH + 6 &&
+        if (centerX > x - 6 && centerX < x + item.width + 6 &&
           centerY > y - 6 && centerY < y + ShelfBookcaseLayout.BOX_HEIGHT + 6) {
           return item.group.groupId;
         }
@@ -8359,7 +8398,7 @@ export struct BookshelfPage {
     for (const items of this.shelfCaseCurrentItems(drag.pageKey)) {
       for (const item of items) {
         if (item.kind !== 'box' || !item.group || item.group.groupId !== groupId) continue;
-        targetX = drag.originX + ShelfBookcaseLayout.PAD + item.x + (ShelfBookcaseLayout.BOX_WIDTH - drag.width) / 2;
+        targetX = drag.originX + ShelfBookcaseLayout.PAD + item.x + (item.width - drag.width) / 2;
         targetY = drag.originY + (item.row - drag.startRow) * ShelfBookcaseLayout.ROW_PITCH - scrolled +
           ShelfBookcaseLayout.WALL_HEIGHT - ShelfBookcaseLayout.BOX_HEIGHT / 2 - drag.height / 2;
       }
@@ -9231,6 +9270,7 @@ export struct BookshelfPage {
           start(false);
           return;
         }
+        this.shelfCase3dShiftVp = 0;
         if (lying) {
           this.shelfCase3dShift = 0;
           this.shelfCase3dLift = 10 / unit;
@@ -9239,6 +9279,8 @@ export struct BookshelfPage {
           const reach = width / 2 + height * this.shelfCase3d.coverAspect * 1.1;
           const over = itemX + width / 2 + reach - ShelfBookcaseLayout.contentWidth(this.shelfTileViewportWidth);
           this.shelfCase3dShift = over > 0 ? -(over + 6) / unit : 0;
+          // 书被拉近后屏幕上看到的挪动也跟着放大。
+          this.shelfCase3dShiftVp = this.shelfCase3dShift * unit * ShelfBook3dStage.forwardScale(boxHeight / unit);
           // 书被拉近后整体放大了一圈，底边会往下多出一截：抬起同样的高度，书底仍然落在搁板上。
           this.shelfCase3dLift = (ShelfBook3dStage.forwardScale(boxHeight / unit) - 1) * 0.5 + 1 / unit;
         }
@@ -9758,6 +9800,8 @@ export struct BookshelfPage {
     }
     .width(lying ? width : width + this.shelfCasePullCoverWidth(height))
     .height(height)
+    // 3D 书在这一层右端会整本往左让，点按区域跟着它挪；平放的书不挪。
+    .translate({ x: lying ? 0 : this.shelfCase3dShiftVp * this.shelfCasePullProgress() })
     .accessibilityText(`${book.name}，再点一下打开`)
     .priorityGesture(
       GestureGroup(GestureMode.Exclusive,
@@ -10464,19 +10508,39 @@ export struct BookshelfPage {
     return index === 0 ? 0 : (index === 1 ? 21 : 43);
   }
 
-  /** 束带：不要盒子，组里前三本书立在一起，用一条带子捆住，带子上写分组名，右上角是本数。 */
+  /** 束带里 count 本书立在一起有多宽。 */
+  shelfCaseBandSpan(count: number): number {
+    const last = Math.max(0, Math.min(3, count) - 1);
+    return this.shelfCaseBandLeft(last) + this.shelfCaseBandWidth(last);
+  }
+
+  /** 束带在一层里占的宽度：三本时和别的样式一样宽，少于三本按书收窄，左右各留 1。 */
+  shelfCaseBandSlot(count: number): number {
+    return count >= 3 || count <= 0 ? ShelfBookcaseLayout.BOX_WIDTH : this.shelfCaseBandSpan(count) + 2;
+  }
+
+  /** 带子比书两边各宽 3，居中；只有一本时放宽到 40，写得下两三个字。 */
+  shelfCaseBandStrap(count: number): number {
+    return Math.max(this.shelfCaseBandSpan(count) + 6, 40);
+  }
+
+  /**
+   * 束带：不要盒子，组里前三本书立在一起，用一条带子捆住，带子上写分组名，右上角是本数。
+   * 书居中放在占位里，带子和本数按露出的本数定宽、定位置，书少时不往外支出一截。
+   */
   @Builder
-  shelfCaseFolderBand(group: BookGroup, pageKey: string) {
+  shelfCaseFolderBand(group: BookGroup, pageKey: string, slot: number) {
     ForEach(this.shelfCaseFolderPreview(group, pageKey), (book: Book, index: number) => {
       Stack() {
         this.shelfCaseFolderMini(book, this.shelfCaseBandWidth(index), this.shelfCaseBandHeight(index))
       }
-      .position({ x: this.shelfCaseBandLeft(index), y: ShelfBookcaseLayout.BOX_HEIGHT - this.shelfCaseBandHeight(index) })
+      .position({ x: (slot - this.shelfCaseBandSpan(this.shelfCaseFolderPreview(group, pageKey).length)) / 2 +
+        this.shelfCaseBandLeft(index), y: ShelfBookcaseLayout.BOX_HEIGHT - this.shelfCaseBandHeight(index) })
       .shadow({ radius: 6, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
     }, (book: Book) => book.bookUrl)
     Stack({ alignContent: Alignment.Center }) {
       if (this.shelfCaseFolderTextured()) {
-        this.shelfCaseFolderSurface(ShelfBookcaseLayout.BOX_WIDTH + 4, 22)
+        this.shelfCaseFolderSurface(this.shelfCaseBandStrap(this.shelfCaseFolderPreview(group, pageKey).length), 22)
         Column().width('100%').height('100%').backgroundColor('#59000000')
       } else {
         Column().width('100%').height('100%').backgroundColor(this.shelfCaseFolderLook().accent)
@@ -10486,7 +10550,7 @@ export struct BookshelfPage {
           .linearGradient({ angle: 180, colors: [['#38FFFFFF', 0], ['#00FFFFFF', 0.3], ['#2E000000', 1]] })
       }
       Text(group.groupName)
-        .width(ShelfBookcaseLayout.BOX_WIDTH - 4)
+        .width(this.shelfCaseBandStrap(this.shelfCaseFolderPreview(group, pageKey).length) - 8)
         .fontSize(9.5)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.shelfCaseFolderTextured() ? '#FFFFFF' : this.shelfCaseFolderLook().accentInk)
@@ -10494,9 +10558,9 @@ export struct BookshelfPage {
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
-    .width(ShelfBookcaseLayout.BOX_WIDTH + 4)
+    .width(this.shelfCaseBandStrap(this.shelfCaseFolderPreview(group, pageKey).length))
     .height(22)
-    .position({ x: -2, y: 62 })
+    .position({ x: (slot - this.shelfCaseBandStrap(this.shelfCaseFolderPreview(group, pageKey).length)) / 2, y: 62 })
     .borderRadius(2)
     .clip(true)
     .shadow({ radius: 4, color: '#59000000', offsetY: 2 })
@@ -10520,7 +10584,8 @@ export struct BookshelfPage {
     .borderRadius(8)
     .backgroundColor(this.shelfCaseFolderLook().accent)
     .shadow({ radius: 3, color: '#59000000', offsetY: 1 })
-    .position({ x: ShelfBookcaseLayout.BOX_WIDTH - 14, y: -6 })
+    // 本数贴在最后一本书的右上角。
+    .position({ x: (slot + this.shelfCaseBandSpan(this.shelfCaseFolderPreview(group, pageKey).length)) / 2 - 14, y: -6 })
   }
 
   /**
@@ -10528,14 +10593,14 @@ export struct BookshelfPage {
    * 盒面优先铺主题的文件夹图片，没有就按主题色取色（见 shelfCaseFolderLook）。点开、长按与平铺的文件夹相同。
    */
   @Builder
-  shelfCaseBox(group: BookGroup, pageKey: string) {
+  shelfCaseBox(group: BookGroup, pageKey: string, slot: number) {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.shelfCaseFolderStyle() === 'window') {
         this.shelfCaseFolderWindow(group, pageKey)
       } else if (this.shelfCaseFolderStyle() === 'slipcase') {
         this.shelfCaseFolderSlipcase(group, pageKey)
       } else if (this.shelfCaseFolderStyle() === 'band') {
-        this.shelfCaseFolderBand(group, pageKey)
+        this.shelfCaseFolderBand(group, pageKey, slot)
       } else {
         this.shelfCaseFolderFilebox(group, pageKey)
       }
@@ -10543,7 +10608,7 @@ export struct BookshelfPage {
         this.shelfFolderSelectMark(group, pageKey)
       }
     }
-    .width(ShelfBookcaseLayout.BOX_WIDTH)
+    .width(slot)
     .height(ShelfBookcaseLayout.BOX_HEIGHT)
     .id(this.tileGroupElementId(group.groupId, pageKey))
     .opacity(this.isShelfGroupDissolving(group.groupId) ? 0 : 1)
@@ -15875,10 +15940,13 @@ export struct BookshelfPage {
     const shelfBooks = silent ? [...this.allBooks] : [...this.books];
     let skippedFinished = 0;
     const checkedSince = Date.now() - SHELF_SILENT_REFRESH_RECHECK_MS;
+    // 只认书架检查成功的时间（见 ShelfRefreshCheckStore）：开书、加书架、云同步恢复不算查过。
+    const checkedTimes = silent ? await ShelfRefreshCheckStore.load(getContext(this)) : new Map<string, number>();
+    if (this.shelfRefreshRunning || this.batchSwitchRunning) return;
     const targets = shelfBooks.filter((book: Book) => {
       if (!book.bookUrl || LocalBookService.isLocalBook(book) || !book.canUpdate) return false;
       // 静默检查不重查不久前查过的书：书多时频繁开关软件，每次都整架重查会让启动后一直卡。
-      if (silent && book.lastCheckTime > checkedSince) return false;
+      if (silent && ShelfRefreshCheckStore.checkedAt(checkedTimes, book.bookUrl) > checkedSince) return false;
       if (this.isFinishedBook(book)) {
         skippedFinished++;
         return false;
@@ -15886,6 +15954,7 @@ export struct BookshelfPage {
       return true;
     });
     if (targets.length === 0) {
+      this.shelfLastRefreshAt = Date.now();
       if (!silent && shelfBooks.length > 0) {
         HdsFeedback.showToast(skippedFinished > 0 ? `没有可刷新的连载书籍，已跳过${skippedFinished}本完结` :
           '没有可刷新的网络书籍');
@@ -15956,9 +16025,12 @@ export struct BookshelfPage {
               failed++;
               console.error('刷新书架目录失败:', shelfBook.name, result.error);
               await this.recordShelfRefreshFailure(db, shelfBook, result.error);
-            } else if (result.update) {
-              updated++;
-              this.shelfRefreshUpdates = [...this.shelfRefreshUpdates, result.update];
+            } else {
+              if (!result.abandoned) ShelfRefreshCheckStore.mark(shelfBook.bookUrl, Date.now());
+              if (result.update) {
+                updated++;
+                this.shelfRefreshUpdates = [...this.shelfRefreshUpdates, result.update];
+              }
             }
           } finally {
             this.shelfRefreshChecked++;
@@ -15984,6 +16056,8 @@ export struct BookshelfPage {
         HdsFeedback.showToast('书架刷新失败');
       }
     } finally {
+      this.shelfLastRefreshAt = Date.now();
+      ShelfRefreshCheckStore.flush(getContext(this)).catch((): void => {});
       this.shelfRefreshRunning = false;
       this.shelfRefreshStatus = RefreshStatus.Inactive;
       this.shelfRefreshActive = [];
@@ -16361,14 +16435,21 @@ export struct BookshelfPage {
 
   /** 从分类、书源状态和自定义标签里读出的完结标记：'finished'、'ongoing'，读不出时为空串。 */
   shelfBookStatusMarker(book: Book): string {
-    const text = `${book.kind || ''},${book.status || ''},${book.customTag || ''}`.replace(/\s+/g, '');
+    const kind = `${book.kind || ''}`;
+    const text = `${kind},${book.status || ''},${book.customTag || ''}`.replace(/\s+/g, '');
     if (!text.replace(/,/g, '')) {
       return '';
     }
-    if (/(连载中|連載中|连载|連載|未完结|未完結|更新中|ongoing|serializing)/i.test(text)) {
+    if (/(连载中|連載中|连载|連載|未完结|未完結|未完|更新中|ongoing|serializing)/i.test(text)) {
       return 'ongoing';
     }
-    return /(已完结|已完結|完结|完結|完本|全本|完$|completed|complete|finished)/i.test(text) ? 'finished' : '';
+    // 状态和自定义标签按含字判断；分类里常塞着一串标签（聚合书源尤其多），只认整个标签就是“完结”一类的，
+    // 免得“全本推荐”“完本神作”之类的分类名把连载书当成完结、检查更新时跳过。
+    const marks = `${book.status || ''},${book.customTag || ''}`.replace(/\s+/g, '');
+    if (/(已完结|已完結|完结|完結|完本|全本|完$|completed|complete|finished)/i.test(marks)) return 'finished';
+    const finishedTag = /^(状态[:：]?)?(已完结|已完結|完结|完結|已完本|完本|全本|已完|completed|complete|finished)$/i;
+    return kind.split(/[,，、|/;；\s]+/).some((tag: string): boolean => finishedTag.test(tag.trim())) ?
+      'finished' : '';
   }
 
   /** 书源标了完结算已完结；本地书是完整文件，除非标了连载也算已完结；其余都算连载中。 */

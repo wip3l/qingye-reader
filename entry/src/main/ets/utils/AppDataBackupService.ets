@@ -312,6 +312,7 @@ export class AppDataBackupService {
     'member_display_settings': '会员显示设置，跟账号走',
     'membership_orders': '会员订单，跟账号走',
     'membership_theme_claims': '会员主题领取记录，跟账号走',
+    'shelf_refresh_checked': '书架检查更新的时间记录，恢复后重新检查即可',
     'membership_theme_guard': '会员主题校验状态，跟账号走',
     'account_device_identity': '这台设备的标识',
     'webdav_secrets': 'WebDAV 密码',

@@ -51,6 +51,8 @@ export class ShelfCaseOptions {
   spacing: string = 'scatter';
   /** 手动排序下这一页记下的空位（件 key → 它左边多空出的宽度）；null 时散开按层号自动分。 */
   gaps: Map<string, number> | null = null;
+  /** 分组书盒占多宽；null 时都是 BOX_WIDTH（“束带”样式按露出的本数收窄）。 */
+  boxWidth: ((group: BookGroup) => number) | null = null;
 }
 
 /** 一件能摆上书柜的东西：一本书（含有声书）、一个分组书盒或一件摆件。 */
@@ -209,7 +211,8 @@ export class ShelfCasePlanner {
       if (piece.kind === 'box' && piece.group) {
         item.kind = 'box';
         item.group = piece.group;
-        item.width = ShelfBookcaseLayout.BOX_WIDTH;
+        const boxWidth = this.options.boxWidth;
+        item.width = boxWidth ? boxWidth(piece.group as BookGroup) : ShelfBookcaseLayout.BOX_WIDTH;
         item.height = ShelfBookcaseLayout.BOX_HEIGHT;
         item.key = `box_${piece.group.groupId}`;
         unit.sep = true;
@@ -866,7 +869,7 @@ export class ShelfBookcaseLayout {
   }
 
   private static itemKey(item: ShelfCaseItem, bookKey: (book: Book) => string): string {
-    if (item.kind === 'box' && item.group) return `${item.key}_${item.group.groupName}_${item.x}`;
+    if (item.kind === 'box' && item.group) return `${item.key}_${item.group.groupName}_${item.x}_${item.width}`;
     if (item.kind === 'lie') return `${item.x}_` + item.books.map((book: Book): string => bookKey(book)).join('+');
     if (item.book) return `${item.kind}_${item.x}_${item.angle}_${bookKey(item.book)}`;
     return `${item.key}_${item.x}`;
