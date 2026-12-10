@@ -158,6 +158,7 @@ struct SettingsPage {
   @StorageProp('readerCommentCardFont') readerCommentCardFont: string = '';
   /** 评论面板高度；拖动滑块时只改本地值，松手才保存。 */
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeight: number = ReaderCommentCardSettings.PANEL_DEFAULT;
+  @StorageProp('readerCommentCardSize') readerCommentCardSize: number = ReaderCommentCardSettings.SIZE_DEFAULT;
   @StorageLink('readerScreenTimeoutMinutes') readerScreenTimeoutMinutes: number =
     ReaderSettingsStore.SCREEN_TIMEOUT_ALWAYS_ON;
   @StorageLink('readerExtendToStatusBar') readerExtendToStatusBar: boolean = false;
@@ -816,6 +817,7 @@ struct SettingsPage {
         if (ReaderCommentCardSettings.style(this.readerCommentCard) !== ReaderCommentCardSettings.STYLE_OFF ||
           ReaderCommentCardSettings.chapter(this.readerCommentCard) === ReaderCommentCardSettings.CHAPTER_CARD) {
           this.commentCardFontItem()
+          this.commentCardSizeItem()
         }
         this.selectItem('本章说', '章末的本章评论入口；选卡片时显示为整宽卡片',
           this.commentCardOptions(ReaderCommentCardSettings.CHAPTER_LABELS),
@@ -2385,6 +2387,51 @@ struct SettingsPage {
           this.selectCommentCardFont(index);
         })
     }
+  }
+
+  /** “卡片字号”：标题行右侧是占正文字号的百分比，下面是滑块；拖动时只改显示，松手才保存（保存才重新排版）。 */
+  @Builder
+  commentCardSizeItem() {
+    Column() {
+      SettingRow({ title: '卡片字号', description: '热评文字相对正文的大小，默认 82%', showDivider: false }) {
+        Text(`${ReaderCommentCardSettings.normalizeSize(this.readerCommentCardSize)}%`)
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.accentColor())
+          .fontFeature('"tnum" on')
+      }
+      Column({ space: 2 }) {
+        Slider({ value: ReaderCommentCardSettings.normalizeSize(this.readerCommentCardSize),
+          min: ReaderCommentCardSettings.SIZE_MIN, max: ReaderCommentCardSettings.SIZE_MAX,
+          step: ReaderCommentCardSettings.SIZE_STEP })
+          .id('settings_comment_card_size_slider')
+          .width('100%')
+          .selectedColor(this.accentColor())
+          .blockColor(this.accentColor())
+          // 只能拖动滑块调整，点到条上不跳值，防止上下滑动设置页时误触。
+          .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
+          .accessibilityText('卡片字号')
+          .onChange((value: number, mode: SliderChangeMode) => {
+            this.readerCommentCardSize = ReaderCommentCardSettings.normalizeSize(value);
+            if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+              ReaderCommentCardSettings.saveSize(getContext(this), value).catch((error: Error) => {
+                console.warn('保存热评卡片字号失败:', error);
+              });
+            }
+          })
+        Row() {
+          ForEach(['70%', '90%', '110%'], (label: string) => {
+            Text(label).fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor())
+          }, (label: string) => label)
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
+        .justifyContent(FlexAlign.SpaceBetween)
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.XL, right: AppSpacing.XL, bottom: AppSpacing.MD })
+    }
+    .width('100%')
+    .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
   }
 
   /** 段评分组末尾的“面板高度”：标题行右侧是当前值，下面是小预览和滑块，拖到最右为铺满。 */

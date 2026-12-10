@@ -1418,6 +1418,9 @@ struct ReadBookPage {
   @StorageLink('readerCommentCard') @Watch('onReadLayoutChanged') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
   /** 热评卡片字体：空串没选过、system、body，或已上传字体的字体名（见 ReaderCommentCardSettings.FONT_KEY）。 */
   @StorageProp('readerCommentCardFont') @Watch('onReaderCommentCardFontChanged') readerCommentCardFont: string = '';
+  /** 热评卡片字号，占正文字号的百分比（见 ReaderCommentCardSettings.SIZE_KEY）。 */
+  @StorageProp('readerCommentCardSize') @Watch('onReadLayoutChanged') readerCommentCardSize: number =
+    ReaderCommentCardSettings.SIZE_DEFAULT;
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeightSetting: number = ReaderCommentCardSettings.PANEL_DEFAULT;
   @StorageLink('readerLightThemeIndex') @Watch('onReaderThemeChanged') readerLightThemeIndex: number = 0;
   @StorageLink('readerDarkThemeIndex') @Watch('onReaderThemeChanged') readerDarkThemeIndex: number = 0;
@@ -23363,7 +23366,8 @@ ${leading}` : leading;
       ReaderCommentCardSettings.chapter(this.readerCommentCard) === ReaderCommentCardSettings.CHAPTER_CARD;
     input.commentCardMaxPerPage = ReaderCommentCardSettings.maxPerPage(this.readerCommentCard);
     input.commentCardLines = ReaderCommentCardSettings.lines(this.readerCommentCard);
-    input.commentCardFontSizePx = this.toMeasureFontPx(Math.max(11, Math.round(this.readerFontSize * 0.82)));
+    input.commentCardFontSizePx = this.toMeasureFontPx(
+      ReaderCommentCardSettings.cardFontSize(this.readerFontSize, this.readerCommentCardSize));
     input.commentCardTagColor = ReaderV2Color.isLight(input.textColor) ? 0xFFE48A7F : 0xFFC4473A;
     input.commentCardFontFamily = this.readerCommentCardFontFamily(false);
     input.commentQuoteFontFamily = this.readerCommentCardFontFamily(true);

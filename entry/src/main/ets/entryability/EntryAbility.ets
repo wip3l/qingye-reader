@@ -396,6 +396,12 @@ export default class EntryAbility extends UIAbility {
     ReaderCommentCardSettings.loadFont(this.context).catch((error: Error) => {
       console.warn('恢复热评卡片字体失败:', error);
     });
+    if (!AppStorage.has(ReaderCommentCardSettings.SIZE_KEY)) {
+      AppStorage.setOrCreate(ReaderCommentCardSettings.SIZE_KEY, ReaderCommentCardSettings.SIZE_DEFAULT);
+    }
+    ReaderCommentCardSettings.loadSize(this.context).catch((error: Error) => {
+      console.warn('恢复热评卡片字号失败:', error);
+    });
     this.immersiveLightBootstrapPromise = ImmersiveLightSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复沉浸光感设置失败:', error);
     });

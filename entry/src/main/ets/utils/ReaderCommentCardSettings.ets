@@ -45,9 +45,59 @@ export class ReaderCommentCardSettings {
   static readonly FONT_KEY: string = 'readerCommentCardFont';
   static readonly FONT_SYSTEM: string = 'system';
   static readonly FONT_BODY: string = 'body';
+  /**
+   * 热评卡片（卡片、引文、挂件、本章说）评论文字的字号，占正文字号的百分比，70～110 每格 2。
+   * 默认 82 和加这一项以前一样；标签、昵称、点赞数和卡片的留白都跟着它一起缩放。
+   */
+  static readonly SIZE_KEY: string = 'readerCommentCardSize';
+  static readonly SIZE_MIN: number = 70;
+  static readonly SIZE_MAX: number = 110;
+  static readonly SIZE_STEP: number = 2;
+  static readonly SIZE_DEFAULT: number = 82;
   private static revision: number = 0;
   private static panelRevision: number = 0;
   private static fontRevision: number = 0;
+  private static sizeRevision: number = 0;
+
+  static normalizeSize(value: number): number {
+    if (!Number.isFinite(value)) return ReaderCommentCardSettings.SIZE_DEFAULT;
+    if (Math.round(value) === ReaderCommentCardSettings.SIZE_DEFAULT) return ReaderCommentCardSettings.SIZE_DEFAULT;
+    const step = ReaderCommentCardSettings.SIZE_STEP;
+    const rounded = Math.round(value / step) * step;
+    return Math.max(ReaderCommentCardSettings.SIZE_MIN, Math.min(ReaderCommentCardSettings.SIZE_MAX, rounded));
+  }
+
+  /** 卡片字号（fp）：默认值仍按旧算法取整，排版和以前一模一样；调过的按半号取整，每格都看得出差别。 */
+  static cardFontSize(bodyFontSize: number, size: number): number {
+    const percent = ReaderCommentCardSettings.normalizeSize(size);
+    const raw = bodyFontSize * percent / 100;
+    const rounded = percent === ReaderCommentCardSettings.SIZE_DEFAULT ? Math.round(raw) : Math.round(raw * 2) / 2;
+    return Math.max(11, rounded);
+  }
+
+  static async loadSize(context: Context): Promise<void> {
+    const revision = ReaderCommentCardSettings.sizeRevision;
+    const store = await preferences.getPreferences(context, ReaderCommentCardSettings.STORE_NAME);
+    const value = await store.get(ReaderCommentCardSettings.SIZE_KEY, ReaderCommentCardSettings.SIZE_DEFAULT);
+    if (revision !== ReaderCommentCardSettings.sizeRevision) return;
+    AppStorage.setOrCreate(ReaderCommentCardSettings.SIZE_KEY,
+      ReaderCommentCardSettings.normalizeSize(typeof value === 'number' ? value : Number.NaN));
+  }
+
+  static saveSize(context: Context, value: number): Promise<void> {
+    const next = ReaderCommentCardSettings.normalizeSize(value);
+    ++ReaderCommentCardSettings.sizeRevision;
+    AppStorage.setOrCreate(ReaderCommentCardSettings.SIZE_KEY, next);
+    const write = ReaderCommentCardSettings.writes.then(async (): Promise<void> => {
+      const store = await preferences.getPreferences(context, ReaderCommentCardSettings.STORE_NAME);
+      await store.put(ReaderCommentCardSettings.SIZE_KEY, next);
+      await store.flush();
+    });
+    ReaderCommentCardSettings.writes = write.catch((error: Error): void => {
+      console.warn('保存热评卡片字号失败:', error);
+    });
+    return write;
+  }
   private static writes: Promise<void> = Promise.resolve();
 
   static normalizePanelHeight(value: number): number {
