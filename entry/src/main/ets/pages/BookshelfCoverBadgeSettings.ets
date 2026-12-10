@@ -1,6 +1,6 @@
 import { PageScaffold } from '../components/common/PageScaffold';
 import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
-import { SettingNavRow } from '../components/common/SettingRow';
+import { SettingNavRow, SettingRow } from '../components/common/SettingRow';
 import { BookshelfCoverBadges } from '../components/BookshelfCoverBadges';
 import { BookshelfCoverBadgeSettings } from '../utils/BookshelfCoverBadgeSettings';
 import { BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
@@ -19,9 +19,13 @@ struct BookshelfCoverBadgeSettingsPage {
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
+  @StorageProp('applicationFontFamily') applicationFontFamily: string = '';
   @State draft: string = BookshelfCoverBadgeSettings.DEFAULT;
   @State original: string = BookshelfCoverBadgeSettings.DEFAULT;
   @State loaded: boolean = false;
+  /** 未读样式：number 数字、dot 红点。 */
+  @State unreadStyle: string = 'number';
+  @State originalUnreadStyle: string = 'number';
   @State saving: boolean = false;
   @State showPicker: boolean = false;
   @State selectedCorner: number = 0;
@@ -35,6 +39,8 @@ struct BookshelfCoverBadgeSettingsPage {
       const settings = await BookshelfDisplaySettingsStore.load(context);
       this.draft = settings.coverBadges;
       this.original = this.draft;
+      this.unreadStyle = settings.unreadBadgeStyle;
+      this.originalUnreadStyle = this.unreadStyle;
       this.loaded = true;
     } catch (e) {
       HdsFeedback.showToast('加载封面标识设置失败，请返回重试');
@@ -47,14 +53,18 @@ struct BookshelfCoverBadgeSettingsPage {
       return true;
     }
     if (this.saving) return true;
-    if (this.draft === this.original) return false;
+    if (!this.dirty()) return false;
     this.leavePage();
     return true;
   }
 
+  dirty(): boolean {
+    return this.draft !== this.original || this.unreadStyle !== this.originalUnreadStyle;
+  }
+
   leavePage(): void {
     if (this.saving) return;
-    if (this.draft === this.original) {
+    if (!this.dirty()) {
       this.getUIContext().getRouter().back();
       return;
     }
@@ -74,10 +84,12 @@ struct BookshelfCoverBadgeSettingsPage {
       // 从当前配置合并，只修改标识，保留书架布局等其他设置。
       const settings = await BookshelfDisplaySettingsStore.load(context);
       settings.coverBadges = this.draft;
+      settings.unreadBadgeStyle = this.unreadStyle;
       await BookshelfDisplaySettingsStore.save(context, settings);
       BookshelfDisplaySettingsStore.applyToStorage(settings);
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
       this.original = this.draft;
+      this.originalUnreadStyle = this.unreadStyle;
       this.getUIContext().getRouter().back();
     } catch (e) {
       HdsFeedback.showToast('保存失败，请重试');
@@ -109,7 +121,8 @@ struct BookshelfCoverBadgeSettingsPage {
   itemDescription(item: string): string {
     const corner = BookshelfCoverBadgeSettings.location(this.draft, item);
     if (corner >= 0 && corner !== this.selectedCorner) return `当前在${BookshelfCoverBadgeSettings.cornerLabel(corner)}`;
-    if (item === 'unread') return '0章或目录未知时隐藏，超过99显示99+';
+    if (item === 'unread') return this.unreadStyle === 'dot' ? '有没读的章节时显示一个红点' :
+      '0章或目录未知时隐藏，超过99显示99+';
     if (item === 'update') return '有更新时显示“新”';
     if (item === 'pin') return '仅已置顶的书籍显示';
     if (item === 'offline') return '下载过音频，或手动缓存过正文、漫画的在线书显示';
@@ -140,11 +153,13 @@ struct BookshelfCoverBadgeSettingsPage {
             .fontColor('#25282E').margin({ bottom: 64 })
           BookshelfCoverBadges({
             configuration: this.previewConfiguration(),
-            typeLabel: '书', sourceText: '起点', unreadCount: 12, updated: true, pinned: true, offline: true
+            typeLabel: '书', sourceText: '起点', unreadCount: 12, updated: true, pinned: true, offline: true,
+            unreadStyle: this.unreadStyle
           })
         }
         .width(160).height(218).borderRadius(8).clip(true)
-        Text('示例：已置顶 · 有更新 · 12章未读 · 有离线内容')
+        Text(this.unreadStyle === 'dot' ? '示例：已置顶 · 有更新 · 有未读 · 有离线内容' :
+          '示例：已置顶 · 有更新 · 12章未读 · 有离线内容')
           .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
       }
       .width('100%').padding(20)
@@ -162,6 +177,36 @@ struct BookshelfCoverBadgeSettingsPage {
       }
       .width('100%').backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
       .borderRadius(ThemeRuntime.cardRadius()).clip(true)
+      Column() {
+        SettingRow({ title: '未读样式', description: '红点只提示有没读的章节，不显示数量；各种布局和书柜书脊都按这一项',
+          showDivider: false }) {
+          Select([{ value: '数字' }, { value: '红点' }])
+            .selected(this.unreadStyle === 'dot' ? 1 : 0)
+            .value(this.unreadStyle === 'dot' ? '红点' : '数字')
+            .font({ size: AppFontSize.BODY, family: this.applicationFontFamily })
+            .optionFont({ family: this.applicationFontFamily })
+            .selectedOptionFont({ family: this.applicationFontFamily })
+            .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            .backgroundColor(Color.Transparent)
+            .arrowPosition(ArrowPosition.END)
+            .padding({ left: 0, right: 0 })
+            .borderRadius(16)
+            .border({ width: 0 })
+            .optionBgColor(Color.Transparent)
+            .divider(null)
+            .optionFontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .selectedOptionFontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .selectedOptionBgColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
+            .menuBackgroundColor(ThemeRuntime.dropdownPanelColor(this.appDarkMode))
+            .menuBackgroundBlurStyle(BlurStyle.NONE)
+            .attributeModifier(ImmersiveMaterialRuntime.selectMenuModifier(this.immersiveLightLevel))
+            .onSelect((index: number) => {
+              this.unreadStyle = index === 1 ? 'dot' : 'number';
+            })
+        }
+      }
+      .width('100%').backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
+      .borderRadius(ThemeRuntime.cardRadius()).clip(true)
       Text('每个角最多两项，同一内容仅显示一次。\n更新标识与未读数放在同一角时合并展示。')
         .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
         .textAlign(TextAlign.Center)
@@ -169,7 +214,10 @@ struct BookshelfCoverBadgeSettingsPage {
         Text('恢复默认').fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.buttonColor(this.appDarkMode))
       }
       .backgroundColor(Color.Transparent)
-      .onClick(() => { this.draft = BookshelfCoverBadgeSettings.DEFAULT; })
+      .onClick(() => {
+        this.draft = BookshelfCoverBadgeSettings.DEFAULT;
+        this.unreadStyle = 'number';
+      })
     }
     .width('100%').padding(12).enabled(this.loaded && !this.saving)
   }

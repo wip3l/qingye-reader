@@ -173,7 +173,9 @@ context.BookshelfPage = { SHELF_RETURN_QUICK_REFRESH: 120 };
 Object.assign(shelf, { loadTimer: -1, shelfBookReturnRefreshTimer: -1,
   loadBooks: () => { refreshes++; return Promise.resolve(); },
   playShelfReorder: () => { refreshes++; return Promise.resolve(); }, clearShelfReorderLayers() {},
-  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() { this.shelfCaseReturnUrl = ''; } });
+  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() { this.shelfCaseReturnUrl = ''; },
+  // 书柜预先抽出的最近阅读：回到书架后重新抽出，与这里检查的刷新时机无关。
+  restoreShelfCasePrePull() {} });
 storage.set('shelfBookMotionUntil', now + 500);
 shelf.scheduleLoadBooks();
 advance(80); assert.equal(refreshes, 0, 'saving progress cannot rebuild the shelf during opening');

@@ -74,6 +74,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseTitleSlip') bookshelfBookcaseTitleSlip: boolean = true;
   @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
+  @StorageLink('bookshelfBookcasePrePull') bookshelfBookcasePrePull: number = 0;
   @StorageLink('bookshelfBookcaseTidy') bookshelfBookcaseTidy: boolean = false;
   @StorageLink('bookshelfBookcaseSlack') bookshelfBookcaseSlack: string = 'some';
   @StorageLink('bookshelfBookcaseSpacing') bookshelfBookcaseSpacing: string = 'scatter';
@@ -237,6 +238,14 @@ struct BookshelfSettingsPage {
           })
       }
       this.itemDivider()
+      this.selectItem('预先抽出最近阅读', '打开书架时把最近读的书抽出一半露出封面，点一下就能打开；点别的书时先推回去',
+        [{ value: '不抽出' }, { value: '1 本' }, { value: '2 本' }],
+        BookshelfDisplaySettingsStore.normalizeBookcasePrePull(this.bookshelfBookcasePrePull),
+        (index: number) => {
+          this.bookshelfBookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(index);
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
       SettingSwitchRow({
         title: '羊皮纸书封',
         description: '书脊和封面换成纯色纸面，书名印在纸上；只在书柜里生效',
@@ -363,6 +372,7 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
+      this.greetingItems()
     }
     if (this.bookshelfLayoutMode === 'companion') {
       this.itemDivider()
@@ -404,17 +414,7 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         }
       })
-      this.itemDivider()
-      this.selectItem('问候语', '书架左上角的两行文案，也可在书架上长按修改',
-        this.greetingModeOptions(), this.greetingModeSelectedIndex(), (index: number) => {
-          this.selectGreetingMode(index === 1 ? 'custom' : (index === 2 ? 'off' : 'time'));
-        })
-      if (this.bookshelfGreetingMode === 'custom') {
-        this.itemDivider()
-        this.actionItem('编辑问候语', this.greetingSummary(), this.primaryTextColor(), () => {
-          this.openGreetingEditor();
-        })
-      }
+      this.greetingItems()
       this.itemDivider()
       this.actionItem('书架标题',
         `${BookshelfDisplaySettingsStore.companionSectionTitleText(this.bookshelfCompanionSectionTitle)}，也可在书架上长按修改`,
@@ -702,6 +702,7 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseTitleSlip = settings.bookcaseTitleSlip;
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
       this.bookshelfBookcaseHints = settings.bookcaseHints;
+      this.bookshelfBookcasePrePull = settings.bookcasePrePull;
       this.bookshelfBookcaseTidy = settings.bookcaseTidy;
       this.bookshelfBookcaseSlack = settings.bookcaseSlack;
       this.bookshelfBookcaseSpacing = settings.bookcaseSpacing;
@@ -999,6 +1000,7 @@ struct BookshelfSettingsPage {
     settings.bookcaseTitleSlip = this.bookshelfBookcaseTitleSlip;
     settings.bookcaseDecor = this.bookshelfBookcaseDecor;
     settings.bookcaseHints = this.bookshelfBookcaseHints;
+    settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(this.bookshelfBookcasePrePull);
     settings.bookcaseTidy = this.bookshelfBookcaseTidy;
     settings.bookcaseSlack = this.bookshelfBookcaseSlack;
     settings.bookcaseSpacing = this.bookshelfBookcaseSpacing;
@@ -1050,6 +1052,22 @@ struct BookshelfSettingsPage {
     return this.bookshelfCompanionThemeFolderMode === 'image' ? 2 : 0;
   }
 
+  /** 陪伴布局和书柜共用的问候语两行设置；按时段时也能进编辑页，在里面一键换成十二时辰等预设。 */
+  @Builder
+  greetingItems() {
+    this.itemDivider()
+    this.selectItem('问候语', '书架左上角的两行文案，陪伴布局和书柜共用，也可在书架上长按修改',
+      this.greetingModeOptions(), this.greetingModeSelectedIndex(), (index: number) => {
+        this.selectGreetingMode(index === 1 ? 'custom' : (index === 2 ? 'off' : 'time'));
+      })
+    if (this.bookshelfGreetingMode !== 'off') {
+      this.itemDivider()
+      this.actionItem('编辑问候语', this.greetingSummary(), this.primaryTextColor(), () => {
+        this.openGreetingEditor();
+      })
+    }
+  }
+
   greetingModeOptions(): SelectOption[] {
     return [{ value: '按时段' }, { value: '自定义' }, { value: '不显示' }];
   }
@@ -1065,6 +1083,7 @@ struct BookshelfSettingsPage {
   }
 
   greetingSummary(): string {
+    if (this.bookshelfGreetingMode !== 'custom') return '内置文案，可换成十二时辰等预设或自己写';
     const slots = this.greetingSlots();
     if (slots.length > 1) return `按时段写了 ${slots.length} 条`;
     const lines = [slots[0].title, slots[0].subtitle].filter((line: string) => !!line);
@@ -1096,7 +1115,10 @@ struct BookshelfSettingsPage {
     } catch (e) {
       console.warn('读取最近阅读书籍失败:', e);
     }
-    const slots = ShelfGreetingTemplate.serializeSlots(this.greetingSlots());
+    // 按时段时编辑框里先放和书架上一样的内置文案。
+    const draft = ShelfGreetingTemplate.defaultDraft(new Date().getHours());
+    const slots = ShelfGreetingTemplate.serializeSlots(this.bookshelfGreetingMode === 'custom' ?
+      this.greetingSlots() : [new ShelfGreetingSlot(0, draft[0], draft[1])]);
     this.greetingEditorDialogSession.open(this.getUIContext(), (): void => {
       this.greetingEditorDialogContent(slots, readingBookName);
     }, {

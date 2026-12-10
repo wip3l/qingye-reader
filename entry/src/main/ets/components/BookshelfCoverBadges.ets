@@ -29,6 +29,9 @@ export struct BookshelfCoverBadges {
    * 更新标识与未读数不再画成小胶囊，改为从所在角的书边垂下（上角）或升起（下角）的丝带书签。
    */
   @Prop spineInset: number = -1;
+  /** 未读章节的样子：空串跟书架设置（封面标识页“未读样式”），设置页预览传草稿里的 number / dot。 */
+  @Prop unreadStyle: string = '';
+  @StorageProp('bookshelfUnreadBadgeStyle') shelfUnreadStyle: string = 'number';
 
   /** 复用时按新参数刷新；没传的参数回到默认值（设置页预览只传一部分）。 */
   aboutToReuse(params: Record<string, Object>): void {
@@ -42,6 +45,12 @@ export struct BookshelfCoverBadges {
     this.offline = (params.offline as boolean | undefined) ?? false;
     this.selecting = (params.selecting as boolean | undefined) ?? false;
     this.spineInset = (params.spineInset as number | undefined) ?? -1;
+    this.unreadStyle = (params.unreadStyle as string | undefined) ?? '';
+  }
+
+  /** 未读只画一个红点，不报章数。 */
+  unreadDot(): boolean {
+    return (this.unreadStyle || this.shelfUnreadStyle) === 'dot';
   }
 
   hardcover(): boolean {
@@ -49,7 +58,7 @@ export struct BookshelfCoverBadges {
   }
 
   isRibbonItem(item: string): boolean {
-    return this.hardcover() && (item === 'update' || item === 'unread');
+    return this.hardcover() && (item === 'update' || (item === 'unread' && !this.unreadDot()));
   }
 
   ribbonItems(corner: number): string[] {
@@ -115,7 +124,7 @@ export struct BookshelfCoverBadges {
   }
 
   visibleItems(itemList: string[]): string[] {
-    return itemList.filter((item: string): boolean => {
+    const visible = itemList.filter((item: string): boolean => {
       if (item === 'pin') return this.pinned;
       if (item === 'offline') return this.offline;
       if (item === 'update') return this.updated;
@@ -123,6 +132,11 @@ export struct BookshelfCoverBadges {
       if (item === 'unread') return BookshelfCoverBadgeSettings.unreadText(this.unreadCount).length > 0;
       return item === 'type';
     });
+    // 红点和“新”在同一角时只留红点：都是“有新章节”的意思。
+    if (this.unreadDot() && visible.indexOf('unread') >= 0 && visible.indexOf('update') >= 0) {
+      return visible.filter((item: string): boolean => item !== 'update');
+    }
+    return visible;
   }
 
   badgeText(item: string): string {
@@ -134,7 +148,7 @@ export struct BookshelfCoverBadges {
   }
 
   combined(itemList: string[]): boolean {
-    return itemList.indexOf('update') >= 0 && itemList.indexOf('unread') >= 0;
+    return !this.unreadDot() && itemList.indexOf('update') >= 0 && itemList.indexOf('unread') >= 0;
   }
 
   @Builder
@@ -147,6 +161,16 @@ export struct BookshelfCoverBadges {
         .backgroundColor(this.typeColor)
         .borderRadius(4)
         .accessibilityText('已置顶')
+    } else if (item === 'unread' && this.unreadDot()) {
+      Column()
+        .width(9)
+        .height(9)
+        .margin(2)
+        .borderRadius(5)
+        .backgroundColor('#E33E38')
+        .border({ width: 1.2, color: '#FFFFFF' })
+        .shadow({ radius: 2, color: '#40000000', offsetY: 0.5 })
+        .accessibilityText(`${this.unreadCount}章未读`)
     } else {
       Text(this.badgeText(item))
         .fontSize(combined ? '8vp' : '9vp')
@@ -179,7 +203,7 @@ export struct BookshelfCoverBadges {
         } else {
           ForEach(this.pillItems(corner), (item: string) => {
             this.badge(item, false)
-          }, (item: string): string => `${item}:${this.badgeText(item)}:${this.typeColor}`)
+          }, (item: string): string => `${item}:${this.badgeText(item)}:${this.typeColor}:${this.unreadDot()}`)
         }
       }
       .width('100%')

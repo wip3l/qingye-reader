@@ -67,6 +67,8 @@ vm.runInContext(stripTypeScriptTypes(`class BookshelfPage {
   isBookcaseLayout() { return false; }
   // 书柜布局里抽出来的书；这里只记次数。
   putBackShelfCaseBook() { putBacks++; }
+  // 书柜预先抽出的最近阅读：换页、换分组后重新抽出，这里不检查。
+  restoreShelfCasePrePull() {}
   ${methods}
 }
 globalThis.Shelf = BookshelfPage;`), context);

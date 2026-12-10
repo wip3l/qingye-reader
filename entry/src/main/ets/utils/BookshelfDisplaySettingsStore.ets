@@ -17,6 +17,8 @@ export class BookshelfDisplaySettings {
   showTypeBadge: boolean = true;
   // 空串代表旧版数据；必须等旧开关读完后再迁移，不能用默认布局覆盖用户偏好。
   coverBadges: string = '';
+  // 封面标识里未读章节的样子：number 显示章数，dot 只显示一个红点（各布局和书柜书脊都按它）。
+  unreadBadgeStyle: string = 'number';
   layoutMode: string = 'companion';
   lastReadLeafMode: string = 'adaptive';
   // 平铺布局里上次阅读的书是否置顶：off 不置顶，medium 跨两列的展开书本，large 占满一整行的继续阅读卡片。
@@ -44,6 +46,8 @@ export class BookshelfDisplaySettings {
   bookcaseDecorSound: boolean = true;
   // 书柜的操作提示：抽出一本书、点收音机时在旁边出一个小气泡。
   bookcaseHints: boolean = true;
+  // 书柜预先抽出最近阅读的几本（0 不抽出、1、2）：打开书架时它们已经抽出一半露出封面，点一下就打开。
+  bookcasePrePull: number = 0;
   // 书柜里文件夹的样子：window 开窗书盒、slipcase 函套、filebox 杂志盒、band 束带（见 ShelfFolderLooks）。
   bookcaseFolderStyle: string = 'filebox';
   // 文件夹的盒面用不用主题的文件夹图片；关闭后不管主题有没有这张图，一律按主题色取色。
@@ -108,6 +112,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_SHOW_LAST_READ_CHAPTER: string = 'bookshelfShowLastReadChapter';
   private static readonly KEY_SHOW_TYPE_BADGE: string = 'bookshelfShowTypeBadge';
   private static readonly KEY_COVER_BADGES: string = 'bookshelfCoverBadges';
+  private static readonly KEY_UNREAD_BADGE_STYLE: string = 'bookshelfUnreadBadgeStyle';
   private static readonly KEY_LAYOUT_MODE: string = 'bookshelfLayoutMode';
   private static readonly KEY_LAST_READ_LEAF_MODE: string = 'bookshelfLastReadLeafMode';
   private static readonly KEY_LAST_READ_PIN_MODE: string = 'bookshelfLastReadPinMode';
@@ -128,6 +133,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_DECOR_EFFECTS: string = 'bookshelfBookcaseDecorEffects';
   private static readonly KEY_BOOKCASE_DECOR_SOUND: string = 'bookshelfBookcaseDecorSound';
   private static readonly KEY_BOOKCASE_HINTS: string = 'bookshelfBookcaseHints';
+  private static readonly KEY_BOOKCASE_PRE_PULL: string = 'bookshelfBookcasePrePull';
   private static readonly KEY_BOOKCASE_FOLDER_STYLE: string = 'bookshelfBookcaseFolderStyle';
   private static readonly KEY_BOOKCASE_FOLDER_THEME_IMAGE: string = 'bookshelfBookcaseFolderThemeImage';
   private static readonly KEY_BOOKCASE_TIDY: string = 'bookshelfBookcaseTidy';
@@ -183,6 +189,8 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_SHOW_TYPE_BADGE, true);
     settings.coverBadges = BookshelfCoverBadgeSettings.normalize(await BookshelfDisplaySettingsStore.getString(
       store, BookshelfDisplaySettingsStore.KEY_COVER_BADGES, ''), settings.showTypeBadge, settings.showSource);
+    settings.unreadBadgeStyle = BookshelfDisplaySettingsStore.normalizeUnreadBadgeStyle(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_UNREAD_BADGE_STYLE, 'number'));
     settings.layoutMode = BookshelfDisplaySettingsStore.normalizeLayoutMode(await BookshelfDisplaySettingsStore.getString(
       store, BookshelfDisplaySettingsStore.KEY_LAYOUT_MODE, 'companion'));
     settings.lastReadLeafMode = BookshelfDisplaySettingsStore.normalizeLastReadLeafMode(
@@ -240,6 +248,9 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, true);
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, 'board'));
+    const prePull = await store.get(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL, 0);
+    settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(
+      typeof prePull === 'number' ? prePull : 0);
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(await BookshelfDisplaySettingsStore.getString(
       store, BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, 'rain'));
     const ambientVolume = await store.get(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, 60);
@@ -304,6 +315,7 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_SHOW_LAST_READ_CHAPTER, settings.showLastReadChapter);
     await store.put(BookshelfDisplaySettingsStore.KEY_SHOW_TYPE_BADGE, settings.showTypeBadge !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_COVER_BADGES, settings.coverBadges);
+    await store.put(BookshelfDisplaySettingsStore.KEY_UNREAD_BADGE_STYLE, settings.unreadBadgeStyle);
     await store.put(BookshelfDisplaySettingsStore.KEY_LAYOUT_MODE,
       BookshelfDisplaySettingsStore.normalizeLayoutMode(settings.layoutMode));
     await store.put(BookshelfDisplaySettingsStore.KEY_LAST_READ_LEAF_MODE,
@@ -336,6 +348,7 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SPACING, settings.bookcaseSpacing);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, settings.bookcaseEnds);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, settings.bookcaseEndStyle);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL, settings.bookcasePrePull);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
@@ -400,6 +413,7 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_SHOW_LAST_READ_CHAPTER, settings.showLastReadChapter);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_SHOW_TYPE_BADGE, settings.showTypeBadge !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COVER_BADGES, settings.coverBadges);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_UNREAD_BADGE_STYLE, settings.unreadBadgeStyle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_LAYOUT_MODE,
       BookshelfDisplaySettingsStore.normalizeLayoutMode(settings.layoutMode));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_LAST_READ_LEAF_MODE,
@@ -436,6 +450,7 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_SPACING, settings.bookcaseSpacing);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, settings.bookcaseEnds);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, settings.bookcaseEndStyle);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL, settings.bookcasePrePull);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
@@ -473,6 +488,8 @@ export class BookshelfDisplaySettingsStore {
     settings.showTypeBadge = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_SHOW_TYPE_BADGE) ?? true;
     settings.coverBadges = BookshelfCoverBadgeSettings.normalize(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_COVER_BADGES) ?? '', settings.showTypeBadge, settings.showSource);
+    settings.unreadBadgeStyle = BookshelfDisplaySettingsStore.normalizeUnreadBadgeStyle(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_UNREAD_BADGE_STYLE) ?? 'number');
     settings.layoutMode = BookshelfDisplaySettingsStore.normalizeLayoutMode(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_LAYOUT_MODE) ?? 'companion');
     settings.lastReadLeafMode = BookshelfDisplaySettingsStore.normalizeLastReadLeafMode(
@@ -522,6 +539,8 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseEnds = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS) ?? true;
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE) ?? 'board');
+    settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(
+      AppStorage.get<number>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL) ?? 0);
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE) ?? 'rain');
     settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(
@@ -616,6 +635,14 @@ export class BookshelfDisplaySettingsStore {
     return value === 'metal' || value === 'acrylic' ? value : 'board';
   }
 
+  static normalizeUnreadBadgeStyle(value: string): string {
+    return value === 'dot' ? 'dot' : 'number';
+  }
+
+  static normalizeBookcasePrePull(value: number): number {
+    return value === 1 || value === 2 ? value : 0;
+  }
+
   static normalizeParchmentTone(value: string): string {
     return value === 'palette' ? 'palette' : 'cover';
   }
@@ -648,6 +675,7 @@ export class BookshelfDisplaySettingsStore {
     settings.coverBadges = BookshelfCoverBadgeSettings.normalize(source.coverBadges,
       source.showTypeBadge !== false, source.showSource !== false);
     settings.showSource = BookshelfCoverBadgeSettings.location(settings.coverBadges, 'source') >= 0;
+    settings.unreadBadgeStyle = BookshelfDisplaySettingsStore.normalizeUnreadBadgeStyle(source.unreadBadgeStyle);
     settings.showIntro = source.showIntro;
     settings.showFullIntro = source.showFullIntro;
     settings.showProgressBar = source.showProgressBar;
@@ -681,6 +709,7 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseSpacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(source.bookcaseSpacing);
     settings.bookcaseEnds = source.bookcaseEnds !== false;
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(source.bookcaseEndStyle);
+    settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(source.bookcasePrePull);
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(source.ambientSoundStyle);
     settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(source.ambientSoundVolume);
     settings.ambientSoundDuck = BookshelfDisplaySettingsStore.normalizeAmbientDuck(source.ambientSoundDuck);
