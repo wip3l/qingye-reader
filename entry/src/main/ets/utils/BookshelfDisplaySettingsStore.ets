@@ -80,6 +80,9 @@ export class BookshelfDisplaySettings {
   companionReadingNote: boolean = true;
   // 平铺布局封面的描边、投影与底色；关闭后封面直接放在书架上，透明底的主题封面不再有灰色卡片。
   tileCoverFrame: boolean = true;
+  // 平铺布局“全部”页的分组：row 收成书籍上方的一排小文件夹（默认），mixed 文件夹和书混在一起排，
+  // off 不放文件夹、摊开所有书（分组从左上角切换）。
+  tileGroupMode: string = 'row';
   // 陪伴布局左上角问候语：time 按时段的内置文案，custom 用自己写的（可含占位符），off 不显示。
   greetingMode: string = 'time';
   // 自定义文案的第一个时段，同时是只认这两项的旧数据；分时段的完整内容在 greetingSlots。
@@ -149,6 +152,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_COMPANION_THEME_FOLDER_MODE: string = 'bookshelfCompanionThemeFolderMode';
   private static readonly KEY_COMPANION_READING_NOTE: string = 'bookshelfCompanionReadingNote';
   private static readonly KEY_TILE_COVER_FRAME: string = 'bookshelfTileCoverFrame';
+  private static readonly KEY_TILE_GROUP_MODE: string = 'bookshelfTileGroupMode';
   private static readonly KEY_GREETING_MODE: string = 'bookshelfGreetingMode';
   private static readonly KEY_GREETING_TITLE: string = 'bookshelfGreetingTitle';
   private static readonly KEY_GREETING_SUBTITLE: string = 'bookshelfGreetingSubtitle';
@@ -270,6 +274,8 @@ export class BookshelfDisplaySettingsStore {
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, true);
     settings.tileCoverFrame = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, true);
+    settings.tileGroupMode = BookshelfDisplaySettingsStore.normalizeTileGroupMode(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE, 'row'));
     settings.greetingMode = BookshelfDisplaySettingsStore.normalizeGreetingMode(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_GREETING_MODE, 'time'));
     settings.greetingTitle = await BookshelfDisplaySettingsStore.getString(
@@ -359,6 +365,8 @@ export class BookshelfDisplaySettingsStore {
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, settings.companionReadingNote !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, settings.tileCoverFrame !== false);
+    await store.put(BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE,
+      BookshelfDisplaySettingsStore.normalizeTileGroupMode(settings.tileGroupMode));
     await store.put(BookshelfDisplaySettingsStore.KEY_GREETING_MODE, settings.greetingMode);
     await store.put(BookshelfDisplaySettingsStore.KEY_GREETING_TITLE, settings.greetingTitle);
     await store.put(BookshelfDisplaySettingsStore.KEY_GREETING_SUBTITLE, settings.greetingSubtitle);
@@ -462,6 +470,8 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE,
       settings.companionReadingNote !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, settings.tileCoverFrame !== false);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE,
+      BookshelfDisplaySettingsStore.normalizeTileGroupMode(settings.tileGroupMode));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_GREETING_MODE, settings.greetingMode);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_GREETING_TITLE, settings.greetingTitle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_GREETING_SUBTITLE, settings.greetingSubtitle);
@@ -556,6 +566,8 @@ export class BookshelfDisplaySettingsStore {
     settings.companionReadingNote =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE) ?? true;
     settings.tileCoverFrame = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME) ?? true;
+    settings.tileGroupMode = BookshelfDisplaySettingsStore.normalizeTileGroupMode(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE) ?? 'row');
     settings.greetingMode = BookshelfDisplaySettingsStore.normalizeGreetingMode(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_GREETING_MODE) ?? 'time');
     settings.greetingTitle = AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_GREETING_TITLE) ?? '';
@@ -647,6 +659,10 @@ export class BookshelfDisplaySettingsStore {
     return value === 'palette' ? 'palette' : 'cover';
   }
 
+  static normalizeTileGroupMode(value: string): string {
+    return value === 'mixed' || value === 'off' ? value : 'row';
+  }
+
   static normalizeThemeFolderMode(value: string): string {
     return value === 'stack' || value === 'image' ? value : 'hardcover';
   }
@@ -719,6 +735,7 @@ export class BookshelfDisplaySettingsStore {
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(source.companionThemeFolderMode);
     settings.companionReadingNote = source.companionReadingNote !== false;
     settings.tileCoverFrame = source.tileCoverFrame !== false;
+    settings.tileGroupMode = BookshelfDisplaySettingsStore.normalizeTileGroupMode(source.tileGroupMode);
     settings.greetingMode = BookshelfDisplaySettingsStore.normalizeGreetingMode(source.greetingMode);
     settings.greetingTitle = source.greetingTitle || '';
     settings.greetingSubtitle = source.greetingSubtitle || '';

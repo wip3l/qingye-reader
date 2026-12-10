@@ -35,6 +35,9 @@ export class ShelfCategoryPage {
   listSource: ShelfBookDataSource = new ShelfBookDataSource();
   tileSource: ShelfBookDataSource = new ShelfBookDataSource();
   entrySource: ShelfTileEntryDataSource = new ShelfTileEntryDataSource();
+  /** 平铺“全部页分组：顶部一排”时横排里的分组（已按当前排序），以及书架这一层的书数；其他情况为空。 */
+  rowGroups: BookGroup[] = [];
+  rootBookCount: number = 0;
   listScroller: ListScroller = new ListScroller();
   tileScroller: Scroller = new Scroller();
   listOffset: number = 0;

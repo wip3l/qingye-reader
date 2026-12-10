@@ -363,6 +363,8 @@ export struct BookshelfPage {
   static readonly SCOPE_TABS_HEIGHT: number = 44;
   static readonly SCOPE_TABS_PADDING: number = 6;
   static readonly SCOPE_TAB_INDICATOR_WIDTH: number = 18;
+  /** “全部页分组：顶部一排”里每个小文件夹的宽度，高度随封面比例。 */
+  static readonly TILE_GROUP_CHIP_WIDTH: number = 76;
   /** 分类栏按书籍类型切换，没有书的类型不显示；隐私书架不在栏里，双击书架顶部进出。 */
   static readonly TYPE_TAB_IDS: string[] = ['all', 'text', 'image', 'audio', 'video'];
   /**
@@ -986,6 +988,8 @@ export struct BookshelfPage {
   bookshelfCompanionThemeFolderMode: string = 'hardcover';
   /** 书架设置“显示书籍边框”：关闭后平铺布局的封面没有描边、投影与底色，透明底的主题封面直接放在书架上。 */
   @StorageLink('bookshelfTileCoverFrame') @Watch('onCompanionStaggerChanged') bookshelfTileCoverFrame: boolean = true;
+  /** 书架设置“全部页分组”：平铺布局根视图的分组收成书上方一排（row）、和书混排（mixed）或不放（off）。 */
+  @StorageLink('bookshelfTileGroupMode') @Watch('onLastReadPinModeChanged') bookshelfTileGroupMode: string = 'row';
   /** 书架设置“阅读小记”：关闭后陪伴布局不显示阅读小记卡片。 */
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
   /** 书架设置“沉浸书架”：进入书架时按钮行和底栏收起，手指往下滑才出现，往上滑在列表顶部也收起。 */
@@ -3878,7 +3882,8 @@ export struct BookshelfPage {
   /** 书架根视图（平铺/陪伴、不在搜索）且这一页确实有文件夹时才给“展开文件夹”开关。 */
   showsMultiSelectExpandSwitch(): boolean {
     const key = this.shelfPageKey();
-    if (!this.isTileLayout() || this.pageGroupId(key) !== 0 || this.shelfAppliedSearchKeyword) return false;
+    if (!this.isTileLayout() || this.tileGroupFoldersOff() || this.pageGroupId(key) !== 0 ||
+      this.shelfAppliedSearchKeyword) return false;
     return this.getTileFolderGroups(this.shelfBooksForPage(key)).length > 0;
   }
 
@@ -6685,13 +6690,29 @@ export struct BookshelfPage {
 
   /** 搜索时把分组文件夹摊开，命中的书直接排出来，不会被折进文件夹里；多选时由“展开文件夹”开关决定。 */
   shouldUseTileGroupFolders(pageKey: string = ''): boolean {
-    return this.isTileLayout() && this.pageGroupId(pageKey) === 0 && !this.shelfAppliedSearchKeyword &&
-      !(this.isBookMultiSelect && this.multiSelectExpandFolders);
+    return this.isTileLayout() && !this.tileGroupFoldersOff() && this.pageGroupId(pageKey) === 0 &&
+      !this.shelfAppliedSearchKeyword && !(this.isBookMultiSelect && this.multiSelectExpandFolders);
+  }
+
+  /** 平铺布局选了“全部页分组：不显示”：根视图摊开所有书，分组只从左上角切换。陪伴与书柜不受这项影响。 */
+  tileGroupFoldersOff(): boolean {
+    return this.bookshelfLayoutMode === 'tile' && this.bookshelfTileGroupMode === 'off';
+  }
+
+  /** 平铺布局“全部页分组：顶部一排”：文件夹不进网格，收成书上方一排可横滑的小文件夹。 */
+  tileGroupRowMode(): boolean {
+    return this.bookshelfLayoutMode === 'tile' && this.bookshelfTileGroupMode !== 'mixed' &&
+      this.bookshelfTileGroupMode !== 'off';
+  }
+
+  shouldShowTileGroupRow(pageKey: string): boolean {
+    return this.tileGroupRowMode() && this.shouldUseTileGroupFolders(pageKey) &&
+      this.shelfCategoryPage(pageKey).rowGroups.length > 0;
   }
 
   /** 多选里打开了“展开文件夹”的书架根视图：书按分组分段排，每段前面一行分组名。 */
   shouldUseMultiSelectSections(pageKey: string = ''): boolean {
-    return this.isTileLayout() && this.pageGroupId(pageKey) === 0 && !this.shelfAppliedSearchKeyword &&
+    return this.isTileLayout() && !this.tileGroupFoldersOff() && this.pageGroupId(pageKey) === 0 && !this.shelfAppliedSearchKeyword &&
       this.isBookMultiSelect && this.multiSelectExpandFolders;
   }
 
@@ -6969,6 +6990,14 @@ export struct BookshelfPage {
       }
       .columnStart(0)
       .columnEnd(this.shelfTileColumnCount() - 1)
+
+      if (this.shouldShowTileGroupRow(pageKey)) {
+        GridItem() {
+          this.shelfTileGroupRow(pageKey)
+        }
+        .columnStart(0)
+        .columnEnd(this.shelfTileColumnCount() - 1)
+      }
 
       if (this.shouldShowLatestExpandedTileBook(pageKey)) {
         if (this.isCompanionLayout()) {
@@ -11443,6 +11472,121 @@ export struct BookshelfPage {
     .padding({ left: AppSpacing.XS, right: AppSpacing.XS, top: AppSpacing.MD, bottom: AppSpacing.XS })
   }
 
+  /**
+   * “全部页分组：顶部一排”：分组标题、横滑的小文件夹，最后是下面书籍的标题。小文件夹沿用 shelfFolderPreview（主题文件夹图、
+   * 打开分组从这枚缩放）。“书籍”标题往下挪进网格行距里，贴着下面的书，和上面的文件夹拉开。
+   */
+  @Builder
+  shelfTileGroupRow(pageKey: string) {
+    Column() {
+      Row() {
+        Text('分组')
+          .fontSize(AppFontSize.SUBTITLE)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primaryTextColor())
+        Blank()
+        Text(`${this.shelfCategoryPage(pageKey).rowGroups.length} 个`)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
+
+      Scroll() {
+        Row({ space: AppSpacing.MD }) {
+          ForEach(this.shelfCategoryPage(pageKey).rowGroups, (group: BookGroup) => {
+            this.shelfTileGroupChip(group, pageKey)
+          }, (group: BookGroup) => `row_${pageKey}_${group.groupId}_${group.groupName}_` +
+            `${group.pinned ? '1' : '0'}_${this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length}_` +
+            `${this.bookshelfCompanionThemeFolderMode}_${this.bookshelfTileCoverFrame ? '1' : '0'}`)
+        }
+        .padding({ left: BookTileLayout.SIDE_PADDING, right: BookTileLayout.SIDE_PADDING, top: AppSpacing.SM,
+          bottom: AppSpacing.MD })
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      // 横排滑到头再交给外层，分类页仍能左右切换。
+      .nestedScroll({ scrollForward: NestedScrollMode.SELF_FIRST, scrollBackward: NestedScrollMode.SELF_FIRST })
+      .align(Alignment.Start)
+      // 横排贴到屏幕两边滑出，不被网格的左右留白截断。
+      .width(this.shelfTileViewportWidth)
+      .margin({ left: -BookTileLayout.SIDE_PADDING, top: AppSpacing.XS })
+
+      if (this.shelfCategoryPage(pageKey).rootBookCount > 0) {
+        Row() {
+          Text('书籍')
+            .fontSize(AppFontSize.SUBTITLE)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.primaryTextColor())
+          Blank()
+          Text(`共 ${this.shelfCategoryPage(pageKey).rootBookCount} 本`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
+        .offset({ y: Math.max(0, this.shelfTileGridRowGap(this.shelfBooksForPage(pageKey), pageKey) - AppSpacing.SM) })
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  shelfTileGroupChip(group: BookGroup, pageKey: string) {
+    Column({ space: AppSpacing.XS }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.shelfFolderPreview(this.getTileGroupPreviewBooks(group.groupId, this.shelfBooksForPage(pageKey)),
+          this.tileGroupElementId(group.groupId, pageKey))
+        if (this.isBookMultiSelect) {
+          this.shelfFolderSelectMark(group, pageKey)
+        }
+      }
+      .width('100%')
+
+      Row({ space: 3 }) {
+        if (group.pinned) {
+          SymbolGlyph($r('sys.symbol.pin'))
+            .fontSize(11)
+            .fontColor([this.accentColor()])
+            .accessibilityText('已置顶')
+        }
+        Text(group.groupName)
+          .fontSize(AppFontSize.CAPTION)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primaryTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .flexShrink(1)
+        Blank()
+        Text(this.isBookMultiSelect && this.folderSelectState(group.groupId, pageKey) > 0 ?
+          `${this.multiSelectSelectedCount(this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)))}/` +
+            `${this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length}` :
+          `${this.getTileGroupBooks(group.groupId, this.shelfBooksForPage(pageKey)).length}`)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.isBookMultiSelect && this.folderSelectState(group.groupId, pageKey) > 0 ?
+            this.accentColor() : this.subTextColor())
+      }
+      .width('100%')
+    }
+    .width(BookshelfPage.TILE_GROUP_CHIP_WIDTH)
+    .opacity(this.isShelfGroupDissolving(group.groupId) ? 0 : 1)
+    .hitTestBehavior(this.isShelfGroupDissolving(group.groupId) ? HitTestMode.None : HitTestMode.Default)
+    .accessibilityText(`${group.groupName}，共 ${this.getTileGroupBooks(group.groupId,
+      this.shelfBooksForPage(pageKey)).length} 本`)
+    .gesture(
+      LongPressGesture({ repeat: false })
+        .onAction((event: GestureEvent) => {
+          if (this.isBookMultiSelect) return;
+          this.captureContextMenuAnchor(event);
+          this.pendingBookGroup = group;
+          this.showBookGroupActionMenu = true;
+        })
+    )
+    .onClick((event: ClickEvent) => this.openTileGroupPage(group.groupId, pageKey, event.windowX, event.windowY))
+  }
+
   @Builder
   shelfFolderPreview(previewBooks: Book[], elementId: string) {
       Stack() {
@@ -14106,7 +14250,7 @@ export struct BookshelfPage {
       (!this.privateShelfHasPassword || this.privateShelfRevealed || this.shelfScope === 'private');
     const signature = `${this.shelfCategoryRevision}:${groupId}:${this.sortMode}:` +
       `${this.bookshelfLayoutMode}:${this.bookshelfLastReadPinMode}:${this.bookshelfLastReadPinCount}:` +
-      `${this.isBookMultiSelect}:${this.multiSelectExpandFolders}:${this.shelfFilterKeys}:` +
+      `${this.isBookMultiSelect}:${this.multiSelectExpandFolders}:${this.shelfFilterKeys}:${this.bookshelfTileGroupMode}:` +
       `${this.shelfAppliedSearchKeyword}:${privateAllowed}` +
       (this.isBookcaseLayout() ? `:${Math.round(this.shelfTileViewportWidth)}` : '');
     if (signature !== page.signature) {
@@ -14115,6 +14259,8 @@ export struct BookshelfPage {
         book.isPrivate === (type === 'private') && this.matchesShelfGroup(book, groupId) &&
         (type === 'all' || type === 'private' || this.shelfBookType(book) === type) &&
         this.matchesShelfFilters(book) && this.matchesShelfSearch(book)));
+      page.rowGroups = [];
+      page.rootBookCount = 0;
       if (!this.isTileLayout()) page.listSource.replace(page.books, true);
       else if (this.isBookcaseLayout()) {
         const plan = this.packShelfCase(page.books, key);
@@ -14123,7 +14269,17 @@ export struct BookshelfPage {
       else if (this.shouldUseMultiSelectSections(key)) {
         page.entrySource.replace(this.getMultiSelectSectionEntries(page.books, key), true);
       } else if (this.shouldUseTileGroupFolders(key)) {
-        page.entrySource.replace(this.getSortedTileRootEntries(page.books, this.sortMode, key), true);
+        let entries = this.getSortedTileRootEntries(page.books, this.sortMode, key);
+        if (this.tileGroupRowMode()) {
+          // 顶部一排：文件夹按同样的排序（置顶在前）摆进横排，网格里只剩书。
+          page.rowGroups = entries.filter((entry: ShelfTileSortEntry): boolean => entry.kind === 'group' && !!entry.group)
+            .map((entry: ShelfTileSortEntry): BookGroup => entry.group as BookGroup);
+          entries = entries.filter((entry: ShelfTileSortEntry): boolean => entry.kind !== 'group');
+          const groupIds = new Set<number>(this.shelfGroups.map((group: BookGroup): number => group.groupId));
+          page.rootBookCount = page.books.filter((book: Book): boolean => book.isPinned || book.group <= 0 ||
+            !groupIds.has(book.group)).length;
+        }
+        page.entrySource.replace(entries, true);
       } else page.tileSource.replace(this.getTileBooksWithoutLatest(page.books,
         this.getLatestReadTileBooks(page.books), key), true);
     }
