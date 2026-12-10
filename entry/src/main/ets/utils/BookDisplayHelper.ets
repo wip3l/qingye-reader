@@ -71,8 +71,25 @@ export class BookDisplayHelper {
     if (!raw) {
       return '';
     }
+    // 书架刷新确认有新章节的时间。书源没在详情里给更新时间（多见于聚合源）时，书里存的还是加书时
+    // 搜索结果的那句话，要靠它跟上。
+    const confirmed = Number.isFinite(book.confirmedChapterUpdateTime) ? book.confirmedChapterUpdateTime : 0;
     const timestamp = BookDisplayHelper.parseUpdateTimestamp(raw);
-    return timestamp > 0 ? BookDisplayHelper.formatRelativeTime(timestamp) : raw;
+    if (BookDisplayHelper.isRelativeUpdateText(raw)) {
+      // “2天前”是书源当时的说法，存下来后不会跟着变老，每次按现在重算永远是“2天前”；确认过更新就以确认时间为准。
+      if (confirmed > 0) {
+        return BookDisplayHelper.formatRelativeTime(confirmed);
+      }
+      return timestamp > 0 ? BookDisplayHelper.formatRelativeTime(timestamp) : raw;
+    }
+    if (timestamp > 0) {
+      return BookDisplayHelper.formatRelativeTime(Math.max(timestamp, confirmed));
+    }
+    return confirmed > 0 ? BookDisplayHelper.formatRelativeTime(confirmed) : raw;
+  }
+
+  private static isRelativeUpdateText(value: string): boolean {
+    return /^(?:刚刚|今天|昨天|昨日|前天|\d+(?:秒|分钟|小时|天|周|月|年)前)$/.test((value || '').trim());
   }
 
   private static parseUpdateTimestamp(value: string): number {
