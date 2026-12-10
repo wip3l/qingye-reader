@@ -279,7 +279,11 @@ BuiltinThemeRegistry.register(theme);
 
 编辑器按素材槽逐个管理：封面可单张替换、删除和调整顺序（`replaceCover` / `removeCover` / `moveCover`），封面区跟着编辑器的浅色 / 深色切换，深色下加的封面进 `coversDark`（这几个方法的 `dark` 参数），`clearDarkCovers()` 去掉深色那套、回到沿用浅色封面，文件夹插画和书架边框的格子同样跟着模式（`setShelfFolder` / `clearShelfFolder`、`setShelfFrame` / `clearShelfFrame` 的 `dark` 参数，深色那张进 `shelfFolderDark` / `shelfFrameDark`），气泡端饰与边框也跟着模式（`setBubbleCap` / `setBubbleFrame` / `setBubbleFrameSettings` / `clearBubbleCap` / `clearBubbleFrame` 的 `dark` 参数，深色那套进 `parts.bubbleDark`，没传的那一项沿用浅色），书架边框、文件夹、气泡边框、主题标识（`parts.logo`）各自可移除，浅深色分开的阅读背景素材、朗读面板和首页背景可以 `copyToOtherMode()` 复制到另一种模式。朗读面板三色只在这个模式已有自传插画时可改（直接改 `parts.ttsPanelLight/Dark`）；整图铺放改 `parts.light/dark.reader.imageFit`。阅读底色、正文、页眉页脚与内容明暗是方案设置里的 `customLight/DarkReader*`，换阅读来源时整组重置为来源主题的值。
 
-导航图标可以逐个上传，`parts.navigation` 在本机允许只有几张：`InstalledThemePack.hasAnyNavigation()` 为真时底栏就用包里的图标，缺的页签取 `ThemePackRecord.navFallbackIconPackId`（第一次上传时导航来源主题的内置图标包，只存在本机 `pack.json`，不进包格式）。“听”“足迹”两个页签的图标可以不传，同样回退到它。主题包格式仍要求书架、发现、我的三个普通图标齐全，所以 `ThemePackageService.packParts()` 导出时丢掉没传齐的 `navigation`。
+导航图标可以逐个上传，`parts.navigation` 在本机允许只有几张：`InstalledThemePack.hasAnyNavigation()` 为真时底栏就用包里的图标，缺的页签取 `ThemePackRecord.navFallbackIconPackId`（第一次上传时导航来源主题的内置图标包，只存在本机 `pack.json`，不进包格式）。“听”“足迹”“轻应用”几个页签的图标可以不传，同样回退到它（内置图标包的轻应用都是 `ic_tab_plugin`）。主题包格式要求书架、发现、我的三个普通图标要么都给、要么都不给，所以 `ThemePackageService.packParts()` 导出时丢掉没传齐的这三个（连同选中态），其余图标照常导出；只剩轻应用、插件页签或“听”“足迹”的图标时清单加 `navigation-partial-v1`。
+
+插件底栏页签的图标存在 `navigation.plugins` / `navigationDark.plugins`，键是插件 ID 或 `插件 ID:页签 ID`；安装后放进 `InstalledThemePack.navPlugins` / `navPluginsDark`（键是 `navigationPluginSlot()` 的格子名）。编辑器里插件页签的格子名是 `plugin:<键>`，选中态加 `#selected`，`SchemeAssetService.setNavigationIcon()` / `clearNavigationIcon()` 同时认这两种格子。
+
+开源轻页没有“轻应用”页签和插件页签：`hub`、`hubSelected` 与 `plugins` 只随主题包原样保留（导入、编辑其它部分、再导出都不丢），在万象轻页里才显示。
 
 位图素材上传前经过 `components/theme/ThemeImageCropper.ets` 取景：在解码后的工作图上按槽位比例裁剪，输出到缓存目录再交给 `importAsset()`（沙箱路径直接按路径复制）。复制方案由 `SchemeAssetService.duplicateScheme()` 完成：自有素材包用 `ThemePackStore.copyPack()` 复制成新 `custom-<随机>` 包，设置里的 `pack:<旧 ID>` 引用全部换成新 ID，启动封面、预览图和阅读排版档案（含绑定标记）各复制一份。方案的作者与说明（`CustomThemeScheme.author` / `description`）由编辑器“方案信息”写入，导出时进清单。
 

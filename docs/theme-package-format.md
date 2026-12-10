@@ -48,7 +48,7 @@ my-theme/
 | `description` | 否 | 一句话说明，最多 120 个字符，显示在主题详情。 |
 | `baseTheme` | 否 | 包里没写的部件回退到哪个内置主题，默认 `plain-default`。内置主题 ID 见主题开发指南。选付费主题时，导入的人没有那套主题，基底会换成 `plain-default`（导入预览里会列出）；要所有人看到一样的效果，就用 `plain-default` 或把部件都写进包里。`obsidian-archive`、`celestial-vault` 这类专属主题不要作基底。 |
 | `baseRevision` | 否 | `baseTheme` 里 `plain-default` 指哪一版默认主题。写 `2` 表示现在的默认主题“素笺”；不写时按改版前的“原默认主题”（`plain-base`：灰白、没有封面边框和章首饰图）补齐没写的部件，旧包导入后样子不变。想让没写的部件跟随素笺就写 `2`。 |
-| `requires` | 是 | 至少包含 `custom-scheme-v1`；带 `parts` 时必须包含 `theme-parts-v1`；带字体文件时包含 `fonts-v1`；带 `layout` 时包含 `reader-layout-v1`；带 `emphasis` 时包含 `emphasis-rules-v3`；阅读页角饰只有左上或右下一张时包含 `reader-single-corner-v1`；`covers` 超过 8 张时包含 `book-covers-16-v1`；`covers` 或 `coversDark` 超过 16 张时包含 `book-covers-32-v1`；气泡边框是位图或只有边框没有端饰时包含 `bubble-frame-v1`；气泡端饰或书架边框是位图时（深色那张也算）包含 `bitmap-cap-shelf-frame-v1`；素材超过 64 个时包含 `assets-128-v1`（旧版本应用最多只收 64 个），超过 128 个时再包含 `assets-192-v1`；界面配色、阅读文字色、朗读面板颜色或方案设置里的这些颜色用了 `#AARRGGBB` 时包含 `color-alpha-v1`（旧版本应用这些颜色只收六位）。 |
+| `requires` | 是 | 至少包含 `custom-scheme-v1`；带 `parts` 时必须包含 `theme-parts-v1`；带字体文件时包含 `fonts-v1`；带 `layout` 时包含 `reader-layout-v1`；带 `emphasis` 时包含 `emphasis-rules-v3`；阅读页角饰只有左上或右下一张时包含 `reader-single-corner-v1`；`covers` 超过 8 张时包含 `book-covers-16-v1`；`covers` 或 `coversDark` 超过 16 张时包含 `book-covers-32-v1`；气泡边框是位图或只有边框没有端饰时包含 `bubble-frame-v1`；气泡端饰或书架边框是位图时（深色那张也算）包含 `bitmap-cap-shelf-frame-v1`；素材超过 64 个时包含 `assets-128-v1`（旧版本应用最多只收 64 个），超过 128 个时再包含 `assets-192-v1`；界面配色、阅读文字色、朗读面板颜色或方案设置里的这些颜色用了 `#AARRGGBB` 时包含 `color-alpha-v1`（旧版本应用这些颜色只收六位）；`navigation` 没写 `bookshelf`、`explore`、`mine` 这三个图标（只换轻应用、插件页签或“听”“足迹”的图标）时包含 `navigation-partial-v1`（旧版本应用要求三个齐全）。 |
 | `assets` | 否 | 可以不写：应用导入时枚举 `assets/` 目录。写了就按 `[{ "path": "assets/x.png", "sha256": "...", "size": 123 }]` 登记，`sha256` 和 `size` 可省略，写了会核对。 |
 | `credits` | 否 | 再导出的混搭方案记录原主题包：`{ "packageId", "name", "author" }`。手写包不用填。 |
 
@@ -81,12 +81,14 @@ my-theme/
 | | `titleEmphasis` | 可选：章节标题的强调，见下文“标题强调”。不写表示主题不设置，标题保持原样。旧版本应用会忽略。 |
 | | `chapterHead` | 可选：章首装饰（标题旁的饰图、序号行颜色、首字装饰），见下文“章首装饰”。旧版本应用会忽略。 |
 | `ttsPanel` | `light` / `dark` | 朗读与有声书面板：`artwork`（720 × 520 的 SVG 或位图，贴顶等比缩放）、`skyColor`（插画背后的天空色）、`surfaceColor`（面板底色）、`glowColor`（带透明度的强调光）。四项都要写；只写一种模式时另一种模式沿用它。 |
-| `navigation` | `bookshelf`、`explore`、`mine` | 首页底栏的三个图标，缺一不可。SVG 按主题色着色，位图保持原色。 |
+| `navigation` | `bookshelf`、`explore`、`mine` | 首页底栏的三个图标，要么三个都写，要么都不写（都不写时这三个页签用基底主题的图标，`requires` 要包含 `navigation-partial-v1`，旧版本应用会提示先更新）。整节至少要有一个图标。SVG 按主题色着色，位图保持原色。 |
 | | `bookshelfSelected`、`exploreSelected`、`mineSelected` | 选中态图标，可选；没写的页签选中时仍用普通图标。旧版本应用会忽略这几项。 |
 | | `listen`、`footprint`（及 `listenSelected`、`footprintSelected`） | 可选第四个页签“听”“足迹”的图标（外观 › 底栏里开启），可以不写；没写时这个页签用基底主题的图标。旧版本应用会忽略。 |
+| | `hub`、`hubSelected` | 可选：“轻应用”页签的图标（外观 › 底栏里加入），没写时用应用内置的轻应用图标。旧版本应用会忽略；开源轻页没有这个页签，只原样保留。 |
+| | `plugins` | 可选：插件放到底栏的页签的图标。键是插件 ID（这个插件的所有底栏页签都用）或 `插件 ID:页签 ID`（只这一个页签，优先于插件 ID），格式同插件清单：插件 ID 是 3–64 个小写字母、数字、`.`、`-`、`_`，以字母或数字开头；页签 ID 是 1–32 个字母、数字、`.`、`-`、`_`。值是 `{ "icon": …, "iconSelected": … }`，两项都可选。最多 32 个键。没写的插件页签用插件自带的图标；装着的插件里没有这个键对应的页签时不显示。旧版本应用会忽略；开源轻页没有插件页签，只原样保留。 |
 | | `search`、`searchSelected` | 旧版本应用底栏“搜索”页签的图标。本应用读包时照收但不显示；旧版本应用要求有 `search` 才肯导入，应用和桌面编辑器导出时缺了就用 `explore`（与 `exploreSelected`）的图标补上。 |
 | | `labels` | 写 `hidden` 时底栏只显示图标，不显示“书架”等文字。 |
-| `navigationDark` | 同 `navigation` 的图标字段 | 可选：深色模式单独的图标，每一项都可以不写，没写的沿用 `navigation`；给了深色普通图标却没给深色选中态时，选中也用深色普通图标。没有 `navigation` 时整节不读，`labels` 只看 `navigation`。SVG 图标本来就按主题色着色，一般只有彩色位图才需要另给。旧版本应用会忽略。 |
+| `navigationDark` | 同 `navigation` 的图标字段（含 `plugins`） | 可选：深色模式单独的图标，每一项都可以不写，没写的沿用 `navigation`（`plugins` 按键、按项沿用）；给了深色普通图标却没给深色选中态时，选中也用深色普通图标。没有 `navigation` 时整节不读，`labels` 只看 `navigation`。SVG 图标本来就按主题色着色，一般只有彩色位图才需要另给。旧版本应用会忽略。 |
 | `book` | `covers`、`shelfFrame`、`shelfFolder` | 书籍封面数组（最多 32 张，书架按书轮播；超过 8 张时 `requires` 要包含 `book-covers-16-v1`，超过 16 张时还要包含 `book-covers-32-v1`，旧版本应用最多只收 8 张或 16 张）、书架边框（SVG 或透明底位图；用位图时 `requires` 要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新）、分组文件夹插画。 |
 | | `coversDark` | 可选：深色模式单独的一套封面（最多 32 张；超过 16 张时 `requires` 要包含 `book-covers-32-v1`）。不写时深色模式也用 `covers`。和 `covers` 张数相同、顺序对应时，同一本书切换深浅色落在同一序号上，适合放同一幅画的两个版本。旧版本应用会忽略，两种模式都显示 `covers`，所以 `covers` 要始终写。 |
 | | `shelfFrameDark` | 可选：深色模式单独的书架边框，格式要求同 `shelfFrame`（这张是位图也要声明 `bitmap-cap-shelf-frame-v1`）。边框按原色显示，深色描边在深色书架上看不清时再给。不写时深色模式也用 `shelfFrame`。旧版本应用会忽略，两种模式都显示 `shelfFrame`。 |
@@ -139,7 +141,8 @@ my-theme/
     },
     "navigation": {
       "bookshelf": "assets/nav_bookshelf.svg", "explore": "assets/nav_explore.svg", "mine": "assets/nav_mine.svg",
-      "listen": "assets/nav_listen.svg", "footprint": "assets/nav_footprint.svg"
+      "listen": "assets/nav_listen.svg", "footprint": "assets/nav_footprint.svg", "hub": "assets/nav_hub.svg",
+      "plugins": { "com.example.weather": { "icon": "assets/nav_weather.svg" } }
     },
     "book": { "covers": ["assets/cover_01.jpg", "assets/cover_02.jpg"], "shelfFrame": "assets/frame.svg", "shelfFolder": "assets/folder.jpg" },
     "startup": { "light": { "image": "assets/startup.jpg", "title": "夜花园", "subtitle": "月下翻页" } },

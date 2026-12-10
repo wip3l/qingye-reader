@@ -47,6 +47,7 @@ import {
   assetFeaturesFor,
   maxBytesForKind,
   mergeRules,
+  navigationBaseIncomplete,
   navigationIsEmpty,
   packageFileName,
   packageIdOfThemeId,
@@ -58,6 +59,7 @@ import {
   partsUseBitmapCapOrShelfFrame,
   partsUseColorAlpha,
   partsUseSingleCorner,
+  partsUseNavigationPartial,
   settingsUseColorAlpha,
   pickLayout,
   QYTHEME_EXTENSION,
@@ -436,6 +438,9 @@ export class ThemePackageService {
       }
       if (bundled) {
         theme.parts = await ThemePackageService.packParts(bundled, assetsDir, manifest);
+        if (partsUseNavigationPartial(theme.parts)) {
+          manifest.requires.push(ThemePackageFeatures.NAVIGATION_PARTIAL);
+        }
       }
       if (manifest.assets.some((item: ThemePackageAsset): boolean => item.kind === ThemePackageAssetKinds.FONT)) {
         manifest.requires.push(ThemePackageFeatures.FONTS);
@@ -849,11 +854,16 @@ export class ThemePackageService {
   private static async packParts(bundled: InstalledThemePack, assetsDir: string,
     manifest: ThemePackageManifest): Promise<ThemePackageParts> {
     const record = JSON.parse(JSON.stringify(bundled.record.parts)) as ThemePackageParts;
-    // 编辑器里逐个上传、还没传齐三个的导航图标不符合包格式，不随包导出（导入方沿用基底主题的图标）。
+    // 编辑器里逐个上传、还没传齐三个的书架、发现、我的图标不符合包格式，这三个（连同选中态）不随包导出，
+    // 导入方沿用基底主题的图标；轻应用、插件页签和“听”“足迹”的图标照常带上。
     const navigation = record.navigation;
-    if (navigation && !(navigation.bookshelf && navigation.explore && navigation.mine)) {
-      record.navigation = null;
+    if (navigation && navigationBaseIncomplete(navigation)) {
+      for (const key of ['bookshelf', 'explore', 'search', 'mine', 'bookshelfSelected', 'exploreSelected',
+        'searchSelected', 'mineSelected']) {
+        (navigation as Object as Record<string, string>)[key] = '';
+      }
     }
+    if (navigationIsEmpty(record.navigation)) record.navigation = null;
     if (!record.navigation || navigationIsEmpty(record.navigationDark)) record.navigationDark = null;
     // 深色气泡只带与浅色不同的那几项，素材清单也只收用得到的文件。
     const lightBubble = bubbleFor(record, false);

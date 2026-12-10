@@ -46,6 +46,9 @@ export class ThemePackageFeatures {
   // 卡片、输入框、文字、分割线、强调、按钮、危险色，阅读正文与页眉页脚色，听书天空色与面板底色，
   // 或方案里的这些颜色、启动文案颜色用了 #AARRGGBB；老版本这些只收六位，导入会报错或丢掉颜色，所以只在用到时写进 requires。
   static readonly COLOR_ALPHA: string = 'color-alpha-v1';
+  // 导航图标没带书架、发现、我的这三个（只换轻应用、插件页签或“听”“足迹”的图标）；老版本要求三个齐全，
+  // 导入会直接报错，所以只在用到时写进 requires。读包时不强求声明。
+  static readonly NAVIGATION_PARTIAL: string = 'navigation-partial-v1';
   static readonly KNOWN: string[] = [
     ThemePackageFeatures.CUSTOM_SCHEME,
     ThemePackageFeatures.READER_LAYOUT,
@@ -60,7 +63,8 @@ export class ThemePackageFeatures {
     ThemePackageFeatures.ASSETS_128,
     ThemePackageFeatures.COLOR_ALPHA,
     ThemePackageFeatures.BOOK_COVERS_32,
-    ThemePackageFeatures.ASSETS_192
+    ThemePackageFeatures.ASSETS_192,
+    ThemePackageFeatures.NAVIGATION_PARTIAL
   ];
 }
 
@@ -694,6 +698,8 @@ export class ThemePackageTtsPanel {
 /**
  * 首页底栏图标（书架、发现、我的）。SVG 按主题色染色，位图保持原色；选中态图标可选，没给的页签选中时仍用普通图标。
  * listen / footprint 是可选第四个页签“听”“足迹”的图标，可以不给（用基底主题的图标）；旧版本应用会忽略。
+ * hub / hubSelected 是“轻应用”页签的图标，plugins 是插件底栏页签的图标，都可选；旧版本应用会忽略。
+ * 书架、发现、我的三个普通图标要么都给，要么都不给（只换别的页签时要声明 navigation-partial-v1）。
  * labels 为 'hidden' 时底栏只显示图标。
  * search / searchSelected 是旧版底栏“搜索”页签的图标：读包时照收但不显示；导出时缺了就用发现的图标补上，
  * 旧版本应用要求四个图标齐全才肯导入。
@@ -711,19 +717,143 @@ export class ThemePackageNavigation {
   footprint: string = '';
   listenSelected: string = '';
   footprintSelected: string = '';
+  hub: string = '';
+  hubSelected: string = '';
   labels: string = '';
+  // 插件底栏页签的图标。键是插件 ID（这个插件的所有底栏页签）或“插件 ID:页签 ID”（只这一个页签，优先）。
+  // 本机旧记录里没有这个字段，读的时候按空的算。
+  plugins: Record<string, ThemePackageNavigationPluginIcon> = {};
+}
+
+/** 一个插件底栏页签的图标，两张都可选；选中态没给时选中也用 icon，icon 没给时用插件自带的图标。 */
+export class ThemePackageNavigationPluginIcon {
+  icon: string = '';
+  iconSelected: string = '';
 }
 
 export const NAVIGATION_ICON_KEYS: string[] = [
   'bookshelf', 'explore', 'search', 'mine', 'bookshelfSelected', 'exploreSelected', 'searchSelected', 'mineSelected',
-  'listen', 'footprint', 'listenSelected', 'footprintSelected'
+  'listen', 'footprint', 'listenSelected', 'footprintSelected', 'hub', 'hubSelected'
 ];
+
+/** 一个包最多给多少个插件页签换图标。 */
+export const MAX_NAVIGATION_PLUGIN_ICONS: number = 32;
+
+// 与插件清单的 ID 规则一致（见 pluginengine 的 parsePluginHomeTabId）。
+const NAVIGATION_PLUGIN_ID_RE: RegExp = /^[a-z0-9][a-z0-9._-]{2,63}$/;
+const NAVIGATION_PLUGIN_TAB_RE: RegExp = /^[a-z0-9][a-z0-9._-]{0,31}$/i;
+
+/** plugins 的键：插件 ID，或“插件 ID:页签 ID”。 */
+export function isNavigationPluginKey(key: string): boolean {
+  const value = key || '';
+  const sep = value.indexOf(':');
+  if (sep < 0) return NAVIGATION_PLUGIN_ID_RE.test(value);
+  return NAVIGATION_PLUGIN_ID_RE.test(value.substring(0, sep)) &&
+    NAVIGATION_PLUGIN_TAB_RE.test(value.substring(sep + 1));
+}
+
+/** 至少有一张图的插件页签键，按字母排好。 */
+export function navigationPluginKeys(navigation: ThemePackageNavigation | null | undefined): string[] {
+  if (!navigation || !navigation.plugins) return [];
+  const plugins = navigation.plugins;
+  return Object.keys(plugins).filter((key: string): boolean => {
+    const item = plugins[key];
+    return !!item && (!!item.icon || !!item.iconSelected);
+  }).sort();
+}
+
+/** 某个插件页签键的普通或选中态图标；没有时空串。 */
+export function navigationPluginIcon(navigation: ThemePackageNavigation | null | undefined, key: string,
+  selected: boolean): string {
+  if (!navigation || !navigation.plugins) return '';
+  const item = navigation.plugins[key];
+  if (!item) return '';
+  return (selected ? item.iconSelected : item.icon) || '';
+}
+
+/**
+ * 编辑器里的图标格子：普通页签就是 NAVIGATION_ICON_KEYS 里的字段名；插件页签写成 plugin:<键>，
+ * 选中态再加 #selected。
+ */
+export const NAVIGATION_PLUGIN_SLOT_PREFIX: string = 'plugin:';
+const NAVIGATION_PLUGIN_SLOT_SELECTED: string = '#selected';
+
+export function navigationPluginSlot(pluginKey: string, selected: boolean): string {
+  return `${NAVIGATION_PLUGIN_SLOT_PREFIX}${pluginKey}${selected ? NAVIGATION_PLUGIN_SLOT_SELECTED : ''}`;
+}
+
+/** 插件页签格子的键；不是插件页签格子时空串。 */
+export function navigationSlotPluginKey(slot: string): string {
+  if (!slot || !slot.startsWith(NAVIGATION_PLUGIN_SLOT_PREFIX)) return '';
+  let key = slot.substring(NAVIGATION_PLUGIN_SLOT_PREFIX.length);
+  if (key.endsWith(NAVIGATION_PLUGIN_SLOT_SELECTED)) {
+    key = key.substring(0, key.length - NAVIGATION_PLUGIN_SLOT_SELECTED.length);
+  }
+  return isNavigationPluginKey(key) ? key : '';
+}
+
+export function isNavigationSlot(slot: string): boolean {
+  return NAVIGATION_ICON_KEYS.includes(slot) || !!navigationSlotPluginKey(slot);
+}
+
+export function navigationSlotSelected(slot: string): boolean {
+  return navigationSlotPluginKey(slot) ? slot.endsWith(NAVIGATION_PLUGIN_SLOT_SELECTED) : slot.endsWith('Selected');
+}
+
+/** 选中态格子对应的普通图标格子；普通图标格子原样返回。 */
+export function navigationSlotNormal(slot: string): string {
+  const pluginKey = navigationSlotPluginKey(slot);
+  if (pluginKey) return navigationPluginSlot(pluginKey, false);
+  return slot.endsWith('Selected') ? slot.substring(0, slot.length - 'Selected'.length) : slot;
+}
+
+export function navigationSlotValue(navigation: ThemePackageNavigation | null | undefined, slot: string): string {
+  if (!navigation) return '';
+  const pluginKey = navigationSlotPluginKey(slot);
+  if (pluginKey) return navigationPluginIcon(navigation, pluginKey, navigationSlotSelected(slot));
+  if (!NAVIGATION_ICON_KEYS.includes(slot)) return '';
+  return (navigation as Object as Record<string, string>)[slot] || '';
+}
+
+/** 写一个格子；插件页签两张图都空了就去掉这个键。 */
+export function setNavigationSlotValue(navigation: ThemePackageNavigation, slot: string, value: string): void {
+  const pluginKey = navigationSlotPluginKey(slot);
+  if (pluginKey) {
+    // 本机旧记录里没有 plugins。
+    if (!navigation.plugins) navigation.plugins = {};
+    const item = navigation.plugins[pluginKey] || new ThemePackageNavigationPluginIcon();
+    if (navigationSlotSelected(slot)) item.iconSelected = value;
+    else item.icon = value;
+    if (item.icon || item.iconSelected) navigation.plugins[pluginKey] = item;
+    else delete navigation.plugins[pluginKey];
+    return;
+  }
+  if (NAVIGATION_ICON_KEYS.includes(slot)) (navigation as Object as Record<string, string>)[slot] = value;
+}
 
 /** 一个图标都没有（labels 不算）。 */
 export function navigationIsEmpty(navigation: ThemePackageNavigation | null | undefined): boolean {
   if (!navigation) return true;
   const record = navigation as Object as Record<string, string>;
-  return !NAVIGATION_ICON_KEYS.some((key: string): boolean => !!record[key]);
+  return !NAVIGATION_ICON_KEYS.some((key: string): boolean => !!record[key]) &&
+    navigationPluginKeys(navigation).length === 0;
+}
+
+/** 书架、发现、我的三个普通图标有一个没给：老版本应用要求三个齐全，导出时要声明 navigation-partial-v1。 */
+export function navigationLacksBaseIcons(navigation: ThemePackageNavigation | null | undefined): boolean {
+  return !navigation || !navigation.bookshelf || !navigation.explore || !navigation.mine;
+}
+
+/** 书架、发现、我的三个普通图标只给了一部分（包格式不允许，要么都给，要么都不给）。 */
+export function navigationBaseIncomplete(navigation: ThemePackageNavigation | null | undefined): boolean {
+  if (!navigation) return false;
+  return (!!navigation.bookshelf || !!navigation.explore || !!navigation.mine) && navigationLacksBaseIcons(navigation);
+}
+
+/** 带了导航图标但没有书架、发现、我的这三个：导出时要声明 navigation-partial-v1。 */
+export function partsUseNavigationPartial(parts: ThemePackageParts | null | undefined): boolean {
+  return !!parts && !!parts.navigation && !navigationIsEmpty(parts.navigation) &&
+    navigationLacksBaseIcons(parts.navigation);
 }
 
 /**
@@ -1986,6 +2116,49 @@ function partAssetRef(record: Record<string, Object>, key: string, manifest: The
   return assetRef(asset.id);
 }
 
+/** navigation.plugins：键要是插件 ID 或“插件 ID:页签 ID”，两张图都没给的键不收。 */
+function decodeNavigationPlugins(record: Record<string, Object>, manifest: ThemePackageManifest, kinds: string[],
+  label: string): Record<string, ThemePackageNavigationPluginIcon> {
+  const result: Record<string, ThemePackageNavigationPluginIcon> = {};
+  const plugins = objectField(record, 'plugins');
+  if (!plugins) return result;
+  let count = 0;
+  for (const key of Object.keys(plugins)) {
+    if (!isNavigationPluginKey(key)) {
+      throw new Error(`主题包的${label}.plugins 的键要是插件 ID 或“插件 ID:页签 ID”：${limitChars(stripControlChars(key), 80)}`);
+    }
+    const entry = objectField(plugins, key);
+    if (!entry) {
+      throw new Error(`主题包的${label}.plugins.${key} 格式不对`);
+    }
+    const item = new ThemePackageNavigationPluginIcon();
+    item.icon = partAssetRef(entry, 'icon', manifest, kinds, `${label}.plugins.${key}`);
+    item.iconSelected = partAssetRef(entry, 'iconSelected', manifest, kinds, `${label}.plugins.${key}`);
+    if (!item.icon && !item.iconSelected) continue;
+    count++;
+    if (count > MAX_NAVIGATION_PLUGIN_ICONS) {
+      throw new Error(`主题包的${label}.plugins 最多 ${MAX_NAVIGATION_PLUGIN_ICONS} 个`);
+    }
+    result[key] = item;
+  }
+  return result;
+}
+
+/** 编码 navigation.plugins：只写有图的键和字段；一个都没有时返回 null。 */
+function encodeNavigationPlugins(navigation: ThemePackageNavigation): Record<string, Object> | null {
+  const keys = navigationPluginKeys(navigation);
+  if (keys.length === 0) return null;
+  const result: Record<string, Object> = {};
+  for (const key of keys) {
+    const item = navigation.plugins[key];
+    const entry: Record<string, Object> = {};
+    if (item.icon) entry['icon'] = item.icon;
+    if (item.iconSelected) entry['iconSelected'] = item.iconSelected;
+    result[key] = entry;
+  }
+  return result;
+}
+
 function decodeVariantParts(record: Record<string, Object>, manifest: ThemePackageManifest,
   label: string): ThemePackageVariantParts {
   const result = new ThemePackageVariantParts();
@@ -2337,9 +2510,14 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
     for (const key of NAVIGATION_ICON_KEYS) {
       result[key] = partAssetRef(navigation, key, manifest, icon, 'parts.navigation');
     }
+    parts.navigation.plugins = decodeNavigationPlugins(navigation, manifest, icon, 'parts.navigation');
     parts.navigation.labels = stringField(navigation, 'labels').trim() === 'hidden' ? 'hidden' : '';
-    if (!parts.navigation.bookshelf || !parts.navigation.explore || !parts.navigation.mine) {
+    // 书架、发现、我的要么三个都给，要么都不给（只换轻应用、插件页签或“听”“足迹”的图标，其余用基底主题的）。
+    if (navigationBaseIncomplete(parts.navigation)) {
       throw new Error('主题包的 parts.navigation 需要 bookshelf、explore、mine 三个图标');
+    }
+    if (navigationIsEmpty(parts.navigation)) {
+      throw new Error('主题包的 parts.navigation 至少要有一个图标');
     }
     // 深色那套每个图标都可选，没给的沿用上面这套；没有 navigation 时整节不读。
     const navigationDark = objectField(record, 'navigationDark');
@@ -2349,6 +2527,7 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
       for (const key of NAVIGATION_ICON_KEYS) {
         darkResult[key] = partAssetRef(navigationDark, key, manifest, icon, 'parts.navigationDark');
       }
+      dark.plugins = decodeNavigationPlugins(navigationDark, manifest, icon, 'parts.navigationDark');
       parts.navigationDark = navigationIsEmpty(dark) ? null : dark;
     }
   }
@@ -2566,12 +2745,16 @@ export function encodeParts(parts: ThemePackageParts): Record<string, Object> {
     record['ttsPanel'] = tts;
   }
   if (parts.navigation) {
-    const navigation = JSON.parse(JSON.stringify(parts.navigation)) as ThemePackageNavigation;
+    const navigation = JSON.parse(JSON.stringify(parts.navigation)) as Record<string, Object>;
     // 旧版本应用还有“搜索”页签，要求四个图标都在：用发现的图标顶上。
-    if (!navigation.search) {
-      navigation.search = navigation.explore;
-      if (!navigation.searchSelected) navigation.searchSelected = navigation.exploreSelected;
+    if (!navigation['search']) {
+      navigation['search'] = navigation['explore'] || '';
+      if (!navigation['searchSelected']) navigation['searchSelected'] = navigation['exploreSelected'] || '';
     }
+    // 没有插件页签图标时不写 plugins（本机旧记录里也没有这个字段）。
+    const plugins = encodeNavigationPlugins(parts.navigation);
+    if (plugins) navigation['plugins'] = plugins;
+    else delete navigation['plugins'];
     record['navigation'] = navigation as Object;
     if (parts.navigationDark && !navigationIsEmpty(parts.navigationDark)) {
       const dark: Record<string, Object> = {};
@@ -2579,6 +2762,8 @@ export function encodeParts(parts: ThemePackageParts): Record<string, Object> {
       for (const key of NAVIGATION_ICON_KEYS) {
         if (source[key]) dark[key] = source[key];
       }
+      const darkPlugins = encodeNavigationPlugins(parts.navigationDark);
+      if (darkPlugins) dark['plugins'] = darkPlugins;
       record['navigationDark'] = dark;
     }
   }
@@ -2715,14 +2900,15 @@ export function partsAssetRefs(parts: ThemePackageParts): string[] {
   for (const tts of [parts.ttsPanelLight, parts.ttsPanelDark]) {
     if (tts) add(tts.artwork);
   }
-  if (parts.navigation) {
-    // 本机旧版记录里没有选中态字段。
-    const navigation = parts.navigation as Object as Record<string, string>;
+  for (const set of [parts.navigation, parts.navigationDark]) {
+    if (!set) continue;
+    // 本机旧版记录里没有选中态字段和 plugins。
+    const navigation = set as Object as Record<string, string>;
     for (const key of NAVIGATION_ICON_KEYS) add(navigation[key] || '');
-  }
-  if (parts.navigationDark) {
-    const navigation = parts.navigationDark as Object as Record<string, string>;
-    for (const key of NAVIGATION_ICON_KEYS) add(navigation[key] || '');
+    for (const key of navigationPluginKeys(set)) {
+      add(navigationPluginIcon(set, key, false));
+      add(navigationPluginIcon(set, key, true));
+    }
   }
   if (parts.book) {
     for (const cover of parts.book.covers) add(cover);
@@ -2754,6 +2940,19 @@ export function partsAssetRefs(parts: ThemePackageParts): string[] {
   return refs;
 }
 
+/** 换掉插件页签图标的引用，顺带去掉两张图都空的键（本机旧记录里没有 plugins，补成空的）。 */
+function mapNavigationPlugins(navigation: ThemePackageNavigation,
+  swap: (value: string) => string): Record<string, ThemePackageNavigationPluginIcon> {
+  const result: Record<string, ThemePackageNavigationPluginIcon> = {};
+  for (const key of navigationPluginKeys(navigation)) {
+    const item = new ThemePackageNavigationPluginIcon();
+    item.icon = swap(navigationPluginIcon(navigation, key, false));
+    item.iconSelected = swap(navigationPluginIcon(navigation, key, true));
+    result[key] = item;
+  }
+  return result;
+}
+
 /** 把 parts 里的素材引用按映射表换掉（导出时换成 assets/ 路径，安装时换成本机 URI）。 */
 export function mapPartsAssetRefs(parts: ThemePackageParts, map: (ref: string) => string): ThemePackageParts {
   const copy = JSON.parse(JSON.stringify(parts)) as ThemePackageParts;
@@ -2783,10 +2982,12 @@ export function mapPartsAssetRefs(parts: ThemePackageParts, map: (ref: string) =
   if (copy.navigation) {
     const navigation = copy.navigation as Object as Record<string, string>;
     for (const key of NAVIGATION_ICON_KEYS) navigation[key] = swap(navigation[key] || '');
+    copy.navigation.plugins = mapNavigationPlugins(copy.navigation, swap);
   }
   if (copy.navigationDark) {
     const navigation = copy.navigationDark as Object as Record<string, string>;
     for (const key of NAVIGATION_ICON_KEYS) navigation[key] = swap(navigation[key] || '');
+    copy.navigationDark.plugins = mapNavigationPlugins(copy.navigationDark, swap);
   } else {
     copy.navigationDark = null;
   }

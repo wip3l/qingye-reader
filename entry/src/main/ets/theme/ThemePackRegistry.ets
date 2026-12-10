@@ -35,6 +35,10 @@ import {
   ThemePackageShelfBackdropDisplay,
   ThemePackageVariantParts,
   NAVIGATION_ICON_KEYS,
+  navigationPluginIcon,
+  navigationPluginKeys,
+  navigationPluginSlot,
+  ThemePackageNavigation,
   bookFolderOff,
   bookShelfFrameOff
 } from './share/ThemePackageFormat';
@@ -203,9 +207,17 @@ export class InstalledThemePack {
   navMineSelected: string = '';
   navListenSelected: string = '';
   navFootprintSelected: string = '';
+  // “轻应用”页签的图标，可选：没给时用内置的轻应用图标。
+  navHub: string = '';
+  navHubSelected: string = '';
   navHideLabels: boolean = false;
   // 深色模式单独的图标（键同 NAVIGATION_ICON_KEYS），没给的沿用上面那些。
   navDark: Map<string, string> = new Map<string, string>();
+  // 插件底栏页签的图标，键是 navigationPluginSlot（插件 ID 或“插件 ID:页签 ID”，选中态带 #selected）。
+  // 没给的页签用插件自带的图标。
+  navPlugins: Map<string, string> = new Map<string, string>();
+  // 深色模式单独的插件页签图标，键同 navPlugins，没给的沿用 navPlugins。
+  navPluginsDark: Map<string, string> = new Map<string, string>();
   // 编辑器逐个上传导航图标时可能只有几张：缺的页签用基底主题的这套图标。
   navFallbackIconPackId: string = '';
   covers: string[] = [];
@@ -263,7 +275,8 @@ export class InstalledThemePack {
   }
 
   hasAnyNavigation(): boolean {
-    return !!this.navBookshelf || !!this.navExplore || !!this.navMine || !!this.navListen || !!this.navFootprint;
+    return !!this.navBookshelf || !!this.navExplore || !!this.navMine || !!this.navListen || !!this.navFootprint ||
+      !!this.navHub || !!this.navHubSelected || this.navPlugins.size > 0 || this.navPluginsDark.size > 0;
   }
 
   /** 端饰和边框有一样就算包内气泡：只有边框时强调文字照样套边框，不画端饰。两种模式的素材互相补齐，看一种就够。 */
@@ -485,6 +498,17 @@ export class ThemePackRegistry {
       (AppStorage.get<number>(ThemePackRegistry.STORAGE_REVISION) || 0) + 1);
   }
 
+  /** 把一套导航图标里的插件页签图标换成本机地址，按 navigationPluginSlot 放进 target。 */
+  private static collectPluginIcons(navigation: ThemePackageNavigation, target: Map<string, string>,
+    uri: (value: string) => string): void {
+    for (const key of navigationPluginKeys(navigation)) {
+      const normal = uri(navigationPluginIcon(navigation, key, false));
+      const selected = uri(navigationPluginIcon(navigation, key, true));
+      if (normal) target.set(navigationPluginSlot(key, false), normal);
+      if (selected) target.set(navigationPluginSlot(key, true), selected);
+    }
+  }
+
   /**
    * 由落盘记录和基底主题拼出可用的主题包。resolveUri 把包内相对路径换成本机 file:// URI。
    * 部件缺省时沿用基底主题的令牌，这样只带配色的包也能完整显示。
@@ -542,6 +566,10 @@ export class ThemePackRegistry {
       installed.navFootprint = uri(parts.navigation.footprint || '');
       installed.navListenSelected = uri(parts.navigation.listenSelected || '');
       installed.navFootprintSelected = uri(parts.navigation.footprintSelected || '');
+      // 本机旧版记录里没有轻应用和插件页签的图标。
+      installed.navHub = uri(parts.navigation.hub || '');
+      installed.navHubSelected = uri(parts.navigation.hubSelected || '');
+      ThemePackRegistry.collectPluginIcons(parts.navigation, installed.navPlugins, uri);
       installed.navHideLabels = parts.navigation.labels === 'hidden';
       // 本机旧版记录里没有深色图标。
       const navigationDark = parts.navigationDark ? parts.navigationDark as Object as Record<string, string> : null;
@@ -550,6 +578,9 @@ export class ThemePackRegistry {
           const resolved = uri(navigationDark[key] || '');
           if (resolved) installed.navDark.set(key, resolved);
         }
+      }
+      if (parts.navigationDark) {
+        ThemePackRegistry.collectPluginIcons(parts.navigationDark, installed.navPluginsDark, uri);
       }
       installed.navFallbackIconPackId = record.navFallbackIconPackId || pack.navigation.iconPackId;
       if (installed.hasAnyNavigation()) pack.navigation.iconPackId = themeId;

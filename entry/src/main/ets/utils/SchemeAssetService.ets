@@ -16,8 +16,15 @@ import {
   ThemePackageCommentBubble,
   findShelfBackdrop,
   isPackThemeId,
-  NAVIGATION_ICON_KEYS,
+  isNavigationSlot,
   navigationIsEmpty,
+  navigationPluginIcon,
+  navigationPluginKeys,
+  navigationSlotNormal,
+  navigationSlotPluginKey,
+  navigationSlotSelected,
+  navigationSlotValue,
+  setNavigationSlotValue,
   normalizeOrnamentInset,
   normalizeOrnamentScale,
   normalizeShelfBackdropKey,
@@ -116,7 +123,7 @@ export class SchemeAssetService {
   static readonly VECTOR: string[] = [ThemePackageAssetKinds.VECTOR];
   static readonly ARTWORK: string[] = [ThemePackageAssetKinds.IMAGE, ThemePackageAssetKinds.VECTOR];
   /** 编辑器能上传的底栏页签：前三个是主题包必备，“听”“足迹”可选。 */
-  static readonly NAVIGATION_TABS: string[] = ['bookshelf', 'explore', 'mine', 'listen', 'footprint'];
+  static readonly NAVIGATION_TABS: string[] = ['bookshelf', 'explore', 'mine', 'listen', 'footprint', 'hub'];
 
   static async pickImages(context: Context, max: number): Promise<string[]> {
     const photoUris = await selectImages(context, max);
@@ -873,7 +880,7 @@ export class SchemeAssetService {
   }
 
   /**
-   * 一次选多个导航图标：按文件名里的 bookshelf / explore / mine / listen / footprint 对号入座，认不出的按选择
+   * 一次选多个导航图标：按文件名里的 bookshelf / explore / mine / listen / footprint / hub 对号入座，认不出的按选择
    * 顺序补进还空着的页签。已有的选中态和“只显示图标”保留。dark 为 true 时放进深色那套（见 putNavigationIcon）。
    */
   static async setNavigation(context: Context, schemeId: string, uris: string[], baseTheme: string,
@@ -887,9 +894,10 @@ export class SchemeAssetService {
       const tabs: string[] = SchemeAssetService.NAVIGATION_TABS;
       const slots: string[] = tabs.map((): string => '');
       const keywords: string[][] = [['bookshelf', 'shelf', 'book'], ['explore', 'discover'],
-        ['mine', 'me', 'user', 'profile'], ['listen', 'audio', 'headphone'], ['footprint', 'history', 'stats']];
-      // 先认“听”“足迹”：mine 的关键词 me 会被 theme_listen 这类文件名误中。
-      const matchOrder: number[] = [3, 4, 0, 1, 2];
+        ['mine', 'me', 'user', 'profile'], ['listen', 'audio', 'headphone'], ['footprint', 'history', 'stats'],
+        ['hub', 'plugin', 'apps', '轻应用']];
+      // 先认“听”“足迹”“轻应用”：mine 的关键词 me 会被 theme_listen 这类文件名误中。
+      const matchOrder: number[] = [3, 4, 5, 0, 1, 2];
       const leftover: string[] = [];
       for (const uri of uris) {
         const name = SchemeAssetService.fileName(uri).toLowerCase();
@@ -955,15 +963,16 @@ export class SchemeAssetService {
   private static putNavigationIcon(record: ThemePackRecord, key: string, path: string, dark: boolean): void {
     const navigation = record.parts.navigation;
     if (!navigation) return;
-    const fields = navigation as Object as Record<string, string>;
     if (!dark) {
-      fields[key] = path;
+      setNavigationSlotValue(navigation, key, path);
       return;
     }
     const darkSet = record.parts.navigationDark || new ThemePackageNavigation();
-    (darkSet as Object as Record<string, string>)[key] = path;
+    setNavigationSlotValue(darkSet, key, path);
     record.parts.navigationDark = darkSet;
-    if (!key.endsWith('Selected') && !fields[key]) fields[key] = path;
+    if (!navigationSlotSelected(key) && !navigationSlotValue(navigation, key)) {
+      setNavigationSlotValue(navigation, key, path);
+    }
   }
 
   /** 朗读面板插画；天空色、面板底色和柔光色从方案当前配色推出来。 */
@@ -1386,12 +1395,13 @@ export class SchemeAssetService {
   }
 
   /**
-   * 单个导航图标（key 是 bookshelf / exploreSelected 这类字段名）。三个普通图标不必一次传齐：
-   * 没传的页签显示基底主题的图标，传齐三个之前分享导出时不带导航图标。dark 为 true 时只换深色模式的这一个。
+   * 单个导航图标（key 是 bookshelf / exploreSelected / hub 这类字段名，插件页签是 navigationPluginSlot 的格子名）。
+   * 三个普通图标不必一次传齐：没传的页签显示基底主题的图标，传齐三个之前分享导出时不带这三个图标。
+   * dark 为 true 时只换深色模式的这一个。
    */
   static async setNavigationIcon(context: Context, schemeId: string, key: string, uri: string,
     baseTheme: string, dark: boolean = false): Promise<SchemeAssetResult> {
-    if (!NAVIGATION_ICON_KEYS.includes(key)) throw new Error('未知的导航图标');
+    if (!isNavigationSlot(key)) throw new Error('未知的导航图标');
     return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
       if (!record.parts.navigation) SchemeAssetService.rememberNavigationFallback(record, baseTheme);
       const navigation = record.parts.navigation || new ThemePackageNavigation();
@@ -1410,17 +1420,16 @@ export class SchemeAssetService {
     dark: boolean = false): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       const navigation = record.parts.navigation;
-      if (!navigation || !NAVIGATION_ICON_KEYS.includes(key)) return;
+      if (!navigation || !isNavigationSlot(key)) return;
       if (dark) {
         const darkSet = record.parts.navigationDark;
         if (!darkSet) return;
-        (darkSet as Object as Record<string, string>)[key] = '';
+        setNavigationSlotValue(darkSet, key, '');
         if (navigationIsEmpty(darkSet)) record.parts.navigationDark = null;
         return;
       }
-      (navigation as Object as Record<string, string>)[key] = '';
-      if (!navigation.bookshelf && !navigation.explore && !navigation.mine && !navigation.listen &&
-        !navigation.footprint) {
+      setNavigationSlotValue(navigation, key, '');
+      if (!SchemeAssetService.navigationHasNormalIcon(navigation)) {
         record.parts.navigation = null;
         record.parts.navigationDark = null;
       }
@@ -1440,14 +1449,36 @@ export class SchemeAssetService {
       BuiltinThemeRegistry.findById(sourceThemeId).navigation.iconPackId : '';
   }
 
+  /** 还有没有普通图标（页签的或插件页签的）；只剩选中态时整套就没用了。 */
+  private static navigationHasNormalIcon(navigation: ThemePackageNavigation): boolean {
+    if (navigation.bookshelf || navigation.explore || navigation.mine || navigation.listen || navigation.footprint ||
+      navigation.hub) {
+      return true;
+    }
+    return navigationPluginKeys(navigation).some((key: string): boolean =>
+      !!navigationPluginIcon(navigation, key, false));
+  }
+
   static navigationLabel(key: string): string {
-    const tab = key.replace('Selected', '');
+    const selected = navigationSlotSelected(key) ? '选中' : '';
+    const pluginKey = navigationSlotPluginKey(key);
+    if (pluginKey) return `${SchemeAssetService.navigationPluginTitle(pluginKey)}${selected}图标`;
+    const tab = navigationSlotNormal(key);
     let name = '书架';
     if (tab === 'explore') name = '发现';
     else if (tab === 'mine') name = '我的';
     else if (tab === 'listen') name = '听';
     else if (tab === 'footprint') name = '足迹';
-    return `${name}${key.endsWith('Selected') ? '选中' : ''}图标`;
+    else if (tab === 'hub') name = '轻应用';
+    return `${name}${selected}图标`;
+  }
+
+  /**
+   * 插件页签图标键（插件 ID 或“插件 ID:页签 ID”）显示的名字。开源轻页没有插件页签，直接显示键本身；
+   * 这些图标只随主题包原样保留，在万象轻页里生效。
+   */
+  static navigationPluginTitle(pluginKey: string): string {
+    return pluginKey;
   }
 
   static async setReaderImageFit(context: Context, schemeId: string, darkMode: boolean,

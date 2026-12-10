@@ -904,6 +904,121 @@ test('v2 theme: dark-mode bubble art, shelf frame, nav icons and comment bubbles
   assert.equal(decode(noNav).navigationDark, null);
 });
 
+test('navigation: hub and plugin tab icons, packs without the three base icons', () => {
+  const manifest = withAssets(manifestV2(), PARTS_FILES);
+  const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;
+  const byPath = parts => format.mapPartsAssetRefs(parts, ref => format.findAsset(manifest, format.assetIdFromRef(ref)).path);
+  assert.equal(format.ThemePackageFeatures.KNOWN.includes('navigation-partial-v1'), true);
+
+  // 老主题包读出来一模一样：没有轻应用和插件页签图标，导出也不多出 plugins。
+  const legacy = byPath(decode(partsJson()));
+  assert.equal(legacy.navigation.hub, '');
+  assert.equal(legacy.navigation.hubSelected, '');
+  assert.deepEqual({ ...legacy.navigation.plugins }, {});
+  assert.equal(format.partsUseNavigationPartial(legacy), false);
+  const legacyNav = format.encodeParts(legacy).navigation;
+  assert.equal('plugins' in legacyNav, false);
+  assert.equal(legacyNav.bookshelf, 'assets/nav_bookshelf.svg');
+
+  // 三个都齐时可以再加轻应用和插件页签的图标。
+  const full = partsJson();
+  full.navigation.hub = 'assets/cap.svg';
+  full.navigation.hubSelected = 'assets/cover_01.jpg';
+  full.navigation.plugins = {
+    'com.example.weather': { icon: 'assets/frame.svg' },
+    'com.example.weather:radar': { icon: 'assets/logo.svg', iconSelected: 'assets/cover_02.jpg' },
+    'com.example.empty': {}
+  };
+  full.navigationDark = { hub: 'assets/reader_tl.svg', plugins: { 'com.example.weather': { iconSelected: 'assets/reader_br.svg' } } };
+  const parts = byPath(decode(full));
+  assert.equal(parts.navigation.hub, 'assets/cap.svg');
+  assert.equal(parts.navigation.hubSelected, 'assets/cover_01.jpg');
+  assert.deepEqual(format.navigationPluginKeys(parts.navigation), ['com.example.weather', 'com.example.weather:radar'],
+    'keys without icons are dropped');
+  assert.equal(format.navigationPluginIcon(parts.navigation, 'com.example.weather:radar', true), 'assets/cover_02.jpg');
+  assert.equal(format.navigationPluginIcon(parts.navigation, 'com.example.weather', true), '');
+  assert.equal(parts.navigationDark.hub, 'assets/reader_tl.svg');
+  assert.equal(format.navigationPluginIcon(parts.navigationDark, 'com.example.weather', true), 'assets/reader_br.svg');
+  const refs = format.partsAssetRefs(parts);
+  for (const path of ['assets/cap.svg', 'assets/frame.svg', 'assets/cover_02.jpg', 'assets/reader_br.svg']) {
+    assert.equal(refs.includes(path), true, path);
+  }
+  const encoded = format.encodeParts(parts);
+  assert.equal(encoded.navigation.hub, 'assets/cap.svg');
+  assert.deepEqual(encoded.navigation.plugins, {
+    'com.example.weather': { icon: 'assets/frame.svg' },
+    'com.example.weather:radar': { icon: 'assets/logo.svg', iconSelected: 'assets/cover_02.jpg' }
+  });
+  assert.deepEqual(encoded.navigationDark, { hub: 'assets/reader_tl.svg',
+    plugins: { 'com.example.weather': { iconSelected: 'assets/reader_br.svg' } } });
+  assert.equal(format.partsUseNavigationPartial(parts), false);
+
+  // 只换轻应用 / 插件页签：不用给书架、发现、我的，导出要声明 navigation-partial-v1。
+  const partial = partsJson();
+  partial.navigation = { hub: 'assets/cap.svg', plugins: { 'com.example.weather': { icon: 'assets/frame.svg' } } };
+  const partialParts = byPath(decode(partial));
+  assert.equal(partialParts.navigation.bookshelf, '');
+  assert.equal(partialParts.navigation.hub, 'assets/cap.svg');
+  assert.equal(format.partsUseNavigationPartial(partialParts), true);
+  assert.equal(format.describeParts(partialParts).includes('导航图标'), true);
+  const partialEncoded = format.encodeParts(partialParts).navigation;
+  assert.equal(partialEncoded.hub, 'assets/cap.svg');
+  assert.deepEqual(partialEncoded.plugins, { 'com.example.weather': { icon: 'assets/frame.svg' } });
+  // 编码后能原样读回。
+  const reread = byPath(decode({ ...partsJson(), navigation: partialEncoded }));
+  assert.equal(reread.navigation.hub, 'assets/cap.svg');
+  assert.deepEqual(format.navigationPluginKeys(reread.navigation), ['com.example.weather']);
+
+  const broken = (navigation, pattern) => {
+    const json = partsJson();
+    json.navigation = navigation;
+    assert.throws(() => decode(json), pattern);
+  };
+  // 三个基础图标给了一部分仍然不行；一个图标都没有也不行。
+  broken({ bookshelf: 'assets/nav_bookshelf.svg', hub: 'assets/cap.svg' }, /bookshelf、explore、mine 三个图标/);
+  broken({ labels: 'hidden' }, /至少要有一个图标/);
+  broken({ plugins: { 'com.example.empty': {} } }, /至少要有一个图标/);
+  broken({ plugins: { 'Bad Key': { icon: 'assets/cap.svg' } } }, /plugins 的键/);
+  broken({ plugins: { 'ab': { icon: 'assets/cap.svg' } } }, /plugins 的键/);
+  broken({ plugins: { 'com.example.weather:': { icon: 'assets/cap.svg' } } }, /plugins 的键/);
+  broken({ plugins: { 'com.example.weather': 'assets/cap.svg' } }, /格式不对/);
+  broken({ plugins: { 'com.example.weather': { icon: 'assets/missing.svg' } } }, /引用的素材不存在/);
+  broken({ hub: 'assets/cover_01.jpg', plugins: Object.fromEntries(Array.from({ length: 33 },
+    (_, i) => [`com.example.p${i}`, { icon: 'assets/cap.svg' }])) }, /最多 32 个/);
+
+  // 编辑器格子：普通页签是字段名，插件页签是 plugin:<键>，选中态加 #selected。
+  assert.equal(format.isNavigationSlot('hub'), true);
+  assert.equal(format.isNavigationSlot('hubSelected'), true);
+  assert.equal(format.isNavigationSlot('nope'), false);
+  const slot = format.navigationPluginSlot('com.example.weather:radar', true);
+  assert.equal(slot, 'plugin:com.example.weather:radar#selected');
+  assert.equal(format.isNavigationSlot(slot), true);
+  assert.equal(format.navigationSlotPluginKey(slot), 'com.example.weather:radar');
+  assert.equal(format.navigationSlotSelected(slot), true);
+  assert.equal(format.navigationSlotNormal(slot), 'plugin:com.example.weather:radar');
+  assert.equal(format.navigationSlotNormal('hubSelected'), 'hub');
+  assert.equal(format.navigationSlotPluginKey('plugin:Bad Key'), '');
+  const nav = new format.ThemePackageNavigation();
+  format.setNavigationSlotValue(nav, slot, 'x.svg');
+  format.setNavigationSlotValue(nav, 'hub', 'h.svg');
+  assert.equal(format.navigationSlotValue(nav, slot), 'x.svg');
+  assert.equal(format.navigationSlotValue(nav, 'plugin:com.example.weather:radar'), '');
+  assert.equal(nav.hub, 'h.svg');
+  assert.equal(format.navigationIsEmpty(nav), false);
+  format.setNavigationSlotValue(nav, slot, '');
+  format.setNavigationSlotValue(nav, 'hub', '');
+  assert.deepEqual({ ...nav.plugins }, {}, 'clearing both icons removes the key');
+  assert.equal(format.navigationIsEmpty(nav), true);
+  // 本机旧记录里没有 plugins 字段。
+  const old = JSON.parse(JSON.stringify(legacy));
+  delete old.navigation.plugins;
+  assert.deepEqual(format.navigationPluginKeys(old.navigation), []);
+  assert.equal(format.navigationIsEmpty(old.navigation), false);
+  assert.deepEqual({ ...format.mapPartsAssetRefs(old, ref => ref).navigation.plugins }, {});
+  format.setNavigationSlotValue(old.navigation, format.navigationPluginSlot('com.example.weather', false), 'y.svg');
+  assert.equal(format.navigationPluginIcon(old.navigation, 'com.example.weather', false), 'y.svg');
+});
+
 test('chapter head: decode, per-mode fallback, refs, encode, pack:self', () => {
   const manifest = withAssets(manifestV2(), PARTS_FILES);
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;
