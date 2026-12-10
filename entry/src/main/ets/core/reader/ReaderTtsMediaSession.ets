@@ -348,8 +348,10 @@ export class ReaderTtsMediaSession {
     const metadata: avSession.AVMetadata = {
       assetId: `${chapterAssetId(info.chapterIndex)}_${info.pageIndex}_${this.mediaImageIdentity()}`,
       title: info.bookName || '朗读',
-      subtitle: info.subtitle,
-      artist: info.author || '阅读',
+      // 锁屏卡片第二行把 artist 和 subtitle 连起来滚动显示，以前是“作者 + 章节进度”，翻一页变一次。
+      // 改成只显示当前章节名，换章才变；没有章节名时仍显示作者。
+      subtitle: info.chapterTitle ? '' : info.subtitle,
+      artist: info.chapterTitle || info.author || '阅读',
       author: info.author || '阅读',
       album: info.bookName || '听书',
       duration: info.duration,
