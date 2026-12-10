@@ -140,6 +140,95 @@ class ReaderV2PendingLayout extends Error {
   }
 }
 
+/**
+ * 按位置查正则样式的索引。styleAt / requestedWeightAt / 装饰预留每个分界、每段字形都要查一次，逐条扫整段的样式时，
+ * 一大段里有几千处命中（整章没分段、对话或人名很多）就成了“分界数 × 命中数”，一页能排好几秒把主线程卡死。
+ * 把所有起止点切成互不重叠的小段，每小段记下盖住它的样式（保持原顺序，先后优先级不变），查询只要二分一次。
+ */
+class ReaderV2StyleIndex {
+  private static readonly cache: WeakMap<ReaderV2SpanStyleRange[], ReaderV2StyleIndex> =
+    new WeakMap<ReaderV2SpanStyleRange[], ReaderV2StyleIndex>();
+  private static readonly EMPTY: ReaderV2SpanStyleRange[] = [];
+  private readonly size: number;
+  private readonly points: number[] = [];
+  private readonly covering: ReaderV2SpanStyleRange[][] = [];
+  /** 装饰预留的归属字：起点前一个字（leading）与末字（trailing）。 */
+  private readonly leadOwners: Map<number, ReaderV2SpanStyleRange[]> = new Map<number, ReaderV2SpanStyleRange[]>();
+  private readonly trailOwners: Map<number, ReaderV2SpanStyleRange[]> = new Map<number, ReaderV2SpanStyleRange[]>();
+
+  /** 同一份样式数组只建一次；数组长度变了（被追加过）就重建。 */
+  static of(styles: ReaderV2SpanStyleRange[]): ReaderV2StyleIndex {
+    const cached = ReaderV2StyleIndex.cache.get(styles);
+    if (cached && cached.size === styles.length) return cached;
+    const index = new ReaderV2StyleIndex(styles);
+    ReaderV2StyleIndex.cache.set(styles, index);
+    return index;
+  }
+
+  private constructor(styles: ReaderV2SpanStyleRange[]) {
+    this.size = styles.length;
+    const raw: number[] = [];
+    for (const style of styles) {
+      if (style.end <= style.start) continue;
+      raw.push(style.start, style.end);
+    }
+    raw.sort((a: number, b: number): number => a - b);
+    for (const point of raw) {
+      if (this.points.length === 0 || this.points[this.points.length - 1] !== point) this.points.push(point);
+    }
+    for (let i = 0; i < this.points.length; i++) this.covering.push([]);
+    for (const style of styles) {
+      if (style.end <= style.start) continue;
+      for (let i = this.segmentAt(style.start); i >= 0 && i < this.points.length - 1 && this.points[i] < style.end; i++) {
+        this.covering[i].push(style);
+      }
+      if (style.repeatCaps || !ReaderV2BubbleFrame.decorates(style)) continue;
+      ReaderV2StyleIndex.add(this.leadOwners, style.start - 1, style);
+      ReaderV2StyleIndex.add(this.trailOwners, style.end - 1, style);
+    }
+  }
+
+  private static add(map: Map<number, ReaderV2SpanStyleRange[]>, key: number, style: ReaderV2SpanStyleRange): void {
+    const list = map.get(key);
+    if (list) list.push(style);
+    else map.set(key, [style]);
+  }
+
+  /** 最后一个不大于 offset 的分界点下标；都比它大时 -1。 */
+  private segmentAt(offset: number): number {
+    let low = 0;
+    let high = this.points.length - 1;
+    let found = -1;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      if (this.points[mid] <= offset) {
+        found = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return found;
+  }
+
+  /** 盖住 offset 的样式（start <= offset < end），顺序同原数组。 */
+  at(offset: number): ReaderV2SpanStyleRange[] {
+    const segment = this.segmentAt(offset);
+    if (segment < 0 || segment >= this.points.length - 1) return ReaderV2StyleIndex.EMPTY;
+    return this.covering[segment];
+  }
+
+  /** 以 offset 为起点前一个字的装饰样式（不含每行重复端饰的）。 */
+  leadingOwnedBy(offset: number): ReaderV2SpanStyleRange[] {
+    return this.leadOwners.get(offset) ?? ReaderV2StyleIndex.EMPTY;
+  }
+
+  /** 以 offset 为末字的装饰样式（不含每行重复端饰的）。 */
+  trailingOwnedBy(offset: number): ReaderV2SpanStyleRange[] {
+    return this.trailOwners.get(offset) ?? ReaderV2StyleIndex.EMPTY;
+  }
+}
+
 class ReaderV2ParagraphCache {
   ready: Map<string, graphicsText.Paragraph> = new Map<string, graphicsText.Paragraph>();
   measurements: Map<graphicsText.Paragraph, ReaderV2MeasuredBlock> =
@@ -1705,8 +1794,8 @@ export class ReaderV2Paginator {
       }
     }
     const numberLead = block.titleLead && snapshot.chapterHead.numberColor !== 0;
-    for (const style of regexStyles) {
-      if (style.overlay || absoluteOffset < style.start || absoluteOffset >= style.end) continue;
+    for (const style of ReaderV2StyleIndex.of(regexStyles).at(absoluteOffset)) {
+      if (style.overlay) continue;
       if (style.fontSizePx > 0) base.fontSize = style.fontSizePx;
       if (style.fontFamily) base.fontFamilies = [style.fontFamily];
       // 主题的序号行颜色优先于标题强调和正则规则的文字色（与主题预览一致），背景、阴影等仍照常。
@@ -1807,8 +1896,7 @@ export class ReaderV2Paginator {
       offset < document.actions[actionIndex].displayEnd) return fallback;
     let weight = fallback;
     let based = false;
-    for (const style of regexStyles) {
-      if (offset < style.start || offset >= style.end) continue;
+    for (const style of ReaderV2StyleIndex.of(regexStyles).at(offset)) {
       if (style.overlay) {
         if (style.fontWeight > 0) return style.fontWeight;
       } else if (!based) {
@@ -1823,8 +1911,8 @@ export class ReaderV2Paginator {
   private static applyOverlayColor(base: graphicsText.TextStyle, offset: number,
     regexStyles: ReaderV2SpanStyleRange[], numberLead: boolean): void {
     if (numberLead) return;
-    for (const style of regexStyles) {
-      if (!style.overlay || offset < style.start || offset >= style.end) continue;
+    for (const style of ReaderV2StyleIndex.of(regexStyles).at(offset)) {
+      if (!style.overlay) continue;
       if (style.colorEnabled || style.color !== 0) base.color = ReaderV2Paginator.graphicsColor(style.color);
       return;
     }
@@ -1835,18 +1923,17 @@ export class ReaderV2Paginator {
     let reservation = 0;
     const blockStart = block.displayStart;
     const blockEnd = block.displayStart + block.text.length;
-    for (const style of regexStyles) {
-      if (style.repeatCaps || !ReaderV2BubbleFrame.decorates(style) || style.end <= blockStart ||
-        style.start >= blockEnd) continue;
-      // The leading cap uses spacing after the preceding character. At a true paragraph boundary there is no
-      // preceding glyph, so the painter clips that cap to the content edge instead of moving source offsets.
-      // A theme frame adds its end width inside the cap, so the text never sits under the frame's end pieces.
-      if (style.start > blockStart && absoluteOffset === style.start - 1) {
-        reservation = Math.max(reservation, ReaderV2BubbleFrame.leadingReservation(style));
-      }
-      if (absoluteOffset === style.end - 1) {
-        reservation = Math.max(reservation, ReaderV2BubbleFrame.trailingReservation(style));
-      }
+    const index = ReaderV2StyleIndex.of(regexStyles);
+    // The leading cap uses spacing after the preceding character. At a true paragraph boundary there is no
+    // preceding glyph, so the painter clips that cap to the content edge instead of moving source offsets.
+    // A theme frame adds its end width inside the cap, so the text never sits under the frame's end pieces.
+    for (const style of index.leadingOwnedBy(absoluteOffset)) {
+      if (style.end <= blockStart || style.start >= blockEnd || style.start <= blockStart) continue;
+      reservation = Math.max(reservation, ReaderV2BubbleFrame.leadingReservation(style));
+    }
+    for (const style of index.trailingOwnedBy(absoluteOffset)) {
+      if (style.end <= blockStart || style.start >= blockEnd) continue;
+      reservation = Math.max(reservation, ReaderV2BubbleFrame.trailingReservation(style));
     }
     return reservation;
   }
