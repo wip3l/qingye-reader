@@ -63,6 +63,8 @@ class ParagraphBuilder {
         finish();
       },
       getLineCount() { return this.lines.length; },
+      getMaxWidth() { return this.width; },
+      getAlphabeticBaseline() { return this.lines.length ? this.lines[0].baseline : 0; },
       getLineMetrics(index) { return index === undefined ? this.lines : this.lines[index]; },
       getRectsForPlaceholders() { return []; },
       paint() {},
@@ -108,6 +110,9 @@ try {
       readerTitleStyleRaw = '';
       getTitleReaderFontFamily() { return ''; }
       getRegexTextSlices() { return this.testSlices || []; }
+      // 正则命中由 testSlices 直接给出，规则只要“有”；本书人名上色按没有算。
+      getRegexRules() { return this.testSlices ? [{}] : []; }
+      getReaderNameRules() { return []; }
       ${method('buildReaderV2RegexStyles')}
     }
     globalThis.titleApi = { ReaderV2ChapterHeadStyle, ReaderTitleSplit, ReaderTitleStyleCodec, ReaderTitleStyleSettings,
@@ -600,6 +605,27 @@ ${'雨停的时候他把伞靠在门边问柜台后的老人这本账簿是谁�
     'without a frame or cap the run stays a native text background');
   assert(lead > 10 && bodyFrames[0].frameRect.right - bodyFrames[0].frameRect.left > lead);
   console.log('PASS: theme frames align to a fixed text band, enclose title lines and cut flat at body line breaks');
+
+  // 主题包给的离前字、后字距离（字号的倍数）：推开前后文字、边框本身不变；段首（行首）那一侧不留，负数往字上压。
+  const gapFrame = (from, to, gaps) => {
+    const style = Object.assign(new Style(body.displayStart + from, body.displayStart + to), decorated[0], frameFields,
+      { start: body.displayStart + from, end: body.displayStart + to, repeatCaps: false, frameCut: true }, gaps);
+    const frames = Paginator.layoutContinuous(longDoc, snapshot, [style]).fragments
+      .flatMap(fragment => fragment.regexBubbleSegments);
+    assert.equal(frames.length, 1, 'a short framed run stays on one line');
+    return { rect: frames[0].frameRect, font: style.fontSizePx };
+  };
+  const gapFlush = gapFrame(3, 6, {});
+  const gapSpaced = gapFrame(3, 6, { frameGapBefore: 0.4, frameGapAfter: 0.3 });
+  const gapTucked = gapFrame(3, 6, { frameGapBefore: -0.2, frameGapAfter: -0.2 });
+  const frameWidth = (rect) => rect.right - rect.left;
+  assert(Math.abs(gapSpaced.rect.left - gapFlush.rect.left - 0.4 * gapFlush.font) < 0.5, 'the gap before pushes the frame right');
+  assert(Math.abs(frameWidth(gapSpaced.rect) - frameWidth(gapFlush.rect)) < 0.5, 'gaps never stretch the frame');
+  assert(Math.abs(gapTucked.rect.left - gapFlush.rect.left + 0.2 * gapFlush.font) < 0.5, 'a negative gap tucks the frame in');
+  const atStart = gapFrame(0, 3, {});
+  const atStartSpaced = gapFrame(0, 3, { frameGapBefore: 0.6 });
+  assert(Math.abs(atStartSpaced.rect.left - atStart.rect.left) < 0.5, 'no gap before a frame that opens the paragraph');
+  console.log('PASS: theme frame gaps push neighbouring text without stretching the frame, none at the paragraph start');
 
   const singleInput = new Input();
   singleInput.viewportWidthPx = 320; singleInput.viewportHeightPx = 900;

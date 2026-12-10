@@ -1118,6 +1118,12 @@ export class ThemePackageBubble {
   frameBand: number = 0;
   /** 文字带相对字形中心上下挪动多少，按字号的比例，正数往下，最多 ±BUBBLE_FRAME_SHIFT_MAX。 */
   frameShift: number = 0;
+  /**
+   * 气泡离前面、后面的字多远，按字号的比例（BUBBLE_FRAME_GAP_MIN–MAX），加在边框端头之外；负数往字上压。
+   * 气泡在行首、行尾时那一侧不留。旧版本忽略，照 0 画。
+   */
+  frameGapBefore: number = 0;
+  frameGapAfter: number = 0;
 }
 
 /** 拉伸线每一项允许的范围：两端合起来、上下合起来都不能吃掉整张图。 */
@@ -1137,6 +1143,15 @@ export function normalizeBubbleFrameBand(value: number | null | undefined): numb
 /** 实际用的文字带倍数。 */
 export function bubbleFrameBandOrDefault(value: number | null | undefined): number {
   return normalizeBubbleFrameBand(value) || BUBBLE_FRAME_BAND_DEFAULT;
+}
+
+export const BUBBLE_FRAME_GAP_MIN: number = -0.2;
+export const BUBBLE_FRAME_GAP_MAX: number = 0.6;
+
+export function normalizeBubbleFrameGap(value: number | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value)) return 0;
+  const clamped = Math.round(Math.max(BUBBLE_FRAME_GAP_MIN, Math.min(BUBBLE_FRAME_GAP_MAX, value)) * 100) / 100;
+  return clamped === 0 ? 0 : clamped;
 }
 
 export function normalizeBubbleFrameShift(value: number | null | undefined): number {
@@ -1182,6 +1197,8 @@ function copyBubbleFrame(target: ThemePackageBubble, source: ThemePackageBubble)
   target.frameTint = source.frameTint === true;
   target.frameBand = normalizeBubbleFrameBand(source.frameBand);
   target.frameShift = normalizeBubbleFrameShift(source.frameShift);
+  target.frameGapBefore = normalizeBubbleFrameGap(source.frameGapBefore);
+  target.frameGapAfter = normalizeBubbleFrameGap(source.frameGapAfter);
 }
 
 /**
@@ -1219,7 +1236,9 @@ function sameBubbleFrame(a: ThemePackageBubble, b: ThemePackageBubble): boolean 
     JSON.stringify(normalizeBubbleFrameSlice(b.frameSlice)) && (a.frameRepeat || '') === (b.frameRepeat || '') &&
     (a.frameBreak || '') === (b.frameBreak || '') && (a.frameTint === true) === (b.frameTint === true) &&
     normalizeBubbleFrameBand(a.frameBand) === normalizeBubbleFrameBand(b.frameBand) &&
-    normalizeBubbleFrameShift(a.frameShift) === normalizeBubbleFrameShift(b.frameShift);
+    normalizeBubbleFrameShift(a.frameShift) === normalizeBubbleFrameShift(b.frameShift) &&
+    normalizeBubbleFrameGap(a.frameGapBefore) === normalizeBubbleFrameGap(b.frameGapBefore) &&
+    normalizeBubbleFrameGap(a.frameGapAfter) === normalizeBubbleFrameGap(b.frameGapAfter);
 }
 
 /**
@@ -2149,6 +2168,8 @@ function decodeBubble(bubble: Record<string, Object>, manifest: ThemePackageMani
   result.frameTint = bubble['frameTint'] === true;
   result.frameBand = normalizeBubbleFrameBand(numberField(bubble, 'frameBand'));
   result.frameShift = normalizeBubbleFrameShift(numberField(bubble, 'frameShift'));
+  result.frameGapBefore = normalizeBubbleFrameGap(numberField(bubble, 'frameGapBefore'));
+  result.frameGapAfter = normalizeBubbleFrameGap(numberField(bubble, 'frameGapAfter'));
   return result;
 }
 
@@ -2167,6 +2188,10 @@ export function encodeBubble(bubble: ThemePackageBubble): Record<string, Object>
     if (band) record['frameBand'] = band;
     const shift = normalizeBubbleFrameShift(bubble.frameShift);
     if (shift) record['frameShift'] = shift;
+    const gapBefore = normalizeBubbleFrameGap(bubble.frameGapBefore);
+    if (gapBefore) record['frameGapBefore'] = gapBefore;
+    const gapAfter = normalizeBubbleFrameGap(bubble.frameGapAfter);
+    if (gapAfter) record['frameGapAfter'] = gapAfter;
   }
   return record;
 }

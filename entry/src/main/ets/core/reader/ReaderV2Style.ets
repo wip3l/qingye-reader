@@ -47,6 +47,9 @@ export class ReaderV2SpanStyleRange {
   frameBand: number = 1.36;
   /** Band offset from the glyph centre as a fraction of fontSizePx; positive moves it down. */
   frameShift: number = 0;
+  /** Extra space between the frame and the text before / after it, as a fraction of fontSizePx (may be negative). */
+  frameGapBefore: number = 0;
+  frameGapAfter: number = 0;
 
   /**
    * 叠加层：落在另一条规则的命中里（如对话里的人名），只换文字颜色和粗细；字号、字体、背景、气泡仍由底下那条决定，
@@ -133,9 +136,22 @@ export class ReaderV2BubbleFrame {
     return style.decorationEnabled && (style.decorationSizePx > 0 || !!style.frameAsset);
   }
 
-  /** Space owned by the character before the run: cap outside, frame end inside. */
+  /**
+   * Theme-set gap between the frame (with its cap) and the neighbouring text. It lives in the same letter spacing as
+   * the reservation, so at a line start / end it falls on the line edge and shows nothing.
+   */
+  static gapBeforePx(style: ReaderV2SpanStyleRange): number {
+    return style.frameAsset ? style.frameGapBefore * Math.max(1, style.fontSizePx) : 0;
+  }
+
+  static gapAfterPx(style: ReaderV2SpanStyleRange): number {
+    return style.frameAsset ? style.frameGapAfter * Math.max(1, style.fontSizePx) : 0;
+  }
+
+  /** Space owned by the character before the run: gap, then cap outside, frame end inside. */
   static leadingReservation(style: ReaderV2SpanStyleRange): number {
-    return (style.decorationSizePx > 0 ? style.decorationSizePx : 0) + ReaderV2BubbleFrame.leadPx(style);
+    return (style.decorationSizePx > 0 ? style.decorationSizePx : 0) + ReaderV2BubbleFrame.leadPx(style) +
+      ReaderV2BubbleFrame.gapBeforePx(style);
   }
 
   /**
@@ -161,6 +177,8 @@ export class ReaderV2BubbleFrame {
     style.frameTint = frame.tint;
     style.frameBand = frame.band > 0 ? frame.band : ReaderV2BubbleFrame.BAND_EM;
     style.frameShift = frame.shift;
+    style.frameGapBefore = frame.gapBefore;
+    style.frameGapAfter = frame.gapAfter;
   }
 
   static copyFrame(target: ReaderV2SpanStyleRange, source: ReaderV2SpanStyleRange): void {
@@ -175,9 +193,12 @@ export class ReaderV2BubbleFrame {
     target.frameTint = source.frameTint;
     target.frameBand = source.frameBand;
     target.frameShift = source.frameShift;
+    target.frameGapBefore = source.frameGapBefore;
+    target.frameGapAfter = source.frameGapAfter;
   }
 
   static trailingReservation(style: ReaderV2SpanStyleRange): number {
-    return (style.decorationSizePx > 0 ? style.decorationSizePx : 0) + ReaderV2BubbleFrame.trailPx(style);
+    return (style.decorationSizePx > 0 ? style.decorationSizePx : 0) + ReaderV2BubbleFrame.trailPx(style) +
+      ReaderV2BubbleFrame.gapAfterPx(style);
   }
 }

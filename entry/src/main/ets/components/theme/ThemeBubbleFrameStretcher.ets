@@ -6,6 +6,8 @@ import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import {
   BUBBLE_FRAME_BAND_MAX,
   BUBBLE_FRAME_BAND_MIN,
+  BUBBLE_FRAME_GAP_MAX,
+  BUBBLE_FRAME_GAP_MIN,
   BUBBLE_FRAME_SHIFT_MAX,
   BUBBLE_FRAME_SLICE_MAX,
   bubbleFrameBandOrDefault,
@@ -14,6 +16,7 @@ import {
   bubbleFrameSliceOrDefault,
   normalizeBubbleFrameBand,
   normalizeBubbleFrameShift,
+  normalizeBubbleFrameGap,
   ThemePackageBubble,
   ThemePackageBubbleSlice
 } from '../../theme/share/ThemePackageFormat';
@@ -61,6 +64,9 @@ export struct ThemeBubbleFrameStretcher {
   @State private band: number = 1.36;
   /** 文字带上下挪动，按字号的比例，正数往下。 */
   @State private shift: number = 0;
+  /** 离前字、后字的距离，按字号的比例。 */
+  @State private gapBefore: number = 0;
+  @State private gapAfter: number = 0;
   @State private areaWidth: number = 0;
   @State private previewHeight: number = BubbleFramePreviewPainter.LINE * 3 + BubbleFramePreviewPainter.PADDING;
   private startValue: number = 0;
@@ -74,6 +80,8 @@ export struct ThemeBubbleFrameStretcher {
     this.tint = settings.frameTint === true;
     this.band = bubbleFrameBandOrDefault(settings.frameBand);
     this.shift = normalizeBubbleFrameShift(settings.frameShift);
+    this.gapBefore = normalizeBubbleFrameGap(settings.frameGapBefore);
+    this.gapAfter = normalizeBubbleFrameGap(settings.frameGapAfter);
     this.decode();
   }
 
@@ -157,6 +165,20 @@ export struct ThemeBubbleFrameStretcher {
                   this.shift = value / 100;
                   this.drawPreview();
                 })
+              this.sliderRow('距离前字', (): string => this.gapLabel(this.gapBefore), Math.round(this.gapBefore * 100),
+                Math.round(BUBBLE_FRAME_GAP_MIN * 100), Math.round(BUBBLE_FRAME_GAP_MAX * 100), 2, (value: number) => {
+                  this.gapBefore = value / 100;
+                  this.drawPreview();
+                })
+              this.sliderRow('距离后字', (): string => this.gapLabel(this.gapAfter), Math.round(this.gapAfter * 100),
+                Math.round(BUBBLE_FRAME_GAP_MIN * 100), Math.round(BUBBLE_FRAME_GAP_MAX * 100), 2, (value: number) => {
+                  this.gapAfter = value / 100;
+                  this.drawPreview();
+                })
+              Text('气泡在行首、行尾时，那一侧不留距离')
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor('#9DA5AE')
+                .width('100%')
             }
             .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
           }
@@ -310,6 +332,13 @@ export struct ThemeBubbleFrameStretcher {
     .width('100%')
   }
 
+  /** 前后距离按字号算：0 是紧挨着边框端头，负数往字上压。 */
+  gapLabel(value: number): string {
+    const rounded = Math.round(value * 100) / 100;
+    if (rounded === 0) return '紧挨着';
+    return rounded < 0 ? `压进 ${Math.abs(rounded).toFixed(2)} 字` : `${rounded.toFixed(2)} 字`;
+  }
+
   shiftLabel(): string {
     const percent = Math.round(this.shift * 100);
     if (percent === 0) return '居中';
@@ -381,6 +410,8 @@ export struct ThemeBubbleFrameStretcher {
     settings.frameTint = this.tint;
     settings.frameBand = normalizeBubbleFrameBand(this.band);
     settings.frameShift = normalizeBubbleFrameShift(this.shift);
+    settings.frameGapBefore = normalizeBubbleFrameGap(this.gapBefore);
+    settings.frameGapAfter = normalizeBubbleFrameGap(this.gapAfter);
     return settings;
   }
 
@@ -440,6 +471,8 @@ export struct ThemeBubbleFrameStretcher {
     params.tint = this.tint;
     params.band = this.band;
     params.shift = this.shift;
+    params.gapBefore = this.gapBefore;
+    params.gapAfter = this.gapAfter;
     params.textColor = this.request.textColor;
     params.bubbleColor = this.request.bubbleColor;
     const height = BubbleFramePreviewPainter.draw(this.canvas, params, STRETCH_SAMPLE);

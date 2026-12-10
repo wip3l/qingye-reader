@@ -6,6 +6,7 @@ import {
   BubbleFrameRepeat,
   bubbleFrameSliceOrDefault,
   normalizeBubbleFrameShift,
+  normalizeBubbleFrameGap,
   ThemePackageBubble
 } from '../../theme/share/ThemePackageFormat';
 import { BubbleFramePreviewPainter, BubbleFramePreviewParams, BubbleFramePreviewPart } from './BubbleFramePreviewPainter';
@@ -143,6 +144,8 @@ export struct ThemeBubbleFramePreview {
     params.tint = this.settings.frameTint === true;
     params.band = bubbleFrameBandOrDefault(this.settings.frameBand);
     params.shift = normalizeBubbleFrameShift(this.settings.frameShift);
+    params.gapBefore = normalizeBubbleFrameGap(this.settings.frameGapBefore);
+    params.gapAfter = normalizeBubbleFrameGap(this.settings.frameGapAfter);
     params.capMap = this.capMap;
     // 与正文 decorationSizePx 同一规则：字号的 0.72 倍，夹在 15–22。
     params.capSize = Math.max(15, Math.min(22, this.fontSize * 0.72));

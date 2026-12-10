@@ -1748,7 +1748,7 @@ export class ReaderV2Paginator {
     snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[]): graphicsText.TextStyle {
     const base = ReaderV2Paginator.baseTextStyle(block, snapshot);
     const decorationReservation = ReaderV2Paginator.decorationReservationAfter(absoluteOffset, block, regexStyles);
-    if (decorationReservation > 0) base.letterSpacing = snapshot.letterSpacingPx + decorationReservation;
+    if (decorationReservation !== 0) base.letterSpacing = snapshot.letterSpacingPx + decorationReservation;
     const actionIndex = ReaderV2Paginator.firstActionWhoseEndExceeds(document.actions, absoluteOffset);
     if (actionIndex < document.actions.length) {
       const action = document.actions[actionIndex];
@@ -1920,7 +1920,9 @@ export class ReaderV2Paginator {
 
   private static decorationReservationAfter(absoluteOffset: number, block: ReaderV2Block,
     regexStyles: ReaderV2SpanStyleRange[]): number {
+    // 主题包给气泡设了负的前后距离时预留可以是负数（往字上压），所以按“有没有”而不是按大于 0 取。
     let reservation = 0;
+    let found = false;
     const blockStart = block.displayStart;
     const blockEnd = block.displayStart + block.text.length;
     const index = ReaderV2StyleIndex.of(regexStyles);
@@ -1929,11 +1931,15 @@ export class ReaderV2Paginator {
     // A theme frame adds its end width inside the cap, so the text never sits under the frame's end pieces.
     for (const style of index.leadingOwnedBy(absoluteOffset)) {
       if (style.end <= blockStart || style.start >= blockEnd || style.start <= blockStart) continue;
-      reservation = Math.max(reservation, ReaderV2BubbleFrame.leadingReservation(style));
+      const value = ReaderV2BubbleFrame.leadingReservation(style);
+      reservation = found ? Math.max(reservation, value) : value;
+      found = true;
     }
     for (const style of index.trailingOwnedBy(absoluteOffset)) {
       if (style.end <= blockStart || style.start >= blockEnd) continue;
-      reservation = Math.max(reservation, ReaderV2BubbleFrame.trailingReservation(style));
+      const value = ReaderV2BubbleFrame.trailingReservation(style);
+      reservation = found ? Math.max(reservation, value) : value;
+      found = true;
     }
     return reservation;
   }
@@ -2230,8 +2236,8 @@ export class ReaderV2Paginator {
     segment.frameLeadEnd = segment.leading || !style.frameCut;
     segment.frameTrailEnd = segment.trailing || !style.frameCut;
     let frameLeft = textLeft - (segment.frameLeadEnd ? leadW : 0);
-    // A run's real end already contains the cap + frame reservation in its last glyph advance.
-    let frameRight = segment.trailing && !style.repeatCaps ? textRight - capW :
+    // A run's real end already contains the cap + frame reservation (and the gap after it) in its last glyph advance.
+    let frameRight = segment.trailing && !style.repeatCaps ? textRight - capW - ReaderV2BubbleFrame.gapAfterPx(style) :
       textRight + (segment.frameTrailEnd ? trailW : 0);
     const rectLeft = Math.max(limitLeft, frameLeft - (segment.leading ? capW : 0));
     const rectRight = Math.min(limitRight, frameRight + (segment.trailing ? capW : 0));

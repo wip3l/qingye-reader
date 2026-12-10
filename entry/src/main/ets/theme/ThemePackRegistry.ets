@@ -18,6 +18,7 @@ import {
   bubbleFrameBandOrDefault,
   bubbleFrameSliceOrDefault,
   normalizeBubbleFrameShift,
+  normalizeBubbleFrameGap,
   bubbleFor,
   normalizeCommentBubble,
   commentBubbleFor,
@@ -59,6 +60,9 @@ export class ResolvedBubbleFrame {
   band: number = 1.36;
   /** 文字带上下挪动，按字号的比例，正数往下。 */
   shift: number = 0;
+  /** 离前字、后字的距离，按字号的比例（见 ThemePackageBubble.frameGapBefore）。 */
+  gapBefore: number = 0;
+  gapAfter: number = 0;
 }
 
 /** 安装在本机的主题包落盘记录（theme_packs/<packageId>/pack.json）：素材引用是包目录下的相对路径。 */
@@ -151,6 +155,8 @@ export class InstalledThemePackBubble {
   frameTint: boolean = false;
   frameBand: number = 0;
   frameShift: number = 0;
+  frameGapBefore: number = 0;
+  frameGapAfter: number = 0;
   private aspectValue: number = 0;
 
   /** 边框原图的宽 / 高，读不出来时按 3:1；第一次用到时才读文件头。 */
@@ -379,6 +385,8 @@ export class ThemePackRegistry {
     frame.tint = bubble.frameTint;
     frame.band = bubbleFrameBandOrDefault(bubble.frameBand);
     frame.shift = normalizeBubbleFrameShift(bubble.frameShift);
+    frame.gapBefore = normalizeBubbleFrameGap(bubble.frameGapBefore);
+    frame.gapAfter = normalizeBubbleFrameGap(bubble.frameGapAfter);
     return frame;
   }
 
@@ -672,6 +680,8 @@ export class ThemePackRegistry {
       bubble.frameTint = source.frameTint === true;
       bubble.frameBand = source.frameBand || 0;
       bubble.frameShift = source.frameShift || 0;
+      bubble.frameGapBefore = source.frameGapBefore || 0;
+      bubble.frameGapAfter = source.frameGapAfter || 0;
     }
     return bubble;
   }

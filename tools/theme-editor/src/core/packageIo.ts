@@ -719,7 +719,7 @@ export function normalizedParts(parts: Json): Json {
     const bubble = copy[key];
     if (!bubble || typeof bubble !== 'object') continue;
     if (!bubble.frame) {
-      for (const field of ['frameSlice', 'frameRepeat', 'frameBreak', 'frameTint', 'frameBand', 'frameShift']) delete bubble[field];
+      for (const field of ['frameSlice', 'frameRepeat', 'frameBreak', 'frameTint', 'frameBand', 'frameShift', 'frameGapBefore', 'frameGapAfter']) delete bubble[field];
     } else {
       if (bubble.frameRepeat !== 'round') delete bubble.frameRepeat;
       if (bubble.frameBreak !== 'cut') delete bubble.frameBreak;

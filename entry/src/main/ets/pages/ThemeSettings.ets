@@ -831,6 +831,8 @@ struct ThemeSettingsPage {
     settings.frameTint = frame.tint;
     settings.frameBand = frame.band;
     settings.frameShift = frame.shift;
+    settings.frameGapBefore = frame.gapBefore;
+    settings.frameGapAfter = frame.gapAfter;
     return settings;
   }
 

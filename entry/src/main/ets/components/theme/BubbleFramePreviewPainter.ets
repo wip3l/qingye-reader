@@ -35,6 +35,9 @@ export class BubbleFramePreviewParams {
   band: number = 1.36;
   /** 文字带上下挪动，按字号的比例，正数往下。 */
   shift: number = 0;
+  /** 气泡离前字、后字的距离，按字号的比例（ThemePackageBubble.frameGapBefore / frameGapAfter），只在有边框时算。 */
+  gapBefore: number = 0;
+  gapAfter: number = 0;
   /** 端饰：画在边框外侧，右端旋转 180°；没有时只画边框。 */
   capMap: PixelMap | undefined = undefined;
   capSize: number = 0;
@@ -210,8 +213,11 @@ export class BubbleFramePreviewPainter {
         const width = context.measureText(char).width;
         const first = part.emphasis && index === 0;
         const last = part.emphasis && index === chars.length - 1;
-        const before = first ? lead : 0;
-        const after = last ? trail : 0;
+        // 与正文一致：离前字的距离在行首不留，离后字的距离落在行尾时看不出来。
+        const gapBefore = first && params.map ? params.gapBefore * params.fontSize : 0;
+        const gapAfter = last && params.map ? params.gapAfter * params.fontSize : 0;
+        let before = first ? lead + gapBefore : 0;
+        const after = last ? trail + gapAfter : 0;
         if (x + before + width + after > contentWidth && x > 0) {
           if (run) {
             // 强调文字在这里换行：上一行这段到行尾为止，下一行从行首接着。
@@ -222,6 +228,7 @@ export class BubbleFramePreviewPainter {
           lines.push(new PreviewLine());
           x = 0;
         }
+        if (x <= 0) before -= gapBefore;
         x += before;
         if (first) {
           run = new PreviewRun();

@@ -1,10 +1,10 @@
 // 强调气泡边框的拉伸：预览里逐行套边框的 CSS、拉伸区域对话框。规则同应用（ReaderV2BubbleFrame）：
-// 文字带高度默认是字号的 1.36 倍（frameBand 可改，frameShift 上下挪），上下拉伸线之间对齐文字带，线外照样画出；左右两端按比例缩放保持原样，中段拉伸或平铺；
+// 文字带高度默认是字号的 1.36 倍（frameBand 可改，frameShift 上下挪，frameGapBefore/After 离前后字的距离），上下拉伸线之间对齐文字带，线外照样画出；左右两端按比例缩放保持原样，中段拉伸或平铺；
 // 换行处每行都画两端（box-decoration-break: clone），或在断开处平切（slice）。
 import {
-  BUBBLE_FRAME_BAND_MAX, BUBBLE_FRAME_BAND_MIN, BUBBLE_FRAME_SHIFT_MAX, BUBBLE_FRAME_SLICE_MAX,
-  bubbleFrameBandOrDefault, bubbleFrameSliceOrDefault, normalizeBubbleFrameBand, normalizeBubbleFrameShift,
-  normalizeBubbleFrameSlice
+  BUBBLE_FRAME_BAND_MAX, BUBBLE_FRAME_BAND_MIN, BUBBLE_FRAME_GAP_MAX, BUBBLE_FRAME_GAP_MIN, BUBBLE_FRAME_SHIFT_MAX,
+  BUBBLE_FRAME_SLICE_MAX, bubbleFrameBandOrDefault, bubbleFrameSliceOrDefault, normalizeBubbleFrameBand,
+  normalizeBubbleFrameGap, normalizeBubbleFrameShift, normalizeBubbleFrameSlice
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { assetUrl, h, project } from './state.ts';
 
@@ -15,6 +15,7 @@ export interface FrameSettings {
   slice: FrameSlice; round: boolean; cut: boolean; tint: boolean; touched: boolean;
   /** 文字带是字号的几倍。 */ band: number;
   /** 文字带上下挪动，按字号的比例，正数往下。 */ shift: number;
+  /** 离前字、后字的距离，按字号的比例，负数往字上压。 */ gapBefore: number; gapAfter: number;
 }
 
 // 原图宽高比与染色后的图都要等图片读完：读完后调监听重画预览。
@@ -140,6 +141,8 @@ export function frameSettingsOf(bubble: any, aspect: number): FrameSettings {
     tint: b.frameTint === true,
     band: bubbleFrameBandOrDefault(b.frameBand),
     shift: normalizeBubbleFrameShift(b.frameShift),
+    gapBefore: normalizeBubbleFrameGap(b.frameGapBefore),
+    gapAfter: normalizeBubbleFrameGap(b.frameGapAfter),
     touched: !!normalizeBubbleFrameSlice(b.frameSlice)
   };
 }
@@ -154,6 +157,10 @@ export function writeFrameSettings(bubble: any, settings: FrameSettings): void {
   if (band) bubble.frameBand = band; else delete bubble.frameBand;
   const shift = normalizeBubbleFrameShift(settings.shift);
   if (shift) bubble.frameShift = shift; else delete bubble.frameShift;
+  const gapBefore = normalizeBubbleFrameGap(settings.gapBefore);
+  if (gapBefore) bubble.frameGapBefore = gapBefore; else delete bubble.frameGapBefore;
+  const gapAfter = normalizeBubbleFrameGap(settings.gapAfter);
+  if (gapAfter) bubble.frameGapAfter = gapAfter; else delete bubble.frameGapAfter;
 }
 
 export function clearFrameSettings(bubble: any): void {
@@ -163,6 +170,8 @@ export function clearFrameSettings(bubble: any): void {
   delete bubble.frameTint;
   delete bubble.frameBand;
   delete bubble.frameShift;
+  delete bubble.frameGapBefore;
+  delete bubble.frameGapAfter;
 }
 
 /**
@@ -187,6 +196,9 @@ export function frameSpanStyle(ref: string, settings: FrameSettings, fontPx: num
   const pct = (v: number): string => `${+(v * 100).toFixed(3)}%`;
   const px = (v: number): string => `${+v.toFixed(2)}px`;
   const brk = settings.cut ? 'slice' : 'clone';
+  // 离前后字的距离：行内盒的外边距只在整段首尾，和应用里一样只推开前后文字（行首行尾近似）。
+  const gapBefore = (settings.gapBefore || 0) * fontPx;
+  const gapAfter = (settings.gapAfter || 0) * fontPx;
   return [
     'background:none', 'border-radius:0', 'border-style:solid', 'border-width:0',
     `border-image-source:url("${url}")`,
@@ -194,7 +206,7 @@ export function frameSpanStyle(ref: string, settings: FrameSettings, fontPx: num
     `border-image-width:${px(top * full)} ${px(trail)} ${px(bottom * full)} ${px(lead)}`,
     `border-image-outset:${px(outTop)} 0 ${px(outBottom)} 0`,
     `border-image-repeat:${settings.round ? 'round' : 'stretch'} stretch`,
-    `padding:0 ${px(trail)} 0 ${px(lead)}`,
+    `padding:0 ${px(trail)} 0 ${px(lead)}`, `margin:0 ${px(gapAfter)} 0 ${px(gapBefore)}`,
     `box-decoration-break:${brk}`, `-webkit-box-decoration-break:${brk}`
   ].join(';');
 }
@@ -289,6 +301,11 @@ export function openFrameStretch(ref: string, bubble: any, colors: { text: strin
     const shiftRange = range('fs-shift', '上下位置', -Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), Math.round(BUBBLE_FRAME_SHIFT_MAX * 100), 1,
       Math.round(settings.shift * 100), (v) => v === 0 ? '居中' : `${v < 0 ? '偏上' : '偏下'} ${Math.abs(v)}%`,
       (v) => { settings.shift = v / 100; });
+    const gapText = (v: number): string => v === 0 ? '紧挨着' : (v < 0 ? `压进 ${(-v / 100).toFixed(2)} 字` : `${(v / 100).toFixed(2)} 字`);
+    const gapBeforeRange = range('fs-gap-before', '距离前字', Math.round(BUBBLE_FRAME_GAP_MIN * 100), Math.round(BUBBLE_FRAME_GAP_MAX * 100), 2,
+      Math.round(settings.gapBefore * 100), gapText, (v) => { settings.gapBefore = v / 100; });
+    const gapAfterRange = range('fs-gap-after', '距离后字', Math.round(BUBBLE_FRAME_GAP_MIN * 100), Math.round(BUBBLE_FRAME_GAP_MAX * 100), 2,
+      Math.round(settings.gapAfter * 100), gapText, (v) => { settings.gapAfter = v / 100; });
     const bandField = bandRange.field;
     const shiftField = shiftRange.field;
     const sampleSpan = (text: string): HTMLElement => h('span', { class: 'fs-em' }, text);
@@ -302,7 +319,7 @@ export function openFrameStretch(ref: string, bubble: any, colors: { text: strin
         select('fs-break', [['full', '每行两端'], ['cut', '断开处平切']], settings.cut ? 'cut' : 'full', (v) => { settings.cut = v === 'cut'; })),
       h('div', { class: 'f' }, h('label', { for: 'fs-tint' }, '颜色'),
         select('fs-tint', [['0', '保留原色'], ['1', '染成气泡底色（浅深各用各的）']], settings.tint ? '1' : '0', (v) => { settings.tint = v === '1'; })),
-      bandField, shiftField,
+      bandField, shiftField, gapBeforeRange.field, gapAfterRange.field,
       h('h5', {}, '长短试看'), h('div', { class: 'fs-strips' }, ...strips.map((span) => h('div', {}, span))),
       h('h5', {}, '正文'), para);
     const body = h('div', { class: 'fs-cols' },

@@ -94,7 +94,7 @@ my-theme/
 | | `noShelfFrame`、`noShelfFrameDark`、`noShelfFolder`、`noShelfFolderDark` | 可选，写 `true`：这个模式不画书架边框 / 分组不用文件夹插画（照普通分组样式画），而不是沿用基底主题的那张。只在同一模式没有对应图片时起作用；深色既没图又没写 `…Dark` 时跟着浅色。浅色写了 `noShelfFrame` 又给了 `shelfFrameDark` 时，深色那张照样写在 `shelfFrameDark`，不并到 `shelfFrame`（文件夹同理）。旧版本应用会忽略，显示基底主题的那张。 |
 | | `coverCrops`、`coverCropsDark`、`shelfFolderCrop`、`shelfFolderCropDark` | 可选的显示区域（见下文“显示区域”）：`coverCrops` 是数组，按 `image` 对应到 `covers` 里的某张封面；`coverCropsDark` 同理，对应 `coversDark`；`shelfFolderCrop`、`shelfFolderCropDark` 分别对应两张文件夹插画。 |
 | `startup` | `light` / `dark` | 启动封面：`image`（竖屏位图）、`title`、`subtitle`（各最多 40 个字符；省略 `title` 时启动页不显示标题）。 |
-| `bubble` | `frame`、`cap`、`frameSlice`、`frameRepeat`、`frameBreak`、`frameTint`、`frameBand`、`frameShift` | 强调气泡的端饰与边框（都是 SVG 或透明底位图），至少给一样；边框是位图或没有端饰时 `requires` 要包含 `bubble-frame-v1`，端饰是位图时（`bubbleDark` 里的也算）要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新。写了这一节，`emphasis.bubbleStyle` 自动指向包内气泡。边框的拉伸设置见下文“气泡边框”，旧版本应用忽略这些字段、也不画边框。 |
+| `bubble` | `frame`、`cap`、`frameSlice`、`frameRepeat`、`frameBreak`、`frameTint`、`frameBand`、`frameShift`、`frameGapBefore`、`frameGapAfter` | 强调气泡的端饰与边框（都是 SVG 或透明底位图），至少给一样；边框是位图或没有端饰时 `requires` 要包含 `bubble-frame-v1`，端饰是位图时（`bubbleDark` 里的也算）要包含 `bitmap-cap-shelf-frame-v1`，旧版本应用会提示先更新。写了这一节，`emphasis.bubbleStyle` 自动指向包内气泡。边框的拉伸设置见下文“气泡边框”，旧版本应用忽略这些字段、也不画边框。 |
 | `titleBubble` / `titleBubbleDark` | 同 `bubble` | 可选：只给标题强调用的端饰与边框（标题气泡），深色那套按项沿用浅色，规则同 `bubbleDark`。素材 SVG、位图都收，不用声明 `requires`；旧版本应用会忽略。 |
 | `bubbleDark` | 同 `bubble` | 可选：深色模式单独的端饰与边框。端饰、边框各自沿用：深色没写的那一项用 `bubble` 的（边框连同它的拉伸设置）；某一项只在一种模式里有时，两种模式都用它。端饰按原色显示、边框不开 `frameTint` 时也是原色，浅色那套放在深色纸面上看不清时再给。位图边框不用另外声明 `bubble-frame-v1`。旧版本应用会忽略，两种模式都用 `bubble`。 |
 | `homeBackdrop` | `light` / `dark` | 书架、发现和我的页顶部的背景图（位图）。只写一种模式时，另一种模式不显示背景。旧版本应用会忽略这一节。 |
@@ -178,6 +178,7 @@ my-theme/
 - `frameBreak`：`full`（默认）换行处每一行都画两端，换行处的端头画进页边距、不会让文字重新换行；`cut` 换行处不画端头，边框在断开处平切。
 - `frameTint`：`true` 时把边框染成强调设置里的气泡底色（浅深色各用各的），适合单色线稿；默认保留原色。
 - 整段强调文字的首尾会按端头宽度把前后文字推开；有端饰时端饰画在边框外侧。
+- `frameGapBefore` / `frameGapAfter`：在端头（和端饰）之外再离前面、后面的字多远，单位是字号的倍数（-0.2–0.6，负数往字上压）。气泡在行首、行尾时那一侧不留。省略时为 0，旧版本应用忽略这两项。
 - 用边框时不再画强调底色的圆角背景。不透明的图（JPG、不带透明通道的 PNG）会在正文里露出底色。
 
 ```json
