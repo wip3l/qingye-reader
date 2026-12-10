@@ -145,10 +145,22 @@ export class MimoClient {
   static coolingRemaining(): number {
     return Math.max(0, MimoClient.coolUntil - Date.now());
   }
+  /** 最近被限流过（连续次数还没消退完），提前合成要多备一些。 */
+  static recentlyLimited(): boolean {
+    MimoClient.decayLimit();
+    return MimoClient.limitStrikes > 0;
+  }
+  private static decayLimit(): void {
+    if (MimoClient.limitStrikes <= 0) return;
+    const since = Date.now() - MimoClient.lastLimitAt;
+    const left = MimoPolicy.decayStrikes(MimoClient.limitStrikes, since);
+    if (left === MimoClient.limitStrikes) return;
+    MimoClient.limitStrikes = left;
+    // 从这次消退算起再过一个周期才接着减半。
+    MimoClient.lastLimitAt = Date.now();
+  }
   private static nextSendAt(): number {
-    if (MimoClient.limitStrikes > 0 && Date.now() - MimoClient.lastLimitAt > MimoPolicy.RATE_LIMIT_FORGET) {
-      MimoClient.limitStrikes = 0;
-    }
+    MimoClient.decayLimit();
     return Math.max(MimoClient.coolUntil, MimoClient.lastSendAt + MimoPolicy.requestSpacing(MimoClient.limitStrikes));
   }
   private async acquireSynth(foreground: boolean, generation: number): Promise<void> {

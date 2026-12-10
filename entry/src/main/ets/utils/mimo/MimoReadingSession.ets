@@ -1088,7 +1088,8 @@ export class MimoReadingSession {
         } else {
           // 按时长提前合成（MimoPolicy.aheadEnough）：至少两段，凑够约 40 秒的内容为止。
           let aheadSeconds = 0;
-          for (let count = 0; !MimoPolicy.aheadEnough(count, aheadSeconds) && ahead < limit; count++) {
+          const limited = MimoClient.recentlyLimited();
+          for (let count = 0; !MimoPolicy.aheadEnough(count, aheadSeconds, limited) && ahead < limit; count++) {
             while (ahead < limit && !/[\p{L}\p{N}]/u.test(units[ahead].text)) ahead++;
             if (ahead >= limit) break;
             const upcoming = this.segment(units, ahead, limit, options, cast, multi, voiceLibrary, settings.namespace, audioDir, castOn);

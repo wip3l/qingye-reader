@@ -99,6 +99,8 @@ const FakeClient=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\nMimoCli
   util:{TextDecoder:{create:()=>{const d=new TextDecoder();return {decodeWithStream:(b,o)=>d.decode(b,o)}}},
     Base64Helper:class {decodeSync(s){return new Uint8Array(Buffer.from(s,'base64'));}}},
 });
+// 等待只拨快时钟：请求之间平时也留最小间隔，真等的话停住的时钟永远到不了。
+FakeClient.prototype.backoff=async function(delay){clock.offset+=delay;};
 function wavOf(pcm,rate=24000){const h=Buffer.alloc(44);h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVE',8);
   h.write('fmt ',12);h.writeUInt32LE(16,16);h.writeUInt16LE(1,20);h.writeUInt16LE(1,22);h.writeUInt32LE(rate,24);h.writeUInt32LE(rate*2,28);
   h.writeUInt16LE(2,32);h.writeUInt16LE(16,34);h.write('data',36);h.writeUInt32LE(pcm.length,40);return Buffer.concat([h,Buffer.from(pcm)]);}
@@ -157,10 +159,15 @@ assert.equal(MimoPolicy.segmentCap(400),MimoPolicy.NARRATION_MERGE);
 assert.equal(MimoPolicy.rateLimitDelay(5000,1),5000);assert.equal(MimoPolicy.rateLimitDelay(300000,1),60000);
 assert.equal(MimoPolicy.rateLimitDelay(0,1),2000);assert.equal(MimoPolicy.rateLimitDelay(0,3),8000);
 assert.equal(MimoPolicy.rateLimitDelay(0,9),30000);
-assert.equal(MimoPolicy.requestSpacing(0),0);assert.equal(MimoPolicy.requestSpacing(2),3000);assert.equal(MimoPolicy.requestSpacing(10),6000);
+assert.equal(MimoPolicy.requestSpacing(0),MimoPolicy.REQUEST_SPACING_FLOOR);assert.equal(MimoPolicy.requestSpacing(2),3000);assert.equal(MimoPolicy.requestSpacing(10),6000);
 // 提前合成按时长：至少两段，凑够 40 秒或到 6 段为止。
 assert.equal(MimoPolicy.aheadEnough(1,99),false);assert.equal(MimoPolicy.aheadEnough(2,10),false);
 assert.equal(MimoPolicy.aheadEnough(2,40),true);assert.equal(MimoPolicy.aheadEnough(6,0),true);
+// 最近被限流过：多备到约 90 秒或 10 段。
+assert.equal(MimoPolicy.aheadEnough(2,40,true),false);assert.equal(MimoPolicy.aheadEnough(2,90,true),true);assert.equal(MimoPolicy.aheadEnough(10,0,true),true);
+// 限流次数逐步消退：每过一个周期减半，不一下子清零。
+assert.equal(MimoPolicy.decayStrikes(4,MimoPolicy.RATE_LIMIT_FORGET),4);assert.equal(MimoPolicy.decayStrikes(4,MimoPolicy.RATE_LIMIT_FORGET+1),2);
+assert.equal(MimoPolicy.decayStrikes(4,MimoPolicy.RATE_LIMIT_FORGET*2+1),1);assert.equal(MimoPolicy.decayStrikes(1,MimoPolicy.RATE_LIMIT_FORGET+1),0);
 // 暂停弹框：限流、网络、服务端出错可以直接继续朗读；余额、密钥、审核拦截不行。
 assert.equal(MimoPolicy.resumable(MimoPolicy.error(429)),true);assert.equal(MimoPolicy.resumable(MimoPolicy.error(0)),true);
 assert.equal(MimoPolicy.resumable(MimoPolicy.error(503)),true);assert.equal(MimoPolicy.resumable('MiMo 合成超时，请重试当前片段'),true);
@@ -170,6 +177,7 @@ transport=fakeStream({status:401});await assert.rejects(client.synthesize('test'
 transport=fakeStream({stall:true});const pending=client.synthesize('test','x','白桦','',async()=>{});client.stop();await assert.rejects(pending,/已停止/);
 let retryRequests=0;const waits=[];
 client.backoff=async delay=>{waits.push(delay);clock.offset+=delay;};
+clock.offset+=MimoPolicy.REQUEST_SPACING_FLOOR;
 transport=()=>fakeStream({status:++retryRequests<3?429:200});
 const retryNotices=[];
 await client.synthesize('test','x','白桦','',async()=>{},delay=>retryNotices.push(delay));
@@ -527,6 +535,7 @@ let playerSpeeds=[],rendererSpeed=true,speechStyles=[];
 class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()}}
 class Client {
   static coolingRemaining(){return 0;}
+  static recentlyLimited(){return false;}
   stop(){clientStops++;}
   async analyze(key,units,roles,context,onRetry,target){
     if(truncateNext>0){truncateNext--;const e=new Error('分析模型的回复超出长度上限被截断');e.name='AnalysisTruncatedError';e.thinking=truncateThinking;throw e;}
