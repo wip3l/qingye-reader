@@ -609,11 +609,10 @@ export class ReaderRegexBubbleStyleResolver {
       context.darkMode ? '#111318' : '#FFFFFF'
     );
     if (isPackThemeId(result.bubbleStyleId)) {
-      // 主题包的气泡只带端饰和边框，底色与文字色跟主题强调色走，形状固定为圆角。
-      result.backgroundColor = result.mode === 'custom' ? base :
-        ReaderRegexBubbleStyleResolver.mix(surface, base, context.darkMode ? 0.30 : 0.18);
-      result.textColor = ReaderRegexBubbleStyleResolver.contrastTextColor(
-        ReaderRegexBubbleStyleResolver.mix(surface, base, context.darkMode ? 0.30 : 0.18));
+      // 主题包的气泡只带端饰和边框，形状固定为圆角。底色按强调色原样画（与主题编辑器预览一致）：
+      // 包里写的是成品色，再往纸色里混会把深色气泡冲淡成灰、浅色气泡几乎看不见；要半透明就写 #AARRGGBB。
+      result.backgroundColor = base;
+      result.textColor = ReaderRegexBubbleStyleResolver.contrastTextColor(base);
       ReaderRegexBubbleStyleResolver.setUniformRadius(result, 8);
       return;
     }
