@@ -1222,6 +1222,19 @@ struct AudioBookPage {
       !AudioSkipRange.crossedTail(previous, positionMs, durationMs, this.skipTailSeconds, elapsedMs, this.speed)) {
       return false;
     }
+    // 按章定时到数：片尾不放了，和自然放完一样停在下一集开头。这里不经过 onPlaybackCompleted，要自己数。
+    if (ReaderTtsFloatingSession.finishChapterForTimer(this.floatingSessionOwnerId)) {
+      // 先改到下一集：旧播放器之后的进度回调不再算这一集的，不会再次触发跳片尾。
+      this.holdAtNextChapterForTimer();
+      this.playback.pause()
+        .then((): void => {
+          // 暂停事件会把状态文字改成“已暂停”，写回定时停下的提示。
+          this.statusText = '已听完定好的集数，点播放听下一集';
+          this.syncFloatingStatus();
+        })
+        .catch((error: Error) => console.warn('按章定时跳过片尾时暂停失败:', error));
+      return true;
+    }
     this.offerSkipUndo('tail', durationMs);
     this.nextHeadSkipQuiet = true;
     ReaderTtsFloatingSession.showAudioSkipNotice(this.floatingSessionOwnerId, '已跳过片尾', '听完上集');

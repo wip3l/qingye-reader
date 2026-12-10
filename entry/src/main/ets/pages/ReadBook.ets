@@ -19118,6 +19118,15 @@ struct ReadBookPage {
       this.finishTtsReading();
       return;
     }
+    // 按章定时：读者翻在别的章节时，朗读那一章读完同样算一章。到数就停住（暂停着），继续时从读者眼前这一页读起。
+    if (ReaderTtsFloatingSession.finishChapterForTimer(this.ttsFloatingSessionOwnerId)) {
+      await this.ttsReader?.drainQueuedTail();
+      if (token !== this.ttsReadToken || !this.ttsAutoContinue) return;
+      this.clearTtsViewDetached();
+      this.holdTtsAtChapterTimerEnd();
+      this.syncTtsStateToVisiblePage();
+      return;
+    }
     if (this.currentChapterIndex === nextChapterIndex && this.contentPages.length > 0) {
       console.info(`[TTS] cross-chapter handoff: chapter=${ttsChapterIndex}->${nextChapterIndex},` +
         `viewPage=${this.currentPageIndex}`);
