@@ -89,7 +89,7 @@ struct BookshelfSettingsPage {
   @StorageProp('readerActiveFontFamily') readerActiveFontFamily: string = '';
   @StorageLink('bookshelfCompanionThemeFolderMode') bookshelfCompanionThemeFolderMode: string = 'hardcover';
   @StorageLink('bookshelfTileCoverFrame') bookshelfTileCoverFrame: boolean = true;
-  @StorageLink('bookshelfTileGroupMode') bookshelfTileGroupMode: string = 'row';
+  @StorageLink('bookshelfTileGroupMode') bookshelfTileGroupMode: string = 'mixed';
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
   @StorageLink('bookshelfGreetingMode') bookshelfGreetingMode: string = 'time';
   @StorageLink('bookshelfGreetingTitle') bookshelfGreetingTitle: string = '';
@@ -192,7 +192,7 @@ struct BookshelfSettingsPage {
       this.itemDivider()
       this.selectItem('全部页分组', this.tileGroupModeDescription(),
         this.tileGroupModeOptions(), this.tileGroupModeSelectedIndex(), (index: number) => {
-          this.bookshelfTileGroupMode = index === 1 ? 'mixed' : (index === 2 ? 'off' : 'row');
+          this.bookshelfTileGroupMode = index === 1 ? 'row' : (index === 2 ? 'off' : 'mixed');
           this.onDisplaySettingChanged();
         })
     }
@@ -1053,18 +1053,18 @@ struct BookshelfSettingsPage {
   }
 
   tileGroupModeOptions(): SelectOption[] {
-    return [{ value: '顶部一排' }, { value: '混在书里' }, { value: '不显示' }];
+    return [{ value: '混在书里' }, { value: '顶部一排' }, { value: '不显示' }];
   }
 
   tileGroupModeSelectedIndex(): number {
-    if (this.bookshelfTileGroupMode === 'mixed') return 1;
+    if (this.bookshelfTileGroupMode === 'row') return 1;
     return this.bookshelfTileGroupMode === 'off' ? 2 : 0;
   }
 
   tileGroupModeDescription(): string {
-    if (this.bookshelfTileGroupMode === 'mixed') return '分组和书一起按当前排序排';
+    if (this.bookshelfTileGroupMode === 'row') return '分组缩成置顶书籍下面的一排，左右滑动';
     if (this.bookshelfTileGroupMode === 'off') return '只摊开所有的书，分组从左上角切换';
-    return '分组缩成书籍上方的一排，左右滑动';
+    return '分组和书一起按当前排序排';
   }
 
   themeFolderModeOptions(): SelectOption[] {

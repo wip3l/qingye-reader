@@ -80,9 +80,9 @@ export class BookshelfDisplaySettings {
   companionReadingNote: boolean = true;
   // 平铺布局封面的描边、投影与底色；关闭后封面直接放在书架上，透明底的主题封面不再有灰色卡片。
   tileCoverFrame: boolean = true;
-  // 平铺布局“全部”页的分组：row 收成书籍上方的一排小文件夹（默认），mixed 文件夹和书混在一起排，
+  // 平铺布局“全部”页的分组：mixed 文件夹和书混在一起排（默认），row 收成置顶书籍下面的一排小文件夹，
   // off 不放文件夹、摊开所有书（分组从左上角切换）。
-  tileGroupMode: string = 'row';
+  tileGroupMode: string = 'mixed';
   // 陪伴布局左上角问候语：time 按时段的内置文案，custom 用自己写的（可含占位符），off 不显示。
   greetingMode: string = 'time';
   // 自定义文案的第一个时段，同时是只认这两项的旧数据；分时段的完整内容在 greetingSlots。
@@ -275,7 +275,7 @@ export class BookshelfDisplaySettingsStore {
     settings.tileCoverFrame = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, true);
     settings.tileGroupMode = BookshelfDisplaySettingsStore.normalizeTileGroupMode(
-      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE, 'row'));
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE, 'mixed'));
     settings.greetingMode = BookshelfDisplaySettingsStore.normalizeGreetingMode(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_GREETING_MODE, 'time'));
     settings.greetingTitle = await BookshelfDisplaySettingsStore.getString(
@@ -567,7 +567,7 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE) ?? true;
     settings.tileCoverFrame = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME) ?? true;
     settings.tileGroupMode = BookshelfDisplaySettingsStore.normalizeTileGroupMode(
-      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE) ?? 'row');
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE) ?? 'mixed');
     settings.greetingMode = BookshelfDisplaySettingsStore.normalizeGreetingMode(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_GREETING_MODE) ?? 'time');
     settings.greetingTitle = AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_GREETING_TITLE) ?? '';
@@ -660,7 +660,7 @@ export class BookshelfDisplaySettingsStore {
   }
 
   static normalizeTileGroupMode(value: string): string {
-    return value === 'mixed' || value === 'off' ? value : 'row';
+    return value === 'row' || value === 'off' ? value : 'mixed';
   }
 
   static normalizeThemeFolderMode(value: string): string {

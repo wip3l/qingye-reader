@@ -992,7 +992,7 @@ export struct BookshelfPage {
   /** 书架设置“显示书籍边框”：关闭后平铺布局的封面没有描边、投影与底色，透明底的主题封面直接放在书架上。 */
   @StorageLink('bookshelfTileCoverFrame') @Watch('onCompanionStaggerChanged') bookshelfTileCoverFrame: boolean = true;
   /** 书架设置“全部页分组”：平铺布局根视图的分组收成书上方一排（row）、和书混排（mixed）或不放（off）。 */
-  @StorageLink('bookshelfTileGroupMode') @Watch('onLastReadPinModeChanged') bookshelfTileGroupMode: string = 'row';
+  @StorageLink('bookshelfTileGroupMode') @Watch('onLastReadPinModeChanged') bookshelfTileGroupMode: string = 'mixed';
   /** 书架设置“阅读小记”：关闭后陪伴布局不显示阅读小记卡片。 */
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
   /** 书架设置“沉浸书架”：进入书架时按钮行和底栏收起，手指往下滑才出现，往上滑在列表顶部也收起。 */
@@ -6704,13 +6704,54 @@ export struct BookshelfPage {
 
   /** 平铺布局“全部页分组：顶部一排”：文件夹不进网格，收成书上方一排可横滑的小文件夹。 */
   tileGroupRowMode(): boolean {
-    return this.bookshelfLayoutMode === 'tile' && this.bookshelfTileGroupMode !== 'mixed' &&
-      this.bookshelfTileGroupMode !== 'off';
+    return this.bookshelfLayoutMode === 'tile' && this.bookshelfTileGroupMode === 'row';
   }
 
-  shouldShowTileGroupRow(pageKey: string): boolean {
-    return this.tileGroupRowMode() && this.shouldUseTileGroupFolders(pageKey) &&
-      this.shelfCategoryPage(pageKey).rowGroups.length > 0;
+  /**
+   * 顶部一排插在网格条目里的位置：置顶的书之后，再补满那一行（中号“上次阅读置顶”跨两列，旁边空着的格子先排书），
+   * 整行的分组横排从新的一行开始，不在书中间留空格。
+   */
+  tileGroupRowInsertIndex(entries: ShelfTileSortEntry[], books: Book[], pageKey: string): number {
+    const columns = Math.max(1, this.shelfTileColumnCount());
+    let column = 0;
+    const place = (span: number): void => {
+      if (column + span > columns) column = 0;
+      column += span;
+      if (column >= columns) column = 0;
+    };
+    if (this.shouldShowLatestExpandedTileBook(pageKey) && !this.isLatestTileCardLarge()) {
+      this.getLatestReadTileBooks(books).forEach((): void => place(Math.min(2, columns)));
+    }
+    let index = 0;
+    while (index < entries.length && entries[index].pinned) {
+      place(1);
+      index++;
+    }
+    while (index < entries.length && column !== 0) {
+      place(1);
+      index++;
+    }
+    return index;
+  }
+
+  /**
+   * 文件夹右上角的红色角标：组里的书未读章数合起来（超过 99 写 99+），未读样式是红点时只画红点；章数为 0 但有书查到更新也画红点。
+   * 封面标识里“更新”“未读”都没放到任何角时不画。返回空串表示不画，“•”表示红点。
+   */
+  tileGroupBadgeText(groupId: number, pageKey: string): string {
+    const showUnread = BookshelfCoverBadgeSettings.location(this.bookshelfCoverBadges, 'unread') >= 0;
+    const showUpdate = BookshelfCoverBadgeSettings.location(this.bookshelfCoverBadges, 'update') >= 0;
+    if (!showUnread && !showUpdate) return '';
+    let unread = 0;
+    let updated = false;
+    this.getTileGroupBooks(groupId, this.shelfBooksForPage(pageKey)).forEach((book: Book): void => {
+      if (book.totalChapterNum > 0) unread += book.getUnreadChapterNum();
+      if (!updated && this.hasShelfBookUpdate(book)) updated = true;
+    });
+    if (showUnread && unread > 0) {
+      return this.shelfUnreadBadgeStyle === 'dot' ? '•' : BookshelfCoverBadgeSettings.unreadText(unread);
+    }
+    return updated ? '•' : '';
   }
 
   /** 多选里打开了“展开文件夹”的书架根视图：书按分组分段排，每段前面一行分组名。 */
@@ -6994,14 +7035,6 @@ export struct BookshelfPage {
       .columnStart(0)
       .columnEnd(this.shelfTileColumnCount() - 1)
 
-      if (this.shouldShowTileGroupRow(pageKey)) {
-        GridItem() {
-          this.shelfTileGroupRow(pageKey)
-        }
-        .columnStart(0)
-        .columnEnd(this.shelfTileColumnCount() - 1)
-      }
-
       if (this.shouldShowLatestExpandedTileBook(pageKey)) {
         if (this.isCompanionLayout()) {
           if (this.bookshelfGreetingMode !== 'off') {
@@ -7114,20 +7147,30 @@ export struct BookshelfPage {
           `${entry.key}_cols_${this.shelfTileColumnCount()}`)
       } else if (this.shouldUseTileGroupFolders(pageKey)) {
         LazyForEach(this.shelfTileEntryDataSource(pageKey), (entry: ShelfTileSortEntry) => {
-          GridItem() {
-            if (entry.kind === 'group' && entry.group) {
-              this.shelfTileGroupFolder(entry.group, pageKey)
-            } else if (entry.book) {
-              this.shelfTileBook(entry.book, pageKey)
+          if (entry.kind === 'grouprow') {
+            GridItem() {
+              this.shelfTileGroupRow(pageKey)
             }
+            .columnStart(0)
+            .columnEnd(this.shelfTileColumnCount() - 1)
+          } else {
+            GridItem() {
+              if (entry.kind === 'group' && entry.group) {
+                this.shelfTileGroupFolder(entry.group, pageKey)
+              } else if (entry.book) {
+                this.shelfTileBook(entry.book, pageKey)
+              }
+            }
+            .padding({ bottom: this.shelfTileRowGap() - this.shelfTileGridRowGap(this.shelfBooksForPage(pageKey), pageKey) })
           }
-          .padding({ bottom: this.shelfTileRowGap() - this.shelfTileGridRowGap(this.shelfBooksForPage(pageKey), pageKey) })
         }, (entry: ShelfTileSortEntry) => entry.book ?
           this.shelfBookRenderKey(entry.book, entry.key) :
           `${entry.key}_stagger_${this.bookshelfCompanionStagger ? '1' : '0'}_` +
             `folder_${this.bookshelfCompanionThemeFolderMode}_` +
             `shadow_${this.bookshelfCompanionCoverShadow ? '1' : '0'}_frame_${this.bookshelfTileCoverFrame ? '1' : '0'}_` +
-            `pin_${entry.pinned ? '1' : '0'}${this.shelfTileWidthKey()}`)
+            `pin_${entry.pinned ? '1' : '0'}${this.shelfTileWidthKey()}` +
+            (entry.group ? `_badge_${this.tileGroupBadgeText(entry.group.groupId, pageKey)}` : '') +
+            `_cols_${this.shelfTileColumnCount()}`)
       } else {
         LazyForEach(this.shelfTileBookDataSource(pageKey), (book: Book) => {
           GridItem() {
@@ -11476,7 +11519,7 @@ export struct BookshelfPage {
   }
 
   /**
-   * “全部页分组：顶部一排”：分组标题、横滑的小文件夹，最后是下面书籍的标题。小文件夹沿用 shelfFolderPreview（主题文件夹图、
+   * “全部页分组：顶部一排”（排在置顶的书后面的一整行）：分组标题、横滑的小文件夹，最后是下面书籍的标题。小文件夹沿用 shelfFolderPreview（主题文件夹图、
    * 打开分组从这枚缩放）。“书籍”标题往下挪进网格行距里，贴着下面的书，和上面的文件夹拉开。
    */
   @Builder
@@ -11536,6 +11579,39 @@ export struct BookshelfPage {
     .alignItems(HorizontalAlign.Start)
   }
 
+  /** 文件夹右上角的红色角标（见 tileGroupBadgeText），压在文件夹边上、伸出一点。 */
+  @Builder
+  shelfFolderUnreadBadge(groupId: number, pageKey: string) {
+    if (this.tileGroupBadgeText(groupId, pageKey) === '•') {
+      Column()
+        .width(12)
+        .height(12)
+        .borderRadius(6)
+        .backgroundColor('#E33E38')
+        .border({ width: 1.5, color: '#FFFFFF' })
+        .shadow({ radius: 3, color: '#40000000', offsetY: 1 })
+        .position({ right: -3, top: -3 })
+        .hitTestBehavior(HitTestMode.Transparent)
+        .accessibilityText('有更新')
+    } else if (this.tileGroupBadgeText(groupId, pageKey).length > 0) {
+      Text(this.tileGroupBadgeText(groupId, pageKey))
+        .fontSize(11)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#FFFFFF')
+        .textAlign(TextAlign.Center)
+        .height(19)
+        .constraintSize({ minWidth: 19 })
+        .padding({ left: 5, right: 5 })
+        .borderRadius(10)
+        .backgroundColor('#E33E38')
+        .border({ width: 1.5, color: '#FFFFFF' })
+        .shadow({ radius: 4, color: '#40000000', offsetY: 1 })
+        .position({ right: -6, top: -6 })
+        .hitTestBehavior(HitTestMode.Transparent)
+        .accessibilityText(`${this.tileGroupBadgeText(groupId, pageKey)}章未读`)
+    }
+  }
+
   @Builder
   shelfTileGroupChip(group: BookGroup, pageKey: string) {
     Column({ space: AppSpacing.XS }) {
@@ -11545,6 +11621,7 @@ export struct BookshelfPage {
         if (this.isBookMultiSelect) {
           this.shelfFolderSelectMark(group, pageKey)
         }
+        this.shelfFolderUnreadBadge(group.groupId, pageKey)
       }
       .width('100%')
 
@@ -11607,7 +11684,8 @@ export struct BookshelfPage {
           Grid() {
             ForEach(previewBooks, (book: Book) => {
               GridItem() {
-                this.coverView(book, '100%', '100%', ImageFit.Cover, true, false)
+                // 小封面不带角标（挤不下，书源名只剩“…”）；更新与未读合计到文件夹右上角的红色角标。
+                this.coverView(book, '100%', '100%', ImageFit.Cover, true, false, '', 8, -1, false, true, false)
               }
             }, (book: Book) => this.shelfBookRenderKey(book, `group_${elementId}`))
           }
@@ -11705,6 +11783,9 @@ export struct BookshelfPage {
         }
         if (this.isBookMultiSelect) {
           this.shelfFolderSelectMark(group, pageKey)
+        }
+        if (!this.isCompanionLayout()) {
+          this.shelfFolderUnreadBadge(group.groupId, pageKey)
         }
       }
       .width('100%')
@@ -14255,7 +14336,9 @@ export struct BookshelfPage {
       `${this.bookshelfLayoutMode}:${this.bookshelfLastReadPinMode}:${this.bookshelfLastReadPinCount}:` +
       `${this.isBookMultiSelect}:${this.multiSelectExpandFolders}:${this.shelfFilterKeys}:${this.bookshelfTileGroupMode}:` +
       `${this.shelfAppliedSearchKeyword}:${privateAllowed}` +
-      (this.isBookcaseLayout() ? `:${Math.round(this.shelfTileViewportWidth)}` : '');
+      (this.isBookcaseLayout() ? `:${Math.round(this.shelfTileViewportWidth)}` : '') +
+      // 顶部一排插在哪一格要按列数算，列数变了重排。
+      (this.tileGroupRowMode() ? `:c${this.shelfTileColumnCount()}` : '');
     if (signature !== page.signature) {
       page.signature = signature;
       page.books = type === 'private' && !privateAllowed ? [] : this.sortBooks(this.allBooks.filter((book: Book): boolean =>
@@ -14274,13 +14357,25 @@ export struct BookshelfPage {
       } else if (this.shouldUseTileGroupFolders(key)) {
         let entries = this.getSortedTileRootEntries(page.books, this.sortMode, key);
         if (this.tileGroupRowMode()) {
-          // 顶部一排：文件夹按同样的排序（置顶在前）摆进横排，网格里只剩书。
+          // 顶部一排：文件夹按同样的排序（置顶在前）摆进横排，横排作为整行条目插在置顶的书后面。
           page.rowGroups = entries.filter((entry: ShelfTileSortEntry): boolean => entry.kind === 'group' && !!entry.group)
             .map((entry: ShelfTileSortEntry): BookGroup => entry.group as BookGroup);
           entries = entries.filter((entry: ShelfTileSortEntry): boolean => entry.kind !== 'group');
-          const groupIds = new Set<number>(this.shelfGroups.map((group: BookGroup): number => group.groupId));
-          page.rootBookCount = page.books.filter((book: Book): boolean => book.isPinned || book.group <= 0 ||
-            !groupIds.has(book.group)).length;
+          if (page.rowGroups.length > 0) {
+            const pageBooks = page.books;
+            const row = new ShelfTileSortEntry();
+            row.kind = 'grouprow';
+            // 横排整格复用，键里带上各分组的名字、置顶、本数和角标，变了才重建。
+            row.key = `grouprow_${key}_` + page.rowGroups.map((group: BookGroup): string =>
+              `${group.groupId}.${group.groupName}.${group.pinned ? 1 : 0}.` +
+                `${this.getTileGroupBooks(group.groupId, pageBooks).length}.${this.tileGroupBadgeText(group.groupId, key)}`)
+              .join(',');
+            const rowIndex = this.tileGroupRowInsertIndex(entries, page.books, key);
+            entries.splice(rowIndex, 0, row);
+            // 横排下面“书籍”标题数的是排在它后面的书；置顶的书和上次阅读置顶在横排上面。
+            page.rootBookCount = entries.length - rowIndex - 1;
+            row.key += `_${page.rootBookCount}`;
+          }
         }
         page.entrySource.replace(entries, true);
       } else page.tileSource.replace(this.getTileBooksWithoutLatest(page.books,
