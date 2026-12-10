@@ -940,6 +940,11 @@ export class WebBookService {
     const parts: string[] = [];
     const seenPageUrls = new Set<string>();
     const nextChapterKey = this.contentPageKey(nextChapterUrl);
+    // 末页的“下一页”常被换成“返回目录”“书页”，翻到这些地址也停。
+    const stopKeys = new Set<string>([this.contentPageKey(book.tocUrl || ''), this.contentPageKey(book.bookUrl || '')]
+      .filter((key: string): boolean => !!key));
+    // 第一页用 au.fetch 取过，书源的请求头脚本已经算好，后面的页可以直接走 fetchPrepared。
+    const auPrimed = !EncodedSourceUrl.canHandle(chapter.url);
     let currentUrl = resp.url || chapter.url;
     let currentResp = resp;
     let totalLength = 0;
@@ -956,14 +961,35 @@ export class WebBookService {
       const baseUrl = BookUrlResolver.effectiveBase(currentResp,
         page === 0 ? this.getChapterBaseUrl(chapter, book, source) : currentUrl,
         book.bookUrl || source.bookSourceUrl);
-      const pageData = await this.parseContentPage(source, book, chapter, currentResp.body, baseUrl, ctx,
-        shouldCancel, debugContext, imageRequest);
+      let pageData: ContentPageData;
+      if (page === 0) {
+        pageData = await this.parseContentPage(source, book, chapter, currentResp.body, baseUrl, ctx,
+          shouldCancel, debugContext, imageRequest);
+      } else {
+        // 后面的页只是“可能还有”：规则取不到正文时不拿整页文字兜底（那多半是目录页、下一章或站点杂项），
+        // 解析出错也只停在这里，前面已经取到的正文照样返回，不让整章失败。
+        try {
+          pageData = await this.parseContentPage(source, book, chapter, currentResp.body, baseUrl, ctx,
+            shouldCancel, debugContext, imageRequest, false);
+        } catch (e) {
+          if (this.contentRequestCanceled(shouldCancel)) return '';
+          this.checkPreparation();
+          console.warn('[WS] content follow-up page failed:', source.bookSourceName, page, (e as Error)?.message || e);
+          debugContext?.addLog('info', `正文第 ${page + 1} 页解析失败，保留前 ${page} 页：${(e as Error)?.message || e}`);
+          break;
+        }
+      }
       if (this.contentRequestCanceled(shouldCancel)) return '';
       if (!pageData.content && isAudioContent) {
         // The content rule found nothing; `sourceRegex` may still select the stream from the
         // final response address or from the page itself.
         pageData.content = this.extractAudioSourceRegexUrl(contentRule.sourceRegex || '',
           currentResp.url || currentUrl, currentResp.body, baseUrl);
+      }
+      if (page > 0 && (!pageData.content || parts.includes(pageData.content))) {
+        // 末页的“下一页”指向空页或把本页再给一遍（`?page=N+1` 之类），说明本章已经完了。
+        debugContext?.addLog('info', `正文第 ${page + 1} 页${pageData.content ? '与前面重复' : '没有正文'}，到此为止`);
+        break;
       }
       if (pageData.content) {
         totalLength += pageData.content.length;
@@ -974,20 +1000,57 @@ export class WebBookService {
       const nextKey = this.urlWithoutFragment(pageData.nextUrl);
       if (seenPageUrls.has(nextKey)) break;
       // 很多站点在本章末页把“下一页”换成“下一章”，规则照样取得到；翻到下一章就停，否则会把后面几章拼进本章。
-      if (nextChapterKey && this.contentPageKey(pageData.nextUrl) === nextChapterKey) break;
+      // 目录与正文页的域名写法可能不同（m. 与 www.、http 与 https），路径相同也算下一章。
+      const nextPageKey = this.contentPageKey(pageData.nextUrl);
+      if (nextChapterKey && (nextPageKey === nextChapterKey ||
+        this.samePagePath(nextPageKey, nextChapterKey))) break;
+      if (stopKeys.has(nextPageKey)) break;
       currentUrl = pageData.nextUrl;
-      currentResp = EncodedSourceUrl.canHandle(currentUrl) ?
-        await this.fetchEncodedDataUrl(currentUrl, source) : await au.fetch(currentUrl, undefined, debugContext);
+      try {
+        currentResp = await this.fetchContentFollowUpPage(au, auPrimed, currentUrl, source, debugContext);
+      } catch (e) {
+        if (this.contentRequestCanceled(shouldCancel)) return '';
+        this.checkPreparation();
+        console.warn('[WS] content follow-up request failed:', source.bookSourceName, (e as Error)?.message || e);
+        debugContext?.addLog('info', `正文下一页请求失败，保留前 ${page + 1} 页：${(e as Error)?.message || e}`);
+        break;
+      }
       if (this.contentRequestCanceled(shouldCancel)) return '';
     }
     book.variable = ctx.toPersistentJson();
     return parts.join('\n\n');
   }
 
+  /**
+   * 正文第二页以后的请求。第一页取不到要千方百计（WebView 回退、备用地址），后面的页取不到多半是
+   * “下一页”规则在末页取到了不存在的地址，没必要再把整套回退各等一遍超时：只按书源的重试设置请求一次。
+   */
+  private async fetchContentFollowUpPage(au: AnalyzeUrl, auPrimed: boolean, url: string, source: BookSource,
+    debugContext: BookSourceDebugContext | null): Promise<HttpResponse> {
+    if (EncodedSourceUrl.canHandle(url)) return await this.fetchEncodedDataUrl(url, source);
+    if (!auPrimed) return await au.fetch(url, undefined, debugContext);
+    au.parse(url);
+    const req = au.buildRequest();
+    if (!req.url || req.url.startsWith('data:')) return await au.fetch(url, undefined, debugContext);
+    req.debugContext = debugContext || undefined;
+    return await au.fetchPrepared(req);
+  }
+
+  /** 两个地址都带域名、域名不同而路径（含查询）相同。路径只有“/”时不算，免得把首页当成同一页。 */
+  private samePagePath(first: string, second: string): boolean {
+    const path = (url: string): string => {
+      const match = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]+(\/[^#]*)?$/i.exec(url);
+      return match ? (match[1] || '') : '';
+    };
+    const a = path(first);
+    return a.length > 1 && a === path(second);
+  }
+
   private async parseContentPage(source: BookSource, book: Book, chapter: BookChapter, body: string,
     baseUrl: string, ctx: RuleContext, shouldCancel: (() => boolean) | null = null,
     debugContext: BookSourceDebugContext | null = null,
-    imageRequest: ReaderImageRequest = ReaderImageRequest.DEFAULT): Promise<ContentPageData> {
+    imageRequest: ReaderImageRequest = ReaderImageRequest.DEFAULT,
+    readableFallback: boolean = true): Promise<ContentPageData> {
     const data = new ContentPageData();
     if (this.contentRequestCanceled(shouldCancel)) return data;
     const contentRule = source.contentRule;
@@ -1045,7 +1108,7 @@ export class WebBookService {
         debugContext)).trim();
       return data;
     }
-    if (!content || this.isBadExtractedContent(content)) {
+    if (readableFallback && (!content || this.isBadExtractedContent(content))) {
       const fallbackContent = await this.tryExtractReadableContentFromHtml(body);
       if (fallbackContent) content = fallbackContent;
     }
