@@ -17,17 +17,13 @@ import { AudioSubtitleView } from './AudioSubtitleView';
 
 /** 顶栏圆形按钮的尺寸。 */
 const PANEL_CONTROL_SIZE: number = 40;
-/** 听书大封面在空间不够时最多缩到这个高度。 */
-const AUDIO_COVER_MIN_HEIGHT: number = 72;
-/** 听书音色下拉框的高度，与 audioVoiceSelect 一致。 */
-const AUDIO_VOICE_ROW_HEIGHT: number = 44;
 /** 听书“简介 | 字幕”切换条的高度。 */
 const SUBTITLE_TABS_HEIGHT: number = 30;
-/** 选“字幕”时字幕区至少留这么高（约 5 行），封面按剩下的空间缩小。 */
-const SUBTITLE_AREA_MIN_HEIGHT: number = 140;
-/** 选“字幕”时封面按比例缩小，仍居中，把高度让给字幕（约 294 → 168vp）。 */
-const SUBTITLE_COVER_SCALE: number = 0.57;
-/** 切换“简介 | 字幕”时封面缩放的时长。 */
+/** 朗读卡和听书卡左上角小封面的尺寸。 */
+const HERO_COVER_WIDTH: number = 42;
+const HERO_COVER_HEIGHT: number = 56;
+const HERO_COVER_RADIUS: number = 6;
+/** 切换“简介 | 字幕”时页签底色滑动、内容淡入淡出的时长。 */
 const SUBTITLE_SWITCH_MS: number = 300;
 /** 听书进度滑条的高度：够手指拖动，不带系统默认的上下留白。 */
 const AUDIO_PROGRESS_HEIGHT: number = 28;
@@ -218,11 +214,6 @@ export struct ReaderTtsPlayerPanel {
   /** 拖动定时滑条时将要设的分钟数，没在拖时为 -1。 */
   @State timerDraft: number = -1;
   @State audioVoiceMenuRevision: number = 0;
-  // 听书封面区实际分到的高度和其中章节名、状态行的高度。定时/倍速/增益面板展开后封面区变矮，
-  // 封面按这些量出来的值缩小；否则屏幕矮的机型上内容溢出，音色下拉会压到进度条上。
-  @State audioHeroHeight: number = 0;
-  @State audioHeroTitleHeight: number = 0;
-  @State audioHeroStatusHeight: number = 0;
   private textScroller: Scroller = new Scroller();
   private readingTextController: TextController = new TextController();
   private readingViewportHeight: number = 0;
@@ -512,37 +503,36 @@ export struct ReaderTtsPlayerPanel {
     }
   }
 
-  /** 听书：大封面居中，下面是章节名、进度与简介。 */
+  /**
+   * 听书：与朗读页同款的玻璃卡。上面一行是小封面、章节名、集数和“简介 | 字幕”，下面是字幕或简介；
+   * 不再放居中大封面，面板顶部的主题插画不被挡住。
+   */
   @Builder
   audioHero() {
     Column({ space: AppSpacing.MD }) {
-      Stack() {
-        this.heroCover(true)
-      }
-      // 阴影按这一层的外形画并挖掉内部；不带圆角时封面圆角外那几块没有阴影，看起来像白底。
-      .borderRadius(14)
-      .shadow({ radius: 24, color: this.darkMode ? '#73000000' : '#40000000', offsetX: 0, offsetY: 10 })
-      .margin({ top: AppSpacing.SM })
+      Row({ space: AppSpacing.MD }) {
+        this.heroCover()
+        Column({ space: AppSpacing.XXS }) {
+          Text(this.audioChapterTitle())
+            .fontSize(AppFontSize.BODY)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primaryTextColor)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.audioChapterProgress())
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor)
+            .maxLines(1)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
 
-      // 看字幕时章节名挪到顶栏第二行，把高度让给字幕。
-      if (!this.chapterInHeader()) {
-        Text(this.audioChapterTitle())
-          .fontSize(AppFontSize.SUBTITLE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primaryTextColor)
-          .maxLines(2)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.Center)
-          .margin({ top: AppSpacing.SM })
-          .onAreaChange((_oldArea: Area, area: Area): void => {
-            const height = Math.ceil(Number(area.height));
-            if (this.audioHeroTitleHeight !== height) this.audioHeroTitleHeight = height;
-          })
+        if (this.subtitleAvailable()) {
+          this.subtitleTabs()
+        }
       }
-
-      if (this.subtitleAvailable()) {
-        this.subtitleTabs()
-      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
 
       // 跳过片头片尾的提示叠在简介底部：放在简介区域里面，撤回按钮才点得到，也不挤动下面的进度条。
       Stack({ alignContent: Alignment.Bottom }) {
@@ -567,6 +557,7 @@ export struct ReaderTtsPlayerPanel {
           .width('100%')
           .height('100%')
           .scrollBar(BarState.Off)
+          .align(Alignment.Top)
         }
 
         if (this.skipNoticeVisible && this.globalTtsAudioSkipNotice) {
@@ -579,14 +570,7 @@ export struct ReaderTtsPlayerPanel {
       .clip(true)
 
       if (this.statusText()) {
-        Column() {
-          this.statusLine()
-        }
-        .width('100%')
-        .onAreaChange((_oldArea: Area, area: Area): void => {
-          const height = Math.ceil(Number(area.height));
-          if (this.audioHeroStatusHeight !== height) this.audioHeroStatusHeight = height;
-        })
+        this.statusLine()
       }
 
       if (this.showAudioVoiceRow()) {
@@ -598,11 +582,10 @@ export struct ReaderTtsPlayerPanel {
     }
     .layoutWeight(1)
     .width('100%')
-    .alignItems(HorizontalAlign.Center)
-    .onAreaChange((_oldArea: Area, area: Area): void => {
-      const height = Math.floor(Number(area.height));
-      if (this.audioHeroHeight !== height) this.audioHeroHeight = height;
-    })
+    .padding(AppSpacing.LG)
+    .borderRadius(ThemeRuntime.largeRadius())
+    .backgroundColor(this.glassCardColor())
+    .border({ width: 0.5, color: this.glassCardBorderColor() })
   }
 
   /** 听书封面下面的“简介 | 字幕”切换。选了哪个按书记住。 */
@@ -641,7 +624,7 @@ export struct ReaderTtsPlayerPanel {
   readingCard() {
     Column({ space: AppSpacing.MD }) {
       Row({ space: AppSpacing.MD }) {
-        this.heroCover(false)
+        this.heroCover()
         Column({ space: AppSpacing.XXS }) {
           Text(this.hostChapterTitle || this.globalTtsChapterTitle || '正在朗读')
             .fontSize(AppFontSize.BODY)
@@ -733,8 +716,17 @@ export struct ReaderTtsPlayerPanel {
     .width('100%')
     .padding(AppSpacing.LG)
     .borderRadius(ThemeRuntime.largeRadius())
-    .backgroundColor(this.darkMode ? '#991C1C1E' : '#B3FFFFFF')
-    .border({ width: 0.5, color: this.darkMode ? '#26FFFFFF' : '#E6FFFFFF' })
+    .backgroundColor(this.glassCardColor())
+    .border({ width: 0.5, color: this.glassCardBorderColor() })
+  }
+
+  /** 朗读卡与听书卡共用的半透明底色：透出主题插画，又压得住文字。 */
+  glassCardColor(): ResourceColor {
+    return this.darkMode ? '#991C1C1E' : '#B3FFFFFF';
+  }
+
+  glassCardBorderColor(): ResourceColor {
+    return this.darkMode ? '#26FFFFFF' : '#E6FFFFFF';
   }
 
   @Builder
@@ -762,23 +754,24 @@ export struct ReaderTtsPlayerPanel {
     })
   }
 
+  /** 卡片左上角的小封面；书架开合动画按它量出的位置和尺寸飞过来。 */
   @Builder
-  heroCover(large: boolean) {
+  heroCover() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.coverBookUrl()) {
         BookCover({ bookUrl: this.coverBookUrl(), name: this.hostAudioPage ? this.hostBookName : this.globalTtsBookName,
-          placeholderColor: this.accentColor, cornerRadius: large ? 14 : 6,
+          placeholderColor: this.accentColor, cornerRadius: HERO_COVER_RADIUS,
           onReadyCover: (cover: ResourceStr): void => { this.readyBookCover = cover; }
         })
       } else {
         Text(this.coverInitial())
-          .fontSize(large ? Math.max(16, Math.round(this.audioCoverHeight() * 0.22)) : 16)
+          .fontSize(16)
           .fontColor(ThemeRuntime.onAccentColor())
       }
     }
-    .width(large ? Math.round(this.audioCoverHeight() * 0.75) : 42)
-    .height(large ? this.audioCoverHeight() : 56)
-    .borderRadius(large ? 14 : 6)
+    .width(HERO_COVER_WIDTH)
+    .height(HERO_COVER_HEIGHT)
+    .borderRadius(HERO_COVER_RADIUS)
     .clip(true)
     .backgroundColor(this.coverBackdropColor())
     .opacity(this.heroCoverHidden ? 0 : 1)
@@ -787,7 +780,7 @@ export struct ReaderTtsPlayerPanel {
       this.heroGlobalY = Number(area.globalPosition.y ?? 0);
       this.heroWidth = Number(area.width);
       this.heroHeight = Number(area.height);
-      this.heroRadius = large ? 14 : 6;
+      this.heroRadius = HERO_COVER_RADIUS;
       this.reportHeroCover();
     })
   }
@@ -1827,19 +1820,15 @@ export struct ReaderTtsPlayerPanel {
     return this.hostChapterTitle || this.globalTtsChapterTitle || '正在获取章节…';
   }
 
-  /** 听书选了“字幕”页签时，章节名放在顶栏第二行。 */
-  chapterInHeader(): boolean {
-    return this.subtitleAvailable() && this.subtitleTab;
+  /** 听书卡片里章节名下面的集数（“194/4523集”）。 */
+  audioChapterProgress(): string {
+    return this.globalTtsChapterProgress.replace(/章$/, this.chapterUnit());
   }
 
-  /** 顶栏第二行：章节进度；看字幕时接上章节名（“8/1699 · 007 全区封锁”）。 */
+  /** 顶栏第二行：章节名和集数都在卡片里，这里只说在做什么，与朗读页的“正在朗读”一致。 */
   headerSubtitle(): string {
     if (!this.isAudio()) return '正在朗读';
-    const progress = this.globalTtsChapterProgress || (this.isVideo() ? '正在听视频' : '正在听书');
-    if (!this.chapterInHeader()) return progress;
-    const title = this.hostChapterTitle || this.globalTtsChapterTitle;
-    if (!title) return progress;
-    return this.globalTtsChapterProgress ? `${this.globalTtsChapterProgress.replace(/章$/, '')} · ${title}` : title;
+    return this.isVideo() ? '正在听视频' : '正在听书';
   }
 
   /** 字幕只给有声书：听视频时没有这个页签。 */
@@ -1849,7 +1838,7 @@ export struct ReaderTtsPlayerPanel {
 
   selectSubtitleTab(subtitle: boolean): void {
     if (this.subtitleTab === subtitle) return;
-    // 封面高度由 subtitleTab 算出，放进动画里切换，封面会平滑缩小/放大。
+    // 放进动画里切换：页签底色平滑过去，简介和字幕淡入淡出。
     this.getUIContext().animateTo({ duration: SUBTITLE_SWITCH_MS, curve: Curve.Friction }, () => {
       this.subtitleTab = subtitle;
     });
@@ -1879,33 +1868,6 @@ export struct ReaderTtsPlayerPanel {
 
   coverBookUrl(): string {
     return this.hostAudioPage ? this.hostBookUrl : this.globalTtsBookUrl;
-  }
-
-  coverHeight(): number {
-    return Math.round(Math.min(300, Math.max(150,
-      (Math.max(1, this.viewportHeight) - this.topInset - this.bottomInset) * 0.36)));
-  }
-
-  /**
-   * 听书大封面的高度：优先用 coverHeight()，封面区放不下时扣掉章节名、状态行、音色下拉和间距后缩小。
-   * 选了“字幕”时封面先按 SUBTITLE_COVER_SCALE 缩小，再给字幕区留出 SUBTITLE_AREA_MIN_HEIGHT，放不下时继续缩。
-   * 封面区是 layoutWeight 分到的高度，不随封面大小变化，所以不会来回触发布局。
-   */
-  audioCoverHeight(): number {
-    const hasTabs = this.subtitleAvailable();
-    const preferred = hasTabs && this.subtitleTab ?
-      Math.max(AUDIO_COVER_MIN_HEIGHT, Math.round(this.coverHeight() * SUBTITLE_COVER_SCALE)) : this.coverHeight();
-    if (this.audioHeroHeight <= 0) return preferred;
-    const hasStatus = !!this.statusText();
-    const hasVoice = this.showAudioVoiceRow();
-    const hasTitle = !this.chapterInHeader();
-    // 子项间距：封面、[章节名]、[简介/字幕切换]、简介、[状态行]、[音色]；再加封面和章节名各自的上边距。
-    const gaps = AppSpacing.MD * (1 + (hasTitle ? 1 : 0) + (hasTabs ? 1 : 0) + (hasStatus ? 1 : 0) +
-      (hasVoice ? 1 : 0)) + AppSpacing.SM * (hasTitle ? 2 : 1);
-    const fixed = (hasTitle ? this.audioHeroTitleHeight : 0) + (hasStatus ? this.audioHeroStatusHeight : 0) +
-      (hasVoice ? AUDIO_VOICE_ROW_HEIGHT : 0) + (hasTabs ? SUBTITLE_TABS_HEIGHT : 0) + gaps +
-      (hasTabs && this.subtitleTab ? SUBTITLE_AREA_MIN_HEIGHT : 0);
-    return Math.max(AUDIO_COVER_MIN_HEIGHT, Math.min(preferred, Math.floor(this.audioHeroHeight - fixed)));
   }
 
   /** 朗读卡片里点到的字换算成面板文字里的位置，交给朗读主人找到那一句重新开读。 */
