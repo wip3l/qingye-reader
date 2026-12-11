@@ -105,6 +105,7 @@ my-theme/
 | `shelfBackdropDisplay` | `mode` | 可选：书架页背景的显示方式。`full` 时书架页铺满整屏（书架实际用的那张，不论来自 `shelfBackdrop` 还是 `homeBackdrop`，都这样显示），发现、我的页仍只衬在顶部；不写或其他值按原来的顶部淡出。整个包一份，所有布局共用。旧版本应用会忽略这一节，照旧铺在顶部。 |
 | `shelfBackdropFill` | `light` / `dark` | 可选：书架页只铺颜色、不用图片。每种模式写 `color`（可带透明度），可再叠一层应用自带的纹理：`texture` 为 `xuan`（宣纸）、`kraft`（牛皮纸）、`linen`（细麻布）、`water`（水彩）、`crumple`（手揉纸）、`grain`（细噪点）之一，`strength` 是纹理浓淡 0–100（默认 60），不写 `texture` 是纯色。写了就铺满整个书架页，不用 `shelfBackdrop`、`homeBackdrop` 的图；只写一种模式时另一种模式也用它。 |
 | `homeBackdropFill` | `light` / `dark` | 可选：页签顶部只铺颜色，字段同 `shelfBackdropFill`。铺在发现、我的页顶部并向下淡成页面底色，书架没有自己的背景图时书架也这样显示；写了就不用 `homeBackdrop` 的图。 |
+| `shelfOrnaments` | `items` | 可选：书柜布局里摆在书旁边的小物件，最多 12 件，见下文“书柜摆件”。旧版本应用会忽略。 |
 | | `fit` | `cover`（默认，裁切铺满）、`contain`（完整显示）、`fill`（拉伸铺满）、`tile`（按原始大小平铺），同阅读背景的整图显示方式。 |
 | | `position` | 0–100，默认 50。只对 `cover` 有效：沿被裁掉的那条轴取景（图比屏幕瘦是上→下，比屏幕胖是左→右）。 |
 | | `gap` | 只对 `contain` 有效：`blur`（默认，空白处用这张图模糊垫底）或 `color`（露出页面底色）。 |
@@ -157,6 +158,22 @@ my-theme/
   }
 }
 ```
+
+### 书柜摆件
+
+`shelfOrnaments.items` 是数组，每件一项：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | 必填，包内唯一，1–24 个小写字母、数字、`-`、`_`，以字母或数字开头。应用按“包 ID + `id`”记住这件摆没摆、摆在哪，发新版本时别改。 |
+| `image` | 必填，透明底位图（PNG、WebP 等，不收 SVG），按原图比例显示，四周别留太多透明边。 |
+| `imageDark` | 可选：深色模式换这张；不写时深色也用 `image`。 |
+| `name` | 可选，最多 8 个字，显示在“摆件设置”里。 |
+| `height` | 可选，书柜里的高度（vp），40–130，默认 66，超出范围按边界算；太宽的图按 120vp 宽等比缩小。 |
+| `effect` | 可选，点一下的动作：`sway` 轻轻晃（默认）、`hop` 弹一下、`none` 不动。 |
+| `dimInDark` | 可选，深色模式是否略微压暗，默认 `true`；自己发光的摆件写 `false`。 |
+
+应用主题时不会自动摆出，也不提示；主题详情里会写“带 N 件书柜摆件”。用户在书架设置的“摆件设置”里看到“本主题摆件”一组，自己点着摆出或收起，长按可以留一份到“我的摆件”（之后换主题也能摆）。换成别的主题时这些摆件从书柜上收起，换回来按原来的位置摆回。自定义方案按“书籍”来源的主题取摆件。
 
 ### 显示区域
 
@@ -325,6 +342,7 @@ my-theme/
 - 比当前应用新的 `formatVersion`，或 `requires` 里有应用不认识的能力，导入时提示更新应用。
 - 没写的部件按 `baseTheme` 显示，所以只带配色的小包也能完整使用。
 - `shelfBackdropFill`、`homeBackdropFill` 在旧版本应用上被忽略，照旧显示图片（没有图时是页面底色），所以不用声明 `requires`。
+- `shelfOrnaments` 在旧版本应用上被忽略，不用声明 `requires`。
 - 没有 `shelfBackdropDisplay` 的主题包书架背景按顶部淡出显示；带着它的包在旧版本应用上也照旧铺在顶部，竖图会被居中裁成 4:5。
 - 没有 `shelfBackdrop` 的主题包所有书架布局都用 `homeBackdrop`。只写 `shelfBackdrop`、不写 `homeBackdrop` 也可以，但旧版本应用上就没有背景，发现、我的页也没有，所以通用那张建议始终保留。`shelfBackdrop.all` 在不认它的旧版本应用上被忽略，书架照旧用 `homeBackdrop`。
 - 只有 `covers`、`shelfFrame`、`shelfFolder` 的主题包（此前制作的都是这样）照常使用，浅色、深色显示同一套封面、同一张书架边框和文件夹插画。只写了 `coversDark`、`shelfFrameDark` 或 `shelfFolderDark` 时浅色模式也用它；应用和桌面编辑器导出这种包时会把它写成 `covers`、`shelfFrame`、`shelfFolder`。

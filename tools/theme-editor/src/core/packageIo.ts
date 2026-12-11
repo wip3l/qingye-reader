@@ -15,7 +15,7 @@ import {
   ThemePackageManifest, ThemePackageTheme, IMAGE_SETTING_KEYS, assetPathExtension, checkSvgSource, decodeManifest,
   bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, assetFeaturesFor, maxBytesForKind,
   packThemeId, partsUseBitmapCapOrShelfFrame, partsUseNavigationPartial, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
-  normalizeShelfBackdropDisplay, normalizeBackdropFillPair
+  normalizeShelfBackdropDisplay, normalizeBackdropFillPair, normalizeShelfOrnamentHeight
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { ZipEntryInfo, ZipEntryInspector, ZipInspectLimits } from '../../../../entry/src/main/ets/theme/share/ZipEntryInspector.ts';
 
@@ -95,6 +95,7 @@ export function emptyParts(): Json {
     titleBubbleDark: {},
     homeBackdrop: {},
     shelfBackdrop: {},
+    shelfOrnaments: { items: [] },
     logo: '',
     preview: '',
     radius: {},
@@ -610,6 +611,23 @@ function usesSingleCorner(parts: Json): boolean {
 
 export function normalizedParts(parts: Json): Json {
   const copy = JSON.parse(JSON.stringify(parts || {}));
+  // 书柜摆件：没有图的不写；动效、深色调暗按应用的缺省补齐，名字最多 8 个字。
+  const ornaments = copy.shelfOrnaments;
+  if (ornaments && typeof ornaments === 'object') {
+    const items = (Array.isArray(ornaments.items) ? ornaments.items : [])
+      .filter((item: Json) => item && typeof item === 'object' && item.image);
+    if (items.length) {
+      copy.shelfOrnaments = { items: items.map((item: Json) => ({
+        id: item.id, name: typeof item.name === 'string' ? item.name.trim().substring(0, 8) : '',
+        image: item.image, imageDark: item.imageDark || '',
+        height: normalizeShelfOrnamentHeight(item.height),
+        effect: ['none', 'sway', 'hop'].includes(item.effect) ? item.effect : 'sway',
+        dimInDark: item.dimInDark !== false
+      })) };
+    } else {
+      delete copy.shelfOrnaments;
+    }
+  }
   for (const mode of ['light', 'dark']) {
     const reader = copy[mode] && copy[mode].reader;
     if (!reader) continue;

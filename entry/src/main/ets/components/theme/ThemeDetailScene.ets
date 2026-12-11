@@ -1,6 +1,7 @@
 import { ThemePack, ThemeVariant } from '../../theme/ThemeModels';
-import { ThemeImageSlots } from '../../theme/ThemePackRegistry';
-import { ThemeImageCrop, ThemePackageBackdropFill } from '../../theme/share/ThemePackageFormat';
+import { ThemeImageSlots, ThemePackRegistry } from '../../theme/ThemePackRegistry';
+import { ThemeImageCrop, ThemePackageBackdropFill, ThemePackageShelfOrnament } from '../../theme/share/ThemePackageFormat';
+import { ImageFileSize } from '../../utils/ImageFileSize';
 import { ThemeCroppedImage } from './ThemeCroppedImage';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -74,6 +75,11 @@ const CASE_SPINE_COLORS: string[] = ['#5B4A3F', '#2F4858', '#6B3E3E', '#3E5641',
   '#5E3A50', '#44525C'];
 /** 摆件挑哪一件放进预览：按这个顺序取用户摆出来的第一件。 */
 const CASE_DECO_ORDER: string[] = ['vase', 'clock', 'candle', 'frame', 'radio', 'globe'];
+// 书柜预览摆主题包自带摆件时的 kind（不进摆件串）。
+const CASE_PACK_DECO: string = 'pack';
+// 同 ShelfOrnamentView：深色模式把摆件压暗一些。
+const CASE_DECO_DIM: number[] = [0.9, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 0.9, 0, 0, 0, 0, 0, 1, 0];
+const CASE_DECO_PLAIN: number[] = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
 
 /** 书柜预览里的一件东西：立着的书 book、平放的书 lying、摆件 deco、书挡 end；x、y 相对这一层的左上角。 */
 class SceneCaseItem {
@@ -608,8 +614,27 @@ export struct ThemeDetailScene {
     return value >>> 0;
   }
 
+  /** 预览的主题包自带书柜摆件时，书柜预览摆它的第一件（让人看到这套主题带什么），不摆书架设置里的。 */
+  casePackOrnament(): ThemePackageShelfOrnament | null {
+    if (!this.caseDecor || !ThemePackRegistry.isPackId(this.themePack.id)) return null;
+    const pack = ThemePackRegistry.get(this.themePack.id);
+    const item = pack && pack.shelfOrnaments.length > 0 ? pack.shelfOrnaments[0] : null;
+    return item && ImageFileSize.aspect(item.image) > 0 ? item : null;
+  }
+
+  caseDecoWidth(kind: string): number {
+    const item = kind === CASE_PACK_DECO ? this.casePackOrnament() : null;
+    return item ? ShelfOrnaments.customWidthOf(ImageFileSize.aspect(item.image), item.height) : ShelfOrnaments.width(kind);
+  }
+
+  caseDecoHeight(kind: string): number {
+    const item = kind === CASE_PACK_DECO ? this.casePackOrnament() : null;
+    return item ? ShelfOrnaments.customHeightOf(ImageFileSize.aspect(item.image), item.height) : ShelfOrnaments.height(kind);
+  }
+
   caseDecoKind(): string {
     if (!this.caseDecor) return '';
+    if (this.casePackOrnament()) return CASE_PACK_DECO;
     const shown = ShelfOrnaments.shown(this.caseDecorPieces);
     for (const kind of CASE_DECO_ORDER) {
       if (shown.includes(kind)) return kind;
@@ -648,7 +673,7 @@ export struct ThemeDetailScene {
         }
         x += lengths[0] + CASE_OBJECT_GAP;
       }
-      const decoRoom = r === 0 && decoKind ? ShelfOrnaments.width(decoKind) + CASE_OBJECT_GAP : 0;
+      const decoRoom = r === 0 && decoKind ? this.caseDecoWidth(decoKind) + CASE_OBJECT_GAP : 0;
       const endRoom = this.caseEnds ? CASE_END_WIDTH + CASE_GAP : 0;
       const slack = r === 2 ? 46 : 12;
       for (let guard = 0; guard < 20; guard++) {
@@ -671,8 +696,8 @@ export struct ThemeDetailScene {
         const deco = new SceneCaseItem();
         deco.kind = 'deco';
         deco.x = x + CASE_OBJECT_GAP - CASE_GAP;
-        deco.width = ShelfOrnaments.width(decoKind);
-        deco.height = ShelfOrnaments.height(decoKind);
+        deco.width = this.caseDecoWidth(decoKind);
+        deco.height = this.caseDecoHeight(decoKind);
         deco.y = CASE_WALL - deco.height;
         row.items.push(deco);
         x = deco.x + deco.width + CASE_GAP;
@@ -695,6 +720,17 @@ export struct ThemeDetailScene {
     const items = row.items.map((item: SceneCaseItem) => `${item.kind}${item.x}`).join('_');
     return `case_${row.index}_${items}_${this.caseTitleSlip}${this.caseTitleStyle}${this.caseParchment}` +
       `${this.caseEndStyle}${this.previewDark}${this.themePack.id}${this.themePack.book.coverAssetId}`;
+  }
+
+  @Builder
+  casePackPiece(width: number, height: number) {
+    Image(this.previewDark && this.casePackOrnament()?.imageDark ? this.casePackOrnament()?.imageDark ?? '' :
+      this.casePackOrnament()?.image ?? '')
+      .width(width)
+      .height(height)
+      .objectFit(ImageFit.Contain)
+      .draggable(false)
+      .colorFilter(this.previewDark && this.casePackOrnament()?.dimInDark !== false ? CASE_DECO_DIM : CASE_DECO_PLAIN)
   }
 
   @Builder
@@ -736,6 +772,8 @@ export struct ThemeDetailScene {
           if (item.kind === 'book' || item.kind === 'lying') {
             this.caseSpine(SCENE_BOOKS[item.index % SCENE_BOOKS.length], item.index, item.width, item.height,
               item.kind === 'lying')
+          } else if (item.kind === 'deco' && this.caseDecoKind() === CASE_PACK_DECO) {
+            this.casePackPiece(item.width, item.height)
           } else if (item.kind === 'deco') {
             ShelfOrnamentView({ kind: this.caseDecoKind(), dark: this.previewDark, still: true,
               accent: this.variant().colors.accentColor })

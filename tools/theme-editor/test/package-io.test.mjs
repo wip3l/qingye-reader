@@ -294,6 +294,55 @@ test('shelf layouts can each carry their own backdrop next to the shared one', a
   assert.equal(files.has('assets/sc.jpg'), false);
 });
 
+test('bookcase ornaments round-trip, fill in defaults and drop items without an image', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  theme.parts.shelfOrnaments = { items: [
+    { id: 'jar', name: '萤火罐', image: 'assets/jar.png', imageDark: 'assets/jar-dark.png', height: 70, effect: 'hop', dimInDark: false },
+    { id: 'owl', image: 'assets/owl.png', height: 400 }
+  ] };
+  entries['night-garden/theme.json'] = json(theme);
+  entries['night-garden/assets/jar.png'] = png(46, 66);
+  entries['night-garden/assets/jar-dark.png'] = png(46, 67);
+  entries['night-garden/assets/owl.png'] = png(40, 58);
+  const { project, problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.deepEqual(problems, []);
+  assert.equal(project.parts.shelfOrnaments.items.length, 2);
+
+  // 没有图的一件（编辑器里点了“移除”）不进包；高度夹到 40–130，没写的动效、调暗按缺省补齐。
+  project.parts.shelfOrnaments.items.push({ id: 'o3', name: '空的', image: '' });
+  let files = await io.exportFiles(project);
+  let parts = JSON.parse(strFromU8(files.get('theme.json'))).parts;
+  assert.deepEqual(parts.shelfOrnaments.items, [
+    { id: 'jar', name: '萤火罐', image: 'assets/jar.png', imageDark: 'assets/jar-dark.png', height: 70, effect: 'hop', dimInDark: false },
+    { id: 'owl', image: 'assets/owl.png', height: 130, effect: 'sway', dimInDark: true }
+  ]);
+  assert.equal(files.has('assets/jar-dark.png'), true);
+
+  project.parts.shelfOrnaments.items = [];
+  files = await io.exportFiles(project);
+  parts = JSON.parse(strFromU8(files.get('theme.json'))).parts;
+  assert.equal(parts.shelfOrnaments, undefined);
+  assert.equal(files.has('assets/jar.png'), false);
+});
+
+test('bookcase ornaments reject SVG, duplicate ids and more than twelve items like the app would', async () => {
+  const load = async (items, extra = {}) => {
+    const entries = handWritten();
+    const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+    theme.parts.shelfOrnaments = { items };
+    entries['night-garden/theme.json'] = json(theme);
+    entries['night-garden/assets/jar.png'] = png(46, 66);
+    Object.assign(entries, extra);
+    return (await io.loadProject(io.readZip(zipSync(entries)))).problems;
+  };
+  assert.notDeepEqual(await load([{ id: 'logo', image: 'assets/logo.svg' }]), []);
+  assert.notDeepEqual(await load([{ id: 'a', image: 'assets/jar.png' }, { id: 'a', image: 'assets/jar.png' }]), []);
+  assert.notDeepEqual(await load([{ id: 'Bad Id', image: 'assets/jar.png' }]), []);
+  assert.notDeepEqual(await load(Array.from({ length: 13 }, (_, i) => ({ id: `o${i}`, image: 'assets/jar.png' }))), []);
+  assert.deepEqual(await load([{ id: 'a', image: 'assets/jar.png' }]), []);
+});
+
 test('a shelf-wide backdrop (shelfBackdrop.all) round-trips beside the per-layout ones', async () => {
   const entries = handWritten();
   const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));

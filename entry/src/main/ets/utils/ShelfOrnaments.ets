@@ -30,17 +30,22 @@ export class ShelfHintBubble {
 }
 
 /**
- * 用户自己上传的一件摆件。图存在 filesDir/shelf_ornaments 下，名单的读写在 ShelfCustomOrnamentStore；
+ * 一件图片摆件：用户自己上传的（图存在 filesDir/shelf_ornaments 下，名单的读写在 ShelfCustomOrnamentStore），
+ * 或当前主题包自带的（ShelfThemeOrnaments 从主题包登记进来，packageId 非空）。
  * 这里只放排书、画图要用的数据，不碰文件，排书的 Node 回归也能直接用。
  */
 export class ShelfCustomOrnament {
-  /** u 开头的小写字母数字，同时就是它在摆件串、位置串里的 kind。 */
+  /** 它在摆件串、位置串里的 kind：用户摆件是 u 开头的小写字母数字，主题摆件是 p.<包 ID>.<包内 id>。 */
   id: string = '';
   name: string = '';
   /** 图在 shelf_ornaments 目录里的文件名。 */
   file: string = '';
   /** 运行时按 file 拼好的 file:// 地址，不存盘。 */
   uri: string = '';
+  /** 深色模式换的那张（只有主题摆件会有），空着时深色也用 uri。 */
+  uriDark: string = '';
+  /** 主题摆件来自哪个主题包；用户摆件为空。 */
+  packageId: string = '';
   /** 裁掉透明边以后的宽高比（宽 / 高）。 */
   aspect: number = 1;
   /** 想要的高度（vp）；太宽时按 CUSTOM_MAX_WIDTH 等比缩小。 */
@@ -48,15 +53,16 @@ export class ShelfCustomOrnament {
   /** 点一下：none 不动、sway 轻轻晃、hop 弹一下。 */
   effect: string = 'sway';
   dimInDark: boolean = true;
-  /** 从哪来的：image 图片、svg、cutout 照片抠图。只用来显示。 */
+  /** 从哪来的：image 图片、svg、cutout 照片抠图、theme 主题包。只用来显示。 */
   source: string = 'image';
   createdAt: number = 0;
 }
 
 /**
- * 书柜摆件：闹钟、干花、烛台、收音机、地球仪、相框，每种一件；再加上用户上传的，最多 CUSTOM_MAX 件。
+ * 书柜摆件：闹钟、干花、烛台、收音机、地球仪、相框，每种一件；再加上用户上传的（最多 CUSTOM_MAX 件）和当前主题包自带的。
  * 摆出哪几件存成逗号分隔的一串（一件不摆是 none），位置存成 `kind:层:比例;…`；位置按比例记，换了屏幕宽度也落在相近的地方。
- * 用户摆件的 kind 是它的 id（u 开头）。名单读进来之前，串里的这些 id 照样保留，只是暂时不摆出来。
+ * 用户摆件的 kind 是它的 id（u 开头），主题摆件是 p.<包 ID>.<包内 id>。名单读进来之前、或换成了别的主题时，
+ * 串里的这些 kind 照样保留，只是暂时不摆出来；换回那套主题就按原来的位置摆回。
  */
 export class ShelfOrnaments {
   static readonly KINDS: string[] = ['clock', 'vase', 'candle', 'radio', 'globe', 'frame'];
@@ -72,6 +78,7 @@ export class ShelfOrnaments {
   /** 再宽就太占一层了，宽图按这个宽度等比缩小。 */
   static readonly CUSTOM_MAX_WIDTH: number = 120;
   private static customList: ShelfCustomOrnament[] = [];
+  private static themeList: ShelfCustomOrnament[] = [];
 
   static setCustoms(list: ShelfCustomOrnament[]): void {
     ShelfOrnaments.customList = list.slice();
@@ -90,6 +97,40 @@ export class ShelfOrnaments {
     return ShelfOrnaments.customList.find((item: ShelfCustomOrnament): boolean => item.id === kind);
   }
 
+  /** 当前主题包自带的摆件（换主题时整组换掉）。 */
+  static setThemeOrnaments(list: ShelfCustomOrnament[]): void {
+    ShelfOrnaments.themeList = list.slice();
+  }
+
+  static themeOrnaments(): ShelfCustomOrnament[] {
+    return ShelfOrnaments.themeList;
+  }
+
+  static themeKind(packageId: string, itemId: string): string {
+    return `p.${packageId}.${itemId}`;
+  }
+
+  static isThemeId(kind: string): boolean {
+    return /^p\.[A-Za-z0-9._-]{1,64}\.[a-z0-9][a-z0-9_-]{0,23}$/.test(kind || '');
+  }
+
+  /** 主题摆件 kind 里的包 ID；不是主题摆件时为空。 */
+  static themePackageOf(kind: string): string {
+    if (!ShelfOrnaments.isThemeId(kind)) return '';
+    return kind.substring(2, kind.lastIndexOf('.'));
+  }
+
+  /** 用图片画的摆件（用户上传或主题自带），宽高、名字都从名单里取。 */
+  static isImageId(kind: string): boolean {
+    return ShelfOrnaments.isCustomId(kind) || ShelfOrnaments.isThemeId(kind);
+  }
+
+  static image(kind: string): ShelfCustomOrnament | undefined {
+    if (ShelfOrnaments.isCustomId(kind)) return ShelfOrnaments.custom(kind);
+    if (!ShelfOrnaments.isThemeId(kind)) return undefined;
+    return ShelfOrnaments.themeList.find((item: ShelfCustomOrnament): boolean => item.id === kind);
+  }
+
   /** 按想要的高度和宽高比算出实际画多宽、多高（vp）。 */
   static customWidthOf(aspect: number, height: number): number {
     return Math.max(8, Math.round(Math.min(ShelfOrnaments.CUSTOM_MAX_WIDTH, height * Math.max(0.05, aspect))));
@@ -103,7 +144,7 @@ export class ShelfOrnaments {
   }
 
   static label(kind: string): string {
-    if (ShelfOrnaments.isCustomId(kind)) return ShelfOrnaments.custom(kind)?.name || '摆件';
+    if (ShelfOrnaments.isImageId(kind)) return ShelfOrnaments.image(kind)?.name || '摆件';
     if (kind === 'clock') return '闹钟';
     if (kind === 'vase') return '干花';
     if (kind === 'candle') return '烛台';
@@ -113,8 +154,8 @@ export class ShelfOrnaments {
   }
 
   static width(kind: string): number {
-    if (ShelfOrnaments.isCustomId(kind)) {
-      const item = ShelfOrnaments.custom(kind);
+    if (ShelfOrnaments.isImageId(kind)) {
+      const item = ShelfOrnaments.image(kind);
       return item ? ShelfOrnaments.customWidthOf(item.aspect, item.height) : 48;
     }
     if (kind === 'clock') return 56;
@@ -126,8 +167,8 @@ export class ShelfOrnaments {
   }
 
   static height(kind: string): number {
-    if (ShelfOrnaments.isCustomId(kind)) {
-      const item = ShelfOrnaments.custom(kind);
+    if (ShelfOrnaments.isImageId(kind)) {
+      const item = ShelfOrnaments.image(kind);
       return item ? ShelfOrnaments.customHeightOf(item.aspect, item.height) : 48;
     }
     if (kind === 'clock') return 64;
@@ -138,42 +179,49 @@ export class ShelfOrnaments {
     return 60;
   }
 
-  /** 内置的按固定顺序在前，用户摆件按摆出的先后跟在后面；不认识的丢掉。 */
+  /** 内置的按固定顺序在前，用户摆件、主题摆件按摆出的先后跟在后面；不认识的丢掉。 */
   static normalizePieces(value: string): string {
     if (value === ShelfOrnaments.NONE) return ShelfOrnaments.NONE;
     const picked = (value || '').split(',');
     const kept = ShelfOrnaments.KINDS.filter((kind: string): boolean => picked.includes(kind));
     const customs = picked.filter((kind: string, index: number): boolean =>
-      ShelfOrnaments.isCustomId(kind) && picked.indexOf(kind) === index);
+      ShelfOrnaments.isImageId(kind) && picked.indexOf(kind) === index);
     // 空串是没存过的旧数据，按全部摆出。
     if (kept.length === 0 && customs.length === 0) return ShelfOrnaments.ALL;
     return kept.concat(customs).join(',');
   }
 
-  /** 眼下摆出来的：名单里已经没有（或还没读进来）的用户摆件不算。 */
+  /** 眼下摆出来的：名单里已经没有（或还没读进来）的用户摆件、不是当前主题的主题摆件不算。 */
   static shown(pieces: string): string[] {
     const value = ShelfOrnaments.normalizePieces(pieces);
     if (value === ShelfOrnaments.NONE) return [];
     return value.split(',').filter((kind: string): boolean =>
-      !ShelfOrnaments.isCustomId(kind) || ShelfOrnaments.custom(kind) !== undefined);
+      !ShelfOrnaments.isImageId(kind) || ShelfOrnaments.image(kind) !== undefined);
   }
 
   static toggle(pieces: string, kind: string, on: boolean): string {
     const value = ShelfOrnaments.normalizePieces(pieces);
-    // 这里不按名单过滤：名单还没读进来时也不能把别的用户摆件弄丢。
+    // 这里不按名单过滤：名单还没读进来、或换了主题时也不能把别的用户摆件、主题摆件弄丢。
     const current = value === ShelfOrnaments.NONE ? [] : value.split(',');
     const next = ShelfOrnaments.KINDS.filter((item: string): boolean =>
       item === kind ? on : current.includes(item));
     current.forEach((item: string): void => {
-      if (ShelfOrnaments.isCustomId(item) && item !== kind) next.push(item);
+      if (ShelfOrnaments.isImageId(item) && item !== kind) next.push(item);
     });
-    if (on && ShelfOrnaments.isCustomId(kind)) next.push(kind);
+    if (on && ShelfOrnaments.isImageId(kind)) next.push(kind);
     return next.length === 0 ? ShelfOrnaments.NONE : next.join(',');
   }
 
   static defaultPlace(kind: string): ShelfOrnamentPlace {
     const place = new ShelfOrnamentPlace();
     place.kind = kind;
+    if (ShelfOrnaments.isThemeId(kind)) {
+      // 主题摆件按包里的先后错开，和用户摆件岔开层；那层放不下时排书会顺延。
+      const index = Math.max(0, ShelfOrnaments.themeList.findIndex((item: ShelfCustomOrnament): boolean => item.id === kind));
+      place.row = (index * 2) % 6;
+      place.ratio = [0.42, 0.8, 0.16][index % 3];
+      return place;
+    }
     if (ShelfOrnaments.isCustomId(kind)) {
       // 用户摆件按添加的先后错开到不同的层；那层放不下时排书会顺延。
       const index = Math.max(0, ShelfOrnaments.customList.findIndex((item: ShelfCustomOrnament): boolean => item.id === kind));
@@ -215,7 +263,7 @@ export class ShelfOrnaments {
     const places: ShelfOrnamentPlace[] = [];
     for (const part of (text || '').split(';')) {
       const fields = part.split(':');
-      if (fields.length !== 3 || (!ShelfOrnaments.KINDS.includes(fields[0]) && !ShelfOrnaments.isCustomId(fields[0]))) {
+      if (fields.length !== 3 || (!ShelfOrnaments.KINDS.includes(fields[0]) && !ShelfOrnaments.isImageId(fields[0]))) {
         continue;
       }
       const row = Number(fields[1]);
@@ -247,6 +295,13 @@ export class ShelfOrnaments {
   }
 
   /** 把一件摆件挪到新位置后的整串位置。 */
+  /** 把一件摆件记下的位置交给另一件（主题摆件留一份到“我的摆件”时，新的那件接着摆在原处）。 */
+  static movePlace(placesText: string, from: string, to: string): string {
+    return ShelfOrnaments.parsePlaces(placesText).filter((item: ShelfOrnamentPlace): boolean => item.kind !== to)
+      .map((place: ShelfOrnamentPlace): string => `${place.kind === from ? to : place.kind}:${place.row}:${place.ratio}`)
+      .join(';');
+  }
+
   static withPlace(placesText: string, kind: string, row: number, ratio: number): string {
     const places = ShelfOrnaments.parsePlaces(placesText).filter((item: ShelfOrnamentPlace): boolean => item.kind !== kind);
     const moved = new ShelfOrnamentPlace();

@@ -17,7 +17,7 @@ export interface Field {
   /** 字段路径：m. 开头是清单；{m} 换成当前编辑的浅色/深色。 */
   k?: string;
   label?: string;
-  type?: 'text' | 'textarea' | 'select' | 'color' | 'range' | 'asset' | 'covers' | 'preserved' | 'navPlugins';
+  type?: 'text' | 'textarea' | 'select' | 'color' | 'range' | 'asset' | 'covers' | 'preserved' | 'navPlugins' | 'ornaments';
   /** 下拉选项；函数时每次画都重新取（随目标应用变）。 */
   options?: [string, string][] | (() => [string, string][]);
   /** 只在这些应用里有用：目标应用不包含它们时收起（分组标题上写时整组收起）。 */
@@ -347,7 +347,10 @@ export const SECTIONS: Section[] = [
         hint: '边框按原色显示，深色描边在深色书架上看不见时再给这张；空着时深色沿用上面那张。旧版本应用只认上面那张' },
       { k: 'book.shelfFolder', label: '分组文件夹', type: 'asset', kinds: ['image'], target: [450, 660], spec: '450 × 660 位图' },
       { k: 'book.shelfFolderDark', label: '分组文件夹 · 深色（可选）', type: 'asset', kinds: ['image'], target: [450, 660], spec: '450 × 660 位图',
-        hint: '空着时深色模式沿用上面那张。旧版本应用只认上面那张' }
+        hint: '空着时深色模式沿用上面那张。旧版本应用只认上面那张' },
+      { g: '书柜摆件（可选，最多 12 件）' },
+      { k: 'shelfOrnaments.items', type: 'ornaments',
+        hint: '书柜布局里摆在书旁边的小物件，每件一张透明底 PNG / WebP（SVG 先转成位图）。应用主题后不会自动摆出，用户在书架设置的“摆件设置”里自己摆；换成别的主题时收起。旧版本应用不认这一节' }
     ]
   },
   {

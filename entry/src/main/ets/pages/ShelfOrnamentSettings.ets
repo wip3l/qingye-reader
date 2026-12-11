@@ -8,6 +8,7 @@ import { ShelfOrnamentView } from '../components/home/ShelfOrnamentView';
 import { BookshelfDisplaySettings, BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
 import { ShelfCustomOrnament, ShelfOrnaments } from '../utils/ShelfOrnaments';
 import { ShelfCustomOrnamentStore } from '../utils/ShelfCustomOrnamentStore';
+import { ShelfThemeOrnaments } from '../utils/ShelfThemeOrnaments';
 import { ShelfOrnamentImage } from '../utils/ShelfOrnamentImage';
 import { ThemedDialog } from '../utils/ThemedDialog';
 import { HdsFeedback } from '../utils/HdsFeedback';
@@ -22,6 +23,8 @@ import { AmbientSoundStyles } from '../utils/AmbientSoundStyles';
  * （哪一种自然声、音量、朗读和听书时怎么处理）。设置都存在书架显示设置里，改了立刻生效。
  * “我的摆件”是用户自己上传的（图片、SVG 或照片抠图），最多 ShelfOrnaments.CUSTOM_MAX 件：
  * 点一下摆出或收起，长按调整、换图或删除；添加和调整都在 ShelfCustomOrnamentEdit 页。
+ * “本主题摆件”是当前主题包自带的（见 ShelfThemeOrnaments），只在主题带了摆件时出现：点一下摆出或收起，
+ * 长按可以留一份到“我的摆件”。应用主题时不会自动摆出，也不提示。
  */
 @Entry
 @Component
@@ -93,6 +96,10 @@ struct ShelfOrnamentSettingsPage {
   customRows(): string[][] {
     const cells = this.customIds();
     if (cells.length < ShelfOrnaments.CUSTOM_MAX) cells.push('+');
+    return this.rowsOf(cells);
+  }
+
+  rowsOf(cells: string[]): string[][] {
     const rows: string[][] = [];
     for (let index = 0; index < cells.length; index += 3) {
       const row = cells.slice(index, index + 3);
@@ -100,6 +107,65 @@ struct ShelfOrnamentSettingsPage {
       rows.push(row);
     }
     return rows;
+  }
+
+  themeIds(): string[] {
+    return this.customRevision >= 0 && this.themeRevision >= 0 ?
+      ShelfOrnaments.themeOrnaments().map((item: ShelfCustomOrnament): string => item.id) : [];
+  }
+
+  themeName(): string {
+    const pack = this.customRevision >= 0 ? ShelfThemeOrnaments.currentPack() : null;
+    return pack ? pack.name : '';
+  }
+
+  allThemeShown(): boolean {
+    const shown = ShelfOrnaments.shown(this.pieces);
+    return this.themeIds().every((kind: string): boolean => shown.includes(kind));
+  }
+
+  toggleAllTheme(): void {
+    const on = !this.allThemeShown();
+    const ids = this.themeIds();
+    this.update((settings: BookshelfDisplaySettings): void => {
+      let pieces = settings.bookcaseDecorPieces;
+      for (const kind of ids) pieces = ShelfOrnaments.toggle(pieces, kind, on);
+      settings.bookcaseDecorPieces = pieces;
+    });
+  }
+
+  async themeMenu(kind: string): Promise<void> {
+    const item = ShelfOrnaments.image(kind);
+    if (!item) return;
+    const shown = this.shown(kind);
+    const full = ShelfOrnaments.customs().length >= ShelfOrnaments.CUSTOM_MAX;
+    const name = this.themeName();
+    let index = -1;
+    try {
+      const picked = await ThemedDialog.showActionMenu(this.getUIContext(), {
+        title: `${item.name}${name ? ` · 来自主题“${name}”` : ''}`,
+        buttons: [
+          { text: full ? `我的摆件已满 ${ShelfOrnaments.CUSTOM_MAX} 件` : '留一份到我的摆件',
+            color: full ? this.subTextColor() : this.primaryTextColor() },
+          { text: shown ? '从书柜收起' : '摆到书柜上', color: this.primaryTextColor() }
+        ]
+      }, this.appDarkMode);
+      index = picked.index;
+    } catch (_) {
+      return;
+    }
+    if (index === 1) {
+      this.togglePiece(kind);
+      return;
+    }
+    if (index !== 0 || full) return;
+    try {
+      await ShelfCustomOrnamentStore.copyFromTheme(getContext(this), kind);
+      HdsFeedback.showToast(shown ? '已留到我的摆件，书柜上换成了这一份' : '已留到我的摆件');
+    } catch (e) {
+      console.warn('主题摆件留到我的摆件失败:', e);
+      HdsFeedback.showToast('没能留下这件摆件');
+    }
   }
 
   /** 选图的来源：图库、文件（PNG/WebP/SVG）、照片抠图；选好后到调整页。id 非空是给这件换图。 */
@@ -227,7 +293,35 @@ struct ShelfOrnamentSettingsPage {
     .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
 
-    this.sectionTitle('我的摆件')
+    if (this.themeIds().length > 0) {
+      this.themeSectionTitle()
+      Column({ space: AppSpacing.MD }) {
+        ForEach(this.rowsOf(this.themeIds()), (row: string[]) => {
+          Row({ space: AppSpacing.MD }) {
+            ForEach(row, (cell: string) => {
+              if (cell) {
+                this.pieceTile(cell)
+              } else {
+                Blank().layoutWeight(1).height(98)
+              }
+            }, (cell: string, index: number): string => `${index}_${cell}`)
+          }
+        }, (row: string[]): string => `${this.customRevision}_${row.join(',')}`)
+      }
+      .width('calc(100% - 24vp)')
+      .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+      .padding(AppSpacing.LG)
+      .borderRadius(ThemeRuntime.cardRadius())
+      .backgroundColor(this.cardColor())
+      Text('来自当前主题，点一下摆出或收起。换成别的主题时它们会从书柜上收起，换回来按原来的位置摆回。' +
+        '长按可以留一份到“我的摆件”。')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+        .width('100%')
+        .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD })
+    }
+
+    this.countSectionTitle('我的摆件', `${this.customIds().length} / ${ShelfOrnaments.CUSTOM_MAX}`)
     Column({ space: AppSpacing.MD }) {
       ForEach(this.customRows(), (row: string[]) => {
         Row({ space: AppSpacing.MD }) {
@@ -443,6 +537,7 @@ struct ShelfOrnamentSettingsPage {
     .onClick(() => this.togglePiece(kind))
     .gesture(LongPressGesture({ repeat: false }).onAction((): void => {
       if (ShelfOrnaments.isCustomId(kind)) this.customMenu(kind);
+      else if (ShelfOrnaments.isThemeId(kind)) this.themeMenu(kind);
     }))
   }
 
@@ -505,6 +600,50 @@ struct ShelfOrnamentSettingsPage {
           settings.ambientSoundDuck = value;
         });
       })
+  }
+
+  /** “本主题摆件”的标题：后面跟主题名小标签，右边是“全部摆出 / 全部收起”。 */
+  @Builder
+  themeSectionTitle() {
+    Row({ space: AppSpacing.SM }) {
+      Text('本主题摆件')
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.subTextColor())
+      if (this.themeName()) {
+        Text(this.themeName())
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .constraintSize({ maxWidth: 140 })
+          .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+          .borderRadius(10)
+          .backgroundColor(ThemeRuntime.accentSurfaceColor(this.appDarkMode))
+      }
+      Blank()
+      Text(this.allThemeShown() ? '全部收起' : '全部摆出')
+        .fontSize(AppFontSize.BODY)
+        .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+        .padding({ left: AppSpacing.MD, top: 2, bottom: 2 })
+        .onClick(() => this.toggleAllTheme())
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XXL, bottom: AppSpacing.MD })
+  }
+
+  @Builder
+  countSectionTitle(title: string, count: string) {
+    Row() {
+      Text(title)
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.subTextColor())
+      Blank()
+      Text(count)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XXL, bottom: AppSpacing.MD })
   }
 
   @Builder

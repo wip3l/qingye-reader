@@ -65,7 +65,9 @@ import {
   normalizeBackdropFill,
   normalizeBackdropFillPair,
   ThemePackageBackdropFill,
-  ThemePackageBackdropFillPair
+  ThemePackageBackdropFillPair,
+  SHELF_ORNAMENT_MAX,
+  ThemePackageShelfOrnament
 } from '../theme/share/ThemePackageFormat';
 import { ReaderSettingTabStrip } from '../components/reader/ReaderSettingGroups';
 import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
@@ -275,6 +277,21 @@ class FramedImage {
   crop: ThemeImageCrop | null = null;
 }
 
+/** 书柜摆件的几档高度（vp）与名称。 */
+const ORNAMENT_SIZES: number[] = [52, 66, 90, 120];
+const ORNAMENT_SIZE_NAMES: string[] = ['小', '中', '大', '特大'];
+const ORNAMENT_EFFECTS: string[] = ['sway', 'hop', 'none'];
+const ORNAMENT_EFFECT_NAMES: string[] = ['轻晃', '弹一下', '不动'];
+
+/** 离这个高度最近的一档。 */
+function ornamentSizeIndex(height: number): number {
+  let best = 0;
+  ORNAMENT_SIZES.forEach((size: number, index: number): void => {
+    if (Math.abs(size - height) < Math.abs(ORNAMENT_SIZES[best] - height)) best = index;
+  });
+  return best;
+}
+
 @Entry
 @Component
 struct ThemeColorSettingsPage {
@@ -311,6 +328,9 @@ struct ThemeColorSettingsPage {
   @StorageLink('installedThemePacksRevision') installedPacksRevision: number = 0;
   // 素材上传/移除只改包与草稿，不改其他状态；靠它让预览和上传行重绘。
   @State assetRevision: number = 0;
+  /** 书柜摆件里展开编辑的那件（包内 id）。 */
+  @State ornamentEditId: string = '';
+  @State ornamentNameDraft: string = '';
   /** 正在消散的封面格子（模式_序号），见 ListDissolve。 */
   @State dissolvingCoverKeys: string[] = [];
   @State deleteParticleBursts: DeleteParticleBurst[] = [];
@@ -5053,6 +5073,7 @@ struct ThemeColorSettingsPage {
       .width('100%')
       .alignItems(VerticalAlign.Top)
       .padding({ top: AppSpacing.MD })
+      this.shelfOrnamentEditor()
     }
     .width('100%')
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
@@ -6663,7 +6684,7 @@ struct ThemeColorSettingsPage {
     if (!pack) return false;
     const parts = pack.record.parts;
     if (category === 'navigation') return !!parts.navigation;
-    if (category === 'book') return !!parts.book;
+    if (category === 'book') return !!parts.book || (parts.shelfOrnaments || []).length > 0;
     if (category === 'homeBackdrop') return !!(dark ? parts.homeBackdropDark : parts.homeBackdropLight) || pack.hasShelfBackdrop(dark);
     return false;
   }
@@ -6725,6 +6746,222 @@ struct ThemeColorSettingsPage {
       console.error('移除方案素材失败:', e);
       HdsFeedback.showToast((e as Error).message || '移除失败，请重试');
     }
+  }
+
+  /** 方案自带的书柜摆件（素材是包内相对路径）。 */
+  ownShelfOrnaments(): ThemePackageShelfOrnament[] {
+    return this.assetRevision >= 0 ? SchemeAssetService.shelfOrnaments(this.ownPackageId) : [];
+  }
+
+  editingOrnament(): ThemePackageShelfOrnament | null {
+    return this.ownShelfOrnaments().find((item: ThemePackageShelfOrnament): boolean =>
+      item.id === this.ornamentEditId) || null;
+  }
+
+  ornamentImage(item: ThemePackageShelfOrnament): string {
+    return this.ownAssetUri(this.selectedMode === 'dark' && item.imageDark ? item.imageDark : item.image);
+  }
+
+  openOrnament(item: ThemePackageShelfOrnament): void {
+    if (this.ornamentEditId === item.id) {
+      this.ornamentEditId = '';
+      return;
+    }
+    this.ornamentEditId = item.id;
+    this.ornamentNameDraft = item.name;
+  }
+
+  async uploadShelfOrnament(): Promise<void> {
+    if (!(await this.ensureAdvanced())) return;
+    const picked = await SchemeAssetService.pickImages(getContext(this), 1);
+    if (picked.length === 0) return;
+    const added = await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.addShelfOrnament(getContext(this), this.schemeId, picked[0], this.sourceThemeId('book')),
+      'book', true, true, '书柜摆件已添加');
+    const list = this.ownShelfOrnaments();
+    if (added && list.length > 0) this.openOrnament(list[list.length - 1]);
+  }
+
+  /** 改一件摆件的设置或图；uri 非空时换图（dark 为真是深色那张）。 */
+  async changeShelfOrnament(id: string, change: (item: ThemePackageShelfOrnament) => void, uri: string = '',
+    dark: boolean = false, notice: string = ''): Promise<void> {
+    await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.updateShelfOrnament(getContext(this), this.schemeId, id, change, uri, dark),
+      'book', true, true, notice);
+  }
+
+  async replaceShelfOrnamentImage(id: string, dark: boolean): Promise<void> {
+    if (!(await this.ensureAdvanced())) return;
+    const picked = await SchemeAssetService.pickImages(getContext(this), 1);
+    if (picked.length === 0) return;
+    await this.changeShelfOrnament(id, (): void => {
+    }, picked[0], dark, dark ? '深色模式的图已更新' : '摆件图已更换');
+  }
+
+  commitOrnamentName(id: string): void {
+    const item = this.editingOrnament();
+    const name = this.ornamentNameDraft.trim().substring(0, 8);
+    if (!item || item.id !== id || !name || name === item.name) return;
+    this.changeShelfOrnament(id, (target: ThemePackageShelfOrnament): void => {
+      target.name = name;
+    });
+  }
+
+  async removeShelfOrnament(item: ThemePackageShelfOrnament): Promise<void> {
+    const choice = await this.slotMenu(`移除“${item.name || '摆件'}”？`, '移除', '取消');
+    if (choice !== 0) return;
+    this.ornamentEditId = '';
+    await this.runAssetClear((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.removeShelfOrnament(getContext(this), this.schemeId, item.id), 'book', '', '已移除这件摆件');
+  }
+
+  @Builder
+  shelfOrnamentEditor() {
+    Column({ space: AppSpacing.SM }) {
+      Row() {
+        Text('书柜摆件')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.primaryTextColor())
+          .layoutWeight(1)
+        Text(`${this.ownShelfOrnaments().length} / ${SHELF_ORNAMENT_MAX}`)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+      }
+      .width('100%')
+      List({ space: AppSpacing.MD }) {
+        ForEach(this.ownShelfOrnaments(), (item: ThemePackageShelfOrnament) => {
+          ListItem() {
+            Image(this.ornamentImage(item))
+              .width(50)
+              .height(74)
+              .objectFit(ImageFit.Contain)
+              .padding(4)
+              .borderRadius(8)
+              .backgroundColor(this.inputColor())
+              .border({ width: this.ornamentEditId === item.id ? 1.5 : 0,
+                color: ThemeRuntime.accentColor(this.appDarkMode) })
+              .draggable(false)
+              .accessibilityText(`${item.name || '摆件'}${this.ornamentEditId === item.id ? '，正在编辑' : ''}`)
+              .onClick(() => this.openOrnament(item))
+          }
+        }, (item: ThemePackageShelfOrnament) =>
+          `ornament_${this.selectedMode}_${item.id}_${item.image}_${item.imageDark}_${this.assetRevision}`)
+        if (this.ownShelfOrnaments().length < SHELF_ORNAMENT_MAX) {
+          ListItem() {
+            this.addTile(50, 74, '添加书柜摆件', () => {
+              if (this.advancedLocked()) this.ensureAdvanced();
+              else this.uploadShelfOrnament();
+            })
+          }
+        }
+      }
+      .listDirection(Axis.Horizontal)
+      .width('100%')
+      .height(84)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.None)
+      if (this.editingOrnament()) {
+        this.shelfOrnamentPanel(this.editingOrnament() as ThemePackageShelfOrnament)
+      }
+      Text('透明底的 PNG 或 WebP，最多 12 件，切到深色可以给一件再传一张深色用的。应用主题后不会自动摆出，' +
+        '用户在书架设置的“摆件设置”里自己摆。')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor())
+        .width('100%')
+    }
+    .width('100%')
+    .padding({ top: AppSpacing.LG })
+  }
+
+  @Builder
+  shelfOrnamentPanel(item: ThemePackageShelfOrnament) {
+    Column({ space: AppSpacing.SM }) {
+      TextInput({ placeholder: '名字（最多 8 个字）', text: this.ornamentNameDraft })
+        .width('100%')
+        .height(40)
+        .maxLength(8)
+        .fontColor(this.primaryTextColor())
+        .placeholderColor(this.subTextColor())
+        .backgroundColor(this.inputColor())
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .onChange((value: string) => {
+          this.ornamentNameDraft = value;
+        })
+        .onSubmit(() => this.commitOrnamentName(item.id))
+        .onBlur(() => this.commitOrnamentName(item.id))
+      Row({ space: AppSpacing.XS }) {
+        Text('大小')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width(52)
+        ForEach(ORNAMENT_SIZES, (size: number, index: number) => {
+          this.commentKindChip(ORNAMENT_SIZE_NAMES[index], ornamentSizeIndex(item.height) === index, () => {
+            this.changeShelfOrnament(item.id, (target: ThemePackageShelfOrnament): void => {
+              target.height = size;
+            });
+          })
+        }, (size: number) => `ornament_size_${size}`)
+      }
+      .width('100%')
+      Row({ space: AppSpacing.XS }) {
+        Text('点一下')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width(52)
+        ForEach(ORNAMENT_EFFECTS, (effect: string, index: number) => {
+          this.commentKindChip(ORNAMENT_EFFECT_NAMES[index], item.effect === effect, () => {
+            this.changeShelfOrnament(item.id, (target: ThemePackageShelfOrnament): void => {
+              target.effect = effect;
+            });
+          })
+        }, (effect: string) => `ornament_effect_${effect}`)
+      }
+      .width('100%')
+      Row({ space: AppSpacing.XS }) {
+        Text('深色')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .width(52)
+        this.commentKindChip('调暗', item.dimInDark, () => {
+          this.changeShelfOrnament(item.id, (target: ThemePackageShelfOrnament): void => {
+            target.dimInDark = true;
+          });
+        })
+        this.commentKindChip('不调暗', !item.dimInDark, () => {
+          this.changeShelfOrnament(item.id, (target: ThemePackageShelfOrnament): void => {
+            target.dimInDark = false;
+          });
+        })
+      }
+      .width('100%')
+      Row({ space: AppSpacing.LG }) {
+        Text(this.selectedMode === 'dark' ? (item.imageDark ? '换深色图' : '传深色图') : '换图')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .onClick(() => this.replaceShelfOrnamentImage(item.id, this.selectedMode === 'dark'))
+        if (this.selectedMode === 'dark' && item.imageDark) {
+          Text('深色沿用浅色')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+            .onClick(() => {
+              this.changeShelfOrnament(item.id, (target: ThemePackageShelfOrnament): void => {
+                target.imageDark = '';
+              }, '', false, '深色改回沿用浅色那张');
+            })
+        }
+        Blank()
+        Text('移除')
+          .fontSize(AppFontSize.BODY)
+          .fontColor(ThemeRuntime.dangerColor(this.appDarkMode))
+          .onClick(() => this.removeShelfOrnament(item))
+      }
+      .width('100%')
+      .padding({ top: AppSpacing.XS })
+    }
+    .width('100%')
+    .padding(AppSpacing.MD)
+    .borderRadius(ThemeRuntime.mediumRadius())
+    .border({ width: 1, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
   }
 
   async uploadCovers(): Promise<void> {

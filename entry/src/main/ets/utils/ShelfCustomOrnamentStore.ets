@@ -33,7 +33,7 @@ export class ShelfCustomOrnamentStore {
   static readonly REVISION_KEY: string = 'shelfCustomOrnamentRevision';
   private static readonly INDEX_FILE: string = 'ornaments.json';
   private static readonly EFFECTS: string[] = ['none', 'sway', 'hop'];
-  private static readonly SOURCES: string[] = ['image', 'svg', 'cutout'];
+  private static readonly SOURCES: string[] = ['image', 'svg', 'cutout', 'theme'];
 
   static dir(context: Context): string {
     return `${context.filesDir}/${ShelfCustomOrnamentStore.DIR_NAME}`;
@@ -76,6 +76,33 @@ export class ShelfCustomOrnamentStore {
     list.push(item);
     await ShelfCustomOrnamentStore.save(context, list);
     ShelfCustomOrnamentStore.apply(list);
+    return item;
+  }
+
+  /**
+   * 主题摆件留一份到“我的摆件”：复制浅色那张图，名字、大小、动效照旧。主题那件正摆在书柜上时，
+   * 新的这件接着摆在原处、主题那件收起，换主题后书柜上还是它。
+   */
+  static async copyFromTheme(context: Context, themeKind: string): Promise<ShelfCustomOrnament> {
+    const source = ShelfOrnaments.image(themeKind);
+    if (!source || !ShelfOrnaments.isThemeId(themeKind)) throw new Error('这件摆件已经不在当前主题里了');
+    const draft = ShelfCustomOrnamentStore.copyItem(source);
+    draft.uriDark = '';
+    draft.packageId = '';
+    draft.source = 'theme';
+    const item = await ShelfCustomOrnamentStore.add(context, new fileUri.FileUri(source.uri).path, draft);
+    const settings = BookshelfDisplaySettingsStore.fromStorage();
+    if (ShelfOrnaments.shown(settings.bookcaseDecorPieces).includes(themeKind)) {
+      settings.bookcaseDecorPieces = ShelfOrnaments.toggle(
+        ShelfOrnaments.toggle(settings.bookcaseDecorPieces, themeKind, false), item.id, true);
+      settings.bookcaseDecorPlaces = ShelfOrnaments.movePlace(settings.bookcaseDecorPlaces, themeKind, item.id);
+      BookshelfDisplaySettingsStore.applyToStorage(settings);
+      try {
+        await BookshelfDisplaySettingsStore.save(context, settings);
+      } catch (e) {
+        console.warn('保存摆件设置失败:', e);
+      }
+    }
     return item;
   }
 

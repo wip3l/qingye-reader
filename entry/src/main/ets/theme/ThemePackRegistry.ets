@@ -31,6 +31,7 @@ import {
   ThemePackageCredits,
   ThemePackageParts,
   ThemePackageShelfBackdrop,
+  ThemePackageShelfOrnament,
   ThemePackageBackdropFillPair,
   ThemePackageShelfBackdropDisplay,
   ThemePackageVariantParts,
@@ -254,6 +255,8 @@ export class InstalledThemePack {
   // 书架、页签顶部只铺颜色（可叠纹理）的背景；null 表示用图片。
   shelfBackdropFill: ThemePackageBackdropFillPair | null = null;
   homeBackdropFill: ThemePackageBackdropFillPair | null = null;
+  // 书柜摆件，image / imageDark 已换成本机地址；用户在“摆件设置”里自己摆出来（见 ShelfThemeOrnaments）。
+  shelfOrnaments: ThemePackageShelfOrnament[] = [];
   // 包里没有通用首页背景时接着用的内置主题（见 ThemePackRecord）。
   homeBackdropFallbackLight: string = '';
   homeBackdropFallbackDark: string = '';
@@ -679,6 +682,18 @@ export class ThemePackRegistry {
     installed.shelfBackdropDisplay = normalizeShelfBackdropDisplay(parts.shelfBackdropDisplay);
     installed.shelfBackdropFill = normalizeBackdropFillPair(parts.shelfBackdropFill);
     installed.homeBackdropFill = normalizeBackdropFillPair(parts.homeBackdropFill);
+    // 本机旧版记录里没有书柜摆件。
+    for (const item of parts.shelfOrnaments || []) {
+      const resolved = new ThemePackageShelfOrnament();
+      resolved.id = item.id;
+      resolved.name = item.name || '';
+      resolved.image = uri(item.image || '');
+      resolved.imageDark = uri(item.imageDark || '');
+      resolved.height = item.height;
+      resolved.effect = item.effect;
+      resolved.dimInDark = item.dimInDark !== false;
+      if (resolved.id && resolved.image) installed.shelfOrnaments.push(resolved);
+    }
     installed.homeBackdropFallbackLight = record.homeBackdropFallbackLight || '';
     installed.homeBackdropFallbackDark = record.homeBackdropFallbackDark || '';
     installed.logo = uri(parts.logo);

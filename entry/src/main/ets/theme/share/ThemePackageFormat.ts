@@ -1013,6 +1013,41 @@ export class ThemePackageShelfBackdrop {
   darkCrop: ThemeImageCrop | null = null;
 }
 
+/**
+ * 主题自带的书柜摆件（包里写在 shelfOrnaments.items）。只出现在“摆件设置”的“本主题摆件”一组里，由用户自己摆出；
+ * 书柜按“包 + id”记摆没摆、摆在哪，换主题时收起、换回来照原样摆回。旧版本应用不认这一节，直接忽略。
+ */
+export class ThemePackageShelfOrnament {
+  // 包内唯一，小写字母、数字、- 和 _。
+  id: string = '';
+  name: string = '';
+  image: string = '';
+  // 深色模式换一张，可选。
+  imageDark: string = '';
+  // 书柜里的高度（vp），宽度按图片比例。
+  height: number = SHELF_ORNAMENT_DEFAULT_HEIGHT;
+  // 点一下：none 不动、sway 轻轻晃、hop 弹一下。
+  effect: string = 'sway';
+  // 深色模式是否调暗；自己发光的摆件写 false。
+  dimInDark: boolean = true;
+}
+
+export const SHELF_ORNAMENT_MAX: number = 12;
+export const SHELF_ORNAMENT_MIN_HEIGHT: number = 40;
+export const SHELF_ORNAMENT_MAX_HEIGHT: number = 130;
+export const SHELF_ORNAMENT_DEFAULT_HEIGHT: number = 66;
+export const SHELF_ORNAMENT_EFFECTS: string[] = ['none', 'sway', 'hop'];
+
+export function isValidShelfOrnamentId(id: string): boolean {
+  return /^[a-z0-9][a-z0-9_-]{0,23}$/.test(id || '');
+}
+
+/** 摆件高度：不是数字时按默认，超出范围夹到 40–130。 */
+export function normalizeShelfOrnamentHeight(value: Object | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value)) return SHELF_ORNAMENT_DEFAULT_HEIGHT;
+  return Math.round(Math.max(SHELF_ORNAMENT_MIN_HEIGHT, Math.min(SHELF_ORNAMENT_MAX_HEIGHT, value)));
+}
+
 /** 与 SHELF_BACKDROP_LAYOUTS 一一对应的名称。 */
 export const SHELF_BACKDROP_LAYOUT_NAMES: string[] = ['陪伴', '平铺', '宽松', '紧凑', '书柜'];
 
@@ -1489,6 +1524,8 @@ export class ThemePackageParts {
   // 书架、页签顶部只铺颜色（可叠纹理）的背景，设了就不用那一处的图片；本机旧记录里没有。
   shelfBackdropFill: ThemePackageBackdropFillPair | null = null;
   homeBackdropFill: ThemePackageBackdropFillPair | null = null;
+  // 书柜摆件，最多 SHELF_ORNAMENT_MAX 件；本机旧记录里没有。
+  shelfOrnaments: ThemePackageShelfOrnament[] = [];
   logo: string = '';
   preview: string = '';
   radius: Record<string, number> | null = null;
@@ -2666,6 +2703,7 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
     if (key === 'shelfBackdropFill') parts.shelfBackdropFill = pair;
     else parts.homeBackdropFill = pair;
   }
+  parts.shelfOrnaments = decodeShelfOrnaments(record['shelfOrnaments'], manifest);
   const radius = objectField(record, 'radius');
   if (radius) {
     const result: Record<string, number> = {};
@@ -2689,6 +2727,43 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
   }
   tidyImageCrops(parts);
   return parts;
+}
+
+function decodeShelfOrnaments(value: Object | null | undefined, manifest: ThemePackageManifest): ThemePackageShelfOrnament[] {
+  const result: ThemePackageShelfOrnament[] = [];
+  if (value === undefined || value === null) return result;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('主题包的 parts.shelfOrnaments 要是对象');
+  const items = (value as Record<string, Object>)['items'];
+  if (items === undefined || items === null) return result;
+  if (!Array.isArray(items)) throw new Error('主题包的 parts.shelfOrnaments.items 要是数组');
+  if (items.length > SHELF_ORNAMENT_MAX) {
+    throw new Error(`主题包的书柜摆件最多 ${SHELF_ORNAMENT_MAX} 件`);
+  }
+  // 只收位图：ArkUI 的 Image 画 SVG 时渐变会只剩一个颜色，编辑器上传 SVG 时先画成 PNG。
+  const kinds = [ThemePackageAssetKinds.IMAGE];
+  (items as Object[]).forEach((raw: Object, index: number): void => {
+    const label = `parts.shelfOrnaments.items[${index}]`;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`主题包的 ${label} 要是对象`);
+    const entry = raw as Record<string, Object>;
+    const item = new ThemePackageShelfOrnament();
+    item.id = stringField(entry, 'id').trim();
+    if (!isValidShelfOrnamentId(item.id)) {
+      throw new Error(`主题包的 ${label}.id 要是 1–24 个小写字母、数字、- 或 _`);
+    }
+    if (result.some((other: ThemePackageShelfOrnament): boolean => other.id === item.id)) {
+      throw new Error(`主题包的书柜摆件 id 重复：${item.id}`);
+    }
+    item.name = limitChars(stripControlChars(stringField(entry, 'name')).trim(), 8);
+    item.image = partAssetRef(entry, 'image', manifest, kinds, label);
+    if (!item.image) throw new Error(`主题包的 ${label} 缺少 image`);
+    item.imageDark = partAssetRef(entry, 'imageDark', manifest, kinds, label);
+    item.height = normalizeShelfOrnamentHeight(entry['height']);
+    const effect = stringField(entry, 'effect');
+    item.effect = SHELF_ORNAMENT_EFFECTS.includes(effect) ? effect : 'sway';
+    item.dimInDark = entry['dimInDark'] !== false;
+    result.push(item);
+  });
+  return result;
 }
 
 function encodeVariantParts(variant: ThemePackageVariantParts): Record<string, Object> {
@@ -2864,6 +2939,22 @@ export function encodeParts(parts: ThemePackageParts): Record<string, Object> {
   if (shelfFill) record['shelfBackdropFill'] = encodeBackdropFillPair(shelfFill);
   const homeFill = normalizeBackdropFillPair(parts.homeBackdropFill);
   if (homeFill) record['homeBackdropFill'] = encodeBackdropFillPair(homeFill);
+  const ornaments = (parts.shelfOrnaments || []).filter((item: ThemePackageShelfOrnament): boolean => !!item.image);
+  if (ornaments.length > 0) {
+    record['shelfOrnaments'] = {
+      items: ornaments.map((item: ThemePackageShelfOrnament): Record<string, Object> => {
+        const entry: Record<string, Object> = {};
+        entry['id'] = item.id;
+        if (item.name) entry['name'] = item.name;
+        entry['image'] = item.image;
+        if (item.imageDark) entry['imageDark'] = item.imageDark;
+        entry['height'] = normalizeShelfOrnamentHeight(item.height);
+        entry['effect'] = SHELF_ORNAMENT_EFFECTS.includes(item.effect) ? item.effect : 'sway';
+        entry['dimInDark'] = item.dimInDark !== false;
+        return entry;
+      })
+    } as Record<string, Object>;
+  }
   if (parts.logo) record['logo'] = parts.logo;
   if (parts.preview) record['preview'] = parts.preview;
   if (parts.radius) record['radius'] = parts.radius;
@@ -2933,6 +3024,11 @@ export function partsAssetRefs(parts: ThemePackageParts): string[] {
   for (const item of parts.shelfBackdrops || []) {
     add(item.light || '');
     add(item.dark || '');
+  }
+  // 本机旧记录里没有书柜摆件。
+  for (const item of parts.shelfOrnaments || []) {
+    add(item.image || '');
+    add(item.imageDark || '');
   }
   add(parts.logo);
   add(parts.preview);
@@ -3053,6 +3149,12 @@ export function mapPartsAssetRefs(parts: ThemePackageParts, map: (ref: string) =
   copy.shelfBackdropDisplay = normalizeShelfBackdropDisplay(copy.shelfBackdropDisplay);
   copy.shelfBackdropFill = normalizeBackdropFillPair(copy.shelfBackdropFill);
   copy.homeBackdropFill = normalizeBackdropFillPair(copy.homeBackdropFill);
+  // 本机旧记录里没有书柜摆件。
+  copy.shelfOrnaments = (copy.shelfOrnaments || []).map((item: ThemePackageShelfOrnament): ThemePackageShelfOrnament => {
+    item.image = swap(item.image || '');
+    item.imageDark = swap(item.imageDark || '');
+    return item;
+  });
   copy.logo = swap(copy.logo);
   copy.preview = swap(copy.preview);
   copy.appFont = swap(copy.appFont);
@@ -3136,6 +3238,8 @@ export function describeParts(parts: ThemePackageParts): string[] {
   }
   if (normalizeBackdropFillPair(parts.shelfBackdropFill)) items.push('书架背景纯色');
   if (normalizeBackdropFillPair(parts.homeBackdropFill)) items.push('页签顶部纯色');
+  const ornamentCount = (parts.shelfOrnaments || []).length;
+  if (ornamentCount > 0) items.push(`书柜摆件 ${ornamentCount} 件`);
   if (parts.logo) items.push('主题标识');
   if (parts.radius) items.push('圆角');
   if (parts.appFont || parts.appFontFamily) items.push('界面字体');

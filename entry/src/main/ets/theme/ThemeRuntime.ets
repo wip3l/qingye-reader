@@ -183,6 +183,14 @@ export class ThemeRuntime {
     return !!ThemeRuntime.homeBackdropFill(darkMode, shelfLayout) || !!ThemeRuntime.homeBackdrop(darkMode, shelfLayout);
   }
 
+  /** 书柜摆件跟哪套主题走：自定义方案按浅色那边的“书籍”来源（摆件不随日夜换套）。 */
+  static shelfOrnamentThemeId(): string {
+    if (ThemeRuntime.currentThemeId() !== ThemeIds.CUSTOM) return ThemeRuntime.currentThemeId();
+    const fallback = AppStorage.get<string>(ThemeRuntime.KEY_CUSTOM_BASE_THEME_ID) ||
+      BuiltinThemeRegistry.DEFAULT_THEME_ID;
+    return ThemeRuntime.customSources(false, fallback).bookThemeId;
+  }
+
   static homeBackdropThemeId(darkMode: boolean): string {
     if (ThemeRuntime.currentThemeId() !== ThemeIds.CUSTOM) return ThemeRuntime.currentThemeId();
     const fallback = AppStorage.get<string>(ThemeRuntime.KEY_CUSTOM_BASE_THEME_ID) ||

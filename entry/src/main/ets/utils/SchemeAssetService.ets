@@ -30,6 +30,10 @@ import {
   normalizeShelfBackdropKey,
   normalizeShelfBackdropLayout,
   SHELF_BACKDROP_ALL,
+  SHELF_ORNAMENT_MAX,
+  SHELF_ORNAMENT_DEFAULT_HEIGHT,
+  normalizeShelfOrnamentHeight,
+  ThemePackageShelfOrnament,
   packThemeId,
   SHELF_BACKDROP_LAYOUTS,
   ThemeImageCrop,
@@ -1536,6 +1540,54 @@ export class SchemeAssetService {
     });
   }
 
+  /** 方案自带的书柜摆件（素材是包内相对路径）。 */
+  static shelfOrnaments(packageId: string): ThemePackageShelfOrnament[] {
+    const pack = packageId ? ThemePackRegistry.getByPackageId(packageId) : null;
+    return pack ? (pack.record.parts.shelfOrnaments || []) : [];
+  }
+
+  /** 加一件书柜摆件（位图）；名字先用“摆件 N”，id 在包里不重复。 */
+  static async addShelfOrnament(context: Context, schemeId: string, uri: string,
+    baseTheme: string): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
+      const list = record.parts.shelfOrnaments || [];
+      if (list.length >= SHELF_ORNAMENT_MAX) throw new Error(`书柜摆件最多 ${SHELF_ORNAMENT_MAX} 件`);
+      const item = new ThemePackageShelfOrnament();
+      let index = list.length + 1;
+      while (list.some((other: ThemePackageShelfOrnament): boolean => other.id === `o${index}`)) index++;
+      item.id = `o${index}`;
+      item.name = `摆件 ${index}`;
+      item.image = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.IMAGE, '书柜摆件');
+      item.height = SHELF_ORNAMENT_DEFAULT_HEIGHT;
+      record.parts.shelfOrnaments = [...list, item];
+    });
+  }
+
+  /** 改一件摆件：换图（dark 为真时是深色那张）、名字、高度、动效、深色调暗；uri 为空不换图。 */
+  static async updateShelfOrnament(context: Context, schemeId: string, id: string,
+    change: (item: ThemePackageShelfOrnament) => void, uri: string = '', dark: boolean = false): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
+      const item = (record.parts.shelfOrnaments || []).find((other: ThemePackageShelfOrnament): boolean => other.id === id);
+      if (!item) throw new Error('这件摆件已经删除了');
+      if (uri) {
+        const path = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.IMAGE,
+          dark ? '深色书柜摆件' : '书柜摆件');
+        if (dark) item.imageDark = path;
+        else item.image = path;
+      }
+      change(item);
+      item.name = (item.name || '').trim().substring(0, 8);
+      item.height = normalizeShelfOrnamentHeight(item.height);
+    });
+  }
+
+  static async removeShelfOrnament(context: Context, schemeId: string, id: string): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
+      record.parts.shelfOrnaments = (record.parts.shelfOrnaments || [])
+        .filter((item: ThemePackageShelfOrnament): boolean => item.id !== id);
+    });
+  }
+
   static async clearLogo(context: Context, schemeId: string): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       record.parts.logo = '';
@@ -1698,7 +1750,8 @@ export class SchemeAssetService {
       parts.book || parts.startupLight || parts.startupDark || parts.bubble || parts.bubbleDark || parts.titleBubble ||
       parts.titleBubbleDark || parts.homeBackdropLight ||
       parts.homeBackdropDark || (parts.shelfBackdrops || []).length > 0 || parts.logo || parts.preview ||
-      parts.radius || parts.appFont || parts.appFontFamily || parts.shelfBackdropFill || parts.homeBackdropFill);
+      parts.radius || parts.appFont || parts.appFontFamily || parts.shelfBackdropFill || parts.homeBackdropFill ||
+      (parts.shelfOrnaments || []).length > 0);
   }
 
   static fileName(uri: string): string {

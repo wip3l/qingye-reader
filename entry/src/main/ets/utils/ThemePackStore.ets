@@ -7,6 +7,7 @@ import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
 import { DefaultBaseRevision } from '../theme/ThemeModels';
 import { InstalledThemePack, ReaderInheritedCopies, ThemePackRecord, ThemePackRegistry } from '../theme/ThemePackRegistry';
 import { CloudThemeChange } from '../account/CloudThemeChange';
+import { ShelfThemeOrnaments } from './ShelfThemeOrnaments';
 import {
   assetPath,
   checkSvgSource,
@@ -62,6 +63,7 @@ export class ThemePackStore {
       }
     }
     ThemePackStore.loaded = true;
+    ShelfThemeOrnaments.sync();
     return count;
   }
 
@@ -90,6 +92,7 @@ export class ThemePackStore {
       throw new Error('主题包安装后无法读取');
     }
     ThemePackRegistry.register(installed);
+    ShelfThemeOrnaments.sync();
     CloudThemeChange.notify();
     return installed;
   }
@@ -104,6 +107,7 @@ export class ThemePackStore {
       throw new Error('主题包无法读取');
     }
     ThemePackRegistry.register(installed);
+    ShelfThemeOrnaments.sync();
     return installed;
   }
 
@@ -118,6 +122,7 @@ export class ThemePackStore {
 
   static uninstall(context: Context, packageId: string): void {
     ThemePackRegistry.unregister(packageId);
+    ShelfThemeOrnaments.sync();
     ThemePackStore.removeDir(context, ThemePackStore.packDir(context, packageId));
     CloudThemeChange.notify();
   }
@@ -324,6 +329,7 @@ export class ThemePackStore {
     parts.shelfBackdropDisplay = normalizeShelfBackdropDisplay(source.shelfBackdropDisplay);
     parts.shelfBackdropFill = normalizeBackdropFillPair(source.shelfBackdropFill);
     parts.homeBackdropFill = normalizeBackdropFillPair(source.homeBackdropFill);
+    parts.shelfOrnaments = Array.isArray(source.shelfOrnaments) ? source.shelfOrnaments : [];
     parts.logo = source.logo || '';
     parts.preview = source.preview || '';
     parts.radius = source.radius || null;

@@ -115,6 +115,14 @@ button.inherit:hover { color: var(--accent); }
 .slot .acts { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; max-width: 150px; }
 .slot .acts button { border: 1px solid var(--line); background: var(--panel); border-radius: 5px; padding: 1px 7px; font-size: 11px; }
 .covers-wrap { display: grid; gap: 6px; }
+.ornaments { display: grid; gap: 8px; border-radius: 8px; }
+.ornament { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.ornament .orn-head { display: flex; gap: 4px; align-items: center; }
+.ornament .orn-head input { flex: 1; min-width: 0; }
+.ornament .orn-head button { border: 1px solid var(--line); background: var(--panel); border-radius: 5px; padding: 1px 7px; font-size: 11px; }
+.ornament .orn-row { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); }
+.ornament .orn-row input[type=range] { flex: 1; }
+.ornament .orn-check { display: flex; gap: 4px; align-items: center; margin-left: auto; }
 .nav-plugins { display: grid; gap: 8px; }
 .nav-plugin { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; display: grid; gap: 6px; background: var(--panel); }
 .nav-plugin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }

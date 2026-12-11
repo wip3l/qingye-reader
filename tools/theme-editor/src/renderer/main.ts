@@ -11,7 +11,8 @@ import {
 } from './sections.ts';
 import { APP_LABEL, TARGET_CHOICES, setTargetApp, targetApp, targetIncludes, type TargetApp } from './target.ts';
 import {
-  MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey
+  MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey, SHELF_ORNAMENT_DEFAULT_HEIGHT, SHELF_ORNAMENT_MAX,
+  SHELF_ORNAMENT_MAX_HEIGHT, SHELF_ORNAMENT_MIN_HEIGHT
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { renderScreen, PHONE_H, PHONE_W } from './preview.ts';
 import { exportScreenshotBoard } from './snapshot.ts';
@@ -474,6 +475,11 @@ function renderField(f: Field): HTMLElement {
     row.append(renderCovers(f));
     return row;
   }
+  if (f.type === 'ornaments') {
+    row.classList.add('wide');
+    row.append(renderOrnaments(f));
+    return row;
+  }
   // 素材槽位放不下左侧标签，标签放到槽位上方。
   if (f.type === 'asset') row.classList.add('wide');
   row.append(h('label', { for: id }, f.label));
@@ -896,6 +902,70 @@ function renderCovers(f: Field): HTMLElement {
     f.hint ? h('div', { class: 'hint' }, f.hint) : null);
 }
 
+const ORNAMENT_IMAGE_FIELD: Field = { label: '图片', kinds: ['image'], spec: '透明底 PNG / WebP，四周别留太多透明边' };
+const ORNAMENT_DARK_FIELD: Field = { label: '深色图（可选）', kinds: ['image'], spec: '深色模式换这张；空着时沿用上面那张' };
+const ORNAMENT_EFFECTS: [string, string][] = [['sway', '轻轻晃'], ['hop', '弹一下'], ['none', '不动']];
+
+/** 书柜摆件（shelfOrnaments.items）：每件一张位图、可选深色图、名字、高度、点按动效、深色调暗。 */
+function renderOrnaments(f: Field): HTMLElement {
+  const listPath = f.k as string;
+  const items: any[] = (getPath(listPath) || []) as any[];
+  const box = h('div', { class: 'ornaments' });
+  const list = (): any[] => {
+    if (!Array.isArray(getPath(listPath))) setPath(listPath, []);
+    return getPath(listPath) as any[];
+  };
+  items.forEach((item, i) => {
+    const set = (key: string, value: any): void => commit(() => { list()[i][key] = value; });
+    const height = typeof item.height === 'number' ? item.height : SHELF_ORNAMENT_DEFAULT_HEIGHT;
+    const out = h('output', {}, String(height));
+    box.append(h('div', { class: 'ornament' },
+      h('div', { class: 'orn-head' },
+        h('input', { type: 'text', maxlength: 8, value: item.name || '', placeholder: `摆件 ${i + 1}（名字，最多 8 个字）`,
+          spellcheck: 'false', 'aria-label': `第 ${i + 1} 件摆件的名字`,
+          onchange: (event: Event) => set('name', (event.target as HTMLInputElement).value.trim()) }),
+        i > 0 ? h('button', { 'aria-label': '前移', onclick: () => commit(() => { const l = list(); l.splice(i - 1, 0, l.splice(i, 1)[0]); }) }, '‹') : null,
+        i < items.length - 1 ? h('button', { 'aria-label': '后移', onclick: () => commit(() => { const l = list(); l.splice(i + 1, 0, l.splice(i, 1)[0]); }) }, '›') : null,
+        h('button', { 'aria-label': '删除这件', onclick: () => commit(() => { list().splice(i, 1); }) }, '×')),
+      renderSlot(ORNAMENT_IMAGE_FIELD, `${listPath}.${i}.image`, item.image || '', `f-ornament-${i}`, (ref: string) => set('image', ref)),
+      renderSlot(ORNAMENT_DARK_FIELD, `${listPath}.${i}.imageDark`, item.imageDark || '', `f-ornament-${i}-dark`,
+        (ref: string) => set('imageDark', ref)),
+      h('div', { class: 'orn-row' },
+        h('span', {}, '高度'),
+        h('input', { type: 'range', min: SHELF_ORNAMENT_MIN_HEIGHT, max: SHELF_ORNAMENT_MAX_HEIGHT, step: 1, value: height,
+          'aria-label': `第 ${i + 1} 件摆件的高度`,
+          oninput: (event: Event) => { out.textContent = (event.target as HTMLInputElement).value; },
+          onchange: (event: Event) => set('height', +(event.target as HTMLInputElement).value) }),
+        out),
+      h('div', { class: 'orn-row' },
+        h('span', {}, '点一下'),
+        h('select', { onchange: (event: Event) => set('effect', (event.target as HTMLSelectElement).value) },
+          ...ORNAMENT_EFFECTS.map(([v, label]) => h('option', { value: v, selected: (item.effect || 'sway') === v }, label))),
+        h('label', { class: 'orn-check' },
+          h('input', { type: 'checkbox', checked: item.dimInDark !== false,
+            onchange: (event: Event) => set('dimInDark', (event.target as HTMLInputElement).checked) }),
+          '深色模式调暗'))));
+  });
+  const addOrnaments = (files: File[]): void => {
+    const room = SHELF_ORNAMENT_MAX - list().length;
+    ingestMany(files.slice(0, room), { kinds: ['image'] }, (refs) => commit(() => {
+      const l = list();
+      for (const ref of refs) {
+        let n = l.length + 1;
+        while (l.some((other) => other && other.id === `o${n}`)) n++;
+        l.push({ id: `o${n}`, name: '', image: ref, height: SHELF_ORNAMENT_DEFAULT_HEIGHT, effect: 'sway', dimInDark: true });
+      }
+    }));
+  };
+  if (items.length < SHELF_ORNAMENT_MAX) {
+    box.append(h('button', { class: 'tb', onclick: () => pickFiles(['image'], true, addOrnaments) }, '添加摆件…'));
+  }
+  acceptDrop(box, addOrnaments);
+  return h('div', { class: 'covers-wrap' }, box,
+    h('div', { class: 'hint' }, `${items.length}/${SHELF_ORNAMENT_MAX} 件 · 可以一次拖入多张`),
+    f.hint ? h('div', { class: 'hint' }, f.hint) : null);
+}
+
 /** 应用导出的方案包里保留的 settings / layout / emphasis / fonts：只读展示，可以整节移除。 */
 function renderPreserved(): HTMLElement {
   const p = project();
@@ -939,6 +1009,12 @@ function renderAssetLibrary(): HTMLElement {
       }
     }
   }
+  ((getPath('shelfOrnaments.items') || []) as any[]).forEach((item, i) => {
+    for (const [key, suffix] of [['image', ''], ['imageDark', '（深色）']]) {
+      const ref = item && item[key];
+      if (ref) users.set(ref, [...(users.get(ref) || []), `书籍素材·书柜摆件 ${i + 1}${suffix}`]);
+    }
+  });
   let total = 0;
   for (const ref of used) total += p.assets.get(ref)?.bytes.length || 0;
   const list = h('div', { class: 'group' });

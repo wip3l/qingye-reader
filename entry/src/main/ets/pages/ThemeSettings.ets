@@ -29,7 +29,8 @@ import {
   normalizeChapterHead,
   ThemeImageCrop,
   ThemePackageBubble,
-  ThemePackageChapterHead
+  ThemePackageChapterHead,
+  ThemePackageShelfOrnament
 } from '../theme/share/ThemePackageFormat';
 import {
   ThemeChapterHeadSampleMetrics,
@@ -2342,6 +2343,9 @@ struct ThemeSettingsPage {
           }
           this.detailShelfTitle(entry.theme)
           this.detailSceneCard(entry, 'shelf')
+          if (this.detailOrnaments(entry.theme).length > 0) {
+            this.detailOrnamentRow(entry.theme)
+          }
           this.detailSectionTitle(entry.theme, '阅读页')
           this.detailSceneCard(entry, 'reader')
           this.detailSectionTitle(entry.theme, '听书面板')
@@ -2545,6 +2549,49 @@ struct ThemeSettingsPage {
     .width('100%')
     .padding({ left: AppSpacing.XXS, top: AppSpacing.SM })
     .alignItems(VerticalAlign.Center)
+  }
+
+  /** 主题包自带的书柜摆件（图已是本机地址）；内置主题、没带的为空。 */
+  detailOrnaments(theme: ThemePack): ThemePackageShelfOrnament[] {
+    const pack = ThemePackRegistry.isPackId(theme.id) ? ThemePackRegistry.get(theme.id) : null;
+    return pack ? pack.shelfOrnaments : [];
+  }
+
+  /** 书架预览下面一行：主题带了几件书柜摆件；点一下预览切到书柜布局。应用主题时不会自动摆出。 */
+  @Builder
+  detailOrnamentRow(theme: ThemePack) {
+    Row({ space: AppSpacing.MD }) {
+      Row({ space: -6 }) {
+        ForEach(this.detailOrnaments(theme).slice(0, 3), (item: ThemePackageShelfOrnament) => {
+          Image(this.detailDark && item.imageDark ? item.imageDark : item.image)
+            .height(30)
+            .constraintSize({ maxWidth: 36 })
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
+        }, (item: ThemePackageShelfOrnament) => `detail_ornament_${item.id}`)
+      }
+      .height(36)
+      .alignItems(VerticalAlign.Bottom)
+      Column({ space: 2 }) {
+        Text(`带 ${this.detailOrnaments(theme).length} 件书柜摆件`)
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.activeVariant(theme).colors.primaryTextColor)
+        Text('书柜布局下可用，应用后在“摆件设置”里摆出')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.activeVariant(theme).colors.subTextColor)
+          .maxLines(2)
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.MD })
+    .borderRadius(ThemeRuntime.cardRadius())
+    .backgroundColor(this.activeVariant(theme).colors.cardColor)
+    .accessibilityText(`带 ${this.detailOrnaments(theme).length} 件书柜摆件，点按预览书柜布局`)
+    .onClick(() => {
+      this.detailShelfLayout = 'bookcase';
+    })
   }
 
   /** 一张实景预览卡：接近一屏大小，点按放大到全屏。 */

@@ -789,6 +789,48 @@ test('v2 theme: shelf layouts can each have their own backdrop beside the shared
   assert.throws(() => decode({ shelfBackdrop: { tile: { light: 'assets/frame.svg' } } }), /./, 'vector files are not accepted');
 });
 
+test('v2 theme: bookcase ornaments decode with defaults, keep their refs and round-trip', () => {
+  const manifest = withAssets(manifestV2(), PARTS_FILES);
+  const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;
+  const byPath = parts => format.mapPartsAssetRefs(parts, ref => format.findAsset(manifest, format.assetIdFromRef(ref)).path);
+
+  // 老主题包没有这一节：空数组，导出不多出字段。
+  const legacy = byPath(decode(partsJson()));
+  assert.deepEqual(legacy.shelfOrnaments, []);
+  assert.equal('shelfOrnaments' in format.encodeParts(legacy), false);
+
+  const json = partsJson();
+  json.shelfOrnaments = { items: [
+    { id: 'jar', name: '萤火罐会发光的那种', image: 'assets/cover_01.jpg', imageDark: 'assets/cover_02.jpg', height: 70,
+      effect: 'hop', dimInDark: false },
+    { id: 'owl', image: 'assets/folder.jpg', height: 400, effect: 'spin' }
+  ] };
+  const parts = decode(json);
+  const paths = byPath(parts);
+  assert.equal(paths.shelfOrnaments.length, 2);
+  assert.equal(paths.shelfOrnaments[0].name, '萤火罐会发光的那', 'names are cut to 8 characters');
+  assert.equal(paths.shelfOrnaments[0].imageDark, 'assets/cover_02.jpg');
+  assert.equal(paths.shelfOrnaments[1].height, 130, 'height is clamped');
+  assert.equal(paths.shelfOrnaments[1].effect, 'sway', 'unknown effects fall back to sway');
+  assert.equal(paths.shelfOrnaments[1].dimInDark, true);
+  assert.equal(format.partsAssetRefs(paths).includes('assets/cover_02.jpg'), true);
+  assert.equal(format.describeParts(parts).includes('书柜摆件 2 件'), true);
+  const exported = new format.ThemePackageTheme();
+  exported.parts = paths;
+  assert.deepEqual(format.decodeTheme(format.encodeTheme(exported), manifest).parts, parts);
+  assert.deepEqual(format.encodeParts(paths).shelfOrnaments.items[1],
+    { id: 'owl', image: 'assets/folder.jpg', height: 130, effect: 'sway', dimInDark: true });
+
+  // 只收位图；id 要合规、不重复；最多 12 件；每件都要有 image。
+  const one = item => decode({ shelfOrnaments: { items: [item] }, logo: 'assets/logo.svg' });
+  assert.throws(() => one({ id: 'a', image: 'assets/frame.svg' }), /./, 'vector files are not accepted');
+  assert.throws(() => one({ id: 'A b', image: 'assets/folder.jpg' }), /id/);
+  assert.throws(() => one({ id: 'a' }), /image/);
+  assert.throws(() => decode({ shelfOrnaments: { items: [{ id: 'a', image: 'assets/folder.jpg' }, { id: 'a', image: 'assets/folder.jpg' }] } }), /重复/);
+  assert.throws(() => decode({ shelfOrnaments: { items: Array.from({ length: 13 }, (_, i) => ({ id: `o${i}`, image: 'assets/folder.jpg' })) } }), /12/);
+  assert.deepEqual(decode({ shelfOrnaments: {}, logo: 'assets/logo.svg' }).shelfOrnaments, []);
+});
+
 test('v2 theme: shelfBackdrop.all is the shelf-wide backdrop between each layout entry and the shared one', () => {
   const manifest = withAssets(manifestV2(), PARTS_FILES);
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;

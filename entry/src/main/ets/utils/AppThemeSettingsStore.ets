@@ -1,6 +1,7 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
+import { ShelfThemeOrnaments } from './ShelfThemeOrnaments';
 import {
   DefaultBaseRevision,
   ThemeColorOverrides,
@@ -420,6 +421,7 @@ export class AppThemeSettingsStore {
     AppStorage.setOrCreate(AppThemeSettingsStore.KEY_CUSTOM_DARK_STARTUP_TEXT,
       JSON.stringify(normalized.customDarkStartupText));
     AppStorage.setOrCreate(AppThemeSettingsStore.KEY_CUSTOM_PREVIEW_IMAGE_PATH, normalized.customPreviewImagePath);
+    ShelfThemeOrnaments.sync();
   }
 
   static accentColor(darkMode: boolean): string {

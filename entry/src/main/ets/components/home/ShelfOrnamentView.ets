@@ -291,7 +291,14 @@ export struct ShelfOrnamentView {
   }
 
   private customItem(): ShelfCustomOrnament | undefined {
-    return this.customRevision >= 0 ? ShelfOrnaments.custom(this.kind) : undefined;
+    return this.customRevision >= 0 ? ShelfOrnaments.image(this.kind) : undefined;
+  }
+
+  /** 主题摆件深色模式可以换一张图。 */
+  private customUri(): string {
+    const item = this.customItem();
+    if (!item) return '';
+    return this.dark && item.uriDark ? item.uriDark : item.uri;
   }
 
   private pieceWidth(): number {
@@ -304,7 +311,7 @@ export struct ShelfOrnamentView {
 
   private tapped(): void {
     if (this.still) return;
-    if (ShelfOrnaments.isCustomId(this.kind)) {
+    if (ShelfOrnaments.isImageId(this.kind)) {
       const effect = this.customItem()?.effect ?? 'sway';
       if (!this.effects) this.bounce();
       else if (effect === 'sway') this.swingPiece();
@@ -551,7 +558,7 @@ export struct ShelfOrnamentView {
 
   @Builder
   customPiece() {
-    Image(this.customItem()?.uri ?? '')
+    Image(this.customUri())
       .width(this.pieceWidth())
       .height(this.pieceHeight())
       .objectFit(ImageFit.Contain)
@@ -563,7 +570,7 @@ export struct ShelfOrnamentView {
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (ShelfOrnaments.isCustomId(this.kind)) {
+      if (ShelfOrnaments.isImageId(this.kind)) {
         this.customPiece()
       } else if (this.kind === 'clock') {
         this.clock()
