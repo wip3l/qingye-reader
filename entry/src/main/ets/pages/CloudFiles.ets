@@ -52,6 +52,10 @@ struct CloudFilesPage {
   /** 自定义主题的云端文件（主题包与方案图片），合成一行显示。 */
   @State themeFiles: CloudFileItem[] = [];
   @State themeCount: number = 0;
+  /** 本机隐私书架里的书对应的云文件 id：列表里书名打成圆点，见 privateDisplayName。 */
+  @State privateFileIds: string[] = [];
+  /** 隐私书的云文件编号与文件指纹（只在本机，别的设备照常显示书名）。 */
+  private privateKeys: Set<string> = new Set<string>();
   private context: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
   aboutToAppear(): void {
     syncSystemBars(this.context, this.dark, ThemeRuntime.pageColor(this.dark)); this.refresh();
@@ -355,9 +359,10 @@ struct CloudFilesPage {
       .borderRadius(20)
       .backgroundColor(ThemeRuntime.inputColor(this.dark))
       Column({ space: AppSpacing.XXS }) {
-        Text(file.name)
+        Text(this.fileDisplayName(file))
           .fontSize(AppFontSize.BODY_LARGE)
-          .fontColor(ThemeRuntime.primaryTextColor(this.dark))
+          .fontColor(this.privateFileIds.includes(file.id) ? ThemeRuntime.subTextColor(this.dark) :
+            ThemeRuntime.primaryTextColor(this.dark))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(`${this.kind(file.kind)} · ${this.formatBytes(file.bytes)} · ${this.status(file.state)}`)
@@ -492,6 +497,36 @@ struct CloudFilesPage {
     if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(bytes % 1073741824 === 0 ? 0 : 2)} GB`;
     return bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
   }
+  /** 收集本机隐私书的云文件编号与指纹；隐私标记不跨设备，所以只遮这台设备上的显示。 */
+  async loadPrivateKeys(): Promise<void> {
+    const db = AppDatabase.getInstance();
+    await db.initWithContext(this.context);
+    const keys = new Set<string>();
+    for (const book of await db.getAllBooks()) {
+      if (!book.isPrivate) continue;
+      const values = [book.getVariable(CloudAutoSync.CLOUD_FILE_ID_KEY),
+        book.getVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY), book.getVariable('cloudManifestHash')];
+      for (const value of values) {
+        if (value) keys.add(value);
+      }
+    }
+    this.privateKeys = keys;
+  }
+  isPrivateKey(value: string | undefined): boolean { return !!value && this.privateKeys.has(value); }
+  /** 与 CloudAutoSync.findLocalBook 的前三种对应方式一致：云文件编号、内容指纹、分块指纹。 */
+  privateIdsOf(files: CloudFileItem[]): string[] {
+    if (this.privateKeys.size === 0) return [];
+    return files.filter((file: CloudFileItem) => file.kind === 'BOOK' && (this.isPrivateKey(file.id) ||
+      this.isPrivateKey(file.meta?.contentHash) || this.isPrivateKey(file.manifestHash)))
+      .map((file: CloudFileItem) => file.id);
+  }
+  maskedName(name: string, format: string | undefined): string {
+    const ext = (format || LocalBookService.extensionOf(name) || '').toLowerCase();
+    return ext ? `••••••••.${ext}` : '••••••••';
+  }
+  fileDisplayName(file: CloudFileItem): string {
+    return this.privateFileIds.includes(file.id) ? this.maskedName(file.name, file.meta?.format) : file.name;
+  }
   kind(value: string): string { return value === 'BOOK' ? '书籍' : value === 'FONT' ? '字体' : '配置'; }
   status(value: string): string { return value === 'READY' ? '已同步' : value === 'DELETING' ? '清理中' : '上传中'; }
   async refresh(preserveError: boolean = false): Promise<void> {
@@ -499,7 +534,12 @@ struct CloudFilesPage {
     if (!preserveError) this.error = '';
     // A rate-limited summary must not hide the locally persisted resumable task.
     try {
-      this.pendingName = (await CloudFileClient.pending(this.context))?.name || '';
+      await this.loadPrivateKeys();
+    } catch (error) { console.warn('[CloudFiles] load private books failed:', (error as Error).message); }
+    try {
+      const pending = await CloudFileClient.pending(this.context);
+      this.pendingName = !pending ? '' : this.isPrivateKey(pending.meta?.contentHash) ?
+        this.maskedName(pending.name, pending.meta?.format) : pending.name;
     } catch (error) { if (!this.error) this.error = (error as Error).message; }
     try {
       this.summary = await CloudFileClient.summary();
@@ -507,6 +547,7 @@ struct CloudFilesPage {
       if (this.summary.configured) {
         const list = await CloudFileClient.list();
         this.files = list.files.filter((file: CloudFileItem) => file.kind === 'BOOK' || file.kind === 'FONT');
+        this.privateFileIds = this.privateIdsOf(this.files);
         this.nextCursor = list.nextCursor;
         await CloudFontImport.saveNames(this.context, this.context.filesDir, list.files);
         await this.loadThemeFiles();
@@ -517,7 +558,9 @@ struct CloudFilesPage {
   async more(): Promise<void> {
     try {
       const list = await CloudFileClient.list(this.nextCursor);
-      this.files = this.files.concat(list.files.filter((file: CloudFileItem) => file.kind === 'BOOK' || file.kind === 'FONT'));
+      const added = list.files.filter((file: CloudFileItem) => file.kind === 'BOOK' || file.kind === 'FONT');
+      this.files = this.files.concat(added);
+      this.privateFileIds = this.privateFileIds.concat(this.privateIdsOf(added));
       this.nextCursor = list.nextCursor;
       await CloudFontImport.saveNames(this.context, this.context.filesDir, list.files);
     }
@@ -540,6 +583,8 @@ struct CloudFilesPage {
       const db = AppDatabase.getInstance(); await db.initWithContext(this.context);
       const result: LocalCloudFile[] = [];
       for (const book of await db.getAllBooks()) {
+        // 隐私书架的书不列出（自动同步也不传它们），免得在这页露出书名。
+        if (book.isPrivate) continue;
         const path = book.getVariable('localFilePath');
         if (!path || !fs.accessSync(path)) continue;
         const item = new LocalCloudFile(); item.path = path; item.kind = 'BOOK';
@@ -622,8 +667,9 @@ struct CloudFilesPage {
     finally { this.busy = false; await this.refresh(true); }
   }
   async remove(file: CloudFileItem): Promise<void> {
-    const answer = await ThemedDialog.showDialog(this.getUIContext(), { title: '删除云文件', message: file.kind === 'SOURCE' ? `删除“${file.name}”的云端副本？已下载到本机的文件会保留。` :
-        `只删除“${file.name}”的云端副本，各设备已下载的文件保留，之后不再自动同步它。想在所有设备移除，请在书架或字体管理里删除。`,
+    const name = this.fileDisplayName(file);
+    const answer = await ThemedDialog.showDialog(this.getUIContext(), { title: '删除云文件', message: file.kind === 'SOURCE' ? `删除“${name}”的云端副本？已下载到本机的文件会保留。` :
+        `只删除“${name}”的云端副本，各设备已下载的文件保留，之后不再自动同步它。想在所有设备移除，请在书架或字体管理里删除。`,
       buttons: [{ text: '取消', color: ThemeRuntime.subTextColor(this.dark) }, { text: '删除', color: ThemeRuntime.accentColor(this.dark) }] });
     if (answer.index !== 1) return;
     try {
