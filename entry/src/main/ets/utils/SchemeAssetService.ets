@@ -34,6 +34,9 @@ import {
   SHELF_ORNAMENT_DEFAULT_HEIGHT,
   normalizeShelfOrnamentHeight,
   ThemePackageShelfOrnament,
+  ThemePackageProgressBar,
+  normalizeProgressBar,
+  setProgressBarImage,
   packThemeId,
   SHELF_BACKDROP_LAYOUTS,
   ThemeImageCrop,
@@ -1588,6 +1591,36 @@ export class SchemeAssetService {
     });
   }
 
+  /** 方案自己的进度条（图是包内相对路径）；没设过为 null。 */
+  static progressBar(packageId: string): ThemePackageProgressBar | null {
+    const pack = packageId ? ThemePackRegistry.getByPackageId(packageId) : null;
+    return pack ? (pack.record.parts.progressBar || null) : null;
+  }
+
+  /**
+   * 改进度条：没设过先建一份；uri 非空时把图导进包、放到 slot 那一格（字段名，深色带 Dark）。
+   * 改完什么都没剩就整块去掉。
+   */
+  static async updateProgressBar(context: Context, schemeId: string, baseTheme: string,
+    change: (bar: ThemePackageProgressBar) => void, uri: string = '', slot: string = ''): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
+      const bar = record.parts.progressBar ? record.parts.progressBar : new ThemePackageProgressBar();
+      if (uri && slot) {
+        const path = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.IMAGE,
+          slot.endsWith('Dark') ? '深色进度条图' : '进度条图');
+        setProgressBarImage(bar, slot, path);
+      }
+      change(bar);
+      record.parts.progressBar = normalizeProgressBar(bar);
+    });
+  }
+
+  static async clearProgressBar(context: Context, schemeId: string): Promise<SchemeAssetResult> {
+    return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
+      record.parts.progressBar = null;
+    });
+  }
+
   static async clearLogo(context: Context, schemeId: string): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, '', async (record: ThemePackRecord): Promise<void> => {
       record.parts.logo = '';
@@ -1751,7 +1784,7 @@ export class SchemeAssetService {
       parts.titleBubbleDark || parts.homeBackdropLight ||
       parts.homeBackdropDark || (parts.shelfBackdrops || []).length > 0 || parts.logo || parts.preview ||
       parts.radius || parts.appFont || parts.appFontFamily || parts.shelfBackdropFill || parts.homeBackdropFill ||
-      (parts.shelfOrnaments || []).length > 0);
+      (parts.shelfOrnaments || []).length > 0 || !!parts.progressBar);
   }
 
   static fileName(uri: string): string {

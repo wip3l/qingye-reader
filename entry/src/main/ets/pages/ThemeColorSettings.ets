@@ -67,10 +67,13 @@ import {
   ThemePackageBackdropFill,
   ThemePackageBackdropFillPair,
   SHELF_ORNAMENT_MAX,
-  ThemePackageShelfOrnament
+  ThemePackageShelfOrnament,
+  ThemePackageProgressBar,
+  setProgressBarImage
 } from '../theme/share/ThemePackageFormat';
 import { ReaderSettingTabStrip } from '../components/reader/ReaderSettingGroups';
 import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
+import { ProgressBarSchemeEditor } from '../components/theme/ProgressBarSchemeEditor';
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderBackgroundDisplay } from '../utils/ReaderBackgroundDisplay';
 import {
@@ -5074,6 +5077,7 @@ struct ThemeColorSettingsPage {
       .alignItems(VerticalAlign.Top)
       .padding({ top: AppSpacing.MD })
       this.shelfOrnamentEditor()
+      this.progressBarEditor()
     }
     .width('100%')
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
@@ -6684,7 +6688,7 @@ struct ThemeColorSettingsPage {
     if (!pack) return false;
     const parts = pack.record.parts;
     if (category === 'navigation') return !!parts.navigation;
-    if (category === 'book') return !!parts.book || (parts.shelfOrnaments || []).length > 0;
+    if (category === 'book') return !!parts.book || (parts.shelfOrnaments || []).length > 0 || !!parts.progressBar;
     if (category === 'homeBackdrop') return !!(dark ? parts.homeBackdropDark : parts.homeBackdropLight) || pack.hasShelfBackdrop(dark);
     return false;
   }
@@ -6813,6 +6817,77 @@ struct ThemeColorSettingsPage {
     this.ornamentEditId = '';
     await this.runAssetClear((): Promise<SchemeAssetResult> =>
       SchemeAssetService.removeShelfOrnament(getContext(this), this.schemeId, item.id), 'book', '', '已移除这件摆件');
+  }
+
+  /** 方案自己的进度条（图是包内相对路径）；没设过为 null。 */
+  ownProgressBar(): ThemePackageProgressBar | null {
+    return this.assetRevision >= 0 ? SchemeAssetService.progressBar(this.ownPackageId) : null;
+  }
+
+  /** 改进度条；uri、slot 非空时先把图放进那一格。改完重发主题，书架、阅读页的进度条跟着变。 */
+  async changeProgressBar(change: (bar: ThemePackageProgressBar) => void, notice: string = '', uri: string = '',
+    slot: string = ''): Promise<void> {
+    if (!(await this.ensureAdvanced())) return;
+    const done = await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.updateProgressBar(getContext(this), this.schemeId, this.sourceThemeId('book'), change, uri, slot),
+      'book', true, true, notice);
+    if (done) this.bumpThemeRevision();
+  }
+
+  bumpThemeRevision(): void {
+    AppStorage.setOrCreate('themeRevision', (AppStorage.get<number>('themeRevision') ?? 0) + 1);
+  }
+
+  async tapProgressSlot(slot: string, hasOwn: boolean): Promise<void> {
+    const dark = slot.endsWith('Dark');
+    if (hasOwn) {
+      const choice = await this.slotMenu('进度条图', '换一张', dark ? '移除，沿用浅色' : '移除');
+      if (choice === 1) {
+        await this.changeProgressBar((bar: ThemePackageProgressBar): void => {
+          setProgressBarImage(bar, slot, '');
+        }, '已移除这张图');
+        return;
+      }
+      if (choice !== 0) return;
+    }
+    if (!(await this.ensureAdvanced())) return;
+    const picked = await SchemeAssetService.pickImages(getContext(this), 1);
+    if (picked.length === 0) return;
+    await this.changeProgressBar((): void => {
+    }, hasOwn ? '已换图' : '已上传', picked[0], slot);
+  }
+
+  async resetProgressBar(): Promise<void> {
+    const choice = await this.slotMenu('移除进度条设置？颜色、滑块和轨道图都会去掉', '移除', '取消');
+    if (choice !== 0) return;
+    await this.runAssetClear((): Promise<SchemeAssetResult> =>
+      SchemeAssetService.clearProgressBar(getContext(this), this.schemeId), 'book', '', '已移除进度条设置');
+    this.bumpThemeRevision();
+  }
+
+  @Builder
+  progressBarEditor() {
+    ProgressBarSchemeEditor({
+      bar: this.ownProgressBar() ?? new ThemePackageProgressBar(),
+      hasBar: !!this.ownProgressBar(),
+      editDark: this.selectedMode === 'dark',
+      appDarkMode: this.appDarkMode,
+      accentColor: ThemeRuntime.accentColor(this.appDarkMode),
+      textColor: this.primaryTextColor(),
+      subTextColor: this.subTextColor(),
+      inputColor: this.inputColor(),
+      dimmed: this.advancedLocked(),
+      mapUri: (path: string): string => this.ownAssetUri(path),
+      onChange: (change: (bar: ThemePackageProgressBar) => void, notice: string): void => {
+        this.changeProgressBar(change, notice);
+      },
+      onSlotTap: (slot: string, hasOwn: boolean): void => {
+        this.tapProgressSlot(slot, hasOwn);
+      },
+      onReset: (): void => {
+        this.resetProgressBar();
+      }
+    })
   }
 
   @Builder

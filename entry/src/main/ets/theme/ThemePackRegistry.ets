@@ -32,6 +32,8 @@ import {
   ThemePackageParts,
   ThemePackageShelfBackdrop,
   ThemePackageShelfOrnament,
+  ThemePackageProgressBar,
+  normalizeProgressBar,
   ThemePackageBackdropFillPair,
   ThemePackageShelfBackdropDisplay,
   ThemePackageVariantParts,
@@ -257,6 +259,8 @@ export class InstalledThemePack {
   homeBackdropFill: ThemePackageBackdropFillPair | null = null;
   // 书柜摆件，image / imageDark 已换成本机地址；用户在“摆件设置”里自己摆出来（见 ShelfThemeOrnaments）。
   shelfOrnaments: ThemePackageShelfOrnament[] = [];
+  // 进度条，图都已换成本机地址；null 表示包里没给（见 ThemeProgressBar）。
+  progressBar: ThemePackageProgressBar | null = null;
   // 包里没有通用首页背景时接着用的内置主题（见 ThemePackRecord）。
   homeBackdropFallbackLight: string = '';
   homeBackdropFallbackDark: string = '';
@@ -694,6 +698,21 @@ export class ThemePackRegistry {
       resolved.dimInDark = item.dimInDark !== false;
       if (resolved.id && resolved.image) installed.shelfOrnaments.push(resolved);
     }
+    // 本机旧版记录里没有进度条。
+    const bar = normalizeProgressBar(parts.progressBar);
+    if (bar) {
+      bar.thumbImage = uri(bar.thumbImage);
+      bar.thumbImageDark = uri(bar.thumbImageDark);
+      bar.trackFill = uri(bar.trackFill);
+      bar.trackFillDark = uri(bar.trackFillDark);
+      bar.trackRest = uri(bar.trackRest);
+      bar.trackRestDark = uri(bar.trackRestDark);
+      bar.trackStart = uri(bar.trackStart);
+      bar.trackStartDark = uri(bar.trackStartDark);
+      bar.trackEnd = uri(bar.trackEnd);
+      bar.trackEndDark = uri(bar.trackEndDark);
+    }
+    installed.progressBar = bar;
     installed.homeBackdropFallbackLight = record.homeBackdropFallbackLight || '';
     installed.homeBackdropFallbackDark = record.homeBackdropFallbackDark || '';
     installed.logo = uri(parts.logo);

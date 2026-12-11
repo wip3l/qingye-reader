@@ -7,7 +7,9 @@ import {
   COMMENT_BUBBLE_ORNAMENT_NAMES,
   COMMENT_BUBBLE_ORNAMENTS,
   COMMENT_BUBBLE_SHAPE_NAMES,
-  COMMENT_BUBBLE_SHAPES
+  COMMENT_BUBBLE_SHAPES,
+  PROGRESS_THUMB_SHAPE_NAMES,
+  PROGRESS_THUMB_SHAPES
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { getPath, type Mode } from './state.ts';
 
@@ -354,6 +356,41 @@ export const SECTIONS: Section[] = [
     ]
   },
   {
+    id: 'progress', group: '素材', name: '进度条', screen: 'progress',
+    desc: '阅读页跳转条三层都用：颜色与形状、滑块图、轨道图；听书、朗读、视频的播放进度不铺轨道图；书架和听页封面下的细进度条只用颜色。给了图用图，没给图用颜色，颜色也没给就跟强调色；深色没另给的沿用浅色。旧版本应用不认这一节。', fields: [
+      { g: '颜色与形状' },
+      { k: 'progressBar.track.thickness', label: '轨道粗细', type: 'range', min: 2, max: 12, step: 1, fallback: 4, resetLabel: '默认' },
+      { k: 'progressBar.track.fill', label: '已读颜色', type: 'color', alpha: true, hint: '空着跟随强调色' },
+      { k: 'progressBar.track.fillEnd', label: '已读渐变到', type: 'color', alpha: true, hint: '空着不渐变',
+        when: () => !!getPath('progressBar.track.fill') },
+      { k: 'progressBar.track.rest', label: '未读颜色', type: 'color', alpha: true, hint: '空着和原来一样' },
+      { k: 'progressBar.track.fillDark', label: '已读颜色 · 深色（可选）', type: 'color', alpha: true, hint: '空着沿用浅色那组' },
+      { k: 'progressBar.track.fillEndDark', label: '已读渐变到 · 深色', type: 'color', alpha: true,
+        when: () => !!getPath('progressBar.track.fillDark') },
+      { k: 'progressBar.track.restDark', label: '未读颜色 · 深色（可选）', type: 'color', alpha: true },
+      { k: 'progressBar.thumb.shape', label: '滑块形状', type: 'select',
+        options: [['', '系统圆形'], ...PROGRESS_THUMB_SHAPES.map((key: string, i: number): [string, string] => [key, PROGRESS_THUMB_SHAPE_NAMES[i]])],
+        hint: '只在没给滑块图时起作用' },
+      { k: 'progressBar.thumb.border', label: '滑块描边', type: 'color', alpha: true },
+      { k: 'progressBar.thumb.borderDark', label: '滑块描边 · 深色（可选）', type: 'color', alpha: true },
+      { g: '滑块图（可选）' },
+      { k: 'progressBar.thumb.image', label: '滑块图', type: 'asset', kinds: ['image'], spec: '透明底 PNG / WebP，按滑块高度缩放，宽度随图' },
+      { k: 'progressBar.thumb.imageDark', label: '滑块图 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.thumb.size', label: '滑块高度', type: 'range', min: 20, max: 40, step: 1, fallback: 28, resetLabel: '默认' },
+      { k: 'progressBar.thumb.lift', label: '按住拖动时', type: 'select', options: [['', '拿起来（放大一点）'], ['false', '不动']] },
+      { g: '轨道图（可选，只用在阅读页跳转条）' },
+      { k: 'progressBar.trackImage.fill', label: '已读段', type: 'asset', kinds: ['image'], spec: '能左右无缝拼接的透明底位图，按轨道图高度平铺' },
+      { k: 'progressBar.trackImage.rest', label: '未读段', type: 'asset', kinds: ['image'], spec: '能左右无缝拼接的透明底位图' },
+      { k: 'progressBar.trackImage.start', label: '起点饰物', type: 'asset', kinds: ['image'], spec: '透明底小图，压在轨道左端' },
+      { k: 'progressBar.trackImage.end', label: '终点饰物', type: 'asset', kinds: ['image'], spec: '透明底小图，压在轨道右端' },
+      { k: 'progressBar.trackImage.height', label: '轨道图高度', type: 'range', min: 8, max: 24, step: 1, fallback: 16, resetLabel: '默认' },
+      { k: 'progressBar.trackImage.fillDark', label: '已读段 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.restDark', label: '未读段 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.startDark', label: '起点饰物 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.endDark', label: '终点饰物 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' }
+    ]
+  },
+  {
     id: 'startup', group: '素材', name: '启动封面', screen: 'startup', modal: true,
     desc: '只做一种模式时，另一种模式沿用它。底部约 1/5 会叠文案，别放主体。', fields: [
       { g: '封面' },
@@ -447,7 +484,7 @@ export const SECTIONS: Section[] = [
 ];
 
 export const SCREENS: [string, string][] = [['shelf', '书架'], ['explore', '发现'], ['mine', '我的'],
-  ['reader', '阅读'], ['tts', '朗读'], ['startup', '启动'], ['card', '主题卡片']];
+  ['reader', '阅读'], ['tts', '朗读'], ['progress', '进度条'], ['startup', '启动'], ['card', '主题卡片']];
 /** 预览底栏的第四个页签：应用“外观 › 底栏”里的听、足迹、轻应用，以及插件页签（画包里第一个插件图标）。 */
 export const EXTRA_TAB_CHOICES: [string, string][] = [['none', '三页签'], ...EXTRA_NAV_TABS, HUB_NAV_TAB, ['plugin', '插件']];
 

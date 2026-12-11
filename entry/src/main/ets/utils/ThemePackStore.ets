@@ -19,7 +19,8 @@ import {
   ThemePackageAssetKinds,
   ThemePackageParts,
   normalizeBackdropFillPair,
-  normalizeShelfBackdropDisplay
+  normalizeShelfBackdropDisplay,
+  normalizeProgressBar
 } from '../theme/share/ThemePackageFormat';
 import { copyFile } from '../platform/Files';
 
@@ -330,6 +331,7 @@ export class ThemePackStore {
     parts.shelfBackdropFill = normalizeBackdropFillPair(source.shelfBackdropFill);
     parts.homeBackdropFill = normalizeBackdropFillPair(source.homeBackdropFill);
     parts.shelfOrnaments = Array.isArray(source.shelfOrnaments) ? source.shelfOrnaments : [];
+    parts.progressBar = normalizeProgressBar(source.progressBar);
     parts.logo = source.logo || '';
     parts.preview = source.preview || '';
     parts.radius = source.radius || null;

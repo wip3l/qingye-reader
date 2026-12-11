@@ -1,5 +1,6 @@
 import { BookCover } from './book/BookCover';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { ProgressSliderDefaults, ProgressSliderModifier, ThemeProgressBar } from '../theme/ThemeProgressBar';
 import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { HdsFeedback } from '../utils/HdsFeedback';
@@ -1783,8 +1784,7 @@ export struct ReaderTtsPlayerPanel {
         .height(AUDIO_PROGRESS_HEIGHT)
         .showTips(true)
         .enabled(this.globalTtsAudioDurationMs > 0)
-        .selectedColor(this.accentColor)
-        .trackColor(ThemeRuntime.inputColor(this.darkMode))
+        .attributeModifier(this.audioProgressLook())
         .onChange((value: number, mode: SliderChangeMode) => {
           this.globalTtsAudioPositionMs = value;
           if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
@@ -2195,6 +2195,14 @@ export struct ReaderTtsPlayerPanel {
         }
       }
     } catch (_) {}
+  }
+
+  /** 有声书播放进度用主题进度条的颜色与滑块图（不铺轨道图）。 */
+  private audioProgressLook(): ProgressSliderModifier {
+    const defaults = new ProgressSliderDefaults();
+    defaults.trackColor = ThemeRuntime.inputColor(this.darkMode);
+    defaults.selectedColor = this.accentColor;
+    return ThemeProgressBar.slider(2, this.darkMode, defaults, this.themeRevision);
   }
 
   formatAudioDuration(valueMs: number): string {

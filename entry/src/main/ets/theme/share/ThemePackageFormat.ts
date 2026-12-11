@@ -1048,6 +1048,170 @@ export function normalizeShelfOrnamentHeight(value: Object | null | undefined): 
   return Math.round(Math.max(SHELF_ORNAMENT_MIN_HEIGHT, Math.min(SHELF_ORNAMENT_MAX_HEIGHT, value)));
 }
 
+/**
+ * 进度条（包里写在 progressBar，分 track / thumb / trackImage 三块，都可选）。各处按位置取用：
+ * 阅读页跳转条三块都用；听书、朗读、视频的播放进度不用轨道图；书架、听页封面下的细进度条只用 track 的颜色。
+ * 给了图用图，没给图用颜色，颜色也没给就跟强调色；深色没另给的沿用浅色。旧版本应用不认这一节，直接忽略。
+ */
+export class ThemePackageProgressBar {
+  // track：轨道粗细（vp，0 = 不改）、未读段颜色、已读段颜色（fillEnd 有值时从 fill 渐变到 fillEnd）。
+  thickness: number = 0;
+  rest: string = '';
+  restDark: string = '';
+  fill: string = '';
+  fillEnd: string = '';
+  fillDark: string = '';
+  fillEndDark: string = '';
+  // thumb：没给图时的形状（PROGRESS_THUMB_SHAPES，空 = 系统圆形）与描边色；给了图就用图，按 thumbSize 高度缩放。
+  thumbShape: string = '';
+  thumbBorder: string = '';
+  thumbBorderDark: string = '';
+  thumbImage: string = '';
+  thumbImageDark: string = '';
+  thumbSize: number = PROGRESS_THUMB_DEFAULT_SIZE;
+  // 按住拖动时滑块放大一点，像被拿起来。
+  thumbLift: boolean = true;
+  // trackImage：已读、未读两张可左右无缝拼接的图，按 trackHeight 高度平铺；起点、终点各一个小饰物。
+  trackFill: string = '';
+  trackFillDark: string = '';
+  trackRest: string = '';
+  trackRestDark: string = '';
+  trackHeight: number = PROGRESS_TRACK_DEFAULT_HEIGHT;
+  trackStart: string = '';
+  trackStartDark: string = '';
+  trackEnd: string = '';
+  trackEndDark: string = '';
+}
+
+export const PROGRESS_THICKNESS_MIN: number = 2;
+export const PROGRESS_THICKNESS_MAX: number = 12;
+export const PROGRESS_THUMB_MIN_SIZE: number = 20;
+export const PROGRESS_THUMB_MAX_SIZE: number = 40;
+export const PROGRESS_THUMB_DEFAULT_SIZE: number = 28;
+export const PROGRESS_TRACK_MIN_HEIGHT: number = 8;
+export const PROGRESS_TRACK_MAX_HEIGHT: number = 24;
+export const PROGRESS_TRACK_DEFAULT_HEIGHT: number = 16;
+export const PROGRESS_THUMB_SHAPES: string[] = ['circle', 'capsule', 'diamond', 'square'];
+export const PROGRESS_THUMB_SHAPE_NAMES: string[] = ['圆', '胶囊', '菱形', '方块'];
+
+function clampProgressNumber(value: Object | null | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !isFinite(value)) return fallback;
+  return Math.round(Math.max(min, Math.min(max, value)));
+}
+
+/** 轨道粗细：0 或不是数字表示不改，其余夹到 2–12。 */
+export function normalizeProgressThickness(value: Object | null | undefined): number {
+  if (typeof value !== 'number' || !isFinite(value) || value <= 0) return 0;
+  return clampProgressNumber(value, PROGRESS_THICKNESS_MIN, PROGRESS_THICKNESS_MAX, 0);
+}
+
+export function normalizeProgressThumbSize(value: Object | null | undefined): number {
+  return clampProgressNumber(value, PROGRESS_THUMB_MIN_SIZE, PROGRESS_THUMB_MAX_SIZE, PROGRESS_THUMB_DEFAULT_SIZE);
+}
+
+export function normalizeProgressTrackHeight(value: Object | null | undefined): number {
+  return clampProgressNumber(value, PROGRESS_TRACK_MIN_HEIGHT, PROGRESS_TRACK_MAX_HEIGHT, PROGRESS_TRACK_DEFAULT_HEIGHT);
+}
+
+function progressColor(value: Object | null | undefined): string {
+  if (typeof value !== 'string') return '';
+  const text = value.trim().replace(/^#/, '');
+  return /^(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(text) ? `#${text.toUpperCase()}` : '';
+}
+
+/** 一个颜色或两个颜色的数组（渐变）拆成起止两个颜色。 */
+function progressColorPair(value: Object | null | undefined): string[] {
+  if (Array.isArray(value)) {
+    const colors = (value as Object[]).map((item: Object): string => progressColor(item)).filter((item: string) => !!item);
+    return [colors[0] || '', colors.length > 1 ? colors[1] : ''];
+  }
+  return [progressColor(value), ''];
+}
+
+/** 整理成合法取值；什么都没给时返回 null。 */
+export function normalizeProgressBar(source: ThemePackageProgressBar | null | undefined): ThemePackageProgressBar | null {
+  if (!source) return null;
+  const result = new ThemePackageProgressBar();
+  result.thickness = normalizeProgressThickness(source.thickness);
+  result.rest = progressColor(source.rest);
+  result.restDark = progressColor(source.restDark);
+  result.fill = progressColor(source.fill);
+  result.fillEnd = result.fill ? progressColor(source.fillEnd) : '';
+  result.fillDark = progressColor(source.fillDark);
+  result.fillEndDark = result.fillDark ? progressColor(source.fillEndDark) : '';
+  result.thumbShape = PROGRESS_THUMB_SHAPES.includes(source.thumbShape) ? source.thumbShape : '';
+  result.thumbBorder = progressColor(source.thumbBorder);
+  result.thumbBorderDark = progressColor(source.thumbBorderDark);
+  result.thumbImage = source.thumbImage || '';
+  result.thumbImageDark = source.thumbImageDark || '';
+  result.thumbSize = normalizeProgressThumbSize(source.thumbSize);
+  result.thumbLift = source.thumbLift !== false;
+  result.trackFill = source.trackFill || '';
+  result.trackFillDark = source.trackFillDark || '';
+  result.trackRest = source.trackRest || '';
+  result.trackRestDark = source.trackRestDark || '';
+  result.trackHeight = normalizeProgressTrackHeight(source.trackHeight);
+  result.trackStart = source.trackStart || '';
+  result.trackStartDark = source.trackStartDark || '';
+  result.trackEnd = source.trackEnd || '';
+  result.trackEndDark = source.trackEndDark || '';
+  return progressBarIsEmpty(result) ? null : result;
+}
+
+/** 颜色、形状、图都没给（粗细、大小这类数值单独不算数）。 */
+export function progressBarIsEmpty(value: ThemePackageProgressBar | null | undefined): boolean {
+  if (!value) return true;
+  return !value.thickness && !value.rest && !value.restDark && !value.fill && !value.fillDark && !value.thumbShape &&
+    !value.thumbBorder && !value.thumbBorderDark && !value.thumbImage && !value.thumbImageDark &&
+    !value.trackFill && !value.trackFillDark && !value.trackRest && !value.trackRestDark &&
+    !value.trackStart && !value.trackStartDark && !value.trackEnd && !value.trackEndDark;
+}
+
+/** 这块进度条用到的全部素材引用。 */
+export function progressBarAssetRefs(value: ThemePackageProgressBar | null | undefined): string[] {
+  if (!value) return [];
+  return [value.thumbImage, value.thumbImageDark, value.trackFill, value.trackFillDark, value.trackRest,
+    value.trackRestDark, value.trackStart, value.trackStartDark, value.trackEnd, value.trackEndDark]
+    .filter((item: string): boolean => !!item);
+}
+
+/** 进度条的图片格子（浅色那个字段名，深色在后面加 Dark）。 */
+export const PROGRESS_IMAGE_SLOTS: string[] = ['thumbImage', 'trackFill', 'trackRest', 'trackStart', 'trackEnd'];
+
+/** 按字段名取进度条的一张图（slot 可带 Dark 后缀）。 */
+export function progressBarImage(bar: ThemePackageProgressBar | null | undefined, slot: string): string {
+  if (!bar) return '';
+  switch (slot) {
+    case 'thumbImage': return bar.thumbImage;
+    case 'thumbImageDark': return bar.thumbImageDark;
+    case 'trackFill': return bar.trackFill;
+    case 'trackFillDark': return bar.trackFillDark;
+    case 'trackRest': return bar.trackRest;
+    case 'trackRestDark': return bar.trackRestDark;
+    case 'trackStart': return bar.trackStart;
+    case 'trackStartDark': return bar.trackStartDark;
+    case 'trackEnd': return bar.trackEnd;
+    case 'trackEndDark': return bar.trackEndDark;
+    default: return '';
+  }
+}
+
+export function setProgressBarImage(bar: ThemePackageProgressBar, slot: string, value: string): void {
+  switch (slot) {
+    case 'thumbImage': bar.thumbImage = value; break;
+    case 'thumbImageDark': bar.thumbImageDark = value; break;
+    case 'trackFill': bar.trackFill = value; break;
+    case 'trackFillDark': bar.trackFillDark = value; break;
+    case 'trackRest': bar.trackRest = value; break;
+    case 'trackRestDark': bar.trackRestDark = value; break;
+    case 'trackStart': bar.trackStart = value; break;
+    case 'trackStartDark': bar.trackStartDark = value; break;
+    case 'trackEnd': bar.trackEnd = value; break;
+    case 'trackEndDark': bar.trackEndDark = value; break;
+    default: break;
+  }
+}
+
 /** 与 SHELF_BACKDROP_LAYOUTS 一一对应的名称。 */
 export const SHELF_BACKDROP_LAYOUT_NAMES: string[] = ['陪伴', '平铺', '宽松', '紧凑', '书柜'];
 
@@ -1526,6 +1690,8 @@ export class ThemePackageParts {
   homeBackdropFill: ThemePackageBackdropFillPair | null = null;
   // 书柜摆件，最多 SHELF_ORNAMENT_MAX 件；本机旧记录里没有。
   shelfOrnaments: ThemePackageShelfOrnament[] = [];
+  // 进度条的颜色、滑块和轨道图；本机旧记录里没有。
+  progressBar: ThemePackageProgressBar | null = null;
   logo: string = '';
   preview: string = '';
   radius: Record<string, number> | null = null;
@@ -2704,6 +2870,7 @@ export function decodeParts(record: Record<string, Object>, manifest: ThemePacka
     else parts.homeBackdropFill = pair;
   }
   parts.shelfOrnaments = decodeShelfOrnaments(record['shelfOrnaments'], manifest);
+  parts.progressBar = decodeProgressBar(record['progressBar'], manifest);
   const radius = objectField(record, 'radius');
   if (radius) {
     const result: Record<string, number> = {};
@@ -2764,6 +2931,90 @@ function decodeShelfOrnaments(value: Object | null | undefined, manifest: ThemeP
     result.push(item);
   });
   return result;
+}
+
+function decodeProgressBar(value: Object | null | undefined, manifest: ThemePackageManifest): ThemePackageProgressBar | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) throw new Error('主题包的 parts.progressBar 要是对象');
+  const record = value as Record<string, Object>;
+  const section = (key: string): Record<string, Object> => {
+    const raw = record[key];
+    if (raw === undefined || raw === null) return {};
+    if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`主题包的 parts.progressBar.${key} 要是对象`);
+    return raw as Record<string, Object>;
+  };
+  // 只收位图，理由同书柜摆件。
+  const kinds = [ThemePackageAssetKinds.IMAGE];
+  const result = new ThemePackageProgressBar();
+  const track = section('track');
+  result.thickness = normalizeProgressThickness(track['thickness']);
+  result.rest = progressColor(track['rest']);
+  result.restDark = progressColor(track['restDark']);
+  // fill 也可以直接写成两个颜色的数组；单独写了 fillEnd 时以它为准。
+  const fill = progressColorPair(track['fill']);
+  result.fill = fill[0];
+  result.fillEnd = result.fill ? (progressColor(track['fillEnd']) || fill[1]) : '';
+  const fillDark = progressColorPair(track['fillDark']);
+  result.fillDark = fillDark[0];
+  result.fillEndDark = result.fillDark ? (progressColor(track['fillEndDark']) || fillDark[1]) : '';
+  const thumb = section('thumb');
+  const label = 'parts.progressBar';
+  const shape = stringField(thumb, 'shape');
+  result.thumbShape = PROGRESS_THUMB_SHAPES.includes(shape) ? shape : '';
+  result.thumbBorder = progressColor(thumb['border']);
+  result.thumbBorderDark = progressColor(thumb['borderDark']);
+  result.thumbImage = partAssetRef(thumb, 'image', manifest, kinds, `${label}.thumb`);
+  result.thumbImageDark = partAssetRef(thumb, 'imageDark', manifest, kinds, `${label}.thumb`);
+  result.thumbSize = normalizeProgressThumbSize(thumb['size']);
+  result.thumbLift = thumb['lift'] !== false;
+  const image = section('trackImage');
+  const imageLabel = `${label}.trackImage`;
+  result.trackFill = partAssetRef(image, 'fill', manifest, kinds, imageLabel);
+  result.trackFillDark = partAssetRef(image, 'fillDark', manifest, kinds, imageLabel);
+  result.trackRest = partAssetRef(image, 'rest', manifest, kinds, imageLabel);
+  result.trackRestDark = partAssetRef(image, 'restDark', manifest, kinds, imageLabel);
+  result.trackHeight = normalizeProgressTrackHeight(image['height']);
+  result.trackStart = partAssetRef(image, 'start', manifest, kinds, imageLabel);
+  result.trackStartDark = partAssetRef(image, 'startDark', manifest, kinds, imageLabel);
+  result.trackEnd = partAssetRef(image, 'end', manifest, kinds, imageLabel);
+  result.trackEndDark = partAssetRef(image, 'endDark', manifest, kinds, imageLabel);
+  return progressBarIsEmpty(result) ? null : result;
+}
+
+function encodeProgressBar(value: ThemePackageProgressBar): Record<string, Object> {
+  const record: Record<string, Object> = {};
+  const track: Record<string, Object> = {};
+  if (value.thickness) track['thickness'] = value.thickness;
+  if (value.rest) track['rest'] = value.rest;
+  if (value.restDark) track['restDark'] = value.restDark;
+  if (value.fill) track['fill'] = value.fill;
+  if (value.fill && value.fillEnd) track['fillEnd'] = value.fillEnd;
+  if (value.fillDark) track['fillDark'] = value.fillDark;
+  if (value.fillDark && value.fillEndDark) track['fillEndDark'] = value.fillEndDark;
+  if (Object.keys(track).length > 0) record['track'] = track;
+  const thumb: Record<string, Object> = {};
+  if (value.thumbShape) thumb['shape'] = value.thumbShape;
+  if (value.thumbBorder) thumb['border'] = value.thumbBorder;
+  if (value.thumbBorderDark) thumb['borderDark'] = value.thumbBorderDark;
+  if (value.thumbImage) thumb['image'] = value.thumbImage;
+  if (value.thumbImageDark) thumb['imageDark'] = value.thumbImageDark;
+  if (Object.keys(thumb).length > 0) {
+    thumb['size'] = normalizeProgressThumbSize(value.thumbSize);
+    thumb['lift'] = value.thumbLift !== false;
+    record['thumb'] = thumb;
+  }
+  const image: Record<string, Object> = {};
+  const images: string[][] = [['fill', value.trackFill], ['fillDark', value.trackFillDark], ['rest', value.trackRest],
+    ['restDark', value.trackRestDark], ['start', value.trackStart], ['startDark', value.trackStartDark],
+    ['end', value.trackEnd], ['endDark', value.trackEndDark]];
+  for (const pair of images) {
+    if (pair[1]) image[pair[0]] = pair[1];
+  }
+  if (Object.keys(image).length > 0) {
+    image['height'] = normalizeProgressTrackHeight(value.trackHeight);
+    record['trackImage'] = image;
+  }
+  return record;
 }
 
 function encodeVariantParts(variant: ThemePackageVariantParts): Record<string, Object> {
@@ -2955,6 +3206,8 @@ export function encodeParts(parts: ThemePackageParts): Record<string, Object> {
       })
     } as Record<string, Object>;
   }
+  const progressBar = normalizeProgressBar(parts.progressBar);
+  if (progressBar) record['progressBar'] = encodeProgressBar(progressBar);
   if (parts.logo) record['logo'] = parts.logo;
   if (parts.preview) record['preview'] = parts.preview;
   if (parts.radius) record['radius'] = parts.radius;
@@ -3030,6 +3283,8 @@ export function partsAssetRefs(parts: ThemePackageParts): string[] {
     add(item.image || '');
     add(item.imageDark || '');
   }
+  // 本机旧记录里没有进度条。
+  progressBarAssetRefs(parts.progressBar).forEach(add);
   add(parts.logo);
   add(parts.preview);
   add(parts.appFont);
@@ -3155,6 +3410,22 @@ export function mapPartsAssetRefs(parts: ThemePackageParts, map: (ref: string) =
     item.imageDark = swap(item.imageDark || '');
     return item;
   });
+  // 本机旧记录里没有进度条。
+  const bar = copy.progressBar;
+  if (bar) {
+    bar.thumbImage = swap(bar.thumbImage || '');
+    bar.thumbImageDark = swap(bar.thumbImageDark || '');
+    bar.trackFill = swap(bar.trackFill || '');
+    bar.trackFillDark = swap(bar.trackFillDark || '');
+    bar.trackRest = swap(bar.trackRest || '');
+    bar.trackRestDark = swap(bar.trackRestDark || '');
+    bar.trackStart = swap(bar.trackStart || '');
+    bar.trackStartDark = swap(bar.trackStartDark || '');
+    bar.trackEnd = swap(bar.trackEnd || '');
+    bar.trackEndDark = swap(bar.trackEndDark || '');
+  } else {
+    copy.progressBar = null;
+  }
   copy.logo = swap(copy.logo);
   copy.preview = swap(copy.preview);
   copy.appFont = swap(copy.appFont);
@@ -3240,6 +3511,16 @@ export function describeParts(parts: ThemePackageParts): string[] {
   if (normalizeBackdropFillPair(parts.homeBackdropFill)) items.push('页签顶部纯色');
   const ornamentCount = (parts.shelfOrnaments || []).length;
   if (ornamentCount > 0) items.push(`书柜摆件 ${ornamentCount} 件`);
+  const bar = parts.progressBar;
+  if (bar && !progressBarIsEmpty(bar)) {
+    const layers: string[] = [];
+    if (bar.thickness || bar.rest || bar.restDark || bar.fill || bar.fillDark || bar.thumbShape) layers.push('颜色');
+    if (bar.thumbImage || bar.thumbImageDark) layers.push('滑块图');
+    if (bar.trackFill || bar.trackFillDark || bar.trackRest || bar.trackRestDark || bar.trackStart || bar.trackEnd) {
+      layers.push('轨道图');
+    }
+    items.push(layers.length > 0 ? `进度条（${layers.join('、')}）` : '进度条');
+  }
   if (parts.logo) items.push('主题标识');
   if (parts.radius) items.push('圆角');
   if (parts.appFont || parts.appFontFamily) items.push('界面字体');

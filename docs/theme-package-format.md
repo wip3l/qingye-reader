@@ -106,6 +106,7 @@ my-theme/
 | `shelfBackdropFill` | `light` / `dark` | 可选：书架页只铺颜色、不用图片。每种模式写 `color`（可带透明度），可再叠一层应用自带的纹理：`texture` 为 `xuan`（宣纸）、`kraft`（牛皮纸）、`linen`（细麻布）、`water`（水彩）、`crumple`（手揉纸）、`grain`（细噪点）之一，`strength` 是纹理浓淡 0–100（默认 60），不写 `texture` 是纯色。写了就铺满整个书架页，不用 `shelfBackdrop`、`homeBackdrop` 的图；只写一种模式时另一种模式也用它。 |
 | `homeBackdropFill` | `light` / `dark` | 可选：页签顶部只铺颜色，字段同 `shelfBackdropFill`。铺在发现、我的页顶部并向下淡成页面底色，书架没有自己的背景图时书架也这样显示；写了就不用 `homeBackdrop` 的图。 |
 | `shelfOrnaments` | `items` | 可选：书柜布局里摆在书旁边的小物件，最多 12 件，见下文“书柜摆件”。旧版本应用会忽略。 |
+| `progressBar` | `track`、`thumb`、`trackImage` | 可选：进度条的颜色与形状、滑块图、轨道图，见下文“进度条”。旧版本应用会忽略。 |
 | | `fit` | `cover`（默认，裁切铺满）、`contain`（完整显示）、`fill`（拉伸铺满）、`tile`（按原始大小平铺），同阅读背景的整图显示方式。 |
 | | `position` | 0–100，默认 50。只对 `cover` 有效：沿被裁掉的那条轴取景（图比屏幕瘦是上→下，比屏幕胖是左→右）。 |
 | | `gap` | 只对 `contain` 有效：`blur`（默认，空白处用这张图模糊垫底）或 `color`（露出页面底色）。 |
@@ -174,6 +175,38 @@ my-theme/
 | `dimInDark` | 可选，深色模式是否略微压暗，默认 `true`；自己发光的摆件写 `false`。 |
 
 应用主题时不会自动摆出，也不提示；主题详情里会写“带 N 件书柜摆件”。用户在书架设置的“摆件设置”里看到“本主题摆件”一组，自己点着摆出或收起，长按可以留一份到“我的摆件”（之后换主题也能摆）。换成别的主题时这些摆件从书柜上收起，换回来按原来的位置摆回。自定义方案按“书籍”来源的主题取摆件。
+
+### 进度条
+
+`progressBar` 分三块，都可选：
+
+```json
+"progressBar": {
+  "track": { "thickness": 6, "rest": "#E2DACB", "restDark": "#31403D",
+             "fill": "#2F6B5A", "fillEnd": "#B8923A", "fillDark": "#4F9A7F", "fillEndDark": "#E0B860" },
+  "thumb": { "shape": "diamond", "border": "#B8923A", "image": "assets/pb-moon.png",
+             "imageDark": "assets/pb-moon-night.png", "size": 28, "lift": true },
+  "trackImage": { "fill": "assets/pb-vine.png", "rest": "assets/pb-vine-rest.png", "height": 16,
+                  "start": "assets/pb-sprout.png", "end": "assets/pb-lantern.png" }
+}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `track.thickness` | 轨道粗细（vp），2–12；不写按各处原来的粗细。 |
+| `track.rest` / `restDark` | 未读段颜色，`#RRGGBB` 或 `#AARRGGBB`；不写和原来一样。 |
+| `track.fill` / `fillDark` | 已读段颜色；不写跟强调色。`fill` 也可以写成两个颜色的数组。 |
+| `track.fillEnd` / `fillEndDark` | 可选：已读段从 `fill` 渐变到这个颜色。 |
+| `thumb.shape` | 没给滑块图时的滑块形状：`circle`、`capsule`、`diamond`、`square`；不写是系统圆形。 |
+| `thumb.border` / `borderDark` | 滑块描边色；形状滑块不写时用已读段的颜色。 |
+| `thumb.image` / `imageDark` | 滑块图，透明底位图（不收 SVG），按 `size` 高度缩放、宽度随图。 |
+| `thumb.size` | 滑块图高度（vp），20–40，默认 28。 |
+| `thumb.lift` | 按住拖动时滑块放大一点，默认 `true`。 |
+| `trackImage.fill` / `rest`（及 `Dark`） | 已读段、未读段的图，按 `height` 高度左右平铺，要能无缝拼接。 |
+| `trackImage.start` / `end`（及 `Dark`） | 压在轨道两端的小饰物，高度比轨道图略高。 |
+| `trackImage.height` | 轨道图高度（vp），8–24，默认 16。 |
+
+各处按位置取用：阅读页跳转条（菜单栏和快速跳转）三块都用；听书、有声书面板、视频的播放进度用颜色和滑块图，不铺轨道图（视频叠在画面上，未读段颜色和粗细保持原样）；书架、听页封面下的细进度条只用已读、未读颜色。给了图用图，没给图用颜色，颜色也没给就和原来一样跟强调色；深色没另给的沿用浅色。手势、点按跳转、无障碍仍是系统滑块的。自定义方案按这一模式“书籍”来源的主题取进度条。
 
 ### 显示区域
 
@@ -343,6 +376,7 @@ my-theme/
 - 没写的部件按 `baseTheme` 显示，所以只带配色的小包也能完整使用。
 - `shelfBackdropFill`、`homeBackdropFill` 在旧版本应用上被忽略，照旧显示图片（没有图时是页面底色），所以不用声明 `requires`。
 - `shelfOrnaments` 在旧版本应用上被忽略，不用声明 `requires`。
+- `progressBar` 在旧版本应用上被忽略，不用声明 `requires`。
 - 没有 `shelfBackdropDisplay` 的主题包书架背景按顶部淡出显示；带着它的包在旧版本应用上也照旧铺在顶部，竖图会被居中裁成 4:5。
 - 没有 `shelfBackdrop` 的主题包所有书架布局都用 `homeBackdrop`。只写 `shelfBackdrop`、不写 `homeBackdrop` 也可以，但旧版本应用上就没有背景，发现、我的页也没有，所以通用那张建议始终保留。`shelfBackdrop.all` 在不认它的旧版本应用上被忽略，书架照旧用 `homeBackdrop`。
 - 只有 `covers`、`shelfFrame`、`shelfFolder` 的主题包（此前制作的都是这样）照常使用，浅色、深色显示同一套封面、同一张书架边框和文件夹插画。只写了 `coversDark`、`shelfFrameDark` 或 `shelfFolderDark` 时浅色模式也用它；应用和桌面编辑器导出这种包时会把它写成 `covers`、`shelfFrame`、`shelfFolder`。

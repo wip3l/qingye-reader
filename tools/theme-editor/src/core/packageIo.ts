@@ -628,6 +628,26 @@ export function normalizedParts(parts: Json): Json {
       delete copy.shelfOrnaments;
     }
   }
+  // 进度条：空着的项不写，“按住时不动”写成 false；三块都空就整节去掉。
+  const bar = copy.progressBar;
+  if (bar && typeof bar === 'object') {
+    for (const key of ['track', 'thumb', 'trackImage']) {
+      const part = bar[key];
+      if (!part || typeof part !== 'object') { delete bar[key]; continue; }
+      for (const name of Object.keys(part)) {
+        if (part[name] === '' || part[name] === null || part[name] === undefined) delete part[name];
+      }
+      if (key === 'thumb') {
+        if (part.lift === 'false' || part.lift === false) part.lift = false;
+        else delete part.lift;
+      }
+      const meaningful = Object.keys(part).filter((name) => !['size', 'height', 'lift'].includes(name));
+      if (!meaningful.length) delete bar[key];
+    }
+    if (!Object.keys(bar).length) delete copy.progressBar;
+  } else if (bar !== undefined) {
+    delete copy.progressBar;
+  }
   for (const mode of ['light', 'dark']) {
     const reader = copy[mode] && copy[mode].reader;
     if (!reader) continue;

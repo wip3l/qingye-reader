@@ -417,6 +417,27 @@ img.ico { background: none; -webkit-mask: none; mask: none; object-fit: contain;
 .sheet .btns span { width: 36px; height: 36px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--p-rtext) 40%, transparent); }
 .sheet .btns span.play { width: 58px; height: 58px; background: var(--p-accent); border: 0; }
 
+.progress .pmenu { position: absolute; left: 0; right: 0; bottom: 0; z-index: 6; padding: 8px 12px 14px; border-radius: 22px 22px 0 0; background: var(--p-card, #fff); color: var(--p-text, #222); box-shadow: 0 -2px 12px rgba(0,0,0,.12); display: grid; gap: 4px; }
+.progress .pcards { position: absolute; left: 14px; right: 14px; bottom: 150px; z-index: 6; display: grid; gap: 10px; }
+.progress .pcard { padding: 10px 12px 6px; border-radius: 16px; background: var(--p-card, #fff); color: var(--p-text, #222); box-shadow: 0 4px 14px rgba(0,0,0,.14); }
+.progress .pcap { display: flex; justify-content: space-between; font-size: 11px; opacity: .72; }
+.progress .pcap.center { justify-content: center; }
+.progress .prow { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.progress .prow .pbar { flex: 1; }
+.progress .picons { display: flex; justify-content: space-around; padding-top: 6px; }
+.progress .picons span { width: 22px; height: 22px; border-radius: 6px; border: 1.5px solid color-mix(in srgb, currentColor 45%, transparent); }
+.progress .plines { display: grid; gap: 9px; padding: 8px 0 6px; }
+.pbar { position: relative; height: 40px; min-width: 0; }
+.pbar .ptrack { position: absolute; top: 50%; border-radius: 999px; overflow: hidden; }
+.pbar .ptrack i { display: block; height: 100%; border-radius: 999px; }
+.pbar .lane { position: absolute; top: 50%; overflow: hidden; }
+.pbar .lane i { position: absolute; left: 0; top: 0; bottom: 0; background-repeat: repeat-x; background-position: left center; }
+.pbar .pend { position: absolute; top: 50%; }
+.pbar .pthumb { position: absolute; top: 50%; transform: translate(-50%, -50%); }
+.pbar .pknob { position: absolute; top: 50%; box-sizing: border-box; background: #fff; border: 2px solid; box-shadow: 0 1px 3px rgba(0,0,0,.2); }
+.pline { height: 3px; border-radius: 2px; overflow: hidden; }
+.pline i { display: block; height: 100%; border-radius: 2px; }
+
 .startup { background: #1a1a1a; }
 .startup > img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .startup .txt { position: absolute; left: 0; right: 0; bottom: 0; height: 20%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: #fff; z-index: 2; text-shadow: 0 1px 6px rgba(0,0,0,.4); }

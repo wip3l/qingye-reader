@@ -191,6 +191,14 @@ export class ThemeRuntime {
     return ThemeRuntime.customSources(false, fallback).bookThemeId;
   }
 
+  /** 进度条跟哪套主题走：和书籍素材同一来源，自定义方案按这一模式的“书籍”来源。 */
+  static progressBarThemeId(darkMode: boolean): string {
+    if (ThemeRuntime.currentThemeId() !== ThemeIds.CUSTOM) return ThemeRuntime.currentThemeId();
+    const fallback = AppStorage.get<string>(ThemeRuntime.KEY_CUSTOM_BASE_THEME_ID) ||
+      BuiltinThemeRegistry.DEFAULT_THEME_ID;
+    return ThemeRuntime.customSources(darkMode, fallback).bookThemeId;
+  }
+
   static homeBackdropThemeId(darkMode: boolean): string {
     if (ThemeRuntime.currentThemeId() !== ThemeIds.CUSTOM) return ThemeRuntime.currentThemeId();
     const fallback = AppStorage.get<string>(ThemeRuntime.KEY_CUSTOM_BASE_THEME_ID) ||

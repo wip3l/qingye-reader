@@ -831,6 +831,52 @@ test('v2 theme: bookcase ornaments decode with defaults, keep their refs and rou
   assert.deepEqual(decode({ shelfOrnaments: {}, logo: 'assets/logo.svg' }).shelfOrnaments, []);
 });
 
+test('v2 theme: progress bar decodes colors, thumb and track images, falls back and round-trips', () => {
+  const manifest = withAssets(manifestV2(), PARTS_FILES);
+  const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;
+  const byPath = parts => format.mapPartsAssetRefs(parts, ref => format.findAsset(manifest, format.assetIdFromRef(ref)).path);
+
+  // 老主题包没有这一节：null，导出不多出字段。
+  const legacy = byPath(decode(partsJson()));
+  assert.equal(legacy.progressBar, null);
+  assert.equal('progressBar' in format.encodeParts(legacy), false);
+
+  const json = partsJson();
+  json.progressBar = {
+    track: { thickness: 40, rest: 'e2dacb', fill: ['#2F6B5A', '#B8923A'], fillDark: '#4F9A7F', fillEndDark: '#E0B860' },
+    thumb: { shape: 'diamond', border: '#B8923A', image: 'assets/cover_01.jpg', imageDark: 'assets/cover_02.jpg', size: 99, lift: false },
+    trackImage: { fill: 'assets/folder.jpg', rest: 'assets/cover_02.jpg', height: 3, end: 'assets/cover_01.jpg' }
+  };
+  const parts = decode(json);
+  const paths = byPath(parts);
+  const bar = paths.progressBar;
+  assert.equal(bar.thickness, 12, 'thickness is clamped');
+  assert.equal(bar.rest, '#E2DACB', 'colors are normalized');
+  assert.equal(bar.fill, '#2F6B5A');
+  assert.equal(bar.fillEnd, '#B8923A', 'a two-color array becomes a gradient');
+  assert.equal(bar.fillEndDark, '#E0B860');
+  assert.equal(bar.thumbSize, 40);
+  assert.equal(bar.thumbLift, false);
+  assert.equal(bar.trackHeight, 8);
+  assert.equal(bar.thumbImageDark, 'assets/cover_02.jpg');
+  assert.equal(format.partsAssetRefs(paths).includes('assets/folder.jpg'), true);
+  assert.equal(format.describeParts(parts).includes('进度条（颜色、滑块图、轨道图）'), true);
+  const exported = new format.ThemePackageTheme();
+  exported.parts = paths;
+  assert.deepEqual(format.decodeTheme(format.encodeTheme(exported), manifest).parts, parts);
+  assert.deepEqual(format.encodeParts(paths).progressBar.track,
+    { thickness: 12, rest: '#E2DACB', fill: '#2F6B5A', fillEnd: '#B8923A', fillDark: '#4F9A7F', fillEndDark: '#E0B860' });
+
+  // 只收位图；不认的形状不收；什么都没给（只有大小这类数值）时整节为 null。
+  assert.throws(() => decode({ progressBar: { thumb: { image: 'assets/frame.svg' } }, logo: 'assets/logo.svg' }), /./);
+  assert.equal(decode({ progressBar: { thumb: { shape: 'star', size: 30 } }, logo: 'assets/logo.svg' }).progressBar, null);
+  assert.equal(decode({ progressBar: { track: { fill: 'nope' } }, logo: 'assets/logo.svg' }).progressBar, null);
+  assert.throws(() => decode({ progressBar: [] }), /progressBar/);
+  const shapeOnly = decode({ progressBar: { thumb: { shape: 'capsule' } }, logo: 'assets/logo.svg' }).progressBar;
+  assert.equal(shapeOnly.thumbShape, 'capsule');
+  assert.equal(shapeOnly.thumbLift, true);
+});
+
 test('v2 theme: shelfBackdrop.all is the shelf-wide backdrop between each layout entry and the shared one', () => {
   const manifest = withAssets(manifestV2(), PARTS_FILES);
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;

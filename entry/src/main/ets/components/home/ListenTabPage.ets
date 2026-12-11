@@ -6,6 +6,7 @@ import { appDb } from '../../model/data/AppDatabase';
 import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
 import { PlaybackSpeed } from '../../utils/PlaybackSpeed';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
+import { ThemeProgressBar } from '../../theme/ThemeProgressBar';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { CollapsingHeader } from '../../utils/CollapsingHeader';
@@ -653,8 +654,8 @@ export struct ListenTabPage {
       Progress({ value: this.audioProgressPercent(item.book), total: 100, type: ProgressType.Linear })
         .width('100%')
         .height(3)
-        .color(this.accentColor())
-        .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .color(this.progressLineFill())
+        .backgroundColor(ThemeProgressBar.lineRest(this.appDarkMode, ThemeRuntime.hairlineColor(this.appDarkMode)))
         .style({ strokeWidth: 3, strokeRadius: 1.5 })
       Text(this.audioProgressText(item.book))
         .fontSize(AppFontSize.MICRO)
@@ -713,8 +714,8 @@ export struct ListenTabPage {
       Progress({ value: this.novelProgressPercent(item.book), total: 100, type: ProgressType.Linear })
         .width('100%')
         .height(3)
-        .color(this.accentColor())
-        .backgroundColor(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .color(this.progressLineFill())
+        .backgroundColor(ThemeProgressBar.lineRest(this.appDarkMode, ThemeRuntime.hairlineColor(this.appDarkMode)))
         .style({ strokeWidth: 3, strokeRadius: 1.5 })
       Text(this.novelProgressText(item.book))
         .fontSize(AppFontSize.MICRO)
@@ -914,6 +915,11 @@ export struct ListenTabPage {
 
   subTextColor(): string {
     return ThemeRuntime.subTextColor(this.appDarkMode);
+  }
+
+  /** 进度细条的已读色：主题进度条给了就用（可渐变），否则跟强调色。 */
+  progressLineFill(): ResourceColor | LinearGradient {
+    return this.themeRevision >= 0 ? ThemeProgressBar.lineFill(this.appDarkMode, this.accentColor()) : this.accentColor();
   }
 
   accentColor(): string {

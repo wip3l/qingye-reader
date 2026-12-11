@@ -1,5 +1,7 @@
 import { AppFontSize } from '../../theme/AppFontSize';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
+import { ProgressBarLook, ProgressSliderDefaults, ProgressSliderModifier, ThemeProgressBar } from '../../theme/ThemeProgressBar';
+import { ProgressTrackImages } from '../common/ProgressTrackImages';
 
 /** Shared content for the system-material surface and the ordinary reader panel. */
 @Component
@@ -24,6 +26,7 @@ export struct ReaderQuickJumpContent {
   /** 收起时只留顶部小横条和进度条；在面板上纵向滑动或点小横条切换。 */
   @Prop expanded: boolean = false;
   @Prop headerHeight: number = 44;
+  @StorageProp('themeRevision') themeRevision: number = 0;
   onModeChange: (mode: string) => void = (_mode: string): void => {};
   onChange: (value: number, mode: SliderChangeMode) => void = (_value: number, _mode: SliderChangeMode): void => {};
   onStep: (direction: number) => void = (_direction: number): void => {};
@@ -106,6 +109,35 @@ export struct ReaderQuickJumpContent {
   modeLabel(mode: string): string {
     if (mode === 'percent') return '百分比';
     return mode === 'page' ? '页数' : this.chapterLabel;
+  }
+
+  /** 跳转条用主题进度条的三层：颜色与形状、滑块图、轨道图。 */
+  private sliderLook(): ProgressSliderModifier {
+    const defaults = new ProgressSliderDefaults();
+    defaults.thickness = 4;
+    defaults.trackColor = this.trackColor;
+    defaults.selectedColor = this.accentColor;
+    defaults.blockColor = this.thumbColor;
+    defaults.blockBorderColor = this.accentColor;
+    defaults.blockBorderWidth = 2;
+    defaults.blockSize = 18;
+    return ThemeProgressBar.slider(3, this.dark, defaults, this.themeRevision);
+  }
+
+  /** 主题给了轨道图时返回样子，否则 null（只画系统轨道）。 */
+  private trackLook(): ProgressBarLook | null {
+    const look = this.themeRevision >= 0 ? ThemeProgressBar.look(this.dark) : null;
+    return look && look.hasTrackImage() ? look : null;
+  }
+
+  /** 轨道图从滑块中心开始：滑块图按它的宽，否则按圆形滑块。 */
+  private trackInset(look: ProgressBarLook): number {
+    return (look.thumbImage ? look.thumbWidth : 18) / 2;
+  }
+
+  private sliderFraction(): number {
+    const max = this.sliderMax();
+    return max > 0 ? this.value / max : 0;
   }
 
   sliderMax(): number {
@@ -202,6 +234,15 @@ export struct ReaderQuickJumpContent {
       .visibility(this.expanded ? Visibility.Visible : Visibility.Hidden)
       Row() {
         this.stepButton(-1)
+        Stack() {
+        if (this.trackLook() !== null) {
+          ProgressTrackImages({
+            look: this.trackLook() as ProgressBarLook,
+            fraction: this.sliderFraction(),
+            inset: this.trackInset(this.trackLook() as ProgressBarLook)
+          })
+            .opacity(this.sliderEnabled() ? 1 : 0.4)
+        }
         Slider({
           value: this.value,
           min: 0,
@@ -210,20 +251,17 @@ export struct ReaderQuickJumpContent {
           style: SliderStyle.OutSet
         })
           .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
-          .layoutWeight(1)
+          .width('100%')
           .height(40)
-          .trackThickness(4)
-          .blockSize({ width: 18, height: 18 })
-          .selectedColor(this.accentColor)
-          .trackColor(this.trackColor)
-          .blockColor(this.thumbColor)
-          .blockBorderColor(this.accentColor)
-          .blockBorderWidth(2)
+          .attributeModifier(this.sliderLook())
           .showSteps(false)
           .enabled(this.sliderEnabled())
           .opacity(this.sliderEnabled() ? 1 : 0.4)
           .accessibilityText(`${this.sliderAccessibilityName()}，${this.valueLabel}`)
           .onChange((value: number, mode: SliderChangeMode) => this.handleSliderChange(value, mode))
+        }
+        .layoutWeight(1)
+        .height(40)
         this.stepButton(1)
         if (!this.expanded) {
           Text(this.compactLabel())

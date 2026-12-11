@@ -326,6 +326,39 @@ test('bookcase ornaments round-trip, fill in defaults and drop items without an 
   assert.equal(files.has('assets/jar.png'), false);
 });
 
+test('progress bar drops blank fields, writes lift only when off and disappears when empty', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  theme.parts.progressBar = {
+    track: { thickness: 6, fill: '#2F6B5A', fillEnd: '#B8923A' },
+    thumb: { image: 'assets/moon.png', size: 30 },
+    trackImage: { fill: 'assets/vine.png', height: 16 }
+  };
+  entries['night-garden/theme.json'] = json(theme);
+  entries['night-garden/assets/moon.png'] = png(30, 30);
+  entries['night-garden/assets/vine.png'] = png(48, 16);
+  const { project, problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.deepEqual(problems, []);
+
+  // 编辑器里清空的项是空串，“不动”是下拉框的 'false'；只剩大小、高度的块不写。
+  project.parts.progressBar.track.rest = '';
+  project.parts.progressBar.thumb.lift = 'false';
+  project.parts.progressBar.trackImage.fill = '';
+  let files = await io.exportFiles(project);
+  let parts = JSON.parse(strFromU8(files.get('theme.json'))).parts;
+  assert.deepEqual(parts.progressBar, {
+    track: { thickness: 6, fill: '#2F6B5A', fillEnd: '#B8923A' },
+    thumb: { image: 'assets/moon.png', size: 30, lift: false }
+  });
+  assert.equal(files.has('assets/vine.png'), false);
+
+  project.parts.progressBar = { track: {}, thumb: { lift: '' }, trackImage: { height: 12 } };
+  files = await io.exportFiles(project);
+  parts = JSON.parse(strFromU8(files.get('theme.json'))).parts;
+  assert.equal(parts.progressBar, undefined);
+  assert.equal(files.has('assets/moon.png'), false);
+});
+
 test('bookcase ornaments reject SVG, duplicate ids and more than twelve items like the app would', async () => {
   const load = async (items, extra = {}) => {
     const entries = handWritten();

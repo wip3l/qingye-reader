@@ -85,6 +85,7 @@ import { ThemeCroppedImage } from '../theme/ThemeCroppedImage';
 import { ThemeBookCoverSettings } from '../../utils/ThemeBookCoverSettings';
 import { CoverDimSettings } from '../../utils/CoverDimSettings';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
+import { ThemeProgressBar } from '../../theme/ThemeProgressBar';
 import { HexColor } from '../../utils/HexColor';
 import { ShelfBackdropLook, ShelfBackdropStore } from '../../utils/ShelfBackdropStore';
 import { ShelfParchment, ShelfParchmentLook } from '../../utils/ShelfParchment';
@@ -10719,8 +10720,8 @@ export struct BookshelfPage {
         Progress({ value: this.getReadProgressValue(book), total: 100, type: ProgressType.Linear })
           .width('100%')
           .height(3)
-          .color(this.accentColor())
-          .backgroundColor(this.appDarkMode ? '#2D3138' : '#E8EAED')
+          .color(this.readLineFill())
+          .backgroundColor(this.readLineRest())
       }
     }
     .width('100%')
@@ -10789,8 +10790,8 @@ export struct BookshelfPage {
         Progress({ value: this.getReadProgressValue(book), total: 100, type: ProgressType.Linear })
           .width('100%')
           .height(4)
-          .color(this.accentColor())
-          .backgroundColor(this.appDarkMode ? '#2D3138' : '#E8EAED')
+          .color(this.readLineFill())
+          .backgroundColor(this.readLineRest())
       }
       .layoutWeight(1)
       .height('100%')
@@ -12031,8 +12032,8 @@ export struct BookshelfPage {
         Progress({ value: this.getReadProgressValue(book), total: 100, type: ProgressType.Linear })
           .width('100%')
           .height(3)
-          .color(this.accentColor())
-          .backgroundColor(this.appDarkMode ? '#2D3138' : '#E8EAED')
+          .color(this.readLineFill())
+          .backgroundColor(this.readLineRest())
       }
     }
     .width('100%')
@@ -18273,8 +18274,8 @@ export struct BookshelfPage {
         .visibility(this.hasKnownReadProgressTotal(book) ? Visibility.Visible : Visibility.Hidden)
         .width('100%')
         .height(3)
-        .color(this.accentColor())
-        .backgroundColor(this.appDarkMode ? '#2D3138' : '#E8EAED')
+        .color(this.readLineFill())
+        .backgroundColor(this.readLineRest())
     }
     .width('100%')
   }
@@ -18286,8 +18287,8 @@ export struct BookshelfPage {
         .visibility(this.hasKnownReadProgressTotal(book) ? Visibility.Visible : Visibility.Hidden)
         .width('100%')
         .height(3)
-        .color(this.accentColor())
-        .backgroundColor(this.appDarkMode ? '#2D3138' : '#E8EAED')
+        .color(this.readLineFill())
+        .backgroundColor(this.readLineRest())
 
       Text(this.getReadProgressInfoText(book))
         .fontSize(AppFontSize.CAPTION)
@@ -18598,6 +18599,15 @@ export struct BookshelfPage {
 
   subTextColor(): string {
     return ThemeRuntime.subTextColor(this.appDarkMode);
+  }
+
+  /** 封面下阅读进度细条的已读色：主题进度条给了就用（可渐变），否则跟强调色。 */
+  readLineFill(): ResourceColor | LinearGradient {
+    return this.themeRevision >= 0 ? ThemeProgressBar.lineFill(this.appDarkMode, this.accentColor()) : this.accentColor();
+  }
+
+  readLineRest(): ResourceColor {
+    return ThemeProgressBar.lineRest(this.appDarkMode, this.appDarkMode ? '#2D3138' : '#E8EAED');
   }
 
   accentColor(): string {

@@ -701,6 +701,108 @@ function screenTts(e: Effective): HTMLElement {
   return s;
 }
 
+/** 进度条在当前模式下的样子（同应用 ThemeProgressBar：深色没另给的沿用浅色）；包里没写时为 null。 */
+interface BarLook {
+  thickness: number; rest: string; fill: string; fillEnd: string; shape: string; border: string;
+  thumb: string; size: number; trackFill: string; trackRest: string; trackStart: string; trackEnd: string; height: number;
+}
+
+function barLook(mode: Mode): BarLook | null {
+  const bar = project().parts.progressBar;
+  if (!bar || typeof bar !== 'object') return null;
+  const t = bar.track || {};
+  const th = bar.thumb || {};
+  const im = bar.trackImage || {};
+  const dark = mode === 'dark';
+  const pick = (light: string | undefined, night: string | undefined): string => (dark && night ? night : light || '');
+  const darkFill = dark && !!t.fillDark;
+  return {
+    thickness: typeof t.thickness === 'number' && t.thickness > 0 ? Math.max(2, Math.min(12, t.thickness)) : 0,
+    rest: pick(t.rest, t.restDark),
+    fill: darkFill ? t.fillDark : t.fill || '',
+    fillEnd: darkFill ? t.fillEndDark || '' : (t.fill ? t.fillEnd || '' : ''),
+    shape: th.shape || '',
+    border: pick(th.border, th.borderDark),
+    thumb: assetUrl(pick(th.image, th.imageDark)),
+    size: typeof th.size === 'number' ? Math.max(20, Math.min(40, th.size)) : 28,
+    trackFill: assetUrl(pick(im.fill, im.fillDark)),
+    trackRest: assetUrl(pick(im.rest, im.restDark)),
+    trackStart: assetUrl(pick(im.start, im.startDark)),
+    trackEnd: assetUrl(pick(im.end, im.endDark)),
+    height: typeof im.height === 'number' ? Math.max(8, Math.min(24, im.height)) : 16
+  };
+}
+
+function barFill(look: BarLook | null): string {
+  if (!look || !look.fill) return 'var(--p-accent)';
+  return look.fillEnd ? `linear-gradient(90deg, ${cssColor(look.fill)}, ${cssColor(look.fillEnd)})` : cssColor(look.fill);
+}
+
+const BAR_REST = 'color-mix(in srgb, var(--p-rtext) 18%, transparent)';
+
+/**
+ * 一条主题进度条。tier 同应用：1 只用颜色与形状，2 再加滑块图，3 再加轨道图。
+ * 没有滑块图时按圆形 18px（或胶囊、菱形、方块），轨道从滑块中心开始。
+ */
+function themedBar(look: BarLook | null, tier: number, fraction: number, baseThickness = 4): HTMLElement {
+  const wrap = h('div', { class: 'pbar' });
+  const thumbUrl = tier >= 2 && look ? look.thumb : '';
+  const inset = (thumbUrl && look ? look.size : 18) / 2;
+  const pct = `${(fraction * 100).toFixed(1)}%`;
+  if (tier >= 3 && look && (look.trackFill || look.trackRest)) {
+    const lane = h('div', { class: 'lane', style: `left:${inset}px;right:${inset}px;height:${look.height}px;margin-top:${-look.height / 2}px` });
+    if (look.trackRest) lane.append(h('i', { style: `width:100%;background-image:url("${look.trackRest}");background-size:auto ${look.height}px` }));
+    if (look.trackFill) lane.append(h('i', { style: `width:${pct};background-image:url("${look.trackFill}");background-size:auto ${look.height}px` }));
+    wrap.append(lane);
+    const endH = Math.round(look.height * 1.25);
+    if (look.trackStart) wrap.append(h('img', { class: 'pend', src: look.trackStart, alt: '', style: `height:${endH}px;left:${inset}px;transform:translate(-50%,-50%)` }));
+    if (look.trackEnd) wrap.append(h('img', { class: 'pend', src: look.trackEnd, alt: '', style: `height:${endH}px;right:${inset}px;transform:translate(50%,-50%)` }));
+  } else {
+    const thick = look && look.thickness ? look.thickness : baseThickness;
+    const rest = look && look.rest ? cssColor(look.rest) : BAR_REST;
+    wrap.append(h('div', { class: 'ptrack', style: `left:${inset}px;right:${inset}px;height:${thick}px;margin-top:${-thick / 2}px;background:${rest}` },
+      h('i', { style: `width:${pct};background:${barFill(look)}` })));
+  }
+  const left = `calc(${inset}px + (100% - ${inset * 2}px) * ${fraction.toFixed(3)})`;
+  if (thumbUrl && look) {
+    wrap.append(h('img', { class: 'pthumb', src: thumbUrl, alt: '', style: `height:${look.size}px;left:${left}` }));
+  } else {
+    const shape = look ? look.shape : '';
+    const border = look && look.border ? cssColor(look.border) : (look && look.fill ? cssColor(look.fillEnd || look.fill) : 'var(--p-accent)');
+    const w = shape === 'capsule' ? 27 : (shape === 'diamond' ? 13 : 18);
+    const hgt = shape === 'diamond' ? 13 : 18;
+    const radius = shape === 'square' ? '4px' : (shape === 'diamond' ? '2px' : '9px');
+    const turn = shape === 'diamond' ? ' rotate(45deg)' : '';
+    wrap.append(h('span', { class: 'pknob', style: `width:${w}px;height:${hgt}px;border-radius:${radius};border-color:${border};left:${left};transform:translate(-50%,-50%)${turn}` }));
+  }
+  return wrap;
+}
+
+/** 书架、听页封面下的细进度条：只用颜色。 */
+function thinLine(look: BarLook | null, fraction: number): HTMLElement {
+  const rest = look && look.rest ? cssColor(look.rest) : BAR_REST;
+  return h('div', { class: 'pline', style: `background:${rest}` }, h('i', { style: `width:${(fraction * 100).toFixed(0)}%;background:${barFill(look)}` }));
+}
+
+function screenProgress(mode: Mode, e: Effective): HTMLElement {
+  const look = barLook(mode);
+  const s = h('div', { class: 'scr progress' });
+  s.append(readerBody(e));
+  const cards = h('div', { class: 'pcards', 'data-sec': 'progress' },
+    h('div', { class: 'pcard' },
+      h('div', { class: 'pcap' }, h('span', {}, '听书进度'), h('span', {}, '03:12 / 07:40')),
+      themedBar(look, 2, 0.42)),
+    h('div', { class: 'pcard' },
+      h('div', { class: 'pcap' }, h('span', {}, '书架、听页的细进度条'), h('span', {}, '只用颜色')),
+      h('div', { class: 'plines' }, thinLine(look, 0.37), thinLine(look, 0.82), thinLine(look, 0.08))));
+  const menu = h('div', { class: 'pmenu', 'data-sec': 'progress' },
+    h('div', { class: 'prow' }, h('span', {}, '上一章'), themedBar(look, 3, 0.46), h('span', {}, '下一章')),
+    h('div', { class: 'pcap center' }, '第 17 章 灯下 · 46.0%'),
+    h('div', { class: 'picons' }, h('span'), h('span'), h('span'), h('span')));
+  s.append(cards, menu);
+  return s;
+}
+
 function screenStartup(e: Effective): HTMLElement {
   const s = h('div', { class: 'scr startup', 'data-sec': 'startup' });
   const p = project().parts;
@@ -752,6 +854,7 @@ export function describe(): string[] {
   if (p.startup && ((p.startup.light && p.startup.light.image) || (p.startup.dark && p.startup.dark.image))) out.push('启动封面');
   if (p.homeBackdrop && (p.homeBackdrop.light || p.homeBackdrop.dark)) out.push('页签顶部背景');
   if (Object.values(p.shelfBackdrop || {}).some((entry: any) => entry && (entry.light || entry.dark))) out.push('书架背景');
+  if (p.progressBar && ['track', 'thumb', 'trackImage'].some((k) => has(p.progressBar[k]))) out.push('进度条');
   if (p.logo) out.push('主题标识');
   if (p.typography && (p.typography.appFont || p.typography.appFontFamily)) out.push('界面字体');
   if (p.radius && Object.keys(p.radius).some((k) => typeof p.radius[k] === 'number')) out.push('圆角');
@@ -763,6 +866,7 @@ export function renderScreen(mode: Mode): HTMLElement {
   const e = effective(mode);
   const screen = S.ui.screen;
   const content = screen === 'reader' ? readerBody(e) : screen === 'tts' ? screenTts(e)
+    : screen === 'progress' ? screenProgress(mode, e)
     : screen === 'startup' ? screenStartup(e) : screen === 'card' ? screenCard(e)
     : screen === 'explore' ? screenExplore(mode, e)
     : screen === 'mine' ? screenMine(mode, e) : screenShelf(mode, e);

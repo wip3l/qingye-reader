@@ -14,6 +14,7 @@ import { syncSystemBars } from '../utils/SystemBars';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { ProgressSliderDefaults, ProgressSliderModifier, ThemeProgressBar } from '../theme/ThemeProgressBar';
 import { VideoPlaybackSource, VideoPlaybackSupport, VideoPlaylistMode } from '../core/book/VideoPlaybackSupport';
 import { VideoAvSession, VideoAvSessionListener } from '../utils/VideoAvSession';
 import { MixedVideoChapter } from '../core/book/MixedVideoChapter';
@@ -127,6 +128,7 @@ struct VideoPlayerPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageLink('videoDisplayMode') displayMode: string = 'contain';
   @State bookName: string = '';
   @State episodeTitle: string = '';
@@ -1367,6 +1369,21 @@ struct VideoPlayerPage {
     }, 60);
   }
 
+  /**
+   * 播放进度：主题给了已读色和滑块图就用（按深色那套，画面是暗的）；轨道粗细和未读色照旧，
+   * 拖动时轨道加粗、滑块放大，好和画面分开。
+   */
+  private progressLook(seeking: boolean): ProgressSliderModifier {
+    const defaults = new ProgressSliderDefaults();
+    defaults.fixedTrack = true;
+    defaults.thickness = seeking ? 6 : 3;
+    defaults.blockSize = seeking ? 18 : 12;
+    defaults.trackColor = '#55FFFFFF';
+    defaults.selectedColor = '#FFFFFF';
+    defaults.blockColor = '#FFFFFF';
+    return ThemeProgressBar.slider(2, true, defaults, this.themeRevision);
+  }
+
   private formatTime(seconds: number): string {
     const total = Math.max(0, Math.floor(seconds));
     const minute = Math.floor(total / 60);
@@ -1553,12 +1570,8 @@ struct VideoPlayerPage {
           .accessibilityText('播放进度')
           .layoutWeight(1)
           .height(36)
-          .trackThickness(this.seeking ? 6 : 3)
-          .blockSize(this.seeking ? { width: 18, height: 18 } : { width: 12, height: 12 })
+          .attributeModifier(this.progressLook(this.seeking))
           .showTips(this.seeking, this.formatTime(this.positionSec))
-          .trackColor('#55FFFFFF')
-          .selectedColor('#FFFFFF')
-          .blockColor('#FFFFFF')
           .onChange((value: number, mode: SliderChangeMode) => {
             if (mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving) {
               this.seeking = true;
@@ -1858,11 +1871,7 @@ struct VideoPlayerPage {
           .accessibilityText('播放进度')
           .layoutWeight(1)
           .height(36)
-          .trackThickness(this.listenSeekSec >= 0 ? 6 : 3)
-          .blockSize(this.listenSeekSec >= 0 ? { width: 18, height: 18 } : { width: 12, height: 12 })
-          .trackColor('#55FFFFFF')
-          .selectedColor('#FFFFFF')
-          .blockColor('#FFFFFF')
+          .attributeModifier(this.progressLook(this.listenSeekSec >= 0))
           .onChange((value: number, mode: SliderChangeMode) => {
             if (this.listenDurationMs <= 0) {
               this.listenSeekSec = -1;

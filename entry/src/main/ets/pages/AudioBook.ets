@@ -30,6 +30,7 @@ import { AudioSkipRange } from '../utils/AudioSkipRange';
 import { BookCoverCache } from '../utils/BookCoverCache';
 import { syncSystemBars } from '../utils/SystemBars';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { ProgressSliderDefaults, ProgressSliderModifier, ThemeProgressBar } from '../theme/ThemeProgressBar';
 import { ReaderTtsPlayerPanel } from '../components/ReaderTtsPlayerPanel';
 import { TtsCatalogSheet, CatalogTitleDataSource } from '../components/TtsCatalogSheet';
 import { BookSourceStageRuntimeHost } from '../components/BookSourceStageRuntimeHost';
@@ -623,8 +624,7 @@ struct AudioBookPage {
         .sliderInteractionMode(SliderInteraction.SLIDE_ONLY)
         .width('100%')
         .showTips(true)
-        .selectedColor(this.accentColor())
-        .trackColor(this.inputColor())
+        .attributeModifier(this.progressLook())
         .onChange((value: number, mode: SliderChangeMode) => {
           this.positionMs = value;
           this.latestPositionMs = value;
@@ -2085,6 +2085,14 @@ struct AudioBookPage {
   secondaryTextColor(): string { return ThemeRuntime.subTextColor(this.appDarkMode); }
   subTextColor(): string { return ThemeRuntime.subTextColor(this.appDarkMode); }
   accentColor(): string { return ThemeRuntime.accentColor(this.appDarkMode); }
+
+  /** 播放进度用主题进度条的颜色与滑块图（不铺轨道图）。 */
+  private progressLook(): ProgressSliderModifier {
+    const defaults = new ProgressSliderDefaults();
+    defaults.trackColor = this.inputColor();
+    defaults.selectedColor = this.accentColor();
+    return ThemeProgressBar.slider(2, this.appDarkMode, defaults, this.themeRevision);
+  }
 
   bookInitial(): string {
     const name = (this.book?.name || '书').trim();

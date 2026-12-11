@@ -1,0 +1,274 @@
+import { ThemePackRegistry } from './ThemePackRegistry';
+import { ThemeRuntime } from './ThemeRuntime';
+import {
+  normalizeProgressBar,
+  PROGRESS_IMAGE_SLOTS,
+  progressBarImage,
+  setProgressBarImage,
+  ThemePackageProgressBar
+} from './share/ThemePackageFormat';
+import { ImageFileSize } from '../utils/ImageFileSize';
+
+/** 一种模式下实际用的进度条样子：深色没另给的已沿用浅色，图都带上了按高度算好的宽度。 */
+export class ProgressBarLook {
+  thickness: number = 0;
+  rest: string = '';
+  fill: string = '';
+  fillEnd: string = '';
+  thumbShape: string = '';
+  thumbBorder: string = '';
+  thumbImage: string = '';
+  thumbWidth: number = 0;
+  thumbHeight: number = 0;
+  lift: boolean = true;
+  trackFill: string = '';
+  trackFillWidth: number = 0;
+  trackRest: string = '';
+  trackRestWidth: number = 0;
+  trackHeight: number = 16;
+  trackStart: string = '';
+  trackStartWidth: number = 0;
+  trackEnd: string = '';
+  trackEndWidth: number = 0;
+  // 拼进滑块样式缓存的键，同一份样子不重复套属性。
+  key: string = '';
+
+  hasTrackImage(): boolean {
+    return !!this.trackFill || !!this.trackRest;
+  }
+}
+
+/** 进度条原来的样子：主题没给的那一项照这里画，和没有主题进度条时一模一样。 */
+export class ProgressSliderDefaults {
+  // 0 表示不设，用系统默认。
+  thickness: number = 0;
+  trackColor: ResourceColor = '#1A000000';
+  selectedColor: ResourceColor = '#007DFF';
+  // 空串表示不设。
+  blockColor: string = '';
+  blockBorderColor: string = '';
+  blockBorderWidth: number = 0;
+  // 0 表示系统默认大小（OutSet 18vp）。
+  blockSize: number = 0;
+  // 轨道粗细和未读色固定用这里的（视频叠在画面上，轨道要和画面分得开）。
+  fixedTrack: boolean = false;
+}
+
+/** 滑块默认大小（SliderStyle.OutSet），算形状滑块和“拿起”放大时用。 */
+const SYSTEM_BLOCK_SIZE: number = 18;
+/** 按住拖动时放大的倍数。 */
+const LIFT_SCALE: number = 1.2;
+
+/**
+ * 系统 Slider 的主题样式：颜色、粗细、滑块形状或滑块图都在这里套，手势、点按跳转、无障碍仍是系统的。
+ * tier 是这个位置能用到几层：1 只用颜色与形状（书架那种细条另走 lineFill）、2 再加滑块图、3 再加轨道图
+ * （轨道图由宿主在滑块底下画，见 ProgressTrackImages，这里只把系统轨道设成透明）。
+ */
+export class ProgressSliderModifier implements AttributeModifier<SliderAttribute> {
+  look: ProgressBarLook | null = null;
+  defaults: ProgressSliderDefaults = new ProgressSliderDefaults();
+  tier: number = 2;
+
+  applyNormalAttribute(instance: SliderAttribute): void {
+    this.apply(instance, false);
+  }
+
+  applyPressedAttribute(instance: SliderAttribute): void {
+    this.apply(instance, true);
+  }
+
+  private apply(instance: SliderAttribute, pressed: boolean): void {
+    const look = this.look;
+    const d = this.defaults;
+    const thickness = look && look.thickness > 0 && !d.fixedTrack ? look.thickness : d.thickness;
+    if (thickness > 0) instance.trackThickness(thickness);
+    if (this.tier >= 3 && look && look.hasTrackImage()) {
+      instance.trackColor(Color.Transparent);
+      instance.selectedColor(Color.Transparent);
+    } else {
+      instance.trackColor(look && look.rest && !d.fixedTrack ? look.rest : d.trackColor);
+      if (look && look.fill) {
+        instance.selectedColor(look.fillEnd ? ThemeProgressBar.gradient(look.fill, look.fillEnd) : look.fill);
+      } else {
+        instance.selectedColor(d.selectedColor);
+      }
+    }
+    const scale = pressed && look && look.lift ? LIFT_SCALE : 1;
+    if (this.tier >= 2 && look && look.thumbImage) {
+      instance.blockStyle({ type: SliderBlockType.IMAGE, image: look.thumbImage });
+      instance.blockSize({ width: look.thumbWidth * scale, height: look.thumbHeight * scale });
+      return;
+    }
+    const size = (d.blockSize > 0 ? d.blockSize : SYSTEM_BLOCK_SIZE) * scale;
+    const border = look && look.thumbBorder ? look.thumbBorder : d.blockBorderColor;
+    const borderWidth = look && look.thumbBorder ? Math.max(2, d.blockBorderWidth) : d.blockBorderWidth;
+    const shape = look ? look.thumbShape : '';
+    if (shape === 'capsule' || shape === 'diamond' || shape === 'square') {
+      const width = shape === 'capsule' ? size * 1.5 : size;
+      instance.blockStyle({ type: SliderBlockType.SHAPE, shape: ThemeProgressBar.shapePath(shape, width, size) });
+      instance.blockSize({ width: width, height: size });
+      instance.blockColor(d.blockColor || '#FFFFFF');
+      instance.blockBorderColor(border || (look ? (look.fillEnd || look.fill) : '') || d.selectedColor);
+      instance.blockBorderWidth(Math.max(2, borderWidth));
+      return;
+    }
+    instance.blockStyle({ type: SliderBlockType.DEFAULT });
+    // 宽高给 0 时系统用默认大小；从滑块图换回圆形时靠它复原。
+    instance.blockSize(d.blockSize > 0 || scale !== 1 ? { width: size, height: size } : { width: 0, height: 0 });
+    if (d.blockColor) instance.blockColor(d.blockColor);
+    if (border) instance.blockBorderColor(border);
+    if (borderWidth > 0) instance.blockBorderWidth(borderWidth);
+  }
+}
+
+class CachedLook {
+  source: ThemePackageProgressBar | null = null;
+  look: ProgressBarLook | null = null;
+}
+
+/** 当前主题的进度条：主题包的 progressBar（自定义方案按这一模式的“书籍素材”来源）。 */
+export class ThemeProgressBar {
+  private static looks: Map<string, CachedLook> = new Map<string, CachedLook>();
+  private static modifiers: Map<string, ProgressSliderModifier> = new Map<string, ProgressSliderModifier>();
+
+  /** 当前主题这一模式的进度条；主题没给时为 null，调用处照原样画。 */
+  static look(dark: boolean): ProgressBarLook | null {
+    const themeId = ThemeRuntime.progressBarThemeId(dark);
+    if (!ThemePackRegistry.isPackId(themeId)) return null;
+    const pack = ThemePackRegistry.get(themeId);
+    const source = pack ? pack.progressBar : null;
+    if (!source) return null;
+    const cacheKey = `${themeId}|${dark ? 1 : 0}`;
+    const cached = ThemeProgressBar.looks.get(cacheKey);
+    if (cached && cached.source === source) return cached.look;
+    const entry = new CachedLook();
+    entry.source = source;
+    entry.look = ThemeProgressBar.resolve(source, dark, cacheKey);
+    ThemeProgressBar.looks.set(cacheKey, entry);
+    return entry.look;
+  }
+
+  /**
+   * 给系统 Slider 套的样式（.attributeModifier(...)）。同样的输入返回同一个对象，免得每次重绘都重套一遍；
+   * revision 传调用处的 themeRevision（@StorageProp），换主题时才会在重绘里重新取。
+   */
+  static slider(tier: number, dark: boolean, defaults: ProgressSliderDefaults, revision: number): ProgressSliderModifier {
+    const look = ThemeProgressBar.look(dark);
+    const key = `${revision}|${tier}|${look ? look.key : ''}|${defaults.thickness}|${String(defaults.trackColor)}|` +
+      `${String(defaults.selectedColor)}|${defaults.blockColor}|${defaults.blockBorderColor}|` +
+      `${defaults.blockBorderWidth}|${defaults.blockSize}|${defaults.fixedTrack}`;
+    const cached = ThemeProgressBar.modifiers.get(key);
+    if (cached) return cached;
+    if (ThemeProgressBar.modifiers.size > 48) ThemeProgressBar.modifiers.clear();
+    const modifier = new ProgressSliderModifier();
+    modifier.look = look;
+    modifier.defaults = defaults;
+    modifier.tier = tier;
+    ThemeProgressBar.modifiers.set(key, modifier);
+    return modifier;
+  }
+
+  /** 编辑器预览：用方案自己的进度条（图是包内路径，mapUri 换成本机地址），不看当前主题。 */
+  static fromSource(source: ThemePackageProgressBar | null, dark: boolean,
+    mapUri: (path: string) => string): ProgressBarLook | null {
+    const copy = normalizeProgressBar(source);
+    if (!copy) return null;
+    for (const slot of PROGRESS_IMAGE_SLOTS) {
+      for (const name of [slot, `${slot}Dark`]) {
+        const path = progressBarImage(copy, name);
+        setProgressBarImage(copy, name, path ? mapUri(path) : '');
+      }
+    }
+    return ThemeProgressBar.resolve(copy, dark, `preview|${dark ? 1 : 0}`);
+  }
+
+  /** 按给定的样子套（编辑器预览用），不走缓存。 */
+  static sliderFor(look: ProgressBarLook | null, tier: number, defaults: ProgressSliderDefaults): ProgressSliderModifier {
+    const modifier = new ProgressSliderModifier();
+    modifier.look = look;
+    modifier.defaults = defaults;
+    modifier.tier = tier;
+    return modifier;
+  }
+
+  /** 细进度条（Progress）已读段的颜色：主题给了就用（两色时渐变），否则用调用处原来的颜色。 */
+  static lineFill(dark: boolean, fallback: ResourceColor): ResourceColor | LinearGradient {
+    const look = ThemeProgressBar.look(dark);
+    if (!look || !look.fill) return fallback;
+    return look.fillEnd ? ThemeProgressBar.gradient(look.fill, look.fillEnd) : look.fill;
+  }
+
+  /** 细进度条未读段的颜色。 */
+  static lineRest(dark: boolean, fallback: ResourceColor): ResourceColor {
+    const look = ThemeProgressBar.look(dark);
+    return look && look.rest ? look.rest : fallback;
+  }
+
+  static gradient(start: string, end: string): LinearGradient {
+    return new LinearGradient([{ color: start, offset: 0 }, { color: end, offset: 1 }]);
+  }
+
+  /** 形状滑块的轮廓，坐标按 px（Path 的 commands 用 px）。 */
+  static shapePath(shape: string, widthVp: number, heightVp: number): PathAttribute {
+    const w = vp2px(widthVp);
+    const h = vp2px(heightVp);
+    let commands = '';
+    if (shape === 'diamond') {
+      commands = `M${w / 2} 0 L${w} ${h / 2} L${w / 2} ${h} L0 ${h / 2} Z`;
+    } else if (shape === 'capsule') {
+      const r = h / 2;
+      commands = `M${r} 0 L${w - r} 0 A${r} ${r} 0 0 1 ${w - r} ${h} L${r} ${h} A${r} ${r} 0 0 1 ${r} 0 Z`;
+    } else {
+      const r = h * 0.22;
+      commands = `M${r} 0 L${w - r} 0 Q${w} 0 ${w} ${r} L${w} ${h - r} Q${w} ${h} ${w - r} ${h} ` +
+        `L${r} ${h} Q0 ${h} 0 ${h - r} L0 ${r} Q0 0 ${r} 0 Z`;
+    }
+    return new Path({ width: widthVp, height: heightVp, commands: commands });
+  }
+
+  private static resolve(source: ThemePackageProgressBar, dark: boolean, cacheKey: string): ProgressBarLook {
+    const pick = (light: string, night: string): string => dark && night ? night : light;
+    const look = new ProgressBarLook();
+    look.thickness = source.thickness;
+    look.rest = pick(source.rest, source.restDark);
+    if (dark && source.fillDark) {
+      look.fill = source.fillDark;
+      look.fillEnd = source.fillEndDark;
+    } else {
+      look.fill = source.fill;
+      look.fillEnd = source.fillEnd;
+    }
+    look.thumbShape = source.thumbShape;
+    look.thumbBorder = pick(source.thumbBorder, source.thumbBorderDark);
+    look.thumbImage = pick(source.thumbImage, source.thumbImageDark);
+    look.thumbHeight = source.thumbSize;
+    look.thumbWidth = look.thumbImage ? Math.round(source.thumbSize * ThemeProgressBar.aspectOf(look.thumbImage)) : 0;
+    look.lift = source.thumbLift;
+    look.trackHeight = source.trackHeight;
+    look.trackFill = pick(source.trackFill, source.trackFillDark);
+    look.trackRest = pick(source.trackRest, source.trackRestDark);
+    look.trackStart = pick(source.trackStart, source.trackStartDark);
+    look.trackEnd = pick(source.trackEnd, source.trackEndDark);
+    const endHeight = ThemeProgressBar.endHeight(look);
+    look.trackFillWidth = look.trackFill ? source.trackHeight * ThemeProgressBar.aspectOf(look.trackFill) : 0;
+    look.trackRestWidth = look.trackRest ? source.trackHeight * ThemeProgressBar.aspectOf(look.trackRest) : 0;
+    look.trackStartWidth = look.trackStart ? endHeight * ThemeProgressBar.aspectOf(look.trackStart) : 0;
+    look.trackEndWidth = look.trackEnd ? endHeight * ThemeProgressBar.aspectOf(look.trackEnd) : 0;
+    look.key = `${cacheKey}|${look.thickness}|${look.rest}|${look.fill}|${look.fillEnd}|${look.thumbShape}|` +
+      `${look.thumbBorder}|${look.thumbImage}|${look.thumbWidth}x${look.thumbHeight}|${look.lift}|${look.trackFill}|` +
+      `${look.trackRest}`;
+    return look;
+  }
+
+  /** 轨道两端饰物的高度：比轨道图略高一点。 */
+  static endHeight(look: ProgressBarLook): number {
+    return Math.round(look.trackHeight * 1.25);
+  }
+
+  /** 图片宽高比；读不出来（素材坏了）按 1，夹在 0.25–8 之间免得撑出怪尺寸。 */
+  private static aspectOf(uri: string): number {
+    const aspect = ImageFileSize.aspect(uri);
+    if (!(aspect > 0)) return 1;
+    return Math.max(0.25, Math.min(8, aspect));
+  }
+}
