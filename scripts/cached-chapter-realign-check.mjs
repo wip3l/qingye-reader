@@ -162,4 +162,42 @@ const rows = h => h.sql.prepare('SELECT chapterIndex AS i, chapterUrl AS u, chap
   h.close();
 }
 
+// Source switch: the old book's marks move onto the new catalog before they are handed to the new book.
+{
+  const h = harness();
+  const { readFileSync } = await import('node:fs');
+  const dbSource = readFileSync(new URL('../entry/src/main/ets/model/data/AppDatabase.ts', import.meta.url), 'utf8');
+  for (const table of ['bookmarks', 'book_annotations']) {
+    h.sql.exec(dbSource.match(new RegExp(`CREATE TABLE IF NOT EXISTS ${table} \\([\\s\\S]*?\\n      \\)`))[0]);
+  }
+  const addBookmark = (url, index, name, page) => h.sql.prepare('INSERT INTO bookmarks (bookUrl,chapterIndex,chapterName,' +
+    'pageIndex,createTime) VALUES (?,?,?,?,?)').run(url, index, name, page, index * 10 + page);
+  const addAnnotation = (url, index, name, quote) => h.sql.prepare('INSERT INTO book_annotations (bookUrl,chapterIndex,' +
+    'chapterName,quote) VALUES (?,?,?,?)').run(url, index, name, quote);
+  // New source has two extra chapters in front: every chapter shifts by two (a chain of moves through occupied indexes).
+  const next = catalog([['/n0', '公告'], ['/n1', '上架感言'], ['/n2', '第1章'], ['/n3', '第2章'], ['/n4', '第3章']]);
+  addBookmark('/a', 0, '第1章', 0);
+  addBookmark('/a', 1, '第2章', 0);
+  addBookmark('/a', 2, '第3章', 0);
+  addBookmark('/a', 9, '远行', 0); // matches nothing: stays put
+  addAnnotation('/a', 0, '第1章', '甲');
+  addAnnotation('/a', 2, '第3章', '乙');
+  addAnnotation('/b', 0, '公告', '丙'); // the destination book's own annotation is not touched
+  const byTitle = new Map(next.map(c => [c.title, c.index]));
+  const tx = await h.db.store.createTransaction();
+  await h.db.moveSourceSwitchMarks(tx, '/a', next, (index, title) => byTitle.has(title) ? byTitle.get(title) : -1);
+  await tx.commit();
+  const marks = h.sql.prepare('SELECT chapterIndex AS i, chapterName AS t FROM bookmarks ORDER BY createTime').all()
+    .map(r => [Number(r.i), r.t]);
+  assert.deepEqual(marks, [[2, '第1章'], [3, '第2章'], [4, '第3章'], [9, '远行']]);
+  const notes = h.sql.prepare('SELECT bookUrl AS u, chapterIndex AS i, quote AS q FROM book_annotations ORDER BY quote').all()
+    .map(r => [r.u, Number(r.i), r.q]);
+  assert.deepEqual(notes, [['/b', 0, '丙'], ['/a', 4, '乙'], ['/a', 2, '甲']]);
+  const switchSource = dbSource.slice(dbSource.indexOf('async commitBookSourceSwitch('));
+  assert.ok(switchSource.indexOf('moveSourceSwitchMarks(transaction') < switchSource.indexOf("sourceBookmarks.equalTo('bookUrl', oldBookUrl)"),
+    'marks are moved on the old book before being handed over');
+  ok('source switch moves the old book\'s bookmarks and annotations onto the new catalog, leaving the destination\'s own alone');
+  h.close();
+}
+
 console.log(`1..${passed}`);

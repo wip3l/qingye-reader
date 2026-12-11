@@ -138,6 +138,18 @@ function harness(disk = new Map()) {
   assert.equal(Matcher.match(5, '尾声 再见', 80, far), 70);
   far[71] = { title: '尾声 再见' };
   assert.equal(Matcher.match(5, '尾声 再见', 80, far), 5);
+  // Bookmarks and annotations follow the same rule when the book moves to another source.
+  const { Task } = harness();
+  const shifted = titles(['公告', '第一章 开端', '第二章 相遇', '第三章 风起']);
+  assert.equal(Task.markChapterIndex(2, '第三章 风起', 3, shifted), 3);
+  assert.equal(Task.markChapterIndex(0, '第1章 开端', 3, shifted), 1);
+  // Past the end of the new catalog with no related last chapter: stay put instead of piling onto it.
+  assert.equal(Task.markChapterIndex(9, '第十章 远行', 10, shifted), -1);
+  assert.equal(Task.markChapterIndex(9, '第三章 风起', 10, shifted), 3);
+  assert.equal(Task.markChapterIndex(1, '第一章', 3, []), -1);
+  const taskSource = readEtsModule('core/book/BookSourceSwitchTask.ets');
+  assert.match(taskSource, /commitBookSourceSwitch\([^;]*BookSourceSwitchTask\.markChapterIndex\(/s,
+    'source switch must move bookmarks/annotations onto the new catalog');
   assert.equal(Matcher.parseNumber('二〇二三'), 2023);
   assert.equal(Matcher.parseNumber('一千零二十'), 1020);
   assert.equal(Matcher.parseNumber('十二'), 12);

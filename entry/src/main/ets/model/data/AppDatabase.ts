@@ -1041,8 +1041,14 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     }
   }
 
+  /**
+   * markIndexOf 给出时（换源），旧书的书签、划线先按它挪到新目录的章节序号上，再随书迁移：
+   * 不同书源的目录常多出或少了公告、卷名，照搬序号会落到别的章，划线在那一章找不到原文就画不出来。
+   * 返回 -1 或原序号表示留在原处。
+   */
   async commitBookSourceSwitch(oldBookUrl: string, book: Book, chapters: BookChapter[],
-    insertIfMissing: boolean = false): Promise<void> {
+    insertIfMissing: boolean = false,
+    markIndexOf?: (index: number, title: string) => number): Promise<void> {
     if (!this.store || !oldBookUrl || !book.bookUrl) return;
     ReaderReplaceBookState.ensureStored(book);
     const missing = insertIfMissing && !await this.getBook(book.bookUrl);
@@ -1107,6 +1113,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
 
     const transaction = await this.store.createTransaction();
     try {
+      if (markIndexOf) await this.moveSourceSwitchMarks(transaction, oldBookUrl, chapters, markIndexOf);
       if (oldBookUrl !== book.bookUrl) {
         const destinationBookmarks = new relationalStore.RdbPredicates('bookmarks');
         destinationBookmarks.equalTo('bookUrl', book.bookUrl);
@@ -1157,6 +1164,71 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     } catch (error) {
       await transaction.rollback();
       throw error;
+    }
+  }
+
+  /**
+   * 换源事务里，在书签、划线改挂新书之前按新目录挪章节序号（只动 oldBookUrl 名下的行）。
+   * 挪动先换成负数临时序号再翻回来，免得 A→B、B→C 连着挪时被挪两次；书签撞上同页书签时留在原处。
+   */
+  private async moveSourceSwitchMarks(transaction: relationalStore.Transaction, bookUrl: string,
+    chapters: BookChapter[], markIndexOf: (index: number, title: string) => number): Promise<void> {
+    const titleOf = (index: number): string => chapters[index]?.title || '';
+    const targetOf = (index: number, title: string): number => {
+      const to = markIndexOf(index, title);
+      return to >= 0 && to < chapters.length ? to : index;
+    };
+
+    const bookmarks: ChapterBookmarkSlot[] = [];
+    const indexMap: Map<number, number> = new Map();
+    const bookmarkRows = await transaction.querySql(
+      'SELECT id,chapterIndex,chapterName,pageIndex FROM bookmarks WHERE bookUrl=?', [bookUrl]);
+    try {
+      while (bookmarkRows.goToNextRow()) {
+        const index = bookmarkRows.getLong(1);
+        bookmarks.push({ id: bookmarkRows.getLong(0), index: index, page: bookmarkRows.getLong(3) });
+        if (!indexMap.has(index)) {
+          const to = targetOf(index, bookmarkRows.getString(2) || '');
+          if (to !== index) indexMap.set(index, to);
+        }
+      }
+    } finally {
+      bookmarkRows.close();
+    }
+    const bookmarkMoves = CachedChapterRealign.bookmarkMoves(bookmarks, indexMap);
+    for (const entry of bookmarkMoves.entries()) {
+      await transaction.execute('UPDATE bookmarks SET chapterIndex=?,chapterName=? WHERE id=?',
+        [-1 - entry[1], titleOf(entry[1]), entry[0]]);
+    }
+    if (bookmarkMoves.size > 0) {
+      await transaction.execute('UPDATE bookmarks SET chapterIndex=-1-chapterIndex WHERE bookUrl=? AND chapterIndex<0',
+        [bookUrl]);
+    }
+
+    const annotationMoves: Map<number, number> = new Map();
+    const annotationRows = await transaction.querySql(
+      'SELECT DISTINCT chapterIndex,chapterName FROM book_annotations WHERE bookUrl=?', [bookUrl]);
+    try {
+      while (annotationRows.goToNextRow()) {
+        const index = annotationRows.getLong(0);
+        if (annotationMoves.has(index)) continue;
+        const to = targetOf(index, annotationRows.getString(1) || '');
+        if (to !== index) annotationMoves.set(index, to);
+      }
+    } finally {
+      annotationRows.close();
+    }
+    for (const entry of annotationMoves.entries()) {
+      await transaction.execute('UPDATE book_annotations SET chapterIndex=?,chapterName=? WHERE bookUrl=? AND chapterIndex=?',
+        [-1 - entry[1], titleOf(entry[1]), bookUrl, entry[0]]);
+    }
+    if (annotationMoves.size > 0) {
+      await transaction.execute('UPDATE book_annotations SET chapterIndex=-1-chapterIndex WHERE bookUrl=? AND chapterIndex<0',
+        [bookUrl]);
+    }
+    if (bookmarkMoves.size > 0 || annotationMoves.size > 0) {
+      console.info('[AppDatabase] source switch moved marks:', bookUrl, 'bookmarks', bookmarkMoves.size,
+        'annotation chapters', annotationMoves.size);
     }
   }
 

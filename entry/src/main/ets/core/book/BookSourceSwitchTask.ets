@@ -143,7 +143,10 @@ export class BookSourceSwitchTask {
     op.beginCommit();
     progress('正在保存切换结果…');
     if (prepared.oldBook) {
-      await AppDatabase.getInstance().commitBookSourceSwitch(prepared.previousUrl, fullBook, prepared.chapters);
+      const oldTotal = prepared.oldBook.totalChapterNum;
+      const chapters = prepared.chapters;
+      await AppDatabase.getInstance().commitBookSourceSwitch(prepared.previousUrl, fullBook, chapters, false,
+        (index: number, title: string): number => BookSourceSwitchTask.markChapterIndex(index, title, oldTotal, chapters));
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
     }
     BookSourceSwitchTask.revisions.set(prepared.previousVersion, ++BookSourceSwitchTask.revisionSerial);
@@ -152,6 +155,24 @@ export class BookSourceSwitchTask {
       console.error('换源已提交，页面更新失败:', error);
     }
     return fullBook;
+  }
+
+  /**
+   * 书签、划线在新目录里的章节序号，规则与阅读进度相同（ChapterPositionMatcher）。
+   * 原序号已超出新目录、章名又对不上末章时返回 -1 留在原处：不把它们都堆到最后一章。
+   */
+  static markChapterIndex(index: number, title: string, oldTotal: number, chapters: BookChapter[]): number {
+    if (chapters.length === 0) return -1;
+    const to = ChapterPositionMatcher.match(index, title, oldTotal, chapters);
+    if (index < chapters.length || to < chapters.length - 1) return to;
+    const target = chapters[to].title || '';
+    const number = ChapterPositionMatcher.chapterNumber(title);
+    const related = (!!ChapterPositionMatcher.compact(title) &&
+      ChapterPositionMatcher.compact(target) === ChapterPositionMatcher.compact(title)) ||
+      (!!ChapterPositionMatcher.pureName(title) &&
+        ChapterPositionMatcher.pureName(target) === ChapterPositionMatcher.pureName(title)) ||
+      (number >= 0 && ChapterPositionMatcher.chapterNumber(target) === number);
+    return related ? to : -1;
   }
 
   buildSourceBook(searchBook: SearchBook, oldBook: Book): Book {
