@@ -280,10 +280,9 @@ export struct ReaderTocPanel {
     const last = total > 0 ? this.chapters[total - 1] : undefined;
     const chapterSignature = `${total}|${first?.url || first?.title || ''}|${last?.url || last?.title || ''}`;
     if (chapterSignature !== this.volumeStartsSignature) {
-      const starts: number[] = [];
-      for (let i = 0; i < total; i++) {
-        if (BookChapter.volumeTitleOf(this.chapters[i])) starts.push(i);
-      }
+      const starts = TocVolumeFold.boundaries(total,
+        (i: number): boolean => !!BookChapter.volumeTitleOf(this.chapters[i]),
+        (i: number): boolean => TocVolumeFold.endsVolume(this.chapters[i].variable));
       this.volumeStarts = starts;
       this.volumeStartsSignature = chapterSignature;
       const kept = TocVolumeFold.sanitize(starts, this.collapsedVolumes);
@@ -386,8 +385,9 @@ export struct ReaderTocPanel {
   private toggleAllVolumes(start: number): void {
     if (start < 0 || this.isSearchActive()) return;
     this.ensureDisplayOrder();
-    const collapseAll = this.collapsedVolumes.length < this.volumeStarts.length;
-    this.setCollapsedVolumes(collapseAll ? this.volumeStarts.slice() : []);
+    const allStarts = TocVolumeFold.starts(this.volumeStarts);
+    const collapseAll = this.collapsedVolumes.length < allStarts.length;
+    this.setCollapsedVolumes(collapseAll ? allStarts : []);
     HdsFeedback.showToast(collapseAll ? '已收起全部分卷' : '已展开全部分卷');
     this.scrollToChapter(TocVolumeFold.headPosition(this.volumeStarts, start, this.chapters.length,
       this.reverseOrder), ScrollAlign.START, false);

@@ -3,11 +3,46 @@
  *
  * 卷名记在每卷第一章上（BookChapter.volumeTitleOf），这里只处理位置：volumeStarts 是这些章节在章节数组里的
  * 位置（升序）；第一个卷名之前的章节不属于任何卷，始终显示。
+ * 卷后面跟着不属于任何卷的章节时（本地书的完结感言、番外，章节上记着 volumeEnd），列表里还有“卷结束”边界，
+ * 记成那一章的位置减 0.5（见 boundaries）；volumeStarts 里非整数的就是这种边界，它到下一个卷首之间不属于任何卷。
  *
  * 卷头画在这一卷在列表里最先出现的那一章上面：正序是卷首章，倒序是卷末章。收起一卷后只留卷头所在的那一行
  * （只画卷头、不画章节行），其余章节不进列表，所以收起和展开只影响卷头下方的内容，上方的列表项和滚动位置不动。
  */
 export class TocVolumeFold {
+  private static readonly VOLUME_END_KEY: string = '"volumeEnd"';
+
+  /** 按章节列出卷首和卷结束边界（升序），isStart/isEnd 判断第 i 章是不是卷首、是不是卷后第一个不属于任何卷的章节。 */
+  static boundaries(total: number, isStart: (index: number) => boolean, isEnd: (index: number) => boolean): number[] {
+    const result: number[] = [];
+    let inVolume = false;
+    for (let i = 0; i < total; i++) {
+      if (isStart(i)) {
+        result.push(i);
+        inVolume = true;
+      } else if (inVolume && isEnd(i)) {
+        result.push(i - 0.5);
+        inVolume = false;
+      }
+    }
+    return result;
+  }
+
+  /** 章节 variable 里记着卷结束（本地书分卷后面的完结感言、番外等）。 */
+  static endsVolume(variable: string): boolean {
+    if (!variable || variable.indexOf(TocVolumeFold.VOLUME_END_KEY) < 0) return false;
+    try {
+      return (JSON.parse(variable) as Record<string, Object>)['volumeEnd'] === true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 只取卷首（去掉卷结束边界），用于“全部收起”和卷数。 */
+  static starts(volumeStarts: number[]): number[] {
+    return volumeStarts.filter((position: number): boolean => Number.isInteger(position));
+  }
+
   /** position 所在卷的卷首位置；不在任何卷里返回 -1。 */
   static volumeOf(volumeStarts: number[], position: number): number {
     let low = 0;
@@ -22,7 +57,7 @@ export class TocVolumeFold {
         high = mid - 1;
       }
     }
-    return found >= 0 ? volumeStarts[found] : -1;
+    return found >= 0 && Number.isInteger(volumeStarts[found]) ? volumeStarts[found] : -1;
   }
 
   /** 卷首为 start 的这一卷结束的位置（不含）。 */
@@ -34,7 +69,7 @@ export class TocVolumeFold {
       if (volumeStarts[mid] <= start) low = mid + 1;
       else high = mid - 1;
     }
-    return low < volumeStarts.length ? Math.min(total, volumeStarts[low]) : total;
+    return low < volumeStarts.length ? Math.min(total, Math.ceil(volumeStarts[low])) : total;
   }
 
   /** 这一卷在列表里画卷头的那一章：正序是卷首章，倒序是卷末章。 */

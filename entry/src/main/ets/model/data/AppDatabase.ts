@@ -1396,6 +1396,38 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     await this.store.delete(predicates);
   }
 
+  /**
+   * 本地书重新分章后，书签和划线换到新的章节序号上。newIndexOf 返回旧序号对应的新序号，-1 表示对不上、留在原处。
+   * 书签的（章节，页）唯一：先挪往前移的（按旧序号升序），再挪往后移的（降序），撞上未挪的行时那一条保持不动。
+   */
+  async relocateBookChapterMarks(bookUrl: string, newIndexOf: (oldIndex: number) => number,
+    titleOf: (newIndex: number) => string): Promise<number> {
+    if (!this.store || !bookUrl) return 0;
+    let moved = 0;
+    const bookmarks = await this.getBookmarks(bookUrl);
+    const forward = bookmarks.filter((item: Bookmark): boolean => {
+      const target = newIndexOf(item.chapterIndex);
+      return target >= 0 && target < item.chapterIndex;
+    }).sort((a: Bookmark, b: Bookmark): number => a.chapterIndex - b.chapterIndex);
+    const backward = bookmarks.filter((item: Bookmark): boolean => newIndexOf(item.chapterIndex) > item.chapterIndex)
+      .sort((a: Bookmark, b: Bookmark): number => b.chapterIndex - a.chapterIndex);
+    for (const item of forward.concat(backward)) {
+      const target = newIndexOf(item.chapterIndex);
+      await this.store.executeSql('UPDATE OR IGNORE bookmarks SET chapterIndex=?, chapterName=? WHERE id=?',
+        [target, titleOf(target) || item.chapterName, item.id]);
+      moved++;
+    }
+    for (const item of await this.getBookAnnotations(bookUrl)) {
+      const target = newIndexOf(item.chapterIndex);
+      if (target < 0 || target === item.chapterIndex) continue;
+      await this.store.executeSql('UPDATE book_annotations SET chapterIndex=?, chapterName=? WHERE id=?',
+        [target, titleOf(target) || item.chapterName, item.id]);
+      moved++;
+    }
+    if (moved > 0) CloudSyncChangeTracker.markDataChanged();
+    return moved;
+  }
+
   async getBookAnnotations(bookUrl: string): Promise<BookAnnotation[]> {
     const annotations: BookAnnotation[] = [];
     if (!this.store || !bookUrl) return annotations;

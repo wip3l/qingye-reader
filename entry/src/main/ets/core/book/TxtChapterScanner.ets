@@ -1,7 +1,10 @@
 import { TxtChapterMatcher } from './TxtTocRules';
 
-/** 每分出一章调用一次：标题和正文（已去掉首尾空白，可能为空串：标题后紧跟下一个标题）。 */
-export type TxtChapterSink = (title: string, body: string) => void;
+/**
+ * 每分出一章调用一次：标题和正文（已去掉首尾空白，可能为空串：标题后紧跟下一个标题），以及所在卷的卷名
+ * （不在任何卷里为空串，见 TxtChapterScanner.isVolumeTitle）。
+ */
+export type TxtChapterSink = (title: string, body: string, volume: string) => void;
 
 /**
  * 按目录规则逐行切分 TXT。调用方把解码后的文本按块依次 feed，最后 finish；全程同步，
@@ -23,6 +26,8 @@ export class TxtChapterScanner {
   private carry: string = '';
   private carryIsBody: boolean = false;
   private firstChunk: boolean = true;
+  /** 当前所在的卷：认出卷标题后，之后的章节都属于这一卷，直到下一个卷标题。 */
+  private volume: string = '';
 
   constructor(matcher: TxtChapterMatcher, sink: TxtChapterSink) {
     this.matcher = matcher;
@@ -62,10 +67,20 @@ export class TxtChapterScanner {
       this.consumeLine(this.carry, this.carryIsBody);
     }
     this.carry = '';
-    this.persistCurrent(true);
+    this.persistCurrent(true, null);
   }
 
-  private persistCurrent(allowEmptyTitle: boolean): boolean {
+  /**
+   * 卷标题：「第X卷/部/集/册」「卷X」「上卷」「Volume 3」之类，后面可以跟卷名。卷标题紧跟着章节标题
+   * （而不是另一个卷标题，那是按卷、按集分的章）时它是一卷的开头：没有正文就不单独成章，卷名记在后面的章节上。
+   */
+  static isVolumeTitle(title: string): boolean {
+    return /^(?:第\s*[\dO零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}\s*[卷部集册]|卷\s*[\d零〇一两二三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟萬]{1,12}|[上中下]\s*[卷部册]|(?:volume|book)\s+[0-9ivxlcdm]+)(?=$|[\s：:、._—-])/i
+      .test(title);
+  }
+
+  /** next 是紧接着的下一个章节标题；拆续篇或文件读完时为 null。 */
+  private persistCurrent(allowEmptyTitle: boolean, next: string | null): boolean {
     let content = this.bodyParts.join('').trim();
     if (allowEmptyTitle && !this.wordSplit) content = TxtChapterScanner.dropTrailingSeparator(content);
     this.bodyParts = [];
@@ -73,15 +88,23 @@ export class TxtChapterScanner {
     if (this.wordSplit) {
       if (!content) return false;
       this.emitted++;
-      this.sink(`${this.emitted}. ${TxtChapterScanner.leadSentence(content)}`, content);
+      this.sink(`${this.emitted}. ${TxtChapterScanner.leadSentence(content)}`, content, '');
       return true;
     }
     if (!content && (!allowEmptyTitle || !this.currentTitle || this.currentHasPersisted)) {
       return false;
     }
+    if (next !== null && this.currentPart === 1 && !this.currentHasPersisted &&
+      TxtChapterScanner.isVolumeTitle(this.currentTitle) && !TxtChapterScanner.isVolumeTitle(next)) {
+      this.volume = this.currentTitle;
+      if (!content) {
+        this.currentHasPersisted = true;
+        return false;
+      }
+    }
     const baseTitle = this.currentTitle || '正文';
     this.emitted++;
-    this.sink(this.currentPart > 1 ? `${baseTitle}（${this.currentPart}）` : baseTitle, content);
+    this.sink(this.currentPart > 1 ? `${baseTitle}（${this.currentPart}）` : baseTitle, content, this.volume);
     this.currentHasPersisted = true;
     return true;
   }
@@ -95,7 +118,7 @@ export class TxtChapterScanner {
       this.bodyLength += take;
       remaining = remaining.substring(take);
       if (this.bodyLength >= TxtChapterScanner.MAX_CHAPTER_CHARS) {
-        const persisted = this.persistCurrent(false);
+        const persisted = this.persistCurrent(false, null);
         if (persisted) this.currentPart++;
       }
     }
@@ -106,13 +129,13 @@ export class TxtChapterScanner {
     if (this.wordSplit) {
       this.appendBodyText(`${line}\n`);
       // 只在行尾切，不把一句话拦腰截断。
-      if (this.bodyLength >= this.matcher.wordsPerChapter) this.persistCurrent(false);
+      if (this.bodyLength >= this.matcher.wordsPerChapter) this.persistCurrent(false, null);
       return;
     }
     const candidate = TxtChapterScanner.normalizeCandidate(line);
     if (forceBody) this.matcher.noteBodyLine();
     if (!forceBody && this.matcher.isTitle(line, candidate)) {
-      this.persistCurrent(true);
+      this.persistCurrent(true, candidate);
       this.currentTitle = candidate;
       this.currentPart = 1;
       this.currentHasPersisted = false;
@@ -136,6 +159,32 @@ export class TxtChapterScanner {
     let sentence = (end > 0 ? text.substring(0, end) : text).replace(/\s+/g, ' ').trim();
     if (sentence.length > 18) sentence = `${sentence.substring(0, 18)}…`;
     return sentence || '正文';
+  }
+
+  /**
+   * 重新切章后，旧章节各自对应的新序号（书签、划线、阅读进度据此挪动）：按顺序找章名相同的新章节，
+   * 每次最多往后看 LOOKAHEAD 章；对不上为 -1。
+   */
+  static remapByTitle(oldTitles: string[], newTitles: string[]): number[] {
+    const LOOKAHEAD = 8;
+    const result: number[] = [];
+    let cursor = 0;
+    for (const title of oldTitles) {
+      let found = -1;
+      for (let j = cursor; j < newTitles.length && j < cursor + LOOKAHEAD; j++) {
+        if (newTitles[j] === title) {
+          found = j;
+          break;
+        }
+      }
+      result.push(found);
+      if (found >= 0) cursor = found + 1;
+    }
+    // 不再单独成章的卷标题落到下一章（本卷第一章）上。
+    for (let i = result.length - 2; i >= 0; i--) {
+      if (result[i] < 0 && result[i + 1] >= 0 && TxtChapterScanner.isVolumeTitle(oldTitles[i])) result[i] = result[i + 1];
+    }
+    return result;
   }
 
   /** trim() 不去零宽字符：只有格式字符的行先当空行，再套标题规则。 */

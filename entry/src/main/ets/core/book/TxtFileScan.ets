@@ -3,11 +3,12 @@ import util from '@ohos.util';
 import { TxtChapterMatcher } from './TxtTocRules';
 import { TxtChapterScanner, TxtChapterSink } from './TxtChapterScanner';
 
-/** 一批切好的章节：标题、正文（可能为空串）、正文字数（空正文按标题数，与写库时一致）。 */
+/** 一批切好的章节：标题、正文（可能为空串）、正文字数（空正文按标题数，与写库时一致）、所在卷（见 TxtChapterSink）。 */
 export class TxtChapterBatch {
   titles: string[] = [];
   bodies: string[] = [];
   chars: number[] = [];
+  volumes: string[] = [];
 }
 
 /** 按块读 TXT 文件、解码后交给 TxtChapterScanner。解码器自己留住流里不完整的尾字节，读缓冲区每块复用。 */

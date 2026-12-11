@@ -15,20 +15,23 @@ function scanTxtInTask(path: string, charset: string, ruleJson: string, batchCha
   let titles: string[] = [];
   let bodies: string[] = [];
   let chars: number[] = [];
+  let volumes: string[] = [];
   let pendingChars = 0;
   let total = 0;
   const flush = (): void => {
     if (titles.length === 0) return;
-    taskpool.Task.sendData(titles, bodies, chars);
+    taskpool.Task.sendData(titles, bodies, chars, volumes);
     titles = [];
     bodies = [];
     chars = [];
+    volumes = [];
     pendingChars = 0;
   };
-  TxtFileScan.scanSync(path, charset, matcher, (title: string, body: string): void => {
+  TxtFileScan.scanSync(path, charset, matcher, (title: string, body: string, volume: string): void => {
     titles.push(title);
     bodies.push(body);
     chars.push(ChapterWordCounts.count(body || title));
+    volumes.push(volume);
     pendingChars += body.length;
     total++;
     if (titles.length >= batchChapters || pendingChars >= batchChars) flush();
@@ -98,11 +101,12 @@ export class TxtScanTask {
     let allReceived: (() => void) | null = null;
     const task = new taskpool.Task(scanTxtInTask, path, charset, JSON.stringify(resolved),
       TxtScanTask.BATCH_CHAPTERS, TxtScanTask.BATCH_CHARS);
-    task.onReceiveData((titles: string[], bodies: string[], chars: number[]): void => {
+    task.onReceiveData((titles: string[], bodies: string[], chars: number[], volumes: string[]): void => {
       const batch = new TxtChapterBatch();
       batch.titles = titles;
       batch.bodies = bodies;
       batch.chars = chars;
+      batch.volumes = volumes || [];
       chain = chain.then((): Promise<void> => onBatch(batch));
       received += titles.length;
       if (allReceived && received >= expected) allReceived();
@@ -133,10 +137,12 @@ export class TxtScanTask {
     onBatch: (batch: TxtChapterBatch) => Promise<void>): Promise<void> {
     let batch = new TxtChapterBatch();
     let sliceStart = Date.now();
-    await TxtFileScan.scan(path, charset, new TxtChapterMatcher(resolved), (title: string, body: string): void => {
+    await TxtFileScan.scan(path, charset, new TxtChapterMatcher(resolved),
+      (title: string, body: string, volume: string): void => {
       batch.titles.push(title);
       batch.bodies.push(body);
       batch.chars.push(ChapterWordCounts.count(body || title));
+      batch.volumes.push(volume);
     }, async (): Promise<void> => {
       if (batch.titles.length >= TxtScanTask.BATCH_CHAPTERS) {
         const full = batch;

@@ -151,7 +151,8 @@ export class Fb2BookParser {
       const item = new MobiTocItem();
       item.part = tocParts[i];
       item.fragment = tocIds[i];
-      item.title = tocDepths[i] > 0 ? tocTitles[i] : tocTitles[i];
+      item.title = tocTitles[i];
+      item.depth = tocDepths[i];
       book.toc.push(item);
     }
     if (!book.title) book.title = book.toc.length > 0 ? book.toc[0].title : '';

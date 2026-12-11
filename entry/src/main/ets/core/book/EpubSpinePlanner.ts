@@ -60,7 +60,9 @@ export class EpubSpinePlanner {
         const imagePiece = new EpubConvertResult();
         imagePiece.content = ReaderImageMarker.create(chapterPath);
         imagePiece.imagePaths = [chapterPath];
-        planner.addPiece(chapterPath, '', '', entries.length > 0 ? entries[0].title : '', imagePiece);
+        const entry = entries.length > 0 ? entries[0] : null;
+        planner.addPiece(chapterPath, '', '', entry ? entry.title : '', imagePiece, '', entry ? entry.volume : '',
+          entry ? entry.isVolume : false);
       } else {
         for (let ahead = index; ahead <= index + EpubSpinePlanner.READ_AHEAD; ahead++) startRead(ahead);
         try {
@@ -79,7 +81,8 @@ export class EpubSpinePlanner {
               piece = await LocalChapterContentLoader.convertBody(body, chapterPath, extractRoot,
                 cut.startId, cut.endId, pageStyle);
             }
-            planner.addPiece(chapterPath, cut.startId, cut.endId, cut.title, piece, fallbackTitle);
+            planner.addPiece(chapterPath, cut.startId, cut.endId, cut.title, piece, fallbackTitle, cut.volume,
+              cut.isVolume);
             await pause();
           }
         } catch (error) {

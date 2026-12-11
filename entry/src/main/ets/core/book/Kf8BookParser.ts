@@ -227,6 +227,8 @@ export class Kf8BookParser {
     // 目录：NCX 条目的 tag 6 是 [fid, off]，老一些的用 tag 1 的绝对位置；标题在 CNCX 里。
     const tocPositions: Kf8Position[] = [];
     const tocTitles: string[] = [];
+    // tag 4 是层级（顶层 0）。
+    const tocDepths: number[] = [];
     for (const entry of ncx.entries) {
       const fidOff = entry.tags.get(6);
       const offset = entry.tags.get(1);
@@ -238,6 +240,7 @@ export class Kf8BookParser {
       anchorFor(position);
       tocPositions.push(position);
       tocTitles.push(title);
+      tocDepths.push(Math.max(0, (entry.tags.get(4) || [0])[0] || 0));
     }
 
     for (let i = 0; i < parts.length; i++) {
@@ -254,11 +257,18 @@ export class Kf8BookParser {
       html = html.replace(/<link\b[^>]*kindle:flow[^>]*>/gi, '');
       book.parts.push(EpubHtmlConverter.bodyOf(html));
     }
-    for (let i = 0; i < tocPositions.length; i++) {
+    // 有层级时 NCX 可能先列完上层再列子条目；按正文位置排成目录树的先序，父条目在前（排序是稳定的）。
+    const tocOrder = tocPositions.map((_position: Kf8Position, index: number): number => index);
+    if (tocDepths.some((depth: number): boolean => depth > 0)) {
+      tocOrder.sort((a: number, b: number): number => tocPositions[a].part - tocPositions[b].part ||
+        tocPositions[a].local - tocPositions[b].local || tocDepths[a] - tocDepths[b]);
+    }
+    for (const i of tocOrder) {
       const item = new MobiTocItem();
       item.part = tocPositions[i].part;
       item.fragment = anchorIds.get(`${tocPositions[i].part}:${tocPositions[i].local}`) || '';
       item.title = tocTitles[i];
+      item.depth = tocDepths[i];
       book.toc.push(item);
     }
   }

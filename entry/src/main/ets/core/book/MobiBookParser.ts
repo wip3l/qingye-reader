@@ -12,6 +12,8 @@ export class MobiTocItem {
   part: number = 0;
   fragment: string = '';
   title: string = '';
+  /** 在原书目录树里的层级，顶层为 0；旧版 MOBI 的目录页没有层级，都是 0。 */
+  depth: number = 0;
 }
 
 export class MobiBook {

@@ -222,6 +222,87 @@ try {
   equal(EpubChapterPlanner.decodeSegments('').length + EpubChapterPlanner.decodeSegments('{"k":1}').length +
     EpubChapterPlanner.decodeSegments('{"epubSegments":').length, 0, '非法 variable 返回空片段');
 
+  console.log('volumes');
+  equal(JSON.stringify(ncxEntries.map((entry) => [entry.depth, entry.isVolume, entry.volume])),
+    JSON.stringify([[0, true, '卷一'], [1, false, '卷一'], [1, false, '卷一'], [0, false, '']]),
+    'NCX 按 navPoint 嵌套记层级，有子条目的是卷');
+  {
+    const wrapped = EpubChapterPlanner.parseNavToc(`<nav epub:type="toc"><ol><li><a href="t.xhtml">全集</a><ol>
+      <li><span>第一部</span><ol><li><a href="a.xhtml">第一回</a></li><li><span><a href="b.xhtml">第二回</a></span></li></ol></li>
+      <li><a href="p2.xhtml">第二部</a><ol><li><a href="c.xhtml">第一回</a></li></ol></li>
+      <li><span>空标签</span></li></ol></li></ol></nav>`, '/r', '/r');
+    equal(JSON.stringify(wrapped.map((entry) => [entry.title, entry.path ? 1 : 0, entry.isVolume, entry.volume])),
+      JSON.stringify([['全集', 1, false, ''], ['第一部', 0, true, '第一部'], ['第一回', 1, false, '第一部'],
+        ['第二回', 1, false, '第一部'], ['第二部', 1, true, '第二部'], ['第一回', 1, false, '第二部']]),
+      'nav：span 卷标签、把全书包住的外壳层不算卷、没有子条目的空标签去掉');
+    const nested = EpubChapterPlanner.parseNcxToc(`<ncx><navMap>
+      <navPoint><navLabel><text>前言</text></navLabel><content src="f.xhtml"/></navPoint>
+      <navPoint><navLabel><text>射雕</text></navLabel><content src="s.xhtml"/>
+        <navPoint><navLabel><text>卷一</text></navLabel><content src="s1.xhtml"/>
+          <navPoint><navLabel><text>第一回</text></navLabel><content src="s1c1.xhtml"/></navPoint></navPoint></navPoint>
+      </navMap></ncx>`, '/r', '/r');
+    equal(nested.map((entry) => entry.volume).join('|'), '|射雕|射雕 · 卷一|射雕 · 卷一', '多层卷名用“ · ”连起来');
+  }
+  {
+    const volumePlan = (files, tocEntries) => {
+      const grouped = EpubChapterPlanner.groupTocByPath(tocEntries);
+      const planner = new EpubChapterPlanner(grouped.size > 0);
+      for (const file of files) {
+        planner.beginFile();
+        for (const cut of EpubChapterPlanner.planFileCuts(file.body, grouped.get(file.path) || [])) {
+          let piece = EpubHtmlConverter.planBody(file.body, cut.startId, cut.endId);
+          if (!piece.hasText) piece = EpubHtmlConverter.convertBody(file.body, resolve, cut.startId, cut.endId);
+          planner.addPiece(file.path, cut.startId, cut.endId, cut.title, piece, '', cut.volume, cut.isVolume);
+        }
+        planner.endFile();
+      }
+      return planner;
+    };
+    const files = [
+      { path: '/v/front.xhtml', body: '<h1>制作说明</h1><p>本书由某某制作，仅供交流。</p>' },
+      { path: '/v/v1.xhtml', body: '<h1 class="volume">第壹卷</h1>' },
+      { path: '/v/c1.xhtml', body: '<h2>第1章 师傅</h2><p>正文一</p>' },
+      { path: '/v/c2.xhtml', body: '<h2>第2章 李火旺</h2><p>正文二</p>' },
+      { path: '/v/v2.xhtml', body: '<h1>第贰卷</h1><p>这一卷讲的是很长很长的一段卷首语，交代前情，不止卷名几个字，所以要保留成章。</p>' },
+      { path: '/v/c3.xhtml', body: '<h2>第3章</h2><p>正文三</p>' },
+      { path: '/v/v3.xhtml', body: '<h1>第叁卷</h1><h2>第4章</h2><p>正文四</p>' },
+      { path: '/v/after.xhtml', body: '<h1>完结感言</h1><p>感谢一路陪伴。</p>' },
+    ];
+    const entries = EpubChapterPlanner.parseNcxToc(`<ncx><navMap>
+      <navPoint><navLabel><text>制作说明</text></navLabel><content src="front.xhtml"/></navPoint>
+      <navPoint><navLabel><text>第壹卷</text></navLabel><content src="v1.xhtml"/>
+        <navPoint><navLabel><text>第1章 师傅</text></navLabel><content src="c1.xhtml"/></navPoint>
+        <navPoint><navLabel><text>第2章 李火旺</text></navLabel><content src="c2.xhtml"/></navPoint></navPoint>
+      <navPoint><navLabel><text>第贰卷</text></navLabel><content src="v2.xhtml"/>
+        <navPoint><navLabel><text>第3章</text></navLabel><content src="c3.xhtml"/></navPoint></navPoint>
+      <navPoint><navLabel><text>第叁卷</text></navLabel><content src="v3.xhtml"/>
+        <navPoint><navLabel><text>第4章</text></navLabel><content src="v3.xhtml"/></navPoint></navPoint>
+      <navPoint><navLabel><text>完结感言</text></navLabel><content src="after.xhtml"/></navPoint>
+      </navMap></ncx>`, '/v', '/v');
+    const planned = volumePlan(files, entries);
+    equal(planned.chapters.map((chapter) => `${chapter.title}@${chapter.volume}`).join(','),
+      '制作说明@,第1章 师傅@第壹卷,第2章 李火旺@第壹卷,第贰卷@第贰卷,第3章@第贰卷,第4章@第叁卷,完结感言@',
+      '只有卷名的卷标题页不成章，有卷首语的留作本卷第一章，卷与第一章同位置时用章名');
+    equal(planned.chapters.map((_chapter, index) => {
+      const mark = EpubChapterPlanner.volumeMarkAt(planned.chapters, index);
+      return mark.start || (mark.end ? 'END' : '-');
+    }).join(','), '-,第壹卷,-,第贰卷,-,第叁卷,END', '卷名只记在每卷第一章，卷后不属于任何卷的章节记卷结束');
+    const variable = EpubChapterPlanner.encodeVariable(planned.chapters[1].segments, [],
+      EpubChapterPlanner.volumeMarkAt(planned.chapters, 1));
+    check(JSON.parse(variable).volume === '第壹卷' && EpubChapterPlanner.decodeSegments(variable).length === 1,
+      '卷名写进章节 variable，不影响片段', variable);
+    check(JSON.parse(EpubChapterPlanner.encodeVariable([], [], EpubChapterPlanner.volumeMarkAt(planned.chapters, 6)))
+      .volumeEnd === true, '卷结束写进章节 variable');
+    equal(EpubChapterPlanner.chapterIndexForPath(planned.chapters, '/v/v1.xhtml'), 1, '旧进度在卷标题页上时落到本卷第一章');
+    // 旧版分章：卷标题页各自成章。重新分章后书签、划线按片段起点挪到新序号。
+    const old = plan(files, entries, true);
+    equal(old.chapters.length, 8, '旧版分章里卷标题页单独成章');
+    equal(EpubChapterPlanner.remapChapterIndexes(
+      old.chapters.map((chapter) => EpubChapterPlanner.encodeVariable(chapter.segments)),
+      old.chapters.map((chapter) => chapter.segments[0].path), planned.chapters).join(','),
+    '0,1,1,2,3,4,5,6', '旧序号换到新序号');
+  }
+
   // 锚点之前的内容归上一章
   const leading = plan([
     { path: '/b/a.xhtml', body: '<p>甲</p>' },

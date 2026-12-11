@@ -174,4 +174,19 @@ remembered.toggleVolume(3);
 const reopened = harness(false).panel;
 reopened.collapsedVolumes = TocVolumeFold.recall(reopened.foldMemoryKey());
 assert.deepEqual([...reopened.collapsedVolumes], [3], 'collapsed volumes are remembered per book');
+{
+  // 本地书分卷后面跟着不属于任何卷的章节（完结感言、番外）：章节上记 volumeEnd，边界记成那一章减 0.5。
+  const variables = ['', '{"volume":"卷一"}', '', '{"volumeEnd":true}', '', '{"volume":"卷二"}', ''];
+  const bounds = TocVolumeFold.boundaries(variables.length, i => variables[i].includes('"volume"'),
+    i => TocVolumeFold.endsVolume(variables[i]));
+  assert.deepEqual([...bounds], [1, 2.5, 5], 'volume ends are recorded between volumes');
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map(i => TocVolumeFold.volumeOf(bounds, i)), [-1, 1, 1, -1, -1, 5, 5],
+    'chapters after a volume end belong to no volume');
+  assert.equal(TocVolumeFold.volumeEnd(bounds, 1, 7), 3);
+  assert.equal(TocVolumeFold.headPosition(bounds, 1, 7, true), 2, 'reverse header sits on the last chapter of the volume');
+  assert.deepEqual([...TocVolumeFold.starts(bounds)], [1, 5], 'collapse-all only uses volume starts');
+  assert.deepEqual([...TocVolumeFold.visiblePositions(bounds, [1], 7, false)], [0, 1, 3, 4, 5, 6]);
+  assert.deepEqual([...TocVolumeFold.visiblePositions(bounds, [1, 5], 7, true)], [6, 4, 3, 2, 0]);
+  assert.equal(TocVolumeFold.endsVolume('{"volumeEnd":"1"}') || TocVolumeFold.endsVolume('{bad'), false);
+}
 console.log('Reader TOC checks passed: retained rows, search, selection, clearing, reverse order, paging and volume folding.');

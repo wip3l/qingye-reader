@@ -21,6 +21,7 @@ import { PdfBookService } from './pdf/PdfBookService';
 import { ComicArchiveChapter, ComicArchiveContent, LocalArchiveImport } from './LocalArchiveImport';
 import { TxtTocResolvedRule, TxtTocRules } from './TxtTocRules';
 import { TxtChapterBatch } from './TxtFileScan';
+import { TxtChapterScanner } from './TxtChapterScanner';
 import { TxtScanTask } from '../concurrency/TxtScanTask';
 import { FileHashTask } from '../concurrency/FileHashTask';
 import { TxtTocRuleStore } from '../../utils/TxtTocRuleStore';
@@ -145,12 +146,14 @@ export class LocalBookService {
   static readonly EPUB_IMAGE_MARKER_PREFIX: string = ReaderImageMarker.PREFIX;
   static readonly EPUB_IMAGE_MARKER_SUFFIX: string = ReaderImageMarker.SUFFIX;
 
-  private static readonly TXT_PARSER_VERSION: string = '10';
+  // 11：「第X卷」等卷标题认成分卷，没有正文的卷标题不再单独成章。
+  private static readonly TXT_PARSER_VERSION: string = '11';
   // 10 / 2：注释编号换成可点的注释标记。11：音频的封面图、视频的海报当插图显示。12 / 3：书内链接换成可点的跳转标记。13：卷首页、人物卡等页面的 CSS 背景图当插图显示。
-  private static readonly EPUB_PARSER_VERSION: string = '13';
-  private static readonly MOBI_PARSER_VERSION: string = '3';
+  // 14 / 4 / 2：按目录层级认出分卷，只有卷名的卷标题页不再单独成章。
+  private static readonly EPUB_PARSER_VERSION: string = '14';
+  private static readonly MOBI_PARSER_VERSION: string = '4';
   private static readonly CBZ_PARSER_VERSION: string = '1';
-  private static readonly FB2_PARSER_VERSION: string = '1';
+  private static readonly FB2_PARSER_VERSION: string = '2';
 
   /**
    * 可导入的本地书格式。MOBI、AZW3（KF8）、FB2、CBZ 解析后与 EPUB 一样按解压目录阅读，书籍类型同为 TYPE_EPUB。
@@ -944,6 +947,7 @@ export class LocalBookService {
     const epub = await LocalBookService.parsePackage(context, extension, localPath, id);
     const oldChapterPath = oldBook ? await LocalBookService.currentEpubChapterPath(book) : '';
     const oldChapterContent = oldBook ? await LocalBookService.currentEpubChapterContent(book) : '';
+    const oldChapters = oldBook ? await LocalBookService.oldChapterList(book) : [];
     book.name = hasCustomMetadata ? book.getVariable('localCustomName') :
       (epub.title || fileMetadata.title || LocalBookService.fileStem(metadataSource));
     book.author = hasCustomMetadata ? book.getVariable('localCustomAuthor') : (epub.author || fileMetadata.author);
@@ -975,6 +979,7 @@ export class LocalBookService {
       await appDb.insertBook(book);
     }
     await LocalBookService.persistEpubChapters(bookUrl, chapters);
+    await LocalBookService.relocateEpubMarks(book, oldChapters, epub);
     book.putVariable('localParserVersion', LocalBookService.parserVersionFor(extension));
     const epubHash = await contentHashTask;
     if (epubHash) book.putVariable(LocalBookService.LOCAL_CONTENT_HASH_KEY, epubHash);
@@ -1079,6 +1084,7 @@ export class LocalBookService {
     const epub = await LocalBookService.parsePackage(context, format, localPath, id);
     const oldChapterPath = await LocalBookService.currentEpubChapterPath(book);
     const oldChapterContent = await LocalBookService.currentEpubChapterContent(book);
+    const oldChapters = await LocalBookService.oldChapterList(book);
     if (book.getVariable('localMetadataCustomized') === '1') {
       book.name = book.getVariable('localCustomName');
       book.author = book.getVariable('localCustomAuthor');
@@ -1106,6 +1112,7 @@ export class LocalBookService {
     await LocalBookService.migrateEpubProgress(book, oldChapterPath, oldChapterContent, epub);
     // 先换目录、后记解析版本：中途失败时库里仍是“importing”，下次打开会重来，不会停在空目录上。
     await LocalBookService.persistEpubChapters(book.bookUrl, chapters);
+    await LocalBookService.relocateEpubMarks(book, oldChapters, epub);
     book.putVariable('localParserVersion', LocalBookService.parserVersionFor(format));
     await appDb.updateBook(book);
     ReadBookEngine.discardSession(book.bookUrl);
@@ -1156,6 +1163,33 @@ export class LocalBookService {
     } catch (e) {
       console.warn('[LocalBook] 读取旧章节正文失败:', e);
       return '';
+    }
+  }
+
+  /** 重新分章前的旧目录：重新分章后据此把书签、划线挪到新序号上（见 relocateEpubMarks）。 */
+  private static async oldChapterList(book: Book): Promise<BookChapter[]> {
+    try {
+      return await appDb.getBookChapters(book.bookUrl);
+    } catch (e) {
+      console.warn('[LocalBook] 读取旧目录失败:', e);
+      return [];
+    }
+  }
+
+  // 卷标题页不再单独成章等分章变化会让后面的章节序号整体前移，书签和划线跟着挪。
+  private static async relocateEpubMarks(book: Book, oldChapters: BookChapter[], epub: EpubPackageData): Promise<void> {
+    if (oldChapters.length === 0 || epub.isComic || epub.planned.length === 0) return;
+    try {
+      const mapping = EpubChapterPlanner.remapChapterIndexes(
+        oldChapters.map((chapter: BookChapter): string => chapter.variable || ''),
+        oldChapters.map((chapter: BookChapter): string => EpubHtmlConverter.withoutFragment(chapter.resourceUrl || '')),
+        epub.planned);
+      if (mapping.every((target: number, index: number): boolean => target < 0 || target === index)) return;
+      await appDb.relocateBookChapterMarks(book.bookUrl,
+        (oldIndex: number): number => oldIndex >= 0 && oldIndex < mapping.length ? mapping[oldIndex] : -1,
+        (newIndex: number): string => newIndex >= 0 && newIndex < epub.chapters.length ? epub.chapters[newIndex].title : '');
+    } catch (e) {
+      console.warn('[LocalBook] 书签、划线换到新目录失败:', e);
     }
   }
 
@@ -1243,6 +1277,7 @@ export class LocalBookService {
       await appDb.getBookChapterCount(book.bookUrl));
     const previousChapterIndex = Math.max(0, book.durChapterIndex);
     const targetCharPosition = remapProgress ? await LocalBookService.currentTxtCharPosition(book) : -1;
+    const oldTitles = (await LocalBookService.oldChapterList(book)).map((chapter: BookChapter): string => chapter.title);
     await appDb.deleteBookChapters(book.bookUrl);
     await appDb.deleteBookCachedContent(book.bookUrl);
     const imported = await LocalBookService.importTxtChapters(
@@ -1254,6 +1289,7 @@ export class LocalBookService {
     book.putVariable('localContentIntroVersion', '6');
     book.putVariable(LocalBookService.TXT_TOC_SHORT_KEY, `${imported.shortCount}`);
     book.putVariable(LocalBookService.TXT_TOC_COUNT_KEY, `${imported.chapterCount}`);
+    const mapping = TxtChapterScanner.remapByTitle(oldTitles, imported.chapterTitles);
     if (targetCharPosition >= 0 && imported.chapterCount > 0) {
       LocalBookService.moveTxtProgressTo(book, imported, targetCharPosition);
     } else if (previousChapterCount > imported.chapterCount * 4 && imported.chapterCount > 0) {
@@ -1265,10 +1301,30 @@ export class LocalBookService {
         Math.max(0, Math.round(progress * (imported.chapterCount - 1))));
       book.durChapterPos = 0;
       book.durChapterTitle = '';
+    } else if (mapping.length > 0 && previousChapterIndex < mapping.length && mapping[previousChapterIndex] >= 0) {
+      // 分章只差在卷标题不再单独成章之类时，按章名对上新序号，章内位置不变。
+      const index = mapping[previousChapterIndex];
+      if (index !== book.durChapterIndex) {
+        book.durChapterIndex = index;
+        book.durChapterTitle = imported.chapterTitles[index] || '';
+        if (book.getVariable('readProgressChapterIndex')) book.putVariable('readProgressChapterIndex', `${index}`);
+        if (book.getVariable('readProgressCharOffsetChapterV2')) {
+          book.putVariable('readProgressCharOffsetChapterV2', `${index}`);
+        }
+      }
     } else if (book.durChapterIndex >= imported.chapterCount) {
       book.durChapterIndex = 0;
       book.durChapterPos = 0;
       book.durChapterTitle = '';
+    }
+    if (mapping.some((target: number, index: number): boolean => target >= 0 && target !== index)) {
+      try {
+        await appDb.relocateBookChapterMarks(book.bookUrl,
+          (oldIndex: number): number => oldIndex >= 0 && oldIndex < mapping.length ? mapping[oldIndex] : -1,
+          (newIndex: number): string => imported.chapterTitles[newIndex] || '');
+      } catch (e) {
+        console.warn('[LocalBook] 书签、划线换到新目录失败:', e);
+      }
     }
     book.putVariable('localParserVersion', LocalBookService.TXT_PARSER_VERSION);
     await appDb.updateBook(book);
@@ -1319,6 +1375,7 @@ export class LocalBookService {
     bookAuthor: string, resolvedRule: TxtTocResolvedRule): Promise<LocalTxtImportResult> {
     const result = new LocalTxtImportResult();
     let position = 0;
+    let lastVolume = '';
     const writeBatch = async (batch: TxtChapterBatch): Promise<void> => {
       const chapters: BookChapter[] = [];
       const contents: string[] = [];
@@ -1332,6 +1389,14 @@ export class LocalBookService {
         dbChapter.title = title;
         dbChapter.url = `${bookUrl}#chapter=${dbChapter.index}`;
         dbChapter.resourceUrl = path;
+        // 卷名只记在每卷第一章上（见 BookChapter.volumeTitleOf）。
+        const volume = (batch.volumes && batch.volumes[i]) || '';
+        if (volume && volume !== lastVolume) {
+          const holder: Record<string, string> = {};
+          holder['volume'] = volume;
+          dbChapter.variable = JSON.stringify(holder);
+        }
+        lastVolume = volume;
         chapters.push(dbChapter);
         contents.push(content);
         if (result.intro.length < LocalBookService.LOCAL_INTRO_TARGET_LENGTH) {
@@ -1567,8 +1632,10 @@ export class LocalBookService {
       entry.path = files[item.part].path;
       entry.fragment = item.fragment;
       entry.title = item.title;
+      entry.depth = item.depth || 0;
       tocEntries.push(entry);
     }
+    EpubChapterPlanner.markVolumes(tocEntries);
     await LocalBookService.planSpineChapters(files, tocEntries, extractRoot, result);
     return result;
   }
@@ -1609,13 +1676,15 @@ export class LocalBookService {
       return;
     }
     result.planned = plan.chapters;
-    for (const planned of plan.chapters) {
+    for (let index = 0; index < plan.chapters.length; index++) {
+      const planned = plan.chapters[index];
       const chapter = new LocalChapterData();
       chapter.title = planned.title;
       chapter.content = planned.contentExact ? planned.content : '';
       chapter.contentExact = planned.contentExact;
       chapter.sourcePath = planned.segments.length > 0 ? planned.segments[0].path : '';
-      chapter.variable = EpubChapterPlanner.encodeVariable(planned.segments, planned.headings);
+      chapter.variable = EpubChapterPlanner.encodeVariable(planned.segments, planned.headings,
+        EpubChapterPlanner.volumeMarkAt(plan.chapters, index));
       chapter.imageOnly = planned.imageOnly;
       result.chapters.push(chapter);
     }

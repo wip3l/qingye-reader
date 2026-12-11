@@ -8,6 +8,7 @@ export class MobiExtractedTocItem {
   part: number = 0;
   fragment: string = '';
   title: string = '';
+  depth: number = 0;
 }
 
 /** 拆好的 MOBI：只带路径和元数据，跨线程传回时很小。 */
@@ -63,6 +64,7 @@ function writeMobiFiles(mobi: MobiBook, extractRoot: string): MobiExtractSummary
     entry.part = item.part;
     entry.fragment = item.fragment;
     entry.title = item.title;
+    entry.depth = item.depth;
     summary.toc.push(entry);
   }
   return summary;

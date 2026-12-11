@@ -526,10 +526,8 @@ export struct BookCatalogSheet {
 
   private applyChapters(list: BookChapter[]): void {
     this.chapters = list;
-    const starts: number[] = [];
-    for (let i = 0; i < list.length; i++) {
-      if (BookChapter.volumeTitleOf(list[i])) starts.push(i);
-    }
+    const starts = TocVolumeFold.boundaries(list.length, (i: number): boolean => !!BookChapter.volumeTitleOf(list[i]),
+      (i: number): boolean => TocVolumeFold.endsVolume(list[i].variable));
     this.volumeStarts = starts;
     this.collapsedVolumes = TocVolumeFold.sanitize(starts, TocVolumeFold.recall(this.foldMemoryKey()));
     this.loadState = LOAD_READY;
@@ -605,8 +603,9 @@ export struct BookCatalogSheet {
   /** 长按卷名：有展开的卷就全部收起，否则全部展开；之后把长按的那一卷移到顶部。 */
   private toggleAllVolumes(start: number): void {
     if (start < 0 || this.searchActive()) return;
-    const collapseAll = this.collapsedVolumes.length < this.volumeStarts.length;
-    this.setCollapsedVolumes(collapseAll ? this.volumeStarts.slice() : []);
+    const allStarts = TocVolumeFold.starts(this.volumeStarts);
+    const collapseAll = this.collapsedVolumes.length < allStarts.length;
+    this.setCollapsedVolumes(collapseAll ? allStarts : []);
     const head = TocVolumeFold.headPosition(this.volumeStarts, start, this.chapters.length, this.reverseOrder);
     const displayIndex = this.displayPositions.indexOf(head);
     if (displayIndex < 0) return;

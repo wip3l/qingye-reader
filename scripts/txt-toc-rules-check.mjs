@@ -157,5 +157,20 @@ for (const chunk of [7, 4096, 1 << 20]) {
 assert.deepEqual(scanText(SAMPLE, 'words', 4096, 30000).map((item) => item[0].replace(/^(\d+)\. .*/, '$1')),
   ['1', '2', '3', '4'], '按字数分章：标题带序号');
 
+// 分卷：紧跟章节标题的卷标题是一卷的开头，没有正文就不单独成章，卷名记在之后的章节上；
+// 卷标题后面跟着另一个卷标题（按集分的章）时照常当章节。
+{
+  const out = [];
+  const scanner = new TxtChapterScanner(matcherFor('auto', 6000), (title, body, volume) => out.push(`${title}@${volume}`));
+  const body = '　　这是一段用来测试的正文内容，有标点。\n';
+  scanner.feed(`${body}第一卷 潜龙\n第一章 甲\n${body}第二章 乙\n${body}第二卷 飞龙\n${body}第三章 丙\n${body}` +
+    `第一集\n${body}第二集\n${body}`);
+  scanner.finish('');
+  assert.deepEqual(out, ['正文@', '第一章 甲@第一卷 潜龙', '第二章 乙@第一卷 潜龙', '第二卷 飞龙@第二卷 飞龙',
+    '第三章 丙@第二卷 飞龙', '第一集@第二卷 飞龙', '第二集@第二卷 飞龙'], 'TXT 分卷');
+  assert.deepEqual(TxtChapterScanner.remapByTitle(['正文', '第一卷 潜龙', '第一章 甲', '第二章 乙'], ['正文', '第一章 甲', '第二章 乙']),
+    [0, 1, 1, 2], '重新切章后旧序号按章名换到新序号，卷标题落到本卷第一章');
+}
+
 fs.rmSync(stageDir, { recursive: true, force: true });
 console.log('txt-toc-rules-check: ok');
