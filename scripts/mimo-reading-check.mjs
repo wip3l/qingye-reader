@@ -474,7 +474,7 @@ console.log('MiMo checks passed: exact source coverage, role validation, SSE fra
 const readingSource=fs.readFileSync(new URL('../entry/src/main/ets/utils/mimo/MimoReadingSession.ets',import.meta.url),'utf8')
   .replace(/^import .*;\r?\n/gm,'').replaceAll('export ','');
 const files=new Map();const storage=new Map([['appCacheDir','/cache']]);
-let networkCount=0;let failAt=0;let held=null;let holdNext=false;let clientStops=0;
+let networkCount=0;let failAt=0;let held=null;let holdNext=false;let holdText=null;let heldText=null;let clientStops=0;
 let inFlight=0;let maxInFlight=0;let slowSynth=false;const events=[];
 let savedCast=null;let proposals=[];let beforeReceive=null;const speechVoices=[];let assignRole=null;
 // 多角色朗读（离线/自定义音色发声）用的桩：真的策略，假的音色库与合成。
@@ -532,7 +532,7 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
   listFile:async p=>[...files.keys()].filter(k=>k.startsWith(p+'/')).map(k=>k.slice(p.length+1)),
   stat:async p=>{if(!files.has(p))throw Error('missing');return {size:files.get(p).length,mtime:0}}};
 let playerSpeeds=[],rendererSpeed=true,speechStyles=[];
-class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} drain(){return Promise.resolve()} queuedFrameCount(){return 0} addPlaybackMark(){}}
+class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} startGapFill(){} drain(){return Promise.resolve()} queuedFrameCount(){return 0} addPlaybackMark(){}}
 class Client {
   static coolingRemaining(){return 0;}
   static recentlyLimited(){return false;}
@@ -550,6 +550,7 @@ class Client {
     inFlight++;maxInFlight=Math.max(maxInFlight,inFlight);
     try{if(slowSynth)await new Promise(r=>setTimeout(r,2));}finally{inFlight--;}
     if(holdNext){holdNext=false;await new Promise((resolve,reject)=>held={resolve,reject});}
+    if(holdText!==null&&text===holdText){holdText=null;await new Promise(resolve=>heldText=resolve);}
     if(beforeReceive){const update=beforeReceive;beforeReceive=null;update();}
     const data=new Uint8Array([0,0,1,0]).buffer;await receive(data);return data;
   }
@@ -912,7 +913,7 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
 // 连续朗读写完即交接：本章不等放完、垫静音，下一章接着写不拆输出；不连续朗读照旧放完。
 {
   const counts={stop:0,drain:0,fill:0};const proto=Player.prototype;
-  const saved={stop:proto.stop,drain:proto.drain};
+  const saved={stop:proto.stop,drain:proto.drain,startGapFill:proto.startGapFill};
   proto.stop=function(){counts.stop++;};proto.drain=function(){counts.drain++;return Promise.resolve();};
   proto.startGapFill=function(){counts.fill++;};proto.debugState=function(){return 'fake';};
   const handoff=new Session();const keep={...options,chapter:'h1',keepOutputOnFinish:true};
@@ -928,7 +929,42 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   await handoff.read('这是交接测试第三章的内容。',{...options,chapter:'h3'});
   assert.equal(counts.drain,2,'a non-continuous read still drains before finishing');
   assert.ok(!handoff.hasQueuedTail());
-  proto.stop=saved.stop;proto.drain=saved.drain;delete proto.startGapFill;delete proto.debugState;
+  proto.stop=saved.stop;proto.drain=saved.drain;proto.startGapFill=saved.startGapFill;delete proto.debugState;
+}
+// 章内不等上一段放完就写下一段（熄屏 offload 下等放完会十来秒写不出数据，系统判无声冻结）；
+// 下一段还在合成时，等上一段真正放完再垫静音，直到这段出声。
+{
+  const proto=Player.prototype;const saved={wait:proto.waitForSegmentEnd,fill:proto.startGapFill};
+  const segmentEnds=[];const fills=[];
+  proto.waitForSegmentEnd=function(){return new Promise(r=>segmentEnds.push(r));};
+  proto.startGapFill=function(ms){fills.push(ms);};
+  files.clear();focus.length=0;settings.multi=false;
+  const first='这是垫静音测试的第一句话。';const second='这是垫静音测试的第二句话。';
+  holdText=second;const text=first+String.fromCharCode(10)+second;
+  const reading=session.read(text,{...options,chapter:'fill'});
+  let finished=false;reading.then(()=>{finished=true;});
+  await new Promise(r=>setTimeout(r,20));
+  assert.equal(focus.join('').trim(),first,'the first sentence plays');
+  assert.equal(fills.length,0,'no silence while the previous sentence is still playing');
+  assert.ok(heldText,'the second sentence is still being synthesised');
+  segmentEnds.splice(0).forEach(r=>r());
+  await new Promise(r=>setTimeout(r,5));
+  assert.equal(fills.length,1,'silence is filled once the previous sentence has played out');
+  assert.ok(fills[0]>15000,'the fill outlasts a rate-limit cooldown and a whole synthesis');
+  heldText();heldText=null;
+  await Promise.race([reading,new Promise(r=>setTimeout(r,500))]);
+  assert.ok(finished,'sentences are written without waiting for the previous one to finish playing');
+  assert.equal(focus.join(''),text);
+  assert.equal(fills.length,1);
+  // 下一段已经合成好：直接写，不垫静音。
+  fills.length=0;focus.length=0;
+  const again=session.read(text,{...options,chapter:'fill'});
+  await Promise.race([again,new Promise(r=>setTimeout(r,500))]);
+  segmentEnds.splice(0).forEach(r=>r());
+  await new Promise(r=>setTimeout(r,5));
+  assert.equal(focus.join(''),text,'cached sentences play without waiting for playback ends');
+  assert.equal(fills.length,0,'nothing to fill when the audio is ready');
+  proto.waitForSegmentEnd=saved.wait;proto.startGapFill=saved.fill;
 }
 // 拆小重试后仍被截断：这一批按旁白读下去、轻提示一次，结果不存，下次读到再请求。
 {

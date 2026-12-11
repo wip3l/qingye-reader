@@ -103,6 +103,11 @@ export class MimoReadingSession {
   /** 按分析接口（地址|模型）记：连续几批思考到上限，以及暂停请求到什么时候。进程内有效，换模型就是另一个键。 */
   private static thinkingStrikes: Map<string, number> = new Map<string, number>();
   private static thinkingSkipUntil: Map<string, number> = new Map<string, number>();
+  /**
+   * 等这一段合成时最多垫多久静音：盖得住被限流后的冷却与请求间隔（持续被拒满 RATE_LIMIT_PATIENCE 才报错）
+   * 加上一整段非流式合成（220 字十几秒，超时 120 秒后再试一次）。
+   */
+  private static readonly SYNTH_WAIT_FILL_MS: number = 180000;
 
   /** 识别没完成、先按旁白读时轻提示一下，不打断朗读；十分钟内只提示一次，force 的提示（暂停请求）总会出。 */
   private static noticeFallback(message: string = '这一段没认出说话人，先用旁白读', force: boolean = false): void {
@@ -1015,14 +1020,12 @@ export class MimoReadingSession {
       let index = 0;
       while (index < units.length) {
         await this.ready(generation);
-        // Never queue a future segment in the renderer. Voice edits take effect at the next boundary.
-        if (pendingPlayback.length > 0) {
-          await Promise.all(pendingPlayback.splice(0));
-          // MiMo 是边合成边播，要等上一段放完再开下一段。多角色朗读的下一段通常已经合成好了：
-          // 上一段的数据一被输出取走就接着写，不等它放完——否则每段之间会多出约 0.4 秒的空白
-          //（等放完 + 输出重新起步），短对白听起来一顿一顿的。高亮仍按实际播放到的位置触发。
-          if (!castOn) await this.player.waitForSegmentEnd();
-        }
+        // 上一段的数据一被输出取走就接着写下一段，不等它放完（高亮、翻页仍按实际播放到的位置触发）：
+        // - 熄屏后输出走 offload 通道，一次收下十来秒；等放完的这段时间应用一个字节也写不出，系统按无声判定
+        //   让流待机，下一段再要现合成就会冻结进程，要到解锁回到应用才接着读。
+        // - 等放完再写，每段之间还会多出约 0.4 秒空白（等放完 + 输出重新起步）。
+        // 代价是声音设置的修改要晚一段（熄屏时约十秒）才生效。
+        if (pendingPlayback.length > 0) await Promise.all(pendingPlayback.splice(0));
         await this.ready(generation);
         const settings = MimoStore.load();
         const multi = castOn || (settings.multi && !preview);
@@ -1184,6 +1187,18 @@ export class MimoReadingSession {
         const pending = prefetches.get(segment.cachePath);
         // 等这段合成期间若在被限流冷却，面板上说明在等什么，不让人以为卡住了；出声时 focus 会清掉。
         const stopWatch = this.watchCooling(generation);
+        // 这段还没合成好、输出里已经有上一段（或上一章结尾）：等那些语音真正放完再垫静音，一直垫到这段出声。
+        // 合成跟不上（提前合成失败、限流冷却、整段现合成十几秒）时流里不断数据，后台和熄屏下系统不会判无声冻结。
+        // 放完之前就垫，静音会排在剩下的语音后面，变成多出来的停顿。
+        let waitingAudio = true;
+        if ((!firstAudio || continuing) && (pending !== undefined || !this.hasAudio(segment.cachePath))) {
+          this.player.waitForSegmentEnd().then((): void => {
+            if (waitingAudio && !focused && generation === this.generation) {
+              console.info(`[TTS] mimo waiting for synthesis, filling silence: chars=${segment.speech.length}`);
+              this.player.startGapFill(MimoReadingSession.SYNTH_WAIT_FILL_MS);
+            }
+          }).catch((): void => {});
+        }
         try {
           if (pending) { await pending; await this.ready(generation); }
           if (revision !== MimoStore.voiceRevision) continue;
@@ -1204,6 +1219,7 @@ export class MimoReadingSession {
             }
           }
         } finally {
+          waitingAudio = false;
           stopWatch();
         }
         if (carry.length) throw new Error('MiMo 音频采样不完整');
