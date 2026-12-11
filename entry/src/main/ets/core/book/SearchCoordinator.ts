@@ -242,11 +242,18 @@ export class SearchCoordinator {
   private currentPage: number = 1;
   private stageRuntimeOwnerId: string = '';
   private lastFailureReason: string = '';
+  // Books sources returned that the relevance / media filter dropped in the last run; lets callers explain an
+  // empty page instead of showing nothing.
+  private relevanceFilteredCount: number = 0;
   private chineseScript: SearchChineseScript | null = null;
   private keywordVariants: SearchKeywordVariants | null = null;
 
   getLastFailureReason(): string {
     return this.lastFailureReason;
+  }
+
+  getRelevanceFilteredCount(): number {
+    return this.relevanceFilteredCount;
   }
 
   constructor(concurrency: number = 8) {
@@ -267,6 +274,7 @@ export class SearchCoordinator {
     this.searchSerial++;
     this.currentPage = Math.max(1, Math.floor(options.page || 1));
     this.lastFailureReason = '';
+    this.relevanceFilteredCount = 0;
     this.chineseScript = options.validationOnly === true ? null : (options.chineseScript || null);
     this.keywordVariants = this.chineseScript ? this.chineseScript.variants(keyword) : null;
     VerificationSupport.clearVerification();
@@ -401,6 +409,7 @@ export class SearchCoordinator {
         }
       }
       const matchedBooks = validationOnly ? [] : this.filterSearchResults(books, keyword, options);
+      if (!validationOnly) this.relevanceFilteredCount += Math.max(0, books.length - matchedBooks.length);
       if (options.debugContext && !validationOnly) options.debugContext.addLog('info',
         `搜索展示过滤：有效记录 ${sourceResult.books.length}，相关性匹配 ${matchedBooks.length + emittedKeys.size}`);
       const displayBooks = this.booksForDisplay(matchedBooks, categoryLimit, categoryCounts,

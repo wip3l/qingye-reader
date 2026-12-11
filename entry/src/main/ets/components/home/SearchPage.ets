@@ -86,6 +86,8 @@ export struct SearchPage {
   @State searchHistoryEditing: boolean = false;
   @State showSearchHistoryDropdown: boolean = false;
   @State showResult: boolean = false;
+  /** 上一轮搜索里书源返回了、但书名 / 作者都不匹配关键词而被过滤掉的条数；结果为空时用来说明原因。 */
+  @State relevanceFilteredCount: number = 0;
   @State statusMessage: string = '';
   @State verificationUrl: string = '';
   private verificationContextToken: string = '';
@@ -821,6 +823,14 @@ export struct SearchPage {
         Text(this.searchResults.length > 0 ? '该类型下没有结果' : '未找到相关书籍')
           .fontSize(AppFontSize.BODY_LARGE)
           .fontColor(this.subTextColor())
+        if (this.searchResults.length === 0 && this.relevanceFilteredCount > 0) {
+          // 书源其实有返回，只是书名、作者都对不上关键词：说清楚，免得以为书源坏了。
+          Text(`书源返回了 ${this.relevanceFilteredCount} 条结果，但书名和作者都不匹配，可以换个关键词试试`)
+            .fontSize(AppFontSize.BODY)
+            .fontColor(this.subTextColor())
+            .textAlign(TextAlign.Center)
+            .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
+        }
         if (this.searchResults.length === 0 && this.searchScopeMode() !== SEARCH_SCOPE_ALL && this.keyword.trim()) {
           Text(`在全部书源中搜「${this.keyword.trim()}」`)
             .fontSize(AppFontSize.BODY)
@@ -1529,6 +1539,7 @@ export struct SearchPage {
     this.isSearching = true;
     this.showResult = true;
     this.searchResults = [];
+    this.relevanceFilteredCount = 0;
     this.displayedSearchResults = [];
     this.searchCategoryCounts = [0, 0, 0, 0];
     // 新一轮搜索从完整顶栏开始，不沿用上一轮结果滚动留下的收起量。
@@ -1632,13 +1643,17 @@ export struct SearchPage {
       const verifyUrl = this.verificationUrl || AppStorage.get<string>('pendingVerificationUrl') || '';
       if (!this.showSearchProgress || !this.isSearching) {
         const failureReason = coordinator.getLastFailureReason();
+        this.relevanceFilteredCount = allBooks.length === 0 ? coordinator.getRelevanceFilteredCount() : 0;
         const groupCount = this.searchExploreAggregateResults ?
           SearchResultAggregationStore.aggregate(allBooks).length : allBooks.length;
         const resultText = allBooks.length > 0 ?
           (groupCount < allBooks.length ?
             `搜索完成，共找到 ${allBooks.length} 个结果，聚合为 ${groupCount} 组` :
             `搜索完成，共找到 ${allBooks.length} 本书`) :
-          (failureReason ? `搜索完成：${failureReason}` : '搜索完成，未找到相关书籍');
+          (failureReason ? `搜索完成：${failureReason}` :
+            (this.relevanceFilteredCount > 0 ?
+              `搜索完成：书源返回了 ${this.relevanceFilteredCount} 条结果，但书名和作者都不匹配「${keyword}」` :
+              '搜索完成，未找到相关书籍'));
         this.statusMessage = verifyUrl ? `${resultText}；有书源需要网页验证` : resultText;
       }
     } catch (e) {
