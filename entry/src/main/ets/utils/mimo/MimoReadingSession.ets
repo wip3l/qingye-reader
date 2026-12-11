@@ -4,7 +4,7 @@ import { AnalysisTruncatedError, MimoAnalysisTarget, MimoClient } from './MimoCl
 import { TtsAudioDecodeTask } from '../../core/concurrency/TtsAudioDecodeTask';
 import { MimoBookCast, MimoStore } from './MimoStore';
 import { MimoVoiceLibrary, MimoVoicePolicy, MIMO_AGES, MIMO_GENDERS } from '../../core/mimo/MimoVoicePolicy';
-import { TtsPcmAudioPlayer } from '../TtsPcmAudioPlayer';
+import { AudioRatioCue, TtsPcmAudioPlayer } from '../TtsPcmAudioPlayer';
 import { CastVoicePolicy, CastVoiceRef } from '../../core/mimo/CastVoicePolicy';
 import { CastVoiceStore } from './CastVoiceStore';
 import { HttpTtsAudio, HttpTtsReader } from '../HttpTtsReader';
@@ -22,6 +22,8 @@ export interface MimoReadingOptions {
   speed: number;
   onFocus: (unit: MimoUnit, index: number) => void;
   onAudio: () => void;
+  /** 这一段跨页时下一页那部分的提示点（按这段音频的比例），收完这段音频才知道长度，届时补进时间线。 */
+  pageCues?: (unit: MimoUnit, index: number) => AudioRatioCue[];
   /** 多角色朗读：人物识别照旧，但每个人物用离线音色或自定义音色发声（见 CastVoiceStore），不走 MiMo 合成。 */
   cast?: boolean;
   /** 朗读设置里的倍速，给离线音色和自定义音色用。 */
@@ -1108,6 +1110,17 @@ export class MimoReadingSession {
         let playback: Promise<void> = Promise.resolve();
         let playbackError: Error | null = null;
         let carry = new Uint8Array(0);
+        // 这一段在输出时间线上从哪一帧开始、一共多少帧：收完后给跨页的部分补提示点。
+        let segmentStartFrame = -1;
+        let segmentFrames = 0;
+        const addPageCues = (): void => {
+          if (preview || !options.pageCues || segmentStartFrame < 0 || segmentFrames <= 0 ||
+            generation !== this.generation) return;
+          for (const cue of options.pageCues(segment.unit, segment.first)) {
+            this.player.addPlaybackMark(segmentStartFrame + Math.round(segmentFrames * Math.max(0, Math.min(1, cue.ratio))),
+              cue.callback);
+          }
+        };
         const focus = (): void => {
           if (generation !== this.generation) return;
           if (firstAudio) { firstAudio = false; options.onAudio(); }
@@ -1131,6 +1144,8 @@ export class MimoReadingSession {
           if (!aligned) return;
           const write = focused ? this.player.write(merged.buffer.slice(0, aligned), 24000) :
             this.player.writeSegment(merged.buffer.slice(0, aligned), 24000, focus);
+          if (!focused) segmentStartFrame = this.player.queuedFrameCount() - aligned / 2;
+          segmentFrames += aligned / 2;
           focused = true;
           playback = Promise.all([playback, write]).then((): void => {});
           playback.catch((error: Error): void => {
@@ -1160,6 +1175,7 @@ export class MimoReadingSession {
             if (playbackError) throw playbackError as Error;
           }
           if (restart) continue;
+          addPageCues();
           pendingPlayback.push(playback);
           index = segment.last + 1;
           continue;
@@ -1192,6 +1208,7 @@ export class MimoReadingSession {
         }
         if (carry.length) throw new Error('MiMo 音频采样不完整');
         if (playbackError) throw playbackError as Error;
+        addPageCues();
         pendingPlayback.push(playback);
         index = segment.last + 1;
       }

@@ -4,7 +4,7 @@ import { CloudTtsAudio, CloudTtsClient, CloudTtsTiming } from '../account/CloudT
 import { HttpTTS } from '@legado/sourceengine';
 import { HttpTtsAudio, HttpTtsReader } from './HttpTtsReader';
 import { TtsAudioSession } from './TtsAudioSession';
-import { PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
+import { AudioRatioCue, PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
 import { MimoReadingSession } from './mimo/MimoReadingSession';
 import { MimoUnit } from '../core/mimo/MimoPolicy';
 import { TtsCustomVoices, TtsVoiceOption } from './TtsVoiceModels';
@@ -114,6 +114,12 @@ interface SystemPcmSegment {
 interface SystemFocusCue {
   chunk: TtsChunk;
   frameOffset: number;
+}
+
+/** 一段朗读里落在某一页上的部分；ratio 是它大约从这段音频的多少比例处开始（0～1）。 */
+interface TtsPagePart {
+  chunk: TtsChunk;
+  ratio: number;
 }
 
 /** 一个整句的原文范围；paragraphEnd 表示它后面就是换段（或文本结尾）。 */
@@ -574,6 +580,8 @@ export class SystemTtsReader {
           const callback = this.onTailQueued;
           if (callback && generation === this.readGeneration && this.active) callback();
         },
+        pageCues: (unit: MimoUnit, index: number): AudioRatioCue[] =>
+          this.pageTurnCues(generation, { text: unit.text, start: unit.start, end: unit.end }, index),
         onFocus: (unit: MimoUnit, index: number): void => {
           if (generation !== this.readGeneration || !this.active) return;
           const chunk: TtsChunk = { text: unit.text, start: unit.start, end: unit.end };
@@ -1309,24 +1317,31 @@ export class SystemTtsReader {
       }
       const startTime = cues.length === 0 ? 0 :
         Math.max(0, Math.min(durationMs, timing.startTime));
-      const frameOffset = Math.max(0, Math.round(startTime * audio.sampleRate / 1000));
-      if (frameOffset <= lastFrame) {
-        continue;
-      }
-      const capturedChunk = focusChunk;
-      cues.push({
-        frameOffset,
-        callback: () => {
-          if (this.readGeneration !== generation || !this.active) {
-            return;
-          }
-          if (this.onChunkStart) {
-            this.onChunkStart(capturedChunk, job.index);
-          }
-          this.notifyAudioStarted();
+      // 时间轴只到句子：一句跨页时在句内按字数插出下一页那部分的起点，念到那里就翻页。
+      const endTime = Math.max(startTime, Math.min(durationMs, timing.endTime));
+      const pageParts = this.pagePartsOf(focusChunk);
+      const parts: TtsPagePart[] = pageParts.length > 0 ? pageParts : [{ chunk: focusChunk, ratio: 0 }];
+      for (const part of parts) {
+        const time = startTime + (endTime - startTime) * part.ratio;
+        const frameOffset = Math.max(0, Math.round(time * audio.sampleRate / 1000));
+        if (frameOffset <= lastFrame) {
+          continue;
         }
-      });
-      lastFrame = frameOffset;
+        const capturedChunk = part.chunk;
+        cues.push({
+          frameOffset,
+          callback: () => {
+            if (this.readGeneration !== generation || !this.active) {
+              return;
+            }
+            if (this.onChunkStart) {
+              this.onChunkStart(capturedChunk, job.index);
+            }
+            this.notifyAudioStarted();
+          }
+        });
+        lastFrame = frameOffset;
+      }
     }
     return cues;
   }
@@ -1516,7 +1531,7 @@ export class SystemTtsReader {
         (durationMs: number): void => {
           if (durationMs > 0) this.currentFocusDuration = durationMs;
           this.emitCurrentCustomChunkFocus(generation);
-        });
+        }, this.pageTurnCues(generation, job.chunk, job.index));
       if (this.readGeneration !== generation || !this.active) {
         return;
       }
@@ -1681,7 +1696,7 @@ export class SystemTtsReader {
       await this.httpReader.writeAudio(result.audio, (durationMs: number): void => {
         if (durationMs > 0) this.currentFocusDuration = durationMs;
         this.emitCurrentCustomChunkFocus(generation);
-      });
+      }, this.pageTurnCues(generation, job.chunk, job.index));
       if (this.readGeneration !== generation || !this.active) {
         return;
       }
@@ -2255,20 +2270,8 @@ export class SystemTtsReader {
     for (let index = 1; index < sentences.length; index++) {
       anchors.push(sentences[index].start);
     }
-    const pageStarts: number[] = [];
-    for (const rawOffset of this.optionFocusBreakOffsets) {
-      if (rawOffset <= chunk.start || rawOffset >= chunk.end) {
-        continue;
-      }
-      // 页首若是上一句的收尾引号/标点，归上一页那句；页首若是缩进空白，以正文第一个字为准。
-      let offset = this.extendTtsBreak(source, rawOffset, chunk.end);
-      while (offset < chunk.end && this.isTrimChar(source.charAt(offset))) {
-        offset++;
-      }
-      if (offset > chunk.start && offset < chunk.end && !anchors.includes(offset) && !pageStarts.includes(offset)) {
-        pageStarts.push(offset);
-      }
-    }
+    const pageStarts = this.pageStartsWithin(source, chunk.start, chunk.end)
+      .filter((offset: number): boolean => !anchors.includes(offset));
     if (anchors.length === 0 && pageStarts.length === 0) {
       return whole;
     }
@@ -2298,6 +2301,84 @@ export class SystemTtsReader {
       unitFrame = this.frameAtSpeechOffset(unitEnd, chunk, anchors, anchorFrames, weights, totalFrames);
     }
     return result.length > 0 ? result : whole;
+  }
+
+  /** (start, end) 里每一页的起点：页首若是上一句的收尾引号/标点，归上一页那句；页首若是缩进空白，以正文第一个字为准。 */
+  private pageStartsWithin(source: string, start: number, end: number): number[] {
+    const result: number[] = [];
+    for (const rawOffset of this.optionFocusBreakOffsets) {
+      if (rawOffset <= start || rawOffset >= end) {
+        continue;
+      }
+      let offset = this.extendTtsBreak(source, rawOffset, end);
+      while (offset < end && this.isTrimChar(source.charAt(offset))) {
+        offset++;
+      }
+      if (offset > start && offset < end && !result.includes(offset)) {
+        result.push(offset);
+      }
+    }
+    return result.sort((left: number, right: number) => left - right);
+  }
+
+  /**
+   * 一段朗读跨页时按页切开，并按字权重估出每部分从这段音频的多少比例处开始。拿不到逐字时间的音色
+   * （自定义、离线、MiMo、云端按句时间轴）靠它在句子中间翻页：不然一段话跨到下一页，要等整段念完、
+   * 下一段开始才翻过去。只估时间、不改合成分段（在翻页处切开合成，句中会多一次降调停顿）。
+   * 不跨页时返回空数组。
+   */
+  private pagePartsOf(chunk: TtsChunk): TtsPagePart[] {
+    const source = this.sourceText;
+    if (!source || chunk.start < 0 || chunk.end > source.length || chunk.end <= chunk.start) {
+      return [];
+    }
+    const pageStarts = this.pageStartsWithin(source, chunk.start, chunk.end);
+    if (pageStarts.length === 0) {
+      return [];
+    }
+    let totalWeight = 0;
+    for (let index = chunk.start; index < chunk.end; index++) {
+      totalWeight += this.speechWeightAt(source, index);
+    }
+    if (totalWeight <= 0) {
+      return [];
+    }
+    const parts: TtsPagePart[] = [];
+    let weight = 0;
+    let cursor = chunk.start;
+    for (let index = 0; index <= pageStarts.length; index++) {
+      const partEnd = index < pageStarts.length ? pageStarts[index] : chunk.end;
+      const pieces: TtsChunk[] = [];
+      this.appendAbsoluteTextChunk(pieces, source, cursor, partEnd);
+      if (pieces.length > 0) {
+        parts.push({ chunk: pieces[0], ratio: weight / totalWeight });
+      }
+      for (let offset = cursor; offset < partEnd; offset++) {
+        weight += this.speechWeightAt(source, offset);
+      }
+      cursor = partEnd;
+    }
+    return parts.length > 1 ? parts : [];
+  }
+
+  /**
+   * 整段合成、拿不到逐字时间的音色（自定义、离线、MiMo）：这一段跨页时，念到下一页那部分就发出它的焦点，
+   * 阅读页据此翻页并高亮下一页那半句。迟到的提示点由阅读页按“焦点不往回走”丢掉。
+   */
+  private pageTurnCues(generation: number, chunk: TtsChunk, index: number): AudioRatioCue[] {
+    return this.pagePartsOf(chunk).slice(1).map((part: TtsPagePart): AudioRatioCue => {
+      return {
+        ratio: part.ratio,
+        callback: (): void => {
+          if (this.readGeneration !== generation || !this.active) {
+            return;
+          }
+          if (this.onChunkStart) {
+            this.onChunkStart(part.chunk, index);
+          }
+        }
+      };
+    });
   }
 
   private appendSystemFocusCue(result: SystemFocusCue[], source: string, start: number, end: number,

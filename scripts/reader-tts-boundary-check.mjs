@@ -12,6 +12,7 @@ const names = [
   'isSpeechSentenceEndAt', 'pushSpeechSentence', 'appendBalancedSpeechPieces', 'resplitRemainingForDirectPlay',
   'coalescePunctuationOnlyChunks', 'isSpeechOnlyPunctuation', 'isSpeechPunctuationCode',
   'buildSystemFocusCues', 'appendSystemFocusCue', 'frameAtSpeechOffset', 'speechWeightAt',
+  'pageStartsWithin', 'pagePartsOf', 'pageTurnCues',
   'findPcmQuietRuns', 'alignAnchorsToQuietRuns', 'stripFootnoteMarkers',
   'splitSystemChunksAtPageBreaks', 'appendAbsoluteTextChunk', 'splitCloudText',
   'findLastCloudBreak', 'findFirstCloudBreak', 'isCloudBreakAt', 'isEllipsisInsideSentence',
@@ -161,9 +162,9 @@ const quote = timedText.indexOf('”');
 const job = { text: timedText, chunk: { text: timedText, start: 0, end: timedText.length }, index: 0,
   sourceToSpeechOffsets: Array.from({ length: timedText.length + 1 }, (_, index) => index) };
 const audio = { sampleRate: 1000, pcm: new ArrayBuffer(6000), timings: [
-  { startOffset: 0, endOffset: quote, startTime: 0 },
-  { startOffset: quote, endOffset: quote + 1, startTime: 1000 },
-  { startOffset: quote + 1, endOffset: timedText.length, startTime: 1500 }
+  { startOffset: 0, endOffset: quote, startTime: 0, endTime: 1000 },
+  { startOffset: quote, endOffset: quote + 1, startTime: 1000, endTime: 1500 },
+  { startOffset: quote + 1, endOffset: timedText.length, startTime: 1500, endTime: 6000 }
 ] };
 const cues = reader.buildProsodyCloudCues(1, job, audio);
 assert.deepEqual(Array.from(cues, cue => cue.frameOffset), [0, 1500]);
@@ -174,6 +175,46 @@ const spoken = [];
 reader.onChunkStart = chunk => spoken.push(chunk.text);
 cues.forEach(cue => cue.callback());
 assert.deepEqual(spoken, ['他说：“结束了。”', '然后继续。']);
+
+// A sentence that runs onto the next page turns the page partway through it instead of waiting for
+// the next sentence: cloud sentence timelines interpolate inside the sentence, whole-chunk voices
+// (custom, local, MiMo) get a cue at the estimated share of the chunk's audio.
+{
+  const crossing = '备注：狮心骑士团作为东罗马帝国的王牌精锐。下一句。';
+  const pageStart = crossing.indexOf('国的');
+  reader.sourceText = crossing;
+  reader.optionFocusBreakOffsets = [pageStart];
+  const sentenceEnd = crossing.indexOf('下一句');
+  const crossingJob = { text: crossing, chunk: { text: crossing, start: 0, end: crossing.length }, index: 3,
+    sourceToSpeechOffsets: Array.from({ length: crossing.length + 1 }, (_, index) => index) };
+  const crossingAudio = { sampleRate: 1000, pcm: new ArrayBuffer(12000), timings: [
+    { startOffset: 0, endOffset: sentenceEnd, startTime: 0, endTime: 5000 },
+    { startOffset: sentenceEnd, endOffset: crossing.length, startTime: 5000, endTime: 6000 }
+  ] };
+  const timed = reader.buildProsodyCloudCues(1, crossingJob, crossingAudio);
+  assert.equal(timed.length, 3, 'cloud: the page start inside the sentence gets its own cue');
+  assert.ok(timed[1].frameOffset > 2500 && timed[1].frameOffset < 4500, `cloud: page cue inside the sentence (${timed[1].frameOffset})`);
+  const reached = [];
+  reader.onChunkStart = (chunk, index) => reached.push([chunk.text, index]);
+  timed.forEach(cue => cue.callback());
+  assert.deepEqual(reached.map(item => item[0]),
+    ['备注：狮心骑士团作为东罗马帝', '国的王牌精锐。', '下一句。'], 'cloud: highlight splits at the page');
+
+  const ratioCues = reader.pageTurnCues(1, { text: crossing, start: 0, end: crossing.length }, 7);
+  assert.equal(ratioCues.length, 1, 'whole chunk: one cue for the next page');
+  assert.ok(ratioCues[0].ratio > 0.45 && ratioCues[0].ratio < 0.8, `whole chunk: cue near the page start (${ratioCues[0].ratio})`);
+  reached.length = 0;
+  ratioCues[0].callback();
+  assert.deepEqual(reached, [['国的王牌精锐。下一句。', 7]], 'whole chunk: next-page part keeps the chunk index');
+  reader.readGeneration = 2;
+  ratioCues[0].callback();
+  assert.equal(reached.length, 1, 'whole chunk: a cue from a stopped read is dropped');
+  reader.readGeneration = 1;
+  assert.equal(reader.pageTurnCues(1, { text: '下一句。', start: sentenceEnd, end: crossing.length }, 8).length, 0,
+    'whole chunk: no cue when the chunk stays on one page');
+  reader.optionFocusBreakOffsets = [];
+  reader.sourceText = undefined;
+}
 
 // Sentence first: a short sentence is never glued onto the next one only to be cut at a comma,
 // custom voices never merge paragraphs, and an over-long sentence is cut near its middle.

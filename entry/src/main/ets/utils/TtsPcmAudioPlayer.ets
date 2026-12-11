@@ -25,6 +25,12 @@ export interface PcmPlaybackCue {
   callback: () => void;
 }
 
+/** 按这一段音频的播放比例（0～1）放的提示点：音频长度要到播放时才知道的场合用（句中翻页）。 */
+export interface AudioRatioCue {
+  ratio: number;
+  callback: () => void;
+}
+
 export class TtsPcmAudioPlayer {
   private static readonly CLOCK_FALLBACK_DRAIN_GRACE_MS: number = 80;
   private static readonly TIMESTAMP_TAIL_DRAIN_GRACE_MS: number = 100;
@@ -278,6 +284,23 @@ export class TtsPcmAudioPlayer {
     ]).then(() => {
     });
     return completionPromise;
+  }
+
+  /** 时间线上已经排进去的帧数：下一次写入从这一帧开始。 */
+  queuedFrameCount(): number {
+    return this.queuedFrames;
+  }
+
+  /**
+   * 给已经写进去的音频事后补一个提示点（流式合成的一段要收完才知道多长）。补的时候已经放过这一帧
+   * 就马上触发。
+   */
+  addPlaybackMark(frame: number, callback: () => void): void {
+    const target = Math.max(0, Math.round(frame));
+    let index = this.playbackMarks.length;
+    while (index > 0 && this.playbackMarks[index - 1].frame > target) index--;
+    this.playbackMarks.splice(index, 0, { frame: target, callback });
+    this.dispatchDuePlaybackMarks(this.playGeneration);
   }
 
   private queuePlaybackMark(frame: number, callback: () => void): void {

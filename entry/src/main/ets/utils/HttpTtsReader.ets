@@ -5,7 +5,7 @@ import fs from '@ohos.file.fs';
 import { HttpTTS, JsRuntime, sleepMs } from '@legado/sourceengine';
 import { AppCookies } from '../platform/Cookies';
 import { TtsAvAudioPlayer } from './TtsAvAudioPlayer';
-import { PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
+import { AudioRatioCue, PcmPlaybackCue, TtsPcmAudioPlayer } from './TtsPcmAudioPlayer';
 import { HdsFeedback } from './HdsFeedback';
 import { PcmTimeStretch } from './PcmTimeStretch';
 
@@ -140,7 +140,9 @@ export class HttpTtsReader {
     if (audio.filePath) this.releaseCacheFile(audio.filePath);
   }
 
-  async writeAudio(audio: HttpTtsAudio, onPlaybackStart?: (durationMs: number) => void): Promise<void> {
+  /** cues：按这段音频播放比例触发的提示点（句中翻页用），倍速不影响比例。 */
+  async writeAudio(audio: HttpTtsAudio, onPlaybackStart?: (durationMs: number) => void,
+    cues: AudioRatioCue[] = []): Promise<void> {
     const rate = this.playbackRateOf(audio);
     if (audio.filePath) {
       try {
@@ -152,7 +154,8 @@ export class HttpTtsReader {
       this.pcmPlayer.stopGapFill();
       this.avPlayerSpeedActive = audio.playerSpeed;
       try {
-        await this.avPlayer.play(audio.filePath, audio.playerSpeed ? rate : (audio.speed || 1), onPlaybackStart);
+        await this.avPlayer.play(audio.filePath, audio.playerSpeed ? rate : (audio.speed || 1), onPlaybackStart,
+          cues);
       } finally {
         this.avPlayerSpeedActive = false;
         this.releaseCacheFile(audio.filePath);
@@ -166,7 +169,15 @@ export class HttpTtsReader {
         audio.pcm.byteLength * 1000 / (audio.sampleRate * 2) / rate : 0;
       onPlaybackStart(durationMs);
     }
-    await this.pcmPlayer.write(audio.pcm, audio.sampleRate);
+    if (cues.length === 0) {
+      await this.pcmPlayer.write(audio.pcm, audio.sampleRate);
+      return;
+    }
+    const frames = Math.floor(audio.pcm.byteLength / 2);
+    await this.pcmPlayer.writeTimedSegment(audio.pcm, audio.sampleRate,
+      cues.map((cue: AudioRatioCue): PcmPlaybackCue => {
+        return { frameOffset: Math.round(frames * Math.max(0, Math.min(1, cue.ratio))), callback: cue.callback };
+      }));
   }
 
   /**
@@ -200,9 +211,9 @@ export class HttpTtsReader {
   }
 
   async writeAudioRecovering(voice: HttpTTS, text: string, speed: number, audio: HttpTtsAudio,
-    onPlaybackStart?: (durationMs: number) => void): Promise<void> {
+    onPlaybackStart?: (durationMs: number) => void, cues: AudioRatioCue[] = []): Promise<void> {
     try {
-      await this.writeAudio(audio, onPlaybackStart);
+      await this.writeAudio(audio, onPlaybackStart, cues);
     } catch (error) {
       if (!audio.filePath || !this.isMissingCacheFileError(error as Error)) {
         throw error as Error;
@@ -213,7 +224,7 @@ export class HttpTtsReader {
       this.startGapFill(HttpTtsReader.SYNTHESIS_GAP_FILL_MAX_MS);
       try {
         const replacement = await this.synthesize(voice, text, speed);
-        await this.writeAudio(replacement, onPlaybackStart);
+        await this.writeAudio(replacement, onPlaybackStart, cues);
       } catch (retryError) {
         this.stopGapFill();
         throw retryError as Error;

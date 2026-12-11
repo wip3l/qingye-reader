@@ -3,6 +3,7 @@ import { media } from '@kit.MediaKit';
 import fs from '@ohos.file.fs';
 import { TtsAudioSession, TtsAudioSessionHintListener } from './TtsAudioSession';
 import { PlaybackLoudnessGain } from './PlaybackLoudnessGain';
+import { AudioRatioCue } from './TtsPcmAudioPlayer';
 
 export class TtsAvAudioPlayer {
   private readonly audioSessionOwnerPrefix: string = `tts_av_${Date.now()}_${Math.random()}`;
@@ -37,7 +38,7 @@ export class TtsAvAudioPlayer {
    * "half a sentence read as a whole sentence" complaint.
    */
   async play(filePath: string, speed: number = 1,
-    onPlaybackStart?: (durationMs: number) => void): Promise<void> {
+    onPlaybackStart?: (durationMs: number) => void, cues: AudioRatioCue[] = []): Promise<void> {
     const generation = ++this.playGeneration;
     this.interruptRevision++;
     this.interruptPaused = false;
@@ -95,6 +96,23 @@ export class TtsAvAudioPlayer {
         player.on('audioInterrupt', (event: audio.InterruptEvent): void => {
           this.handleAudioInterrupt(player, generation, event);
         });
+        if (cues.length > 0) {
+          // 播放位置是原速时间轴上的毫秒，和倍速无关；暂停时不再上报，提示点也就跟着停。
+          const pending = cues.slice().sort((left: AudioRatioCue, right: AudioRatioCue) => left.ratio - right.ratio);
+          player.on('timeUpdate', (time: number): void => {
+            if (generation !== this.playGeneration) return;
+            const duration = player.duration;
+            if (!(duration > 0)) return;
+            while (pending.length > 0 && time >= pending[0].ratio * duration) {
+              const cue = pending.shift() as AudioRatioCue;
+              try {
+                cue.callback();
+              } catch (error) {
+                console.warn('[TTS] av playback cue failed:', error);
+              }
+            }
+          });
+        }
       });
       const rateApplied = this.applyPlaybackRate(player, normalizedSpeed);
       await this.waitUntilResumed();
@@ -444,6 +462,10 @@ export class TtsAvAudioPlayer {
     }
     try {
       player.off('audioInterrupt');
+    } catch (_) {
+    }
+    try {
+      player.off('timeUpdate');
     } catch (_) {
     }
   }
