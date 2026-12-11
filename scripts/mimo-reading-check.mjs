@@ -493,10 +493,11 @@ const castStore={
   markUnsupported:key=>castUnsupported.add(key),
   modelGroup:ref=>ref.kind==='local'?(ref.id.startsWith('solo')?'model-solo':'model-pack'):'',
   usesCustomAnalysis:()=>!!customAnalysis,analysis:()=>customAnalysis||{url:'',model:''},analysisKey:async()=>'custom-key'};
-let bumpRevisionOnce=false;
+let bumpRevisionOnce=false;let holdLocalText=null;let heldLocal=null;
 const localEngine={cancelAll(){},async synthesize(model,text,speed){
   if(bumpRevisionOnce){bumpRevisionOnce=false;fakeStore.voiceRevision++;}
   if(localBusy)localOverlap=true;localBusy++;await new Promise(r=>setTimeout(r,1));localBusy--;
+  if(holdLocalText!==null&&text===holdLocalText){holdLocalText=null;await new Promise(r=>heldLocal=r);}
   castSpoken.push(['local:'+model.id,text,speed]);events.push('local:'+text);
   const pcm=new Int16Array(2205);const amplitude=localLevels.get(model.id)||0;
   for(let i=0;i<pcm.length;i++)pcm[i]=Math.round(Math.sin(i/6)*amplitude);
@@ -565,7 +566,7 @@ const Session=vm.runInNewContext(stripTypeScriptTypes(readingSource+'\nMimoReadi
   CastVoiceRef:policy.CastVoiceRef,CastVoicePolicy:castPolicy,CastVoiceStore:castStore,HttpTtsReader:FakeHttpReader,
   LocalTtsEngine:localEngine,PcmTimeStretch:stretch,TtsAudioDecodeTask:decodeTask,MimoAnalysisTarget:class{url='';model='';},
   AppStorage:{get:k=>storage.get(k),setOrCreate:(k,v)=>storage.set(k,v)},
-  HdsFeedback:{showToast:t=>toasts.push(t)},setInterval,clearInterval});
+  HdsFeedback:{showToast:t=>toasts.push(t)},setInterval,clearInterval,setTimeout});
 const toasts=[];
 const session=new Session();const focus=[];
 const options={book:'book',chapter:'one',sourceOffset:0,speed:1,onAudio:()=>{},onFocus:u=>focus.push(u.text)};
@@ -945,8 +946,11 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   let finished=false;reading.then(()=>{finished=true;});
   await new Promise(r=>setTimeout(r,20));
   assert.equal(focus.join('').trim(),first,'the first sentence plays');
+  assert.equal(segmentEnds.length,0,'playback is not watched until the wait outlasts a quick synthesis');
+  await new Promise(r=>setTimeout(r,350));
   assert.equal(fills.length,0,'no silence while the previous sentence is still playing');
   assert.ok(heldText,'the second sentence is still being synthesised');
+  assert.equal(segmentEnds.length,1,'the playback end is watched while synthesis lags');
   segmentEnds.splice(0).forEach(r=>r());
   await new Promise(r=>setTimeout(r,5));
   assert.equal(fills.length,1,'silence is filled once the previous sentence has played out');
@@ -964,6 +968,26 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   await new Promise(r=>setTimeout(r,5));
   assert.equal(focus.join(''),text,'cached sentences play without waiting for playback ends');
   assert.equal(fills.length,0,'nothing to fill when the audio is ready');
+  // 多角色朗读：下一段的离线/自定义音色还没合成好，同样放完前面的再垫静音；合成快的不盯播放进度。
+  fills.length=0;focus.length=0;files.clear();savedCast=null;
+  const castFirst='窗外的雨还在不紧不慢地下着，打在屋檐上发出细碎而绵长的声响。';const castSecond='屋里只剩下炉火轻轻作响，他靠在椅背上望着跳动的火苗出神了很久。';
+  const castFill=castFirst+castSecond;
+  holdLocalText=castSecond;
+  const castReading=session.read(castFill,{...castOptions,chapter:'castfill'});
+  let castFinished=false;castReading.then(()=>{castFinished=true;});
+  await new Promise(r=>setTimeout(r,400));
+  assert.equal(focus.join('').trim(),castFirst,'the first multi-voice segment plays');
+  assert.ok(heldLocal,'the next multi-voice segment is still being synthesised');
+  assert.equal(fills.length,0,'no silence while the previous segment is still playing');
+  assert.equal(segmentEnds.length,1,'the playback end is watched while multi-voice synthesis lags');
+  segmentEnds.splice(0).forEach(r=>r());
+  await new Promise(r=>setTimeout(r,5));
+  assert.equal(fills.length,1,'multi-voice reading fills silence once the previous segment has played out');
+  heldLocal();heldLocal=null;
+  await Promise.race([castReading,new Promise(r=>setTimeout(r,500))]);
+  assert.ok(castFinished);
+  assert.equal(focus.join(''),castFill);
+  assert.equal(fills.length,1);
   proto.waitForSegmentEnd=saved.wait;proto.startGapFill=saved.fill;
 }
 // 拆小重试后仍被截断：这一批按旁白读下去、轻提示一次，结果不存，下次读到再请求。

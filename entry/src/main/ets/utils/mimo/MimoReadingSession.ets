@@ -108,6 +108,7 @@ export class MimoReadingSession {
    * 加上一整段非流式合成（220 字十几秒，超时 120 秒后再试一次）。
    */
   private static readonly SYNTH_WAIT_FILL_MS: number = 180000;
+  private static readonly SYNTH_WAIT_ARM_MS: number = 300;
 
   /** 识别没完成、先按旁白读时轻提示一下，不打断朗读；十分钟内只提示一次，force 的提示（暂停请求）总会出。 */
   private static noticeFallback(message: string = '这一段没认出说话人，先用旁白读', force: boolean = false): void {
@@ -370,6 +371,23 @@ export class MimoReadingSession {
     this.paused = false;
     await this.player.resume();
     this.resumeWaiters.splice(0).forEach((resolve: () => void): void => resolve());
+  }
+  /**
+   * 朗读中途要等合成或人物识别、输出里还有之前的语音时调用：那些语音真正放完、而 waiting() 仍为真，就垫静音，
+   * 直到下一次写入语音（播放器写入时自动停）。合成跟不上（提前合成失败、限流冷却、整段现合成十几秒、
+   * 自定义音色接口慢）时流里不断数据，后台和熄屏下系统不会判应用无声而冻结、等解锁才接着读。
+   * 放完之前就垫，静音会排在剩下的语音后面，变成多出来的停顿。先等 SYNTH_WAIT_ARM_MS 再开始盯播放进度：
+   * 离线音色这类马上就合成好的不必轮询。
+   */
+  private fillSilenceWhenDrained(generation: number, waiting: () => boolean, reason: string): void {
+    setTimeout((): void => {
+      if (!waiting() || generation !== this.generation) return;
+      this.player.waitForSegmentEnd().then((): void => {
+        if (!waiting() || generation !== this.generation) return;
+        console.info(`[TTS] mimo waiting for ${reason}, filling silence`);
+        this.player.startGapFill(MimoReadingSession.SYNTH_WAIT_FILL_MS);
+      }).catch((): void => {});
+    }, MimoReadingSession.SYNTH_WAIT_ARM_MS);
   }
   private async ready(generation: number): Promise<void> {
     if (this.paused) await new Promise<void>((resolve) => { this.resumeWaiters.push(resolve); });
@@ -1034,7 +1052,12 @@ export class MimoReadingSession {
           const start = MimoPolicy.batchStart(index);
           if (!analyzed.has(start)) {
             AppStorage.setOrCreate('mimoReadingStatus', '正在识别人物…');
-            await startAnalysis(start);
+            // 识别没跟上播放（分析接口慢、被限流）：前面的语音放完后垫静音，等识别完、这段出声。
+            let waitingAnalysis = true;
+            if (!firstAudio || continuing) {
+              this.fillSilenceWhenDrained(generation, (): boolean => waitingAnalysis, 'role analysis');
+            }
+            try { await startAnalysis(start); } finally { waitingAnalysis = false; }
             await this.ready(generation);
           }
           const next = MimoPolicy.batchEnd(start, units.length);
@@ -1162,13 +1185,20 @@ export class MimoReadingSession {
           let restart = false;
           for (let part = 0; part < pieces.length; part++) {
             let pcm: ArrayBuffer;
+            // 自定义音色接口慢、离线模型切换时，这一段（或这一小段）可能还没合成好：放完前面的再垫静音。
+            let waitingPiece = true;
+            if (part > 0 || !firstAudio || continuing) {
+              this.fillSilenceWhenDrained(generation, (): boolean => waitingPiece, 'cast synthesis');
+            }
             try { pcm = await this.castAudio(segment.ref, pieces[part], castSpeed, generation); } catch (error) {
+              waitingPiece = false;
               await this.ready(generation);
               // 这个音色已被记为不可用：重新走一遍分配，改由方案里别的音色（或旁白）来读这一段。
               // 只在这一段还没出声时这样做；已经放了前半句就照实报错，不换个声音把后半句接上。
               if (part === 0 && error instanceof CastUnsupportedVoiceError) { restart = true; break; }
               throw error as Error;
             }
+            waitingPiece = false;
             await this.ready(generation);
             // 合成期间人物档案变过（后台又认出了新人物、换了音色、纠正了说话人）：这段按新的档案重新走一遍。
             // 合成好的音频还留在 castPending 里，音色没变的话下一轮直接拿来用，不会再合成一次。
@@ -1187,17 +1217,10 @@ export class MimoReadingSession {
         const pending = prefetches.get(segment.cachePath);
         // 等这段合成期间若在被限流冷却，面板上说明在等什么，不让人以为卡住了；出声时 focus 会清掉。
         const stopWatch = this.watchCooling(generation);
-        // 这段还没合成好、输出里已经有上一段（或上一章结尾）：等那些语音真正放完再垫静音，一直垫到这段出声。
-        // 合成跟不上（提前合成失败、限流冷却、整段现合成十几秒）时流里不断数据，后台和熄屏下系统不会判无声冻结。
-        // 放完之前就垫，静音会排在剩下的语音后面，变成多出来的停顿。
+        // 这段还没合成好、输出里已经有上一段（或上一章结尾）：放完后垫静音到这段出声。
         let waitingAudio = true;
         if ((!firstAudio || continuing) && (pending !== undefined || !this.hasAudio(segment.cachePath))) {
-          this.player.waitForSegmentEnd().then((): void => {
-            if (waitingAudio && !focused && generation === this.generation) {
-              console.info(`[TTS] mimo waiting for synthesis, filling silence: chars=${segment.speech.length}`);
-              this.player.startGapFill(MimoReadingSession.SYNTH_WAIT_FILL_MS);
-            }
-          }).catch((): void => {});
+          this.fillSilenceWhenDrained(generation, (): boolean => waitingAudio && !focused, 'synthesis');
         }
         try {
           if (pending) { await pending; await this.ready(generation); }
