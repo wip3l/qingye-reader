@@ -15,14 +15,14 @@ export struct ProgressTrackImages {
     Stack() {
       Row() {
         Stack({ alignContent: Alignment.Start }) {
-          if (this.look.trackRest) {
+          if (this.look.hasTrackRest) {
             Row()
               .width('100%')
               .height(this.look.trackHeight)
               .backgroundImage(this.look.trackRest, ImageRepeat.X)
               .backgroundImageSize({ width: this.look.trackRestWidth, height: this.look.trackHeight })
           }
-          if (this.look.trackFill) {
+          if (this.look.hasTrackFill) {
             Row()
               .width(`${Math.max(0, Math.min(1, this.fraction)) * 100}%`)
               .height(this.look.trackHeight)
@@ -37,16 +37,16 @@ export struct ProgressTrackImages {
       .width('100%')
       .padding({ left: this.inset, right: this.inset })
 
-      if (this.look.trackStart || this.look.trackEnd) {
+      if (this.look.hasTrackStart || this.look.hasTrackEnd) {
         Row() {
-          if (this.look.trackStart) {
+          if (this.look.hasTrackStart) {
             Image(this.look.trackStart)
               .width(this.look.trackStartWidth)
               .height(ThemeProgressBar.endHeight(this.look))
               .objectFit(ImageFit.Contain)
           }
           Blank().layoutWeight(1)
-          if (this.look.trackEnd) {
+          if (this.look.hasTrackEnd) {
             Image(this.look.trackEnd)
               .width(this.look.trackEndWidth)
               .height(ThemeProgressBar.endHeight(this.look))

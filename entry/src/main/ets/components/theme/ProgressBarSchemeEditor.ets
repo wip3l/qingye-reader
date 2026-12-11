@@ -139,7 +139,7 @@ export struct ProgressBarSchemeEditor {
           ProgressTrackImages({
             look: this.trackLook() as ProgressBarLook,
             fraction: this.previewValue / 100,
-            inset: ((this.trackLook() as ProgressBarLook).thumbImage ?
+            inset: ((this.trackLook() as ProgressBarLook).hasThumbImage ?
               (this.trackLook() as ProgressBarLook).thumbWidth : 18) / 2
           })
         }

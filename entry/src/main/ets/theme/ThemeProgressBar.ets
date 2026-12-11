@@ -8,8 +8,12 @@ import {
   ThemePackageProgressBar
 } from './share/ThemePackageFormat';
 import { ImageFileSize } from '../utils/ImageFileSize';
+import { BuiltinProgressBars } from './BuiltinProgressBars';
 
-/** 一种模式下实际用的进度条样子：深色没另给的已沿用浅色，图都带上了按高度算好的宽度。 */
+/**
+ * 一种模式下实际用的进度条样子：深色没另给的已沿用浅色，图都带上了按高度算好的宽度。
+ * 图是主题包的本机文件地址，或内置主题的 $r 资源；没有图时是空串，用 has* 判断。
+ */
 export class ProgressBarLook {
   thickness: number = 0;
   rest: string = '';
@@ -17,24 +21,30 @@ export class ProgressBarLook {
   fillEnd: string = '';
   thumbShape: string = '';
   thumbBorder: string = '';
-  thumbImage: string = '';
+  thumbImage: ResourceStr = '';
   thumbWidth: number = 0;
   thumbHeight: number = 0;
   lift: boolean = true;
-  trackFill: string = '';
+  trackFill: ResourceStr = '';
   trackFillWidth: number = 0;
-  trackRest: string = '';
+  trackRest: ResourceStr = '';
   trackRestWidth: number = 0;
   trackHeight: number = 16;
-  trackStart: string = '';
+  trackStart: ResourceStr = '';
   trackStartWidth: number = 0;
-  trackEnd: string = '';
+  trackEnd: ResourceStr = '';
   trackEndWidth: number = 0;
   // 拼进滑块样式缓存的键，同一份样子不重复套属性。
   key: string = '';
 
+  hasThumbImage: boolean = false;
+  hasTrackFill: boolean = false;
+  hasTrackRest: boolean = false;
+  hasTrackStart: boolean = false;
+  hasTrackEnd: boolean = false;
+
   hasTrackImage(): boolean {
-    return !!this.trackFill || !!this.trackRest;
+    return this.hasTrackFill || this.hasTrackRest;
   }
 }
 
@@ -94,7 +104,7 @@ export class ProgressSliderModifier implements AttributeModifier<SliderAttribute
       }
     }
     const scale = pressed && look && look.lift ? LIFT_SCALE : 1;
-    if (this.tier >= 2 && look && look.thumbImage) {
+    if (this.tier >= 2 && look && look.hasThumbImage) {
       instance.blockStyle({ type: SliderBlockType.IMAGE, image: look.thumbImage });
       instance.blockSize({ width: look.thumbWidth * scale, height: look.thumbHeight * scale });
       return;
@@ -126,7 +136,7 @@ class CachedLook {
   look: ProgressBarLook | null = null;
 }
 
-/** 当前主题的进度条：主题包的 progressBar（自定义方案按这一模式的“书籍素材”来源）。 */
+/** 当前主题的进度条：主题包的 progressBar，或内置主题自带的（自定义方案按这一模式的“书籍素材”来源）。 */
 export class ThemeProgressBar {
   private static looks: Map<string, CachedLook> = new Map<string, CachedLook>();
   private static modifiers: Map<string, ProgressSliderModifier> = new Map<string, ProgressSliderModifier>();
@@ -134,9 +144,13 @@ export class ThemeProgressBar {
   /** 当前主题这一模式的进度条；主题没给时为 null，调用处照原样画。 */
   static look(dark: boolean): ProgressBarLook | null {
     const themeId = ThemeRuntime.progressBarThemeId(dark);
-    if (!ThemePackRegistry.isPackId(themeId)) return null;
-    const pack = ThemePackRegistry.get(themeId);
-    const source = pack ? pack.progressBar : null;
+    let source: ThemePackageProgressBar | null = null;
+    if (ThemePackRegistry.isPackId(themeId)) {
+      const pack = ThemePackRegistry.get(themeId);
+      source = pack ? pack.progressBar : null;
+    } else {
+      source = BuiltinProgressBars.of(themeId);
+    }
     if (!source) return null;
     const cacheKey = `${themeId}|${dark ? 1 : 0}`;
     const cached = ThemeProgressBar.looks.get(cacheKey);
@@ -240,23 +254,32 @@ export class ThemeProgressBar {
     }
     look.thumbShape = source.thumbShape;
     look.thumbBorder = pick(source.thumbBorder, source.thumbBorderDark);
-    look.thumbImage = pick(source.thumbImage, source.thumbImageDark);
+    const thumb = pick(source.thumbImage, source.thumbImageDark);
+    const fill = pick(source.trackFill, source.trackFillDark);
+    const rest = pick(source.trackRest, source.trackRestDark);
+    const start = pick(source.trackStart, source.trackStartDark);
+    const end = pick(source.trackEnd, source.trackEndDark);
+    look.thumbImage = ThemeProgressBar.image(thumb);
+    look.hasThumbImage = !!thumb;
     look.thumbHeight = source.thumbSize;
-    look.thumbWidth = look.thumbImage ? Math.round(source.thumbSize * ThemeProgressBar.aspectOf(look.thumbImage)) : 0;
+    look.thumbWidth = thumb ? Math.round(source.thumbSize * ThemeProgressBar.aspectOf(thumb)) : 0;
     look.lift = source.thumbLift;
     look.trackHeight = source.trackHeight;
-    look.trackFill = pick(source.trackFill, source.trackFillDark);
-    look.trackRest = pick(source.trackRest, source.trackRestDark);
-    look.trackStart = pick(source.trackStart, source.trackStartDark);
-    look.trackEnd = pick(source.trackEnd, source.trackEndDark);
+    look.trackFill = ThemeProgressBar.image(fill);
+    look.hasTrackFill = !!fill;
+    look.trackRest = ThemeProgressBar.image(rest);
+    look.hasTrackRest = !!rest;
+    look.trackStart = ThemeProgressBar.image(start);
+    look.hasTrackStart = !!start;
+    look.trackEnd = ThemeProgressBar.image(end);
+    look.hasTrackEnd = !!end;
     const endHeight = ThemeProgressBar.endHeight(look);
-    look.trackFillWidth = look.trackFill ? source.trackHeight * ThemeProgressBar.aspectOf(look.trackFill) : 0;
-    look.trackRestWidth = look.trackRest ? source.trackHeight * ThemeProgressBar.aspectOf(look.trackRest) : 0;
-    look.trackStartWidth = look.trackStart ? endHeight * ThemeProgressBar.aspectOf(look.trackStart) : 0;
-    look.trackEndWidth = look.trackEnd ? endHeight * ThemeProgressBar.aspectOf(look.trackEnd) : 0;
+    look.trackFillWidth = fill ? source.trackHeight * ThemeProgressBar.aspectOf(fill) : 0;
+    look.trackRestWidth = rest ? source.trackHeight * ThemeProgressBar.aspectOf(rest) : 0;
+    look.trackStartWidth = start ? endHeight * ThemeProgressBar.aspectOf(start) : 0;
+    look.trackEndWidth = end ? endHeight * ThemeProgressBar.aspectOf(end) : 0;
     look.key = `${cacheKey}|${look.thickness}|${look.rest}|${look.fill}|${look.fillEnd}|${look.thumbShape}|` +
-      `${look.thumbBorder}|${look.thumbImage}|${look.thumbWidth}x${look.thumbHeight}|${look.lift}|${look.trackFill}|` +
-      `${look.trackRest}`;
+      `${look.thumbBorder}|${thumb}|${look.thumbWidth}x${look.thumbHeight}|${look.lift}|${fill}|${rest}`;
     return look;
   }
 
@@ -265,9 +288,16 @@ export class ThemeProgressBar {
     return Math.round(look.trackHeight * 1.25);
   }
 
+  /** 引用换成能直接给组件的图：内置的 media: 引用换成资源，其余是本机文件地址原样用。 */
+  private static image(ref: string): ResourceStr {
+    if (!ref || !BuiltinProgressBars.isMedia(ref)) return ref;
+    const resource = BuiltinProgressBars.resource(ref);
+    return resource ? resource : '';
+  }
+
   /** 图片宽高比；读不出来（素材坏了）按 1，夹在 0.25–8 之间免得撑出怪尺寸。 */
   private static aspectOf(uri: string): number {
-    const aspect = ImageFileSize.aspect(uri);
+    const aspect = BuiltinProgressBars.isMedia(uri) ? BuiltinProgressBars.aspect(uri) : ImageFileSize.aspect(uri);
     if (!(aspect > 0)) return 1;
     return Math.max(0.25, Math.min(8, aspect));
   }

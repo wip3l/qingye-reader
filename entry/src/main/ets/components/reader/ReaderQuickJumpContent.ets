@@ -132,7 +132,7 @@ export struct ReaderQuickJumpContent {
 
   /** 轨道图从滑块中心开始：滑块图按它的宽，否则按圆形滑块。 */
   private trackInset(look: ProgressBarLook): number {
-    return (look.thumbImage ? look.thumbWidth : 18) / 2;
+    return (look.hasThumbImage ? look.thumbWidth : 18) / 2;
   }
 
   private sliderFraction(): number {
