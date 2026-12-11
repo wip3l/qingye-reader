@@ -787,7 +787,7 @@ function thinLine(look: BarLook | null, fraction: number): HTMLElement {
 function screenProgress(mode: Mode, e: Effective): HTMLElement {
   const look = barLook(mode);
   const s = h('div', { class: 'scr progress' });
-  s.append(readerBody(e));
+  s.append(readerBody(e), h('div', { class: 'dim' }));
   const cards = h('div', { class: 'pcards', 'data-sec': 'progress' },
     h('div', { class: 'pcard' },
       h('div', { class: 'pcap' }, h('span', {}, '听书进度'), h('span', {}, '03:12 / 07:40')),
@@ -796,7 +796,7 @@ function screenProgress(mode: Mode, e: Effective): HTMLElement {
       h('div', { class: 'pcap' }, h('span', {}, '书架、听页的细进度条'), h('span', {}, '只用颜色')),
       h('div', { class: 'plines' }, thinLine(look, 0.37), thinLine(look, 0.82), thinLine(look, 0.08))));
   const menu = h('div', { class: 'pmenu', 'data-sec': 'progress' },
-    h('div', { class: 'prow' }, h('span', {}, '上一章'), themedBar(look, 3, 0.46), h('span', {}, '下一章')),
+    h('div', { class: 'pjump' }, h('span', {}, '上一章'), themedBar(look, 3, 0.46), h('span', {}, '下一章')),
     h('div', { class: 'pcap center' }, '第 17 章 灯下 · 46.0%'),
     h('div', { class: 'picons' }, h('span'), h('span'), h('span'), h('span')));
   s.append(cards, menu);

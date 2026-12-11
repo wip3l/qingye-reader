@@ -1,7 +1,7 @@
 {
   "name": "qingye-theme-editor",
   "productName": "轻页主题编辑器",
-  "version": "0.1.29",
+  "version": "0.1.30",
   "description": "为开源轻页和万象轻页制作 .qytheme 主题包的桌面程序",
   "private": true,
   "main": "electron/main.cjs",
