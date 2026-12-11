@@ -188,5 +188,15 @@ assert.deepEqual([...reopened.collapsedVolumes], [3], 'collapsed volumes are rem
   assert.deepEqual([...TocVolumeFold.visiblePositions(bounds, [1], 7, false)], [0, 1, 3, 4, 5, 6]);
   assert.deepEqual([...TocVolumeFold.visiblePositions(bounds, [1, 5], 7, true)], [6, 4, 3, 2, 0]);
   assert.equal(TocVolumeFold.endsVolume('{"volumeEnd":"1"}') || TocVolumeFold.endsVolume('{bad'), false);
+  // 第一次打开目录只展开当前章所在的卷；当前章不在卷里时展开第一卷；不到两卷不收起。
+  assert.deepEqual([...TocVolumeFold.defaultCollapsed(bounds, 6)], [1]);
+  assert.deepEqual([...TocVolumeFold.defaultCollapsed(bounds, 4)], [5], 'outside any volume keeps the first open');
+  assert.deepEqual([...TocVolumeFold.defaultCollapsed(bounds, -1)], [5]);
+  assert.deepEqual([...TocVolumeFold.defaultCollapsed([1, 2.5], 0)], [], 'a single volume stays open');
+  assert.equal(TocVolumeFold.allCollapsed(bounds, [1]), false);
+  assert.equal(TocVolumeFold.allCollapsed(bounds, [5, 1]), true);
+  assert.equal(TocVolumeFold.recall('never-opened'), null, 'unknown books fall back to the default fold');
+  TocVolumeFold.remember('expanded-all', []);
+  assert.deepEqual(TocVolumeFold.recall('expanded-all'), [], 'expanding everything is remembered too');
 }
 console.log('Reader TOC checks passed: retained rows, search, selection, clearing, reverse order, paging and volume folding.');

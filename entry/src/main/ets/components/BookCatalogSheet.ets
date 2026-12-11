@@ -88,6 +88,8 @@ export struct BookCatalogSheet {
    */
   @State edgeJumpDirection: number = 0;
   private volumeStarts: number[] = [];
+  /** 收起状态还是打开时的默认值（用户没动过）。 */
+  private defaultFold: boolean = false;
   /** 当前列表按顺序对应的章节位置。 */
   private displayPositions: number[] = [];
   private alive: boolean = true;
@@ -192,6 +194,24 @@ export struct BookCatalogSheet {
             onBack: () => this.toggleOrder()
           })
             .margin({ left: AppSpacing.MD })
+        }
+
+        if (this.loadState === LOAD_READY && this.hasVolumes() && !this.searchActive()) {
+          ImmersiveBackButton({
+            icon: $r('sys.symbol.arrow_down_and_line_horizontal_and_arrow_up'),
+            iconOffsetX: 0,
+            iconColor: this.allVolumesCollapsed() ? this.accentColor() : this.primaryTextColor(),
+            darkMode: this.appDarkMode,
+            buttonSize: 34,
+            containerWidth: 34,
+            containerHeight: 34,
+            startInset: 0,
+            materialScale: 0.7,
+            compactLayout: true,
+            accessibilityLabel: this.allVolumesCollapsed() ? '展开全部分卷' : '收起全部分卷',
+            onBack: () => this.toggleAllVolumesFromBar()
+          })
+            .margin({ left: AppSpacing.XS })
         }
 
         Blank()
@@ -529,7 +549,11 @@ export struct BookCatalogSheet {
     const starts = TocVolumeFold.boundaries(list.length, (i: number): boolean => !!BookChapter.volumeTitleOf(list[i]),
       (i: number): boolean => TocVolumeFold.endsVolume(list[i].variable));
     this.volumeStarts = starts;
-    this.collapsedVolumes = TocVolumeFold.sanitize(starts, TocVolumeFold.recall(this.foldMemoryKey()));
+    // 这本书还没收起/展开过：只展开当前章所在的卷；当前章稍后才读到，读到后再按它重排一次。
+    const saved = TocVolumeFold.recall(this.foldMemoryKey());
+    this.defaultFold = saved === null;
+    this.collapsedVolumes = TocVolumeFold.sanitize(starts,
+      saved ?? TocVolumeFold.defaultCollapsed(starts, this.currentIndex));
     this.loadState = LOAD_READY;
     this.rebuildDisplayList();
     this.onLoaded(list.length);
@@ -590,6 +614,7 @@ export struct BookCatalogSheet {
 
   private setCollapsedVolumes(collapsed: number[]): void {
     this.collapsedVolumes = collapsed;
+    this.defaultFold = false;
     TocVolumeFold.remember(this.foldMemoryKey(), collapsed);
     this.rebuildDisplayList();
   }
@@ -615,6 +640,34 @@ export struct BookCatalogSheet {
         this.scroller.scrollToIndex(displayIndex, false, ScrollAlign.START);
       } catch (e) {
         console.warn('定位分卷失败:', e);
+      }
+    }, 0);
+  }
+
+  /** 至少两卷才显示“全部收起/展开”按钮。 */
+  private hasVolumes(): boolean {
+    return TocVolumeFold.starts(this.volumeStarts).length >= 2;
+  }
+
+  private allVolumesCollapsed(): boolean {
+    return TocVolumeFold.allCollapsed(this.volumeStarts, this.collapsedVolumes);
+  }
+
+  /** 表头按钮：有展开的卷就全部收起，否则全部展开；之后定位到当前章（收起时是它所在卷的卷头）。 */
+  private toggleAllVolumesFromBar(): void {
+    if (this.searchActive()) return;
+    const collapseAll = !this.allVolumesCollapsed();
+    this.setCollapsedVolumes(collapseAll ? TocVolumeFold.starts(this.volumeStarts) : []);
+    const position = Math.max(0, Math.min(this.currentIndex, this.chapters.length - 1));
+    const displayIndex = this.currentIndex < 0 ? 0 : TocVolumeFold.displayIndexOf(this.displayPositions,
+      this.volumeStarts, this.collapsedVolumes, position, this.chapters.length, this.reverseOrder);
+    if (displayIndex < 0 || displayIndex >= this.displayPositions.length) return;
+    setTimeout((): void => {
+      if (!this.alive) return;
+      try {
+        this.scroller.scrollToIndex(displayIndex, false, ScrollAlign.CENTER);
+      } catch (e) {
+        console.warn('定位当前章节失败:', e);
       }
     }, 0);
   }
@@ -651,6 +704,10 @@ export struct BookCatalogSheet {
       this.currentIndex = stored ? stored.durChapterIndex : -1;
     } catch (e) {
       this.currentIndex = -1;
+    }
+    if (this.defaultFold && this.currentIndex >= 0 && this.keyword.trim().length === 0) {
+      this.collapsedVolumes = TocVolumeFold.defaultCollapsed(this.volumeStarts, this.currentIndex);
+      this.rebuildDisplayList();
     }
     this.scrollToCurrentChapter();
   }

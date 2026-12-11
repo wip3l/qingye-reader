@@ -144,15 +144,33 @@ export class TocVolumeFold {
 
   private static memory: Map<string, number[]> = new Map<string, number[]>();
 
-  /** 阅读页目录面板每次打开都重新创建，收起状态按书记在进程内，下次打开沿用。 */
+  /**
+   * 阅读页与详情页的目录每次打开都重新创建，收起状态按书记在进程内，下次打开沿用。
+   * 全部展开也记下来，免得下次又按默认收起。
+   */
   static remember(key: string, collapsed: number[]): void {
     if (!key) return;
-    if (collapsed.length === 0) TocVolumeFold.memory.delete(key);
-    else TocVolumeFold.memory.set(key, collapsed.slice());
+    TocVolumeFold.memory.set(key, collapsed.slice());
   }
 
-  static recall(key: string): number[] {
+  /** 没记过返回 null，由调用方按 defaultCollapsed 收起。 */
+  static recall(key: string): number[] | null {
     const saved = key ? TocVolumeFold.memory.get(key) : undefined;
-    return saved ? saved.slice() : [];
+    return saved ? saved.slice() : null;
+  }
+
+  /** 第一次打开目录：只展开章节所在的卷（不在卷里时展开第一卷），其余收起；不到两卷不收起。 */
+  static defaultCollapsed(volumeStarts: number[], position: number): number[] {
+    const starts = TocVolumeFold.starts(volumeStarts);
+    if (starts.length < 2) return [];
+    const open = TocVolumeFold.volumeOf(volumeStarts, Math.max(0, position));
+    const keep = open >= 0 ? open : starts[0];
+    return starts.filter((start: number): boolean => start !== keep);
+  }
+
+  /** 是否每一卷都收起了（供“全部收起/展开”按钮显示状态）。 */
+  static allCollapsed(volumeStarts: number[], collapsed: number[]): boolean {
+    const starts = TocVolumeFold.starts(volumeStarts);
+    return starts.length > 0 && starts.every((start: number): boolean => collapsed.indexOf(start) >= 0);
   }
 }

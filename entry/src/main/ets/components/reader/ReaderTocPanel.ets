@@ -324,7 +324,11 @@ export struct ReaderTocPanel {
   }
 
   private restoreCollapsedVolumes(): void {
-    this.collapsedVolumes = TocVolumeFold.recall(this.foldMemoryKey());
+    this.ensureDisplayOrder();
+    // 这本书还没收起/展开过：只展开当前章所在的卷。
+    const saved = TocVolumeFold.recall(this.foldMemoryKey());
+    this.collapsedVolumes = TocVolumeFold.sanitize(this.volumeStarts,
+      saved ?? TocVolumeFold.defaultCollapsed(this.volumeStarts, this.currentChapterIndex));
     this.ensureDisplayOrder();
     // 打开目录时总能看到当前章节。
     this.expandVolumeOf(this.currentChapterIndex);
@@ -391,6 +395,25 @@ export struct ReaderTocPanel {
     HdsFeedback.showToast(collapseAll ? '已收起全部分卷' : '已展开全部分卷');
     this.scrollToChapter(TocVolumeFold.headPosition(this.volumeStarts, start, this.chapters.length,
       this.reverseOrder), ScrollAlign.START, false);
+  }
+
+  /** 至少两卷才显示“全部收起/展开”按钮。 */
+  private hasVolumes(): boolean {
+    return TocVolumeFold.starts(this.volumeStarts).length >= 2;
+  }
+
+  private allVolumesCollapsed(): boolean {
+    return TocVolumeFold.allCollapsed(this.volumeStarts, this.collapsedVolumes);
+  }
+
+  /** 表头按钮：有展开的卷就全部收起，否则全部展开；之后定位到当前章（收起时是它所在卷的卷头）。 */
+  private toggleAllVolumesFromBar(): void {
+    if (this.isSearchActive()) return;
+    this.ensureDisplayOrder();
+    const collapseAll = !this.allVolumesCollapsed();
+    this.setCollapsedVolumes(collapseAll ? TocVolumeFold.starts(this.volumeStarts) : []);
+    HdsFeedback.showToast(collapseAll ? '已收起全部分卷' : '已展开全部分卷');
+    this.scrollToCurrentChapter(false);
   }
 
   private refillWindow(): void {
@@ -1365,6 +1388,23 @@ export struct ReaderTocPanel {
           onBack: () => this.toggleOrder()
         })
           .margin({ left: AppSpacing.XS })
+        if (this.hasVolumes() && !this.isSearchActive()) {
+          ImmersiveBackButton({
+            icon: $r('sys.symbol.arrow_down_and_line_horizontal_and_arrow_up'),
+            iconOffsetX: 0,
+            iconColor: this.allVolumesCollapsed() ? this.accentColor : this.textColor,
+            darkMode: this.dark,
+            buttonSize: 34,
+            containerWidth: 34,
+            containerHeight: 34,
+            startInset: 0,
+            materialScale: 0.7,
+            compactLayout: true,
+            accessibilityLabel: this.allVolumesCollapsed() ? '展开全部分卷' : '收起全部分卷',
+            onBack: () => this.toggleAllVolumesFromBar()
+          })
+            .margin({ left: AppSpacing.XS })
+        }
         Blank()
           .layoutWeight(1)
         if (this.isSearchActive()) {
