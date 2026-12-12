@@ -88,6 +88,7 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseParchmentTone') bookshelfBookcaseParchmentTone: string = 'cover';
   @StorageProp('readerActiveFontFamily') readerActiveFontFamily: string = '';
   @StorageLink('bookshelfCompanionThemeFolderMode') bookshelfCompanionThemeFolderMode: string = 'hardcover';
+  @StorageLink('bookshelfCompanionAudioStyle') bookshelfCompanionAudioStyle: string = 'record';
   @StorageLink('bookshelfTileCoverFrame') bookshelfTileCoverFrame: boolean = true;
   @StorageLink('bookshelfTileGroupMode') bookshelfTileGroupMode: string = 'mixed';
   @StorageLink('bookshelfCompanionReadingNote') bookshelfCompanionReadingNote: boolean = true;
@@ -411,6 +412,12 @@ struct BookshelfSettingsPage {
           this.onDisplaySettingChanged();
         })
       this.itemDivider()
+      this.selectItem('有声书展示', '有声书在书架上画成唱片封套，或和其他书一样画成书',
+        [{ value: '唱片' }, { value: '书籍' }], this.bookshelfCompanionAudioStyle === 'book' ? 1 : 0, (index: number) => {
+          this.bookshelfCompanionAudioStyle = index === 1 ? 'book' : 'record';
+          this.onDisplaySettingChanged();
+        })
+      this.itemDivider()
       SettingSwitchRow({
         title: '阅读小记',
         description: '在继续阅读下方显示今日、近 7 天和连续天数',
@@ -722,6 +729,7 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseParchment = settings.bookcaseParchment;
       this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
+      this.bookshelfCompanionAudioStyle = settings.companionAudioStyle;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
       this.bookshelfTileGroupMode = settings.tileGroupMode;
@@ -1021,6 +1029,7 @@ struct BookshelfSettingsPage {
     settings.bookcaseParchment = this.bookshelfBookcaseParchment;
     settings.bookcaseParchmentTone = this.bookshelfBookcaseParchmentTone;
     settings.companionThemeFolderMode = this.bookshelfCompanionThemeFolderMode;
+    settings.companionAudioStyle = this.bookshelfCompanionAudioStyle;
     settings.companionReadingNote = this.bookshelfCompanionReadingNote;
     settings.tileCoverFrame = this.bookshelfTileCoverFrame;
     settings.tileGroupMode = this.bookshelfTileGroupMode;

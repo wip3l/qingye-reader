@@ -76,6 +76,8 @@ export class BookshelfDisplaySettings {
   // 陪伴布局里主题分组插画的摆法：hardcover 插画当封面做成一本精装书（默认）；stack 不用插画，照普通分组叠起组里的书；
   // image 只显示插画，铺满一本书的位置。
   companionThemeFolderMode: string = 'hardcover';
+  // 陪伴布局里有声书的画法：record 唱片封套（默认），book 和其他书一样画成立体书。
+  companionAudioStyle: string = 'record';
   // 陪伴布局问候与书架之间的“阅读小记”卡片。
   companionReadingNote: boolean = true;
   // 平铺布局封面的描边、投影与底色；关闭后封面直接放在书架上，透明底的主题封面不再有灰色卡片。
@@ -150,6 +152,7 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_PARCHMENT: string = 'bookshelfBookcaseParchment';
   private static readonly KEY_BOOKCASE_PARCHMENT_TONE: string = 'bookshelfBookcaseParchmentTone';
   private static readonly KEY_COMPANION_THEME_FOLDER_MODE: string = 'bookshelfCompanionThemeFolderMode';
+  private static readonly KEY_COMPANION_AUDIO_STYLE: string = 'bookshelfCompanionAudioStyle';
   private static readonly KEY_COMPANION_READING_NOTE: string = 'bookshelfCompanionReadingNote';
   private static readonly KEY_TILE_COVER_FRAME: string = 'bookshelfTileCoverFrame';
   private static readonly KEY_TILE_GROUP_MODE: string = 'bookshelfTileGroupMode';
@@ -270,6 +273,9 @@ export class BookshelfDisplaySettingsStore {
     settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
       await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
         'hardcover'));
+    settings.companionAudioStyle = BookshelfDisplaySettingsStore.normalizeCompanionAudioStyle(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_COMPANION_AUDIO_STYLE,
+        'record'));
     settings.companionReadingNote = await BookshelfDisplaySettingsStore.getBoolean(
       store, BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, true);
     settings.tileCoverFrame = await BookshelfDisplaySettingsStore.getBoolean(
@@ -363,6 +369,8 @@ export class BookshelfDisplaySettingsStore {
       BookshelfDisplaySettingsStore.normalizeParchmentTone(settings.bookcaseParchmentTone));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
+    await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_AUDIO_STYLE,
+      BookshelfDisplaySettingsStore.normalizeCompanionAudioStyle(settings.companionAudioStyle));
     await store.put(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE, settings.companionReadingNote !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, settings.tileCoverFrame !== false);
     await store.put(BookshelfDisplaySettingsStore.KEY_TILE_GROUP_MODE,
@@ -467,6 +475,8 @@ export class BookshelfDisplaySettingsStore {
       BookshelfDisplaySettingsStore.normalizeParchmentTone(settings.bookcaseParchmentTone));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE,
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(settings.companionThemeFolderMode));
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_AUDIO_STYLE,
+      BookshelfDisplaySettingsStore.normalizeCompanionAudioStyle(settings.companionAudioStyle));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE,
       settings.companionReadingNote !== false);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME, settings.tileCoverFrame !== false);
@@ -563,6 +573,8 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PARCHMENT_TONE) ?? 'cover');
     settings.companionThemeFolderMode = BookshelfDisplaySettingsStore.normalizeThemeFolderMode(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_COMPANION_THEME_FOLDER_MODE) ?? 'hardcover');
+    settings.companionAudioStyle = BookshelfDisplaySettingsStore.normalizeCompanionAudioStyle(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_COMPANION_AUDIO_STYLE) ?? 'record');
     settings.companionReadingNote =
       AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_COMPANION_READING_NOTE) ?? true;
     settings.tileCoverFrame = AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_TILE_COVER_FRAME) ?? true;
@@ -667,6 +679,11 @@ export class BookshelfDisplaySettingsStore {
     return value === 'stack' || value === 'image' ? value : 'hardcover';
   }
 
+  /** 陪伴布局有声书的画法：book 立体书，其余都按 record 唱片封套。 */
+  static normalizeCompanionAudioStyle(value: string): string {
+    return value === 'book' ? 'book' : 'record';
+  }
+
   private static normalizeLastReadLeafMode(value: string): string {
     if (value === 'bookInfo' || value === 'contentPreview') {
       return value;
@@ -733,6 +750,7 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseParchmentTone = BookshelfDisplaySettingsStore.normalizeParchmentTone(source.bookcaseParchmentTone);
     settings.companionThemeFolderMode =
       BookshelfDisplaySettingsStore.normalizeThemeFolderMode(source.companionThemeFolderMode);
+    settings.companionAudioStyle = BookshelfDisplaySettingsStore.normalizeCompanionAudioStyle(source.companionAudioStyle);
     settings.companionReadingNote = source.companionReadingNote !== false;
     settings.tileCoverFrame = source.tileCoverFrame !== false;
     settings.tileGroupMode = BookshelfDisplaySettingsStore.normalizeTileGroupMode(source.tileGroupMode);

@@ -996,6 +996,9 @@ export struct BookshelfPage {
   /** 书架设置“分组插画”：主题分组插画做成精装书（hardcover，默认）、不用插画只叠组里的书（stack）或只显示插画（image）。 */
   @StorageLink('bookshelfCompanionThemeFolderMode') @Watch('onCompanionStaggerChanged')
   bookshelfCompanionThemeFolderMode: string = 'hardcover';
+  /** 书架设置“有声书展示”：陪伴布局里有声书画成唱片封套（record，默认）或和其他书一样的立体书（book）。 */
+  @StorageLink('bookshelfCompanionAudioStyle') @Watch('onCompanionStaggerChanged')
+  bookshelfCompanionAudioStyle: string = 'record';
   /** 书架设置“显示书籍边框”：关闭后平铺布局的封面没有描边、投影与底色，透明底的主题封面直接放在书架上。 */
   @StorageLink('bookshelfTileCoverFrame') @Watch('onCompanionStaggerChanged') bookshelfTileCoverFrame: boolean = true;
   /** 书架设置“全部页分组”：平铺布局根视图的分组收成书上方一排（row）、和书混排（mixed）或不放（off）。 */
@@ -1321,6 +1324,7 @@ export struct BookshelfPage {
       this.bookshelfBookcaseParchment = settings.bookcaseParchment;
       this.bookshelfBookcaseParchmentTone = settings.bookcaseParchmentTone;
       this.bookshelfCompanionThemeFolderMode = settings.companionThemeFolderMode;
+      this.bookshelfCompanionAudioStyle = settings.companionAudioStyle;
       this.bookshelfCompanionReadingNote = settings.companionReadingNote;
       this.bookshelfTileCoverFrame = settings.tileCoverFrame;
       this.bookshelfGreetingMode = settings.greetingMode;
@@ -2595,6 +2599,7 @@ export struct BookshelfPage {
       `badges_${book.getVariable('shelfHasUpdate')}_${book.origin}_${book.originName}_` +
       `${progressChapterIndex}_${progressPageCount}_cover_${this.shelfCoverRenderVersions.get(book.bookUrl) || 0}_` +
       `stagger_${this.bookshelfCompanionStagger ? '1' : '0'}_shadow_${this.bookshelfCompanionCoverShadow ? '1' : '0'}_` +
+      `audio_${this.bookshelfCompanionAudioStyle}_` +
       `frame_${this.bookshelfTileCoverFrame ? '1' : '0'}${this.shelfTileWidthKey()}`;
   }
 
@@ -11553,7 +11558,7 @@ export struct BookshelfPage {
 
   /** 陪伴布局里的有声书画成唱片封套（封套里滑出半张黑胶），不画成立体书；分组扇形里仍按书画。 */
   isShelfRecord(book: Book): boolean {
-    return this.isCompanionLayout() && BookTypeSupport.isAudio(book);
+    return this.isCompanionLayout() && this.bookshelfCompanionAudioStyle !== 'book' && BookTypeSupport.isAudio(book);
   }
 
   /** 唱片从封套开口滑出来的长度占唱片直径的比例。 */
