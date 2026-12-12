@@ -13328,8 +13328,9 @@ export struct BookshelfPage {
       opening.frameless = false;
       opening.color = this.shelfCasePaper(book);
     }
-    // 书柜里的书脊、抽出来的书都不带主题书框。
-    opening.frame = this.isBookcaseLayout() ? '' : this.activeThemeShelfFrame();
+    // 书柜里抽出来的 3D 书、平面画法的封面、关书时垫着的平面封面都套着主题书框（见 shelfCaseFramedTexture），翻开、
+    // 合上的这张也要套，不然开书起步、关书落地到 3D 书接上之间是一张光封面，框突然出现。羊皮纸书柜的书不套框。
+    opening.frame = this.isBookcaseLayout() && this.shelfCaseParchment() ? '' : this.activeThemeShelfFrame();
     // 翻开的封面放大到整屏，用的是原图；趁阅读页还在建，先在后台解码好，首帧不在主线程解。
     SharedImageBitmaps.warm(opening.cover);
     return opening;
