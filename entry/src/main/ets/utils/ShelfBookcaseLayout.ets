@@ -659,8 +659,13 @@ export class ShelfBookcaseLayout {
     return Math.max(200, Math.floor(viewportWidth - inset));
   }
 
+  /**
+   * 书脊宽 20–38，按哈希的平方取，偏向薄的一头：过半的书不到 25，偶尔一本厚书（真书架的样子）。厚宽比多在
+   * 0.15–0.25，约四分之一够得上精装（见 ShelfBook3dStage.isHardcover）；书名字号随宽度变，最窄时 9.5 仍放得下题签。
+   */
   static spineWidth(book: Book): number {
-    return 27 + ShelfBookcaseLayout.hash(book.bookUrl) % 12;
+    const u = (ShelfBookcaseLayout.hash(book.bookUrl) % 1000) / 999;
+    return 20 + Math.round(18 * u * u);
   }
 
   static spineHeight(book: Book): number {
@@ -676,8 +681,10 @@ export class ShelfBookcaseLayout {
     return 106 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 4) % 18;
   }
 
+  /** 平放的书厚 18–28，和书脊一样偏向薄的一头。 */
   static lieThick(book: Book): number {
-    return 23 + (ShelfBookcaseLayout.hash(book.bookUrl) >>> 12) % 6;
+    const u = ((ShelfBookcaseLayout.hash(book.bookUrl) >>> 12) % 1000) / 999;
+    return 18 + Math.round(10 * u * u);
   }
 
   static decoWidth(deco: string): number {
