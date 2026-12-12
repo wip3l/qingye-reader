@@ -56,7 +56,8 @@ export class BuiltinShelfOrnaments {
     const dir = `${context.filesDir}/builtin_ornaments/v${BUILTIN_ORNAMENT_VERSION}/${themeId}`;
     const list: ThemePackageShelfOrnament[] = [];
     try {
-      fs.mkdirSync(dir, true);
+      // 目录已在时 mkdirSync 会抛“文件已存在”，先看一眼。
+      if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
       for (const spec of specs) {
         const path = `${dir}/${spec.id}.webp`;
         if (!fs.accessSync(path)) {
@@ -72,7 +73,7 @@ export class BuiltinShelfOrnaments {
         list.push(item);
       }
     } catch (e) {
-      console.warn('[BuiltinShelfOrnaments] extract failed:', e);
+      console.warn(`[BuiltinShelfOrnaments] extract failed: ${JSON.stringify(e)}`);
       return [];
     }
     BuiltinShelfOrnaments.cache.set(themeId, list);
