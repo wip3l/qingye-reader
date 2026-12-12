@@ -245,7 +245,8 @@ try {
 } finally { modules.cleanup(); }
 console.log('PASS: comic image pagination, chapter start, 0/100 and chapter boundaries, dual pages, actual progress, failed fetch and mode changes');
 
-// Drive the actual slider/dialog handlers: preview, mode switch and Cancel never commit progress.
+// Drive the actual slider handlers: preview and mode switch never commit; releasing jumps at once (91547249,
+// no confirmation dialog) and the capsule's undo returns to the position before the first jump.
 function pageMethod(name) {
   const match=new RegExp(`^  (?:async )?${name}\\(`,'m').exec(source);
   assert(match,name);
@@ -253,60 +254,65 @@ function pageMethod(name) {
 }
 {
   const savedModes=[],jumps=[];
-  let button=0;
+  let jumpResult=true;
   const context=vm.createContext({
     ReaderQuickJumpModel:M,ReaderInfoBarText:{bookPercent:()=>19.8},
     ReaderSettingsStore:{saveLayoutElementSettings:async(...args)=>savedModes.push(args.at(-1))},
-    SliderChangeMode:{Begin:0,Moving:1,End:2,Click:3},
-    promptAction:{showDialog:async()=>({index:button})},HdsFeedback:{showToast(){}},
+    SliderChangeMode:{Begin:0,Moving:1,End:2,Click:3},HdsFeedback:{showToast(){}},
     animateTo:(_options,action)=>action(),Curve:{EaseOut:0},getContext:()=>({}),console
   });
   vm.runInContext(strip(`class Controls { ${['getMenuChapterDisplayIndex','getMenuPercentDisplay',
-    'setReaderQuickJumpMode','handleMenuChapterSliderChange','confirmMenuChapterJump',
-    'resetMenuChapterPreview','readerQuickJumpPageCount','readerQuickJumpCurrentPageIndex',
-    'getMenuPageDisplayIndex','jumpToMenuPage'].map(pageMethod).join('\n')} }\nglobalThis.Controls=Controls;`),context);
+    'setReaderQuickJumpMode','handleMenuChapterSliderChange','jumpFromMenuSlider','jumpToMenuPage',
+    'performReaderMenuPageJump','runReaderMenuJump','rememberReaderJumpOrigin','clearReaderJumpUndo',
+    'undoReaderQuickJump','resetMenuChapterPreview','readerQuickJumpPageCount','readerQuickJumpCurrentPageIndex',
+    'getMenuPageDisplayIndex'].map(pageMethod).join('\n')} }\nglobalThis.Controls=Controls;`),context);
   const h=new context.Controls();
-  Object.assign(h,{quickJumpBusy:false,menuChapterConfirming:false,quickJumpSerial:0,
+  Object.assign(h,{quickJumpBusy:false,quickJumpSerial:0,showMenu:true,
+    readerJumpUndoChapter:-1,readerJumpUndoOffset:-1,readerJumpUndoRatio:-1,readerJumpCapsuleTarget:-1,
     bookUrl:'book',chapters:Array(240).fill({}),currentChapterIndex:47,currentPageIndex:9,
     readerQuickJumpMode:'chapter',readerPageVisible:true,readerUseChapterQuickJump:true,
     contentPages:Array(20).fill(''),shouldBlockReaderInteraction:()=>false,
     clampChapterIndex:i=>Math.max(0,Math.min(239,i)),getReaderInfoBarContext:()=>({pageIndex:9,pageCount:20}),
-    isReaderNovelContinuousScrollModeActive:()=>false,getPageStartOffset:i=>i*100,
+    isReaderNovelContinuousScrollModeActive:()=>false,isReaderComicModeActive:()=>false,getPageStartOffset:i=>i*100,
+    readerFrontPageCount:()=>0,readerKnownPageStartOffset:()=>-1,getReaderStableReflowOffset:()=>950,
     isCurrentReaderPaginationComplete:()=>true,normalizeReaderSpreadPageIndex:i=>i,
     normalizeReaderQuickJumpPageIndex:i=>i,readerQuickJumpChapterUnit:()=> '章',
     getChapterTitle:()=> 'Chapter',readerPanelSubTextColor:()=> 'gray',accentColor:()=> 'blue',
-    performReaderQuickJump:async(...args)=>{jumps.push(args);return true}
+    performReaderQuickJump:async(...args)=>{jumps.push(args);return jumpResult}
   });
+  const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
   h.handleMenuChapterSliderChange(87,1);
   assert.equal(h.getMenuChapterDisplayIndex(),87);
-  assert.equal(h.currentChapterIndex,47);assert.equal(jumps.length,0);
+  assert.equal(h.currentChapterIndex,47);assert.equal(jumps.length,0,'dragging only previews');
   h.setReaderQuickJumpMode('percent');
   assert.equal(h.menuChapterSliderActive,false);assert.equal(h.currentPageIndex,9);
   assert.deepEqual(savedModes,['percent']);
   h.handleMenuChapterSliderChange(62.6,1);
-  await h.confirmMenuChapterJump(h.getMenuChapterDisplayIndex());
-  assert.equal(jumps.length,0);assert.equal(h.menuChapterSliderActive,false);
-  assert.equal(h.currentChapterIndex,47);
-  button=1;h.handleMenuChapterSliderChange(62.6,1);
-  await h.confirmMenuChapterJump(h.getMenuChapterDisplayIndex());
-  assert.equal(jumps.length,1);assert.equal(jumps[0][0],150);
-  assert(Math.abs(jumps[0][1]-.24)<1e-8);
-  // Page mode: preview keeps the chapter; release asks first, Cancel leaves the page, Confirm jumps inside it.
-  button=0;h.setReaderQuickJumpMode('page');
+  assert.equal(jumps.length,0);assert.equal(h.currentChapterIndex,47);
+  h.handleMenuChapterSliderChange(62.6,2);await settle();
+  assert.equal(jumps.length,1,'release jumps without a confirmation dialog');
+  assert.equal(jumps[0][0],150);assert(Math.abs(jumps[0][1]-.24)<1e-8);
+  assert.equal(h.menuChapterSliderActive,false);assert.equal(h.readerJumpCapsuleTarget,-1);
+  assert.equal(h.readerJumpUndoChapter,47);assert.equal(h.readerJumpUndoOffset,950,'undo remembers the pre-jump offset');
+  // Page mode: preview keeps the chapter; release jumps inside it; the original undo position is kept.
+  h.setReaderQuickJumpMode('page');
   assert.deepEqual(savedModes,['percent','page']);
   h.handleMenuChapterSliderChange(14,1);
   assert.equal(h.getMenuPageDisplayIndex(),14);assert.equal(h.getMenuChapterDisplayIndex(),47);
   assert.equal(jumps.length,1);
-  h.handleMenuChapterSliderChange(14,2);
-  await new Promise(resolve=>setTimeout(resolve,0));
-  assert.equal(jumps.length,1,'Cancel must not jump');
-  assert.equal(h.menuChapterSliderActive,false);assert.equal(h.menuChapterConfirming,false);
-  button=1;h.handleMenuChapterSliderChange(99,2);
-  await new Promise(resolve=>setTimeout(resolve,0));
+  h.handleMenuChapterSliderChange(99,2);await settle();
   assert.equal(jumps.length,2);assert.deepEqual(jumps[1],[47,-1,1900]);
   assert.equal(h.menuChapterSliderActive,false);
-  h.handleMenuChapterSliderChange(9,2);
-  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(h.readerJumpUndoChapter,47,'later jumps keep the first origin');
+  h.handleMenuChapterSliderChange(9,2);await settle();
   assert.equal(jumps.length,2,'current page is a no-op');
+  await h.undoReaderQuickJump();
+  assert.equal(jumps.length,3);assert.equal(jumps[2][0],47);assert.equal(jumps[2][1],-1);
+  assert.equal(jumps[2][5]('x'.repeat(2000)),950,'undo returns to the remembered offset');
+  assert.equal(h.readerJumpUndoChapter,-1,'undo is consumed');
+  jumpResult=false;
+  h.handleMenuChapterSliderChange(3,2);await settle();
+  assert.equal(jumps.length,4);assert.equal(h.readerJumpUndoChapter,-1,'a failed jump leaves no undo');
+  await h.undoReaderQuickJump();assert.equal(jumps.length,4);
 }
-console.log('PASS: preview and mode switch leave position untouched; Cancel resets preview; Confirm commits the frozen target once; page mode jumps inside the chapter');
+console.log('PASS: preview and mode switch leave position untouched; release jumps once without confirmation; page mode jumps inside the chapter; undo returns to the first origin');

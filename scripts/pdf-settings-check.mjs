@@ -72,7 +72,8 @@ test('preference restore is visible without stale cache; a failed save cannot bl
 
 test('production progress saves keep defaults inherited and preserve unrelated per-book preferences', async () => {
   const page = readEtsModule('pages/PdfReadBook.ets');
-  const start = page.indexOf('  private saveProgress(): Promise<void> {');
+  const start = page.search(/^  private saveProgress\(/m); // Takes an optional notifyShelf flag since 5d98910d.
+  assert.ok(start >= 0);
   const method = page.slice(start, page.indexOf('\n  }', start) + 4);
   const variables = new Map([['pdfFitPage', '1'], ['unrelated', 'keep']]);
   let writes = 0;
@@ -87,7 +88,8 @@ test('production progress saves keep defaults inherited and preserve unrelated p
   const reader = new sandbox.Probe();
   Object.assign(reader, { saveTimer: -1, ready: true, book: {}, owner: 'probe', pageIndex: 1,
     continuous: true, doublePage: false, fitPage: true, superResolution: true,
-    customizedPreferences: new Set(), bookUrl: 'local://pdf', saveTask: Promise.resolve() });
+    customizedPreferences: new Set(), bookUrl: 'local://pdf', saveTask: Promise.resolve(), closing: false,
+    reloadRecentReadCard() {} });
   await reader.saveProgress();
   assert.equal(variables.has('pdfContinuous'), false); assert.equal(variables.has('pdfSuperResolution'), false);
   reader.customizedPreferences.add('pdfContinuous'); reader.continuous = false;

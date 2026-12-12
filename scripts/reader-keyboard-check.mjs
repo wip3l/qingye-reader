@@ -43,11 +43,15 @@ assert.equal(corrupt.next, 2069, 'collision falls back to a usable pair');
 
 const source = readEtsModule('pages/ReadBook.ets');
 const handler = source.slice(source.indexOf('  handleReaderKeyboardEvent('), source.indexOf('  presentReaderKeyboardCapture('));
-vm.runInContext(compile(`class ReaderKeyboardHarness { ${handler} } globalThis.Handler = ReaderKeyboardHarness;`), context);
+// 按键翻页经 readerTapTurn 走，阅读尺开着时先移尺（7befda92）。
+const tapTurn = source.slice(source.indexOf('  async readerTapTurn('), source.indexOf('  readingRulerQueue('));
+vm.runInContext(compile(`class ReaderKeyboardHarness { ${handler}\n${tapTurn} } globalThis.Handler = ReaderKeyboardHarness;`), context);
 const page = new context.Handler();
 Object.assign(page, { readerKeyboardSettings: new Settings(), readerKeyboard: new Keyboard(),
   readerPageVisible: true, readerKeyboardSettingsReady: true, chapters: [{}], overlay: false, loading: false,
   readerKeyboardHasOverlay() { return this.overlay; }, shouldBlockReaderInteraction() { return this.loading; },
+  rulerSteps: [], isReadingRulerActive() { return false; },
+  readingRulerStep(direction) { if (this.rulerStepConsumes) this.rulerSteps.push(direction); return !!this.rulerStepConsumes; },
   turns: [], refreshReaderScreenTimeout() {},
   turnNext() { this.turns.push(1); return Promise.resolve(); },
   turnPrev() { this.turns.push(-1); return Promise.resolve(); } });
@@ -85,6 +89,10 @@ send(2050, 0, [], 2); send(2050, 0, [], 3);
 assert.equal(page.turns.length, 5, 'devices have independent held state');
 page.readerKeyboard.reset(); send(2050, 0, [], 2); send(2050, 1, [], 2);
 assert.equal(page.turns.length, 6);
+page.rulerStepConsumes = true; send(2050); send(2050, 1);
+assert.deepEqual(page.rulerSteps, [1], 'reading ruler moves first');
+assert.equal(page.turns.length, 6, 'a key consumed by the reading ruler does not also turn the page');
+page.rulerStepConsumes = false;
 
 // Execute the real dialog event handling, without an ArkUI renderer.
 const dialogSource = readEtsModule('components/reader/ReaderKeyboardCaptureDialog.ets');

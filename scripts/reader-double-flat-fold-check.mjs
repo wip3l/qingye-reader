@@ -28,6 +28,8 @@ function context() {
     drawImage(texture, ...rect) { draws.push({texture, rect, matrix: [...matrix], alpha: this.globalAlpha}); },
     createLinearGradient(...coords) { assert.ok(coords.every(Number.isFinite)); return {addColorStop(t) {
       assert.ok(t >= 0 && t <= 1); }}; },
+    createRadialGradient(...coords) { assert.ok(coords.every(Number.isFinite)); return {addColorStop(t) {
+      assert.ok(t >= 0 && t <= 1); }}; },
     clip(p) { assert.ok(p.points.flat().every(Number.isFinite)); },
     fill() { assert.ok(Number.isFinite(this.globalAlpha)); },
     fillRect(...rect) { assert.ok(rect.every(Number.isFinite)); assert.match(this.fillStyle, /^rgb\(/, 'paper underlay is opaque'); },

@@ -20,7 +20,9 @@ function deferred() {
   const promise = new Promise((r) => { resolve = r; });
   return { promise, resolve };
 }
-const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+// 拿到名额的任务各自再隔一轮事件循环才起步（1aa2f8db），所以一次 tick 要等两轮定时器。
+const macrotask = () => new Promise((resolve) => setTimeout(resolve, 0));
+const tick = async () => { await macrotask(); await macrotask(); };
 
 // 后台 3 张先提交、当前章 6 张随后提交：空闲时后台先拿 2 个，当前章拿其余名额，之后空出的名额都先给当前章。
 {

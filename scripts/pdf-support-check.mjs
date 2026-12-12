@@ -49,7 +49,10 @@ function importHarness(t) {
     writeSync: (fd, content) => fs.writeSync(fd, content), closeSync: file => fs.closeSync(file.fd),
     accessSync: fs.existsSync, statSync: fs.statSync,
     rmdirSync: file => { assert.ok(file.startsWith(`${filesDir}/local_books/`)); fs.rmSync(file, { recursive: true }); },
-    unlinkSync: fs.unlinkSync, readText: async file => fs.readFileSync(file, 'utf8')
+    unlinkSync: fs.unlinkSync, readText: async file => fs.readFileSync(file, 'utf8'),
+    // Revision cleanup goes through DirTrash (since 7d5bebcd): rename to filesDir/.trash_*, delete in background.
+    renameSync: fs.renameSync, listFileSync: fs.readdirSync,
+    rmdir: async file => { assert.ok(file.startsWith(`${filesDir}/.trash_`)); fs.rmSync(file, { recursive: true, force: true }); }
   };
   const sandbox = vm.createContext({ console, fs: platformFs, setTimeout,
     fileUri: { getUriFromPath: file => `file://${file}` },
@@ -67,7 +70,8 @@ function importHarness(t) {
     } }
   });
   vm.runInContext(compile(readEtsModule('model/data/Book.ts')) + '\n' +
-    compile(readEtsModule('core/book/pdf/PdfModels.ts')) + '\n' + compile(readEtsModule('core/book/pdf/PdfBookService.ets')) +
+    compile(readEtsModule('core/book/pdf/PdfModels.ts')) + '\n' + compile(readEtsModule('utils/DirTrash.ets')) + '\n' +
+    compile(readEtsModule('core/book/pdf/PdfBookService.ets')) +
     '\nglobalThis.api = { Book, PdfBookService };', sandbox);
   const book = new sandbox.api.Book();
   book.bookUrl = 'local://pdf-probe'; book.type = 4; book.group = 7; book.durChapterIndex = 2;
@@ -162,7 +166,9 @@ test('leaving the text entry while PDF lookup is pending cannot redirect a diffe
   const method = source.slice(start, source.indexOf('\n  }', start) + 4);
   let resolveBook, queries = 0, redirects = 0;
   const lookup = new Promise(resolve => { resolveBook = resolve; });
-  const sandbox = vm.createContext({ console, getContext: () => ({}),
+  const sandbox = vm.createContext({ console, getContext: () => ({ cacheDir: '/cache' }),
+    // Synchronous setup that now runs before the format lookup; irrelevant to the redirect race.
+    ReaderInputScopes: { load() {} }, ReaderReadingRuler: { load() {} }, ReaderEmojiImages: { bind() {} },
     router: { getParams: () => ({ bookUrl: 'local://pdf' }), replaceUrl: async () => { redirects++; } },
     AppDatabase: { getInstance: () => ({ initWithContext: async () => {}, getBook: () => { queries++; return lookup; } }) },
     LocalBookService: { isPdfBook: () => true },

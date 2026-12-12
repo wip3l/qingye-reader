@@ -17,6 +17,7 @@ const scope=vm.createContext({Promise,Error,Date,Math,JSON,ArrayBuffer,
 });
 function load(path){const source=fs.readFileSync(new URL(path,import.meta.url),'utf8');vm.runInContext(
   stripTypeScriptTypes(source.replace(/^import [^;]*;\r?\n/gm,'').replace(/^export /gm,''),{mode:'strip'}),scope);}
+load('../entry/src/main/ets/platform/HttpTimeouts.ts');
 load('../entry/src/main/ets/account/ComicColorModelDownload.ets');
 const Download=vm.runInContext('ComicColorModelDownload',scope);
 const start=()=>Download.download('alac.ms','/part',3,()=>active,()=>{});
@@ -38,7 +39,8 @@ assert.equal(closed,6,'all opened downloads close their file');
 
 let missing=100, downloads=0, consent=0, dialogs=0;
 Object.assign(scope,{ComicColorModels:{missingBytes:()=>missing,async download(_context,_active,_status,onBytes){downloads++;onBytes(25,100);}},
-  ComicColorizer:{memberAllowed:()=>true},ThemeRuntime:{subTextColor:()=>'',primaryTextColor:()=>''},AppStorage:{get:()=>false}});
+  ComicColorizer:{memberAllowed:()=>true},ThemeRuntime:{subTextColor:()=>'',primaryTextColor:()=>''},AppStorage:{get:()=>false},
+  ThemedDialog:{showDialog:(uiContext,options)=>uiContext.getPromptAction().showDialog(options)}});
 load('../entry/src/main/ets/utils/ComicColorDownloadPrompt.ets');
 const Prompt=vm.runInContext('ComicColorDownloadPrompt',scope);
 const ui={getPromptAction:()=>({async showDialog(){dialogs++;return {index:consent};}})};
