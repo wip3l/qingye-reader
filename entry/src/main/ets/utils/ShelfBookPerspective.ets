@@ -104,6 +104,52 @@ export class ShelfBookPerspective {
   }
 
   /**
+   * 陪伴书架的有声书：一张 size 见方的唱片封套和书一样绕竖轴侧转（右棱离眼睛近），唱片在封套同一平面里从右边
+   * 开口滑出 reach（vp）。封套与唱片排在同一块 (size + reach)×size 的平面上，套同一个 coverMatrix：
+   * 矩阵由封套四角定出，是整张平面的透视，往右伸出去的唱片自然更近、更大一点。舞台宽度算到唱片右端。
+   * angle 为 0 时封套正对着（flat），舞台宽 size + reach，矩阵是单位矩阵、没有 coverQuad。
+   */
+  static sleeve(size: number, angle: number, reach: number, density: number): ShelfBookShape {
+    const key = `sleeve|${size}|${angle}|${reach}|${density}`;
+    const cached = ShelfBookPerspective.cache.get(key);
+    if (cached) return cached;
+
+    const shape = new ShelfBookShape();
+    if (angle <= 0) {
+      shape.flat = true;
+      shape.stageWidth = Math.ceil(size + reach);
+    } else {
+      const radians = angle * Math.PI / 180;
+      const sin = Math.sin(radians);
+      const cos = Math.cos(radians);
+      const camera = size * ShelfBookPerspective.CAMERA_DISTANCE_RATIO;
+      // 以封套右棱为原点：左棱在左后方，唱片右端在右前方。视点对准封套左棱到唱片右端的水平中点。
+      const leftX = -size * cos;
+      const rightX = reach * cos;
+      const leftScale = camera / (camera + size * sin);
+      const rightScale = camera / (camera - reach * sin);
+      const centerX = (leftX + rightX) / 2;
+      const projectedLeft = centerX + (leftX - centerX) * leftScale;
+      const projectedRight = centerX + (rightX - centerX) * rightScale;
+      const edgeX = -projectedLeft;
+      const half = size / 2;
+      shape.stageWidth = Math.ceil(projectedRight - projectedLeft);
+      shape.coverX = Math.round((edgeX - size) / 2);
+      shape.coverQuad = [
+        0, half - half * leftScale,
+        edgeX, 0,
+        edgeX, size,
+        0, half + half * leftScale
+      ];
+      shape.coverMatrix = ShelfBookPerspective.quad(size, size, shape.coverX, 0, leftScale, edgeX, 1, density);
+    }
+
+    if (ShelfBookPerspective.cache.size > 512) ShelfBookPerspective.cache.clear();
+    ShelfBookPerspective.cache.set(key, shape);
+    return shape;
+  }
+
+  /**
    * 书柜里把一本立着的书抽出来：书绕书脊右棱转 turn 度，书脊往左后退成窄窄一条，封面从右棱后面转到正面来；
    * 同时视点从书的半高升到书顶以上（progress 0→1），露出书顶的书页，这样看到的是一本有厚度的书，而不是对折的卡片。
    * 书脊排在 [0, spineWidth]、封面排在 [spineWidth, spineWidth + coverWidth]、书顶那块排在 (0, 0) 起的

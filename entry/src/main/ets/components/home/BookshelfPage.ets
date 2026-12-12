@@ -12,6 +12,7 @@ import { ShelfCaseArrangeStore } from '../../utils/ShelfCaseArrangeStore';
 import { ShelfRefreshCheckStore } from '../../utils/ShelfRefreshCheckStore';
 import { ShelfHintBubble, ShelfOrnamentDrag, ShelfOrnaments } from '../../utils/ShelfOrnaments';
 import { ShelfOrnamentView } from './ShelfOrnamentView';
+import { ShelfRecordDisc } from './ShelfRecordDisc';
 import { AmbientSound } from '../../utils/AmbientSound';
 import { AmbientSoundStyles } from '../../utils/AmbientSoundStyles';
 import { ShelfBook3dStage } from '../../utils/ShelfBook3dStage';
@@ -3456,8 +3457,12 @@ export struct BookshelfPage {
     Stack({ alignContent: Alignment.TopStart }) {
       Stack({ alignContent: Alignment.TopStart }) {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.shelfHardcoverBook(book, '', pose.coverWidth, pose.coverHeight, false, false, pose.angle, pose.depth,
-            true)
+          if (this.isShelfRecord(book)) {
+            this.shelfRecordSleeve(book, '', pose.coverWidth, pose.angle, false, false, true)
+          } else {
+            this.shelfHardcoverBook(book, '', pose.coverWidth, pose.coverHeight, false, false, pose.angle, pose.depth,
+              true)
+          }
         }
         .rotate({ angle: this.tileGroupFlyValue(from.lean, to.lean), centerX: '50%', centerY: '100%' })
       }
@@ -11196,6 +11201,77 @@ export struct BookshelfPage {
   }
 
   /**
+   * 陪伴书架的有声书：方封套（就是封面）里滑出半张黑胶。封套与唱片排在同一块平面上，套 shelfRecordShape 的矩阵，
+   * 和旁边的立体书一样侧转；错落摆放关掉或 angle 为 0 时正对着。封面仍走 coverView（开书动画按原作用域定位），
+   * 角上不标“书/声”类型（形状已经说明是有声书）。唱片心是这本书的封面，在听这本书时转（见 ShelfRecordDisc）。
+   * 舞台挂 _stage 的 id，继续阅读卡片里按它量位置；flying 同 shelfHardcoverBook。
+   */
+  @Builder
+  shelfRecordSleeve(book: Book, idScope: string, size: number, angle: number, animateCovers: boolean = false,
+    selected: boolean = false, flying: boolean = false) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        Stack() {
+          ShelfRecordDisc({
+            bookUrl: flying ? '' : book.bookUrl, discSize: this.shelfRecordDiscSize(size),
+            castRadius: this.bookshelfCompanionCoverShadow ? Math.round(size * 0.08) : 0,
+            castColor: this.appDarkMode ? '#80000000' : '#47281A0D'
+          }) {
+            this.coverView(book, Math.round(this.shelfRecordDiscSize(size) * 0.4),
+              Math.round(this.shelfRecordDiscSize(size) * 0.4), ImageFit.Cover, false, false, '', 0, -1, flying,
+              true, false)
+          }
+        }
+        .position({
+          x: size + this.shelfRecordReach(size) - this.shelfRecordDiscSize(size),
+          y: (size - this.shelfRecordDiscSize(size)) / 2
+        })
+
+        // 封套边缘压在唱片上的一道影。
+        Column()
+          .width(Math.max(6, Math.round(size * 0.12)))
+          .height(this.shelfRecordDiscSize(size) - 6)
+          .position({ x: size - 1, y: (size - this.shelfRecordDiscSize(size)) / 2 + 3 })
+          .borderRadius({ topRight: size, bottomRight: size })
+          .linearGradient({ direction: GradientDirection.Right, colors: [['#8C000000', 0], ['#00000000', 1]] })
+          .hitTestBehavior(HitTestMode.None)
+
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.coverView(book, '100%', '100%', ImageFit.Cover, animateCovers, !flying, idScope, 0, 0, flying,
+            true, true, false)
+          Column()
+            .width('100%')
+            .height('100%')
+            .linearGradient({ angle: 100, colors: [['#38FFFFFF', 0], ['#00FFFFFF', 0.3], ['#00000000', 0.66],
+              ['#3D000000', 1]] })
+            .hitTestBehavior(HitTestMode.None)
+          Column()
+            .width('100%')
+            .height(1)
+            .backgroundColor('#40FFFFFF')
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width(size)
+        .height(size)
+        .borderRadius(2)
+        .border({ width: selected ? 2 : 0, color: this.accentColor() })
+        .backgroundColor(this.shelfHardcoverBoardColor())
+        .clip(true)
+        .shadow(this.shelfHardcoverCoverShadow(size))
+      }
+      .width(size + this.shelfRecordReach(size))
+      .height(size)
+      .position({ x: this.shelfRecordShape(size, angle).coverX, y: 0 })
+      .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
+      .transform(this.shelfRecordShape(size, angle).coverMatrix)
+    }
+    .id(flying ? '' : `${this.shelfCoverElementId(book, idScope)}_stage`)
+    .width(this.shelfRecordShape(size, angle).stageWidth)
+    .height(size + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD)
+    .opacity(!flying && this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl) ? 0 : 1)
+  }
+
+  /**
    * 分组里扇形张开的书比单本书小一圈，张开后两侧只略微探进列间距。
    * 关闭错落摆放时三本书向右上阶梯错开，每本缩小一点，整叠约等于一本书的占位。
    * 错开只有几 vp 时后两本只露出一条细缝，看着像描边错位而不像摞在一起的书。
@@ -11466,11 +11542,76 @@ export struct BookshelfPage {
   }
 
   shelfTileBookCoverWidth(book: Book): number {
+    if (this.isShelfRecord(book)) return this.shelfTileRecordSize();
     return Math.round(this.shelfTileHardcoverWidth() * this.shelfTileBookScale(book));
   }
 
   shelfTileBookCoverHeight(book: Book): number {
+    if (this.isShelfRecord(book)) return this.shelfTileRecordSize();
     return Math.round(this.shelfTileBookCoverWidth(book) / 0.735);
+  }
+
+  /** 陪伴布局里的有声书画成唱片封套（封套里滑出半张黑胶），不画成立体书；分组扇形里仍按书画。 */
+  isShelfRecord(book: Book): boolean {
+    return this.isCompanionLayout() && BookTypeSupport.isAudio(book);
+  }
+
+  /** 唱片从封套开口滑出来的长度占唱片直径的比例。 */
+  static readonly SHELF_RECORD_OUT: number = 0.38;
+
+  shelfRecordDiscSize(size: number): number {
+    return Math.round(size * 0.92);
+  }
+
+  shelfRecordReach(size: number): number {
+    return Math.round(this.shelfRecordDiscSize(size) * BookshelfPage.SHELF_RECORD_OUT);
+  }
+
+  /** 网格里的封套：正对着摆时封套加露出的唱片正好占满一列；唱片都一样大，不跟着书错落高矮。 */
+  shelfTileRecordSize(): number {
+    const column = this.shelfTileColumnWidth() - 4;
+    return Math.max(36, Math.floor(column / (1 + 0.92 * BookshelfPage.SHELF_RECORD_OUT)));
+  }
+
+  /** 继续阅读大卡里的封套：比大书窄一点，给右边的文字留出位置。 */
+  shelfCompanionRecordSize(): number {
+    return Math.round(this.shelfCompanionCoverWidth() * 0.8);
+  }
+
+  /** 封套和书一样侧转（错落摆放关掉、或 angle 为 0 时正对着）。 */
+  shelfRecordShape(size: number, angle: number): ShelfBookShape {
+    return ShelfBookPerspective.sleeve(size, this.bookshelfCompanionStagger ? angle : 0, this.shelfRecordReach(size),
+      this.getUIContext().vp2px(1));
+  }
+
+  /** 网格书或继续阅读卡片里这一本的排版：书按立体书，有声书按封套（大卡里的封套正对着）。 */
+  shelfItemCoverWidth(book: Book, latest: boolean): number {
+    if (latest) return this.isShelfRecord(book) ? this.shelfCompanionRecordSize() : this.shelfCompanionCoverWidth();
+    return this.shelfTileBookCoverWidth(book);
+  }
+
+  shelfItemCoverHeight(book: Book, latest: boolean): number {
+    if (latest) return this.isShelfRecord(book) ? this.shelfCompanionRecordSize() : this.shelfCompanionCoverHeight();
+    return this.shelfTileBookCoverHeight(book);
+  }
+
+  shelfItemTurn(book: Book, latest: boolean): number {
+    if (latest) return this.isShelfRecord(book) ? 0 : 36;
+    return this.shelfTileBookTurn(book);
+  }
+
+  shelfItemDepth(book: Book, latest: boolean): number {
+    return latest ? 0.24 : this.shelfTileBookDepth(book);
+  }
+
+  shelfItemShapeOf(book: Book, coverWidth: number, coverHeight: number, angle: number, depth: number): ShelfBookShape {
+    if (this.isShelfRecord(book)) return this.shelfRecordShape(coverWidth, angle);
+    return this.shelfBookShape(coverWidth, coverHeight, angle, depth);
+  }
+
+  shelfItemShape(book: Book, latest: boolean): ShelfBookShape {
+    return this.shelfItemShapeOf(book, this.shelfItemCoverWidth(book, latest), this.shelfItemCoverHeight(book, latest),
+      this.shelfItemTurn(book, latest), this.shelfItemDepth(book, latest));
   }
 
   /** 平铺封面的圆角：不显示边框时收小一点，普通封面看起来更像一张书皮。 */
@@ -11492,8 +11633,17 @@ export struct BookshelfPage {
   @Builder
   shelfCompanionHeroCard(book: Book, pageKey: string) {
     Row({ space: AppSpacing.XXL }) {
-      this.shelfHardcoverBook(book, this.shelfCoverScope(pageKey, true), this.shelfCompanionCoverWidth(),
-        this.shelfCompanionCoverHeight(), false, false, 36, 0.24)
+      if (this.isShelfRecord(book)) {
+        // 有声书：封套正对着、唱片抽出来一截，封套底边和大书的书底对齐。
+        Stack({ alignContent: Alignment.BottomStart }) {
+          this.shelfRecordSleeve(book, this.shelfCoverScope(pageKey, true), this.shelfCompanionRecordSize(), 0)
+        }
+        .width(this.shelfRecordShape(this.shelfCompanionRecordSize(), 0).stageWidth)
+        .height(this.shelfCompanionCoverHeight() + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD)
+      } else {
+        this.shelfHardcoverBook(book, this.shelfCoverScope(pageKey, true), this.shelfCompanionCoverWidth(),
+          this.shelfCompanionCoverHeight(), false, false, 36, 0.24)
+      }
 
       Column() {
         Text(this.shelfTileBookDisplayName(book))
@@ -11954,13 +12104,17 @@ export struct BookshelfPage {
         Stack({ alignContent: Alignment.TopStart }) {
           // 书底对齐在同一条线上，高矮与斜靠各不相同，排出来错落一些。
           Stack() {
-            this.shelfHardcoverBook(book, this.shelfCoverScope(pageKey, false), this.shelfTileBookCoverWidth(book),
-              this.shelfTileBookCoverHeight(book), true, this.isBookSelected(book.bookUrl),
-              this.shelfTileBookTurn(book), this.shelfTileBookDepth(book))
+            if (this.isShelfRecord(book)) {
+              this.shelfRecordSleeve(book, this.shelfCoverScope(pageKey, false), this.shelfTileBookCoverWidth(book),
+                this.shelfTileBookTurn(book), true, this.isBookSelected(book.bookUrl))
+            } else {
+              this.shelfHardcoverBook(book, this.shelfCoverScope(pageKey, false), this.shelfTileBookCoverWidth(book),
+                this.shelfTileBookCoverHeight(book), true, this.isBookSelected(book.bookUrl),
+                this.shelfTileBookTurn(book), this.shelfTileBookDepth(book))
+            }
           }
           .position({
-            x: Math.round((this.shelfTileColumnWidth() - this.shelfBookShape(this.shelfTileBookCoverWidth(book),
-              this.shelfTileBookCoverHeight(book), this.shelfTileBookTurn(book), this.shelfTileBookDepth(book)).stageWidth) / 2),
+            x: Math.round((this.shelfTileColumnWidth() - this.shelfItemShape(book, false).stageWidth) / 2),
             y: this.shelfTileHardcoverHeight() - this.shelfTileBookCoverHeight(book)
           })
           .rotate({ angle: this.shelfTileBookLean(book), centerX: '50%', centerY: '100%' })
@@ -11996,7 +12150,14 @@ export struct BookshelfPage {
       }
 
       Row({ space: AppSpacing.XS }) {
-        Text(this.shelfTileBookDisplayName(book))
+        if (this.isShelfRecord(book)) {
+          // 唱片封套不再标“声”，书名前带一个小耳机标。
+          Text() {
+            SymbolSpan($r('sys.symbol.headphones'))
+              .fontSize(11)
+              .fontColor([this.accentColor()])
+            Span(` ${this.shelfTileBookDisplayName(book)}`)
+          }
           .fontSize(AppFontSize.CAPTION)
           .lineHeight(18)
           .height(36)
@@ -12007,6 +12168,19 @@ export struct BookshelfPage {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .wordBreak(WordBreak.BREAK_WORD)
           .layoutWeight(1)
+        } else {
+          Text(this.shelfTileBookDisplayName(book))
+            .fontSize(AppFontSize.CAPTION)
+            .lineHeight(18)
+            .height(36)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primaryTextColor())
+            .textShadow(this.shelfTextHalo())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .wordBreak(WordBreak.BREAK_WORD)
+            .layoutWeight(1)
+        }
       }
       .width('100%')
       .height(36)
@@ -12415,10 +12589,8 @@ export struct BookshelfPage {
    */
   shelfOpeningCoverQuad(ui: UIContext, book: Book, pageKey: string, latest: boolean): number[] | undefined {
     if (!this.isCompanionLayout() || !this.bookshelfCompanionStagger) return undefined;
-    const coverWidth = latest ? this.shelfCompanionCoverWidth() : this.shelfTileBookCoverWidth(book);
-    const coverHeight = latest ? this.shelfCompanionCoverHeight() : this.shelfTileBookCoverHeight(book);
-    const shape = latest ? this.shelfBookShape(coverWidth, coverHeight, 36, 0.24) :
-      this.shelfBookShape(coverWidth, coverHeight, this.shelfTileBookTurn(book), this.shelfTileBookDepth(book));
+    const coverHeight = this.shelfItemCoverHeight(book, latest);
+    const shape = this.shelfItemShape(book, latest);
     if (shape.flat || shape.coverQuad.length !== 8) return undefined;
     const coverId = this.shelfCoverElementId(book, this.shelfCoverScope(pageKey, latest));
     let anchor: componentUtils.ComponentInfo | undefined = undefined;
@@ -12476,9 +12648,7 @@ export struct BookshelfPage {
     opening.boundsHeight = landing[3];
     opening.lean = lean;
     opening.turned = true;
-    const coverWidth = latest ? this.shelfCompanionCoverWidth() : this.shelfTileBookCoverWidth(book);
-    const coverHeight = latest ? this.shelfCompanionCoverHeight() : this.shelfTileBookCoverHeight(book);
-    opening.coverAspect = coverWidth / coverHeight;
+    opening.coverAspect = this.shelfItemCoverWidth(book, latest) / this.shelfItemCoverHeight(book, latest);
   }
 
   /**
@@ -12819,12 +12989,12 @@ export struct BookshelfPage {
       const anchor = this.measureTileGroupRect(`${coverId}${latest ? '_stage' : '_slot'}`);
       if (!anchor) continue;
       const pose = new TileGroupBookPose();
-      pose.coverWidth = latest ? this.shelfCompanionCoverWidth() : this.shelfTileBookCoverWidth(book);
-      pose.coverHeight = latest ? this.shelfCompanionCoverHeight() : this.shelfTileBookCoverHeight(book);
-      pose.angle = latest ? 36 : this.shelfTileBookTurn(book);
-      pose.depth = latest ? 0.24 : this.shelfTileBookDepth(book);
+      pose.coverWidth = this.shelfItemCoverWidth(book, latest);
+      pose.coverHeight = this.shelfItemCoverHeight(book, latest);
+      pose.angle = this.shelfItemTurn(book, latest);
+      pose.depth = this.shelfItemDepth(book, latest);
       if (pose.coverWidth <= 0 || pose.coverHeight <= 0) continue;
-      const shape = this.shelfBookShape(pose.coverWidth, pose.coverHeight, pose.angle, pose.depth);
+      const shape = this.shelfItemShapeOf(book, pose.coverWidth, pose.coverHeight, pose.angle, pose.depth);
       pose.stageX = anchor.x;
       pose.stageY = anchor.y;
       if (!latest) {
@@ -13095,7 +13265,7 @@ export struct BookshelfPage {
   @Builder
   coverView(book: Book, width: Length, height: Length, imageFit: ImageFit, animateCovers: boolean = true, measure: boolean = true,
     idScope: string = '', radius: number = 8, spineInset: number = -1, syncDecode: boolean = false,
-    backdrop: boolean = true, badges: boolean = true) {
+    backdrop: boolean = true, badges: boolean = true, typeBadge: boolean = true) {
     Stack() {
       if (this.shouldUseThemeBookCoverFor(book)) {
         if ((this.activeThemeBookCovers(book).length === 1 || !animateCovers) &&
@@ -13265,7 +13435,7 @@ export struct BookshelfPage {
       if (badges) {
         BookshelfCoverBadges({
           configuration: this.bookshelfCoverBadges,
-          typeLabel: this.bookTypeBadgeText(book), typeColor: this.bookTypeBadgeColor(book),
+          typeLabel: typeBadge ? this.bookTypeBadgeText(book) : '', typeColor: this.bookTypeBadgeColor(book),
           sourceText: LocalBookService.isLocalBook(book) ? '本地' : (book.originName || book.origin || '').trim(),
           unreadCount: book.totalChapterNum > 0 ? book.getUnreadChapterNum() : 0,
           updated: this.hasShelfBookUpdate(book), pinned: book.isPinned, offline: this.hasOfflineContent(book),

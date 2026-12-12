@@ -130,7 +130,8 @@ export struct BookshelfCoverBadges {
       if (item === 'update') return this.updated;
       if (item === 'source') return this.sourceText.length > 0;
       if (item === 'unread') return BookshelfCoverBadgeSettings.unreadText(this.unreadCount).length > 0;
-      return item === 'type';
+      // 类型标传空串时不标（陪伴书架的唱片封套，形状已经说明是有声书）。
+      return item === 'type' && this.typeLabel.length > 0;
     });
     // 红点和“新”在同一角时只留红点：都是“有新章节”的意思。
     if (this.unreadDot() && visible.indexOf('unread') >= 0 && visible.indexOf('update') >= 0) {
