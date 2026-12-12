@@ -344,7 +344,7 @@ assert(reader.includes('readerV2TtsHighlightRects(') && reader.includes('this.re
 const ruleHits = read('entry/src/main/ets/core/reader/ReaderRegexRuleHits.ts');
 assert(reader.includes('ReaderRegexRuleHits.collect(') && regexSettings.includes('ReaderRegexRuleHits.collect(') &&
   regexSettings.includes('ReaderRegexRuleHits.ranges('), 'Regex rule hits must use the shared ReaderRegexRuleHits');
-assert(ruleHits.includes('if (start >= text.length) break;') &&
+assert(ruleHits.includes('if (start >= window.length) break;') &&
   ruleHits.includes('regex.lastIndex = Math.max(regex.lastIndex + 1, start + 1)'),
   'Zero-length regex guard is missing');
 
