@@ -4,6 +4,7 @@ import { Context } from '@kit.AbilityKit';
 import { fileUri } from '../platform/FileUri';
 import { ShelfCustomOrnament, ShelfOrnaments } from './ShelfOrnaments';
 import { BookshelfDisplaySettingsStore } from './BookshelfDisplaySettingsStore';
+import { CloudThemeChange } from '../account/CloudThemeChange';
 
 class StoredCustomOrnament {
   id: string = '';
@@ -15,6 +16,7 @@ class StoredCustomOrnament {
   dimInDark: boolean = true;
   source: string = 'image';
   createdAt: number = 0;
+  updatedAt: number = 0;
 }
 
 class StoredCustomOrnamentList {
@@ -24,7 +26,8 @@ class StoredCustomOrnamentList {
 
 /**
  * 用户上传的书柜摆件名单：filesDir/shelf_ornaments/ornaments.json 加同目录下每件一张 PNG。
- * 整个目录进本地备份（AppDataBackupService.ASSET_DIRS），不进云同步。
+ * 整个目录进本地备份（AppDataBackupService.ASSET_DIRS）；终身超级会员另由 CloudOrnamentSync 一件一个文件云同步，
+ * 本机加、改、删都通知它稍后对账。
  * 读进来后交给 ShelfOrnaments.setCustoms，并把 AppStorage 的 shelfCustomOrnamentRevision 加一，
  * 书柜、设置页、摆件本身都看这个修订号重画。
  */
@@ -34,17 +37,33 @@ export class ShelfCustomOrnamentStore {
   private static readonly INDEX_FILE: string = 'ornaments.json';
   private static readonly EFFECTS: string[] = ['none', 'sway', 'hop'];
   private static readonly SOURCES: string[] = ['image', 'svg', 'cutout', 'theme'];
+  /**
+   * 名单最多读这么多件。自己添加最多 CUSTOM_MAX 件，但两台设备云同步合并后可能超过，那时全部保留、
+   * 删到 CUSTOM_MAX 以下才能再加；这里只防名单文件被写坏后无限多。
+   */
+  static readonly HARD_MAX: number = ShelfOrnaments.CUSTOM_MAX * 4;
+  private static loaded: boolean = false;
+  /** 名单文件在但读不出来：这时云同步不能按“本机没有”去删云端的，见 ready()。 */
+  private static broken: boolean = false;
 
   static dir(context: Context): string {
     return `${context.filesDir}/${ShelfCustomOrnamentStore.DIR_NAME}`;
   }
 
+  /** 云同步对账前调用：名单读过了才算数；读不出来（文件坏了）返回 false，这一轮不同步摆件。 */
+  static async ready(context: Context): Promise<boolean> {
+    if (!ShelfCustomOrnamentStore.loaded) await ShelfCustomOrnamentStore.load(context);
+    return !ShelfCustomOrnamentStore.broken;
+  }
+
   static async load(context: Context): Promise<ShelfCustomOrnament[]> {
     const dir = ShelfCustomOrnamentStore.dir(context);
     const list: ShelfCustomOrnament[] = [];
+    let broken = false;
     try {
       const path = `${dir}/${ShelfCustomOrnamentStore.INDEX_FILE}`;
       if (fs.accessSync(path)) {
+        broken = true;
         const parsed = JSON.parse(fs.readTextSync(path)) as StoredCustomOrnamentList;
         const items: StoredCustomOrnament[] = Array.isArray(parsed?.items) ? parsed.items : [];
         for (const raw of items) {
@@ -54,12 +73,15 @@ export class ShelfCustomOrnamentStore {
           if (!fs.accessSync(imagePath)) continue;
           item.uri = fileUri.getUriFromPath(imagePath);
           list.push(item);
-          if (list.length >= ShelfOrnaments.CUSTOM_MAX) break;
+          if (list.length >= ShelfCustomOrnamentStore.HARD_MAX) break;
         }
+        broken = false;
       }
     } catch (e) {
       console.warn('读取自定义摆件失败:', e);
     }
+    ShelfCustomOrnamentStore.loaded = true;
+    ShelfCustomOrnamentStore.broken = broken;
     ShelfCustomOrnamentStore.apply(list);
     return list;
   }
@@ -71,11 +93,13 @@ export class ShelfCustomOrnamentStore {
     const item = ShelfCustomOrnamentStore.copyItem(draft);
     item.id = ShelfCustomOrnamentStore.newId(list);
     item.createdAt = Date.now();
+    item.updatedAt = item.createdAt;
     item.file = ShelfCustomOrnamentStore.storeImage(context, item.id, tempPng);
     item.uri = fileUri.getUriFromPath(`${ShelfCustomOrnamentStore.dir(context)}/${item.file}`);
     list.push(item);
     await ShelfCustomOrnamentStore.save(context, list);
     ShelfCustomOrnamentStore.apply(list);
+    CloudThemeChange.notify();
     return item;
   }
 
@@ -114,6 +138,7 @@ export class ShelfCustomOrnamentStore {
     const item = ShelfCustomOrnamentStore.copyItem(changed);
     item.id = list[index].id;
     item.createdAt = list[index].createdAt;
+    item.updatedAt = Date.now();
     item.file = list[index].file;
     if (tempPng) {
       const previous = list[index].file;
@@ -124,9 +149,10 @@ export class ShelfCustomOrnamentStore {
     list[index] = item;
     await ShelfCustomOrnamentStore.save(context, list);
     ShelfCustomOrnamentStore.apply(list);
+    CloudThemeChange.notify();
   }
 
-  static async remove(context: Context, id: string): Promise<void> {
+  static async remove(context: Context, id: string, fromCloud: boolean = false): Promise<void> {
     const list = ShelfOrnaments.customs().slice();
     const found = list.find((item: ShelfCustomOrnament): boolean => item.id === id);
     if (!found) return;
@@ -134,12 +160,60 @@ export class ShelfCustomOrnamentStore {
     await ShelfCustomOrnamentStore.save(context, next);
     ShelfCustomOrnamentStore.apply(next);
     ShelfCustomOrnamentStore.removeFile(context, found.file);
+    if (!fromCloud) CloudThemeChange.notify();
   }
 
   /** 删掉这件，并把它从摆出的摆件和记下的位置里去掉。 */
-  static async removeAndForget(context: Context, id: string): Promise<void> {
-    await ShelfCustomOrnamentStore.remove(context, id);
+  static async removeAndForget(context: Context, id: string, fromCloud: boolean = false): Promise<void> {
+    await ShelfCustomOrnamentStore.remove(context, id, fromCloud);
     await ShelfCustomOrnamentStore.setShown(context, id, false);
+  }
+
+  /**
+   * 云端下载来的一件：同 id 的换掉，没有就加上（不受 CUSTOM_MAX 限制，合并后多出来的照留）。
+   * 修改时间沿用云端的，这样两边算出来的指纹一样，不会再传回去。摆不摆、摆在哪随书架设置的数据同步走，这里不动。
+   */
+  static async putFromCloud(context: Context, incoming: ShelfCustomOrnament, png: string): Promise<boolean> {
+    const list = ShelfOrnaments.customs().slice();
+    const index = list.findIndex((item: ShelfCustomOrnament): boolean => item.id === incoming.id);
+    if (index < 0 && list.length >= ShelfCustomOrnamentStore.HARD_MAX) return false;
+    const item = ShelfCustomOrnamentStore.copyItem(incoming);
+    item.file = ShelfCustomOrnamentStore.storeImage(context, item.id, png);
+    item.uri = fileUri.getUriFromPath(`${ShelfCustomOrnamentStore.dir(context)}/${item.file}`);
+    const previous = index >= 0 ? list[index].file : '';
+    if (index >= 0) list[index] = item;
+    else list.push(item);
+    await ShelfCustomOrnamentStore.save(context, list);
+    ShelfCustomOrnamentStore.apply(list);
+    if (previous && previous !== item.file) ShelfCustomOrnamentStore.removeFile(context, previous);
+    return true;
+  }
+
+  /** 这件的图在本机的路径；没有时为空。 */
+  static imagePath(context: Context, item: ShelfCustomOrnament): string {
+    return item.file ? `${ShelfCustomOrnamentStore.dir(context)}/${item.file}` : '';
+  }
+
+  /** 修改时间：旧数据没记就用添加时间。 */
+  static modifiedAt(item: ShelfCustomOrnament): number {
+    return item.updatedAt > 0 ? item.updatedAt : item.createdAt;
+  }
+
+  /** 校验并规整云端摆件文件里的一件；不合规返回 null。 */
+  static fromStored(raw: Object): ShelfCustomOrnament | null {
+    const parsed = raw as StoredCustomOrnament;
+    const draft = new StoredCustomOrnament();
+    draft.id = parsed.id;
+    draft.name = parsed.name;
+    draft.file = 'cloud.png';
+    draft.aspect = parsed.aspect;
+    draft.height = parsed.height;
+    draft.effect = parsed.effect;
+    draft.dimInDark = parsed.dimInDark;
+    draft.source = parsed.source;
+    draft.createdAt = parsed.createdAt;
+    draft.updatedAt = parsed.updatedAt;
+    return ShelfCustomOrnamentStore.sanitize(draft);
   }
 
   /** 摆出或收起一件（新加的一件默认摆出）。 */
@@ -168,6 +242,7 @@ export class ShelfCustomOrnamentStore {
     item.dimInDark = source.dimInDark !== false;
     item.source = ShelfCustomOrnamentStore.SOURCES.includes(source.source) ? source.source : 'image';
     item.createdAt = source.createdAt;
+    item.updatedAt = source.updatedAt;
     return item;
   }
 
@@ -186,6 +261,7 @@ export class ShelfCustomOrnamentStore {
     draft.dimInDark = raw.dimInDark !== false;
     draft.source = typeof raw.source === 'string' ? raw.source : 'image';
     draft.createdAt = Number(raw.createdAt) || 0;
+    draft.updatedAt = Number(raw.updatedAt) || 0;
     return ShelfCustomOrnamentStore.copyItem(draft);
   }
 
@@ -210,6 +286,7 @@ export class ShelfCustomOrnamentStore {
       row.dimInDark = item.dimInDark;
       row.source = item.source;
       row.createdAt = item.createdAt;
+      row.updatedAt = item.updatedAt;
       return row;
     });
     // 先写临时文件再改名，写到一半退出也不会把名单弄坏。

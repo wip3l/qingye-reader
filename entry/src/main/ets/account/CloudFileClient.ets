@@ -30,7 +30,9 @@ export class CloudFileClient {
   }
   static pause(): void { CloudFileClient.paused = true; }
   /** 走云文件的类型：书籍、字体和自定义主题；书源等配置走数据同步。 */
-  static isFileKind(kind: string): boolean { return kind === 'BOOK' || kind === 'FONT' || kind === 'THEME'; }
+  static isFileKind(kind: string): boolean {
+    return kind === 'BOOK' || kind === 'FONT' || kind === 'THEME' || kind === 'ORNAMENT';
+  }
   static async summary(): Promise<CloudFileSummary> {
     return JSON.parse(await AccountCommerceApi.cloudRequest('/summary', 'GET', '', AccountSessionStore.token())) as CloudFileSummary;
   }

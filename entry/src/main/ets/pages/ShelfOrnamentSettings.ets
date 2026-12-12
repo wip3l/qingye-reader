@@ -23,6 +23,8 @@ import { AmbientSoundStyles } from '../utils/AmbientSoundStyles';
  * （哪一种自然声、音量、朗读和听书时怎么处理）。设置都存在书架显示设置里，改了立刻生效。
  * “我的摆件”是用户自己上传的（图片、SVG 或照片抠图），最多 ShelfOrnaments.CUSTOM_MAX 件：
  * 点一下摆出或收起，长按调整、换图或删除；添加和调整都在 ShelfCustomOrnamentEdit 页。
+ * 终身超级会员打开数据同步的“书柜摆件”后随云同步（CloudOrnamentSync）；两台设备合并后超过上限时全部保留，
+ * 删到上限以下才出现“添加”。
  * “本主题摆件”是当前主题自带的（主题包或内置专属主题，见 ShelfThemeOrnaments），只在主题带了摆件时出现：点一下摆出或收起，
  * 长按可以留一份到“我的摆件”。应用主题时不会自动摆出，也不提示。
  */
@@ -43,6 +45,9 @@ struct ShelfOrnamentSettingsPage {
   @StorageProp('ambientSoundPreview') soundPreview: string = '';
   @StorageProp('ambientSoundPreparing') soundPreparing: boolean = false;
   @StorageProp('shelfCustomOrnamentRevision') customRevision: number = 0;
+  @StorageProp('accountMembershipSku') membershipSku: string = '';
+  @StorageProp('cloudSyncEnabled') cloudSyncEnabled: boolean = false;
+  @StorageProp('cloudSyncShelfOrnamentsEnabled') ornamentSyncEnabled: boolean = true;
 
   aboutToAppear(): void {
     this.syncBars();
@@ -85,6 +90,22 @@ struct ShelfOrnamentSettingsPage {
     this.update((settings: BookshelfDisplaySettings): void => {
       settings.bookcaseDecorPieces = ShelfOrnaments.toggle(settings.bookcaseDecorPieces, kind, on);
     });
+  }
+
+  /** 云同步合并后超过上限：全部保留，删到上限以下才能再加。 */
+  overLimitNote(): string {
+    const count = this.customIds().length;
+    return count > ShelfOrnaments.CUSTOM_MAX ?
+      `和其他设备同步后现在有 ${count} 件，删到 ${ShelfOrnaments.CUSTOM_MAX} 件以下才能再添加。` : '';
+  }
+
+  /** 摆件云同步只给终身超级会员，开关在数据同步页。 */
+  syncNote(): string {
+    if (this.membershipSku !== 'SUPER_LIFETIME') return '图片只存在这台设备上，会进本地备份；终身超级会员可以云同步。';
+    if (!this.cloudSyncEnabled || !this.ornamentSyncEnabled) {
+      return '图片只存在这台设备上，会进本地备份；在“数据同步”里打开“书柜摆件”可以云同步。';
+    }
+    return '图片会云同步到你登录的其他设备，也会进本地备份。';
   }
 
   customIds(): string[] {
@@ -343,7 +364,7 @@ struct ShelfOrnamentSettingsPage {
     .borderRadius(ThemeRuntime.cardRadius())
     .backgroundColor(this.cardColor())
     Text(`可以用透明底的 PNG、WebP、SVG，或者从照片里抠出主体，最多 ${ShelfOrnaments.CUSTOM_MAX} 件。` +
-      '长按自己的摆件可以调整、换图或删除。图片只存在这台设备上，会进本地备份，不跟云同步。')
+      `长按自己的摆件可以调整、换图或删除。${this.overLimitNote()}${this.syncNote()}`)
       .fontSize(AppFontSize.CAPTION)
       .fontColor(this.subTextColor())
       .width('100%')

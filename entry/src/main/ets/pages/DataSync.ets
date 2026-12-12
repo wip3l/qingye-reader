@@ -51,6 +51,7 @@ struct DataSyncPage {
   @State localBooksEnabled: boolean = true;
   @State customFontsEnabled: boolean = true;
   @State customThemesEnabled: boolean = true;
+  @State shelfOrnamentsEnabled: boolean = true;
   @State readingDataEnabled: boolean = true;
   @State bookSourcesEnabled: boolean = true;
   @State readingPreferencesEnabled: boolean = true;
@@ -168,6 +169,7 @@ struct DataSyncPage {
         this.fileSyncRow('本地书籍', '同步加入书架的本地书籍文件', 'BOOK')
         this.fileSyncRow('自定义字体', '同步导入的自定义字体文件', 'FONT')
         this.fileSyncRow('自定义主题', '同步自定义主题用到的图片、启动封面和预览图', 'THEME')
+        this.fileSyncRow('书柜摆件', '同步自己添加的书柜摆件', 'ORNAMENT')
         SettingSwitchRow({
           title: '阅读数据',
           description: this.webParseEnabled ? '书架、分组、进度、书签与统计；本地书只同步进度和统计' :
@@ -655,7 +657,7 @@ struct DataSyncPage {
   async promptSuperMembership(): Promise<void> {
     const result = await ThemedDialog.showDialog(this.getUIContext(), {
       title: '终身超级会员专享',
-      message: '本地书籍、自定义字体和自定义主题同步仅限终身超级会员，请开通或升级为终身超级会员。',
+      message: '本地书籍、自定义字体、自定义主题和书柜摆件同步仅限终身超级会员，请开通或升级为终身超级会员。',
       buttons: [
         { text: '取消', color: this.subTextColor() },
         { text: '开通或升级', color: this.accentColor() }
@@ -666,12 +668,14 @@ struct DataSyncPage {
 
   fileScopeEnabled(kind: string): boolean {
     if (kind === 'BOOK') return this.localBooksEnabled;
+    if (kind === 'ORNAMENT') return this.shelfOrnamentsEnabled;
     return kind === 'FONT' ? this.customFontsEnabled : this.customThemesEnabled;
   }
 
   applyFileScope(kind: string, value: boolean): void {
     if (kind === 'BOOK') this.localBooksEnabled = value;
     else if (kind === 'FONT') this.customFontsEnabled = value;
+    else if (kind === 'ORNAMENT') this.shelfOrnamentsEnabled = value;
     else this.customThemesEnabled = value;
   }
 
@@ -862,6 +866,7 @@ struct DataSyncPage {
     settings.localBooksEnabled = this.localBooksEnabled;
     settings.customFontsEnabled = this.customFontsEnabled;
     settings.customThemesEnabled = this.customThemesEnabled;
+    settings.shelfOrnamentsEnabled = this.shelfOrnamentsEnabled;
     settings.readingDataEnabled = this.readingDataEnabled;
     settings.bookSourcesEnabled = this.bookSourcesEnabled;
     settings.readingPreferencesEnabled = this.readingPreferencesEnabled;
@@ -881,6 +886,7 @@ struct DataSyncPage {
     this.localBooksEnabled = settings.localBooksEnabled;
     this.customFontsEnabled = settings.customFontsEnabled;
     this.customThemesEnabled = settings.customThemesEnabled;
+    this.shelfOrnamentsEnabled = settings.shelfOrnamentsEnabled;
     this.readingDataEnabled = settings.readingDataEnabled;
     this.bookSourcesEnabled = settings.bookSourcesEnabled;
     this.readingPreferencesEnabled = settings.readingPreferencesEnabled;

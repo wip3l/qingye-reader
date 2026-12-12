@@ -8,6 +8,7 @@ import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { CloudFileClient } from '../account/CloudFileClient';
 import { CloudAutoSync } from '../account/CloudAutoSync';
 import { CloudThemeSync } from '../account/CloudThemeSync';
+import { CloudOrnamentSync } from '../account/CloudOrnamentSync';
 import { AppThemeSettingsStore } from '../utils/AppThemeSettingsStore';
 import { CustomThemeSchemeStore } from '../utils/CustomThemeSchemeStore';
 import { CloudFontImport } from '../account/CloudFontImport';
@@ -52,6 +53,8 @@ struct CloudFilesPage {
   /** 自定义主题的云端文件（主题包与方案图片），合成一行显示。 */
   @State themeFiles: CloudFileItem[] = [];
   @State themeCount: number = 0;
+  /** 书柜摆件的云端文件（一件一个），也合成一行显示。 */
+  @State ornamentFiles: CloudFileItem[] = [];
   /** 本机隐私书架里的书对应的云文件 id：列表里书名打成圆点，见 privateDisplayName。 */
   @State privateFileIds: string[] = [];
   /** 隐私书的云文件编号与文件指纹（只在本机，别的设备照常显示书名）。 */
@@ -112,7 +115,11 @@ struct CloudFilesPage {
       if (this.themeFiles.length > 0) {
         this.themeRow()
       }
-      if (this.summary.configured && this.files.length === 0 && this.themeFiles.length === 0) {
+      if (this.ornamentFiles.length > 0) {
+        this.ornamentRow()
+      }
+      if (this.summary.configured && this.files.length === 0 && this.themeFiles.length === 0 &&
+        this.ornamentFiles.length === 0) {
         Text('云端还没有文件')
           .fontSize(AppFontSize.BODY)
           .fontColor(ThemeRuntime.subTextColor(this.dark))
@@ -131,7 +138,7 @@ struct CloudFilesPage {
           .padding(AppSpacing.LG)
           .onClick(() => { this.more() })
       }
-      Text('此处管理书籍、字体和自定义主题文件。同步配置通过数据同步自动保存，无需在这里上传；其占用计入共用的 1GB 空间。每个北京时间自然月有 1GB 文件下载额度，每月1日零点重置，未用不结转。短时重试复用下载授权，过期后重新下载会再次计量。上传中和待清理的文件仍占用空间。')
+      Text('此处管理书籍、字体、自定义主题和书柜摆件文件。同步配置通过数据同步自动保存，无需在这里上传；其占用计入共用的 1GB 空间。每个北京时间自然月有 1GB 文件下载额度，每月1日零点重置，未用不结转。短时重试复用下载授权，过期后重新下载会再次计量。上传中和待清理的文件仍占用空间。')
         .fontSize(AppFontSize.CAPTION)
         .lineHeight(18)
         .fontColor(ThemeRuntime.subTextColor(this.dark))
@@ -155,7 +162,7 @@ struct CloudFilesPage {
             .fontSize(AppFontSize.BODY_LARGE)
             .fontWeight(FontWeight.Bold)
             .fontColor(MembershipIcons.cardTextColor(this.dark))
-          Text(this.summary.eligible ? '书籍 · 字体 · 自定义主题' : '需要有效的终身超级会员')
+          Text(this.summary.eligible ? '书籍 · 字体 · 自定义主题 · 书柜摆件' : '需要有效的终身超级会员')
             .fontSize(AppFontSize.CAPTION)
             .fontColor(MembershipIcons.cardSubTextColor(this.dark))
         }
@@ -436,6 +443,67 @@ struct CloudFilesPage {
     .backgroundColor(ThemeRuntime.cardColor(this.dark))
   }
 
+  @Builder
+  ornamentRow() {
+    Row({ space: AppSpacing.LG }) {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph($r('sys.symbol.alarm'))
+          .fontSize(22)
+          .fontColor([ThemeRuntime.accentColor(this.dark)])
+      }
+      .width(40)
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(ThemeRuntime.inputColor(this.dark))
+      Column({ space: AppSpacing.XXS }) {
+        Text('书柜摆件')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(ThemeRuntime.primaryTextColor(this.dark))
+        Text(`${this.ornamentCount()} 件 · ${this.formatBytes(this.ornamentBytes())}`)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.dark))
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      SymbolGlyph($r('sys.symbol.trash'))
+        .fontSize(20)
+        .fontColor([ThemeRuntime.subTextColor(this.dark)])
+        .opacity(!this.busy ? 1 : 0.35)
+        .accessibilityText('删除书柜摆件的云端副本')
+        .onClick(() => {
+          if (!this.busy) this.removeOrnaments();
+        })
+    }
+    .width('100%')
+    .padding({ left: AppSpacing.LG, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
+    .borderRadius(ThemeRuntime.largeRadius())
+    .backgroundColor(ThemeRuntime.cardColor(this.dark))
+  }
+
+  /** 同一件重新上传过时云端可能暂时有两份，按摆件算件数。 */
+  ornamentCount(): number {
+    return new Set<string>(this.ornamentFiles.map((file: CloudFileItem): string => file.meta?.ornamentId || file.id)).size;
+  }
+
+  ornamentBytes(): number {
+    let total = 0;
+    for (const file of this.ornamentFiles) total += file.bytes;
+    return total;
+  }
+
+  async removeOrnaments(): Promise<void> {
+    const answer = await ThemedDialog.showDialog(this.getUIContext(), { title: '删除云端的书柜摆件',
+      message: '只删除书柜摆件的云端副本，各设备上的摆件保留；之后改动摆件时会重新上传。',
+      buttons: [{ text: '取消', color: ThemeRuntime.subTextColor(this.dark) }, { text: '删除', color: ThemeRuntime.accentColor(this.dark) }] });
+    if (answer.index !== 1) return;
+    this.busy = true; this.error = ''; this.progress = '正在删除书柜摆件的云端副本…';
+    try {
+      for (const file of this.ornamentFiles) await CloudFileClient.remove(file.id);
+      HdsFeedback.showToast('已删除书柜摆件的云端副本');
+    } catch (error) { this.error = (error as Error).message; }
+    finally { this.busy = false; await this.refresh(true); }
+  }
+
   themeBytes(): number {
     let total = 0;
     for (const file of this.themeFiles) total += file.bytes;
@@ -443,8 +511,8 @@ struct CloudFilesPage {
   }
 
   /** 读全部云端文件里的自定义主题；按本机方案折算套数，本机没有的主题包各算一套。 */
-  async loadThemeFiles(): Promise<void> {
-    const files = (await CloudFileClient.listAll()).filter((file: CloudFileItem) =>
+  async loadThemeFiles(all: CloudFileItem[]): Promise<void> {
+    const files = all.filter((file: CloudFileItem) =>
       file.kind === CloudThemeSync.KIND && file.state !== 'DELETING');
     const keys = new Set<string>(files.map((file: CloudFileItem) => CloudThemeSync.themeKey(file.meta)));
     let count = 0;
@@ -550,7 +618,10 @@ struct CloudFilesPage {
         this.privateFileIds = this.privateIdsOf(this.files);
         this.nextCursor = list.nextCursor;
         await CloudFontImport.saveNames(this.context, this.context.filesDir, list.files);
-        await this.loadThemeFiles();
+        const all = await CloudFileClient.listAll();
+        await this.loadThemeFiles(all);
+        this.ornamentFiles = all.filter((file: CloudFileItem): boolean =>
+          file.kind === CloudOrnamentSync.KIND && file.state !== 'DELETING');
         CloudAutoSync.schedule(this.context);
       }
     } catch (error) { if (!this.error) this.error = (error as Error).message; }

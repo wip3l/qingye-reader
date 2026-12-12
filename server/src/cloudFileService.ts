@@ -12,11 +12,14 @@ interface ChunkRow { chunk_index: number; bytes: number; sha256: string; object_
 export interface CloudPrepare { requestId: string; kind: string; name: string; bytes: number; manifestHash?: string; meta?: unknown; }
 export type CloudFileMeta = Record<string, string>;
 export type CloudRemoveReason = 'REMOVED' | 'DETACHED';
-const META_KEYS = new Set(['title', 'author', 'format', 'contentHash', 'fontName', 'mediaCategory', 'packageId', 'schemeId']);
+const META_KEYS = new Set(['title', 'author', 'format', 'contentHash', 'fontName', 'mediaCategory', 'packageId', 'schemeId',
+  'ornamentId', 'modifiedAt']);
 /** Files a device uploads itself. SOURCE is listed for old rows only; sources sync as data. */
-const FILE_KINDS = ['BOOK', 'FONT', 'SOURCE', 'THEME'];
+const FILE_KINDS = ['BOOK', 'FONT', 'SOURCE', 'THEME', 'ORNAMENT'];
 /** Custom themes: a theme pack (packageId) or one scheme's startup/preview images (schemeId). */
 const THEME_KEY = /^[a-zA-Z0-9:_-]{1,160}$/;
+/** A user's bookcase ornament: same id format as on the device (u + base36), one file per ornament. */
+const ORNAMENT_KEY = /^u[0-9a-z]{3,24}$/;
 const TOMBSTONE_DAYS = 180;
 
 /** Only short display strings and a fingerprint; anything else is rejected rather than stored. */
@@ -35,6 +38,9 @@ function normalizeMeta(value: unknown): CloudFileMeta | null {
     if ((key === 'packageId' || key === 'schemeId') && !THEME_KEY.test(item as string)) {
       fail(400, 'CLOUD_INVALID_FILE', '主题标识无效');
     }
+    if (key === 'ornamentId' && !ORNAMENT_KEY.test(item as string)) fail(400, 'CLOUD_INVALID_FILE', '摆件标识无效');
+    // Milliseconds since epoch; devices keep the later edit when both changed the same ornament.
+    if (key === 'modifiedAt' && !/^[0-9]{1,15}$/.test(item as string)) fail(400, 'CLOUD_INVALID_FILE', '修改时间无效');
   }
   return Object.keys(meta).length ? meta : null;
 }
@@ -125,6 +131,7 @@ export class CloudFileService {
     if (input.kind === 'THEME' && !meta?.packageId === !meta?.schemeId) {
       fail(400, 'CLOUD_INVALID_FILE', '主题文件需要主题包或方案标识');
     }
+    if (input.kind === 'ORNAMENT' && !meta?.ornamentId) fail(400, 'CLOUD_INVALID_FILE', '摆件文件需要摆件标识');
     return this.tx(async db => {
       await this.lock(db, userId); await this.member(db, userId);
       const old = (await db.query<FileRow>('SELECT * FROM cloud_files WHERE user_id=$1 AND request_id=$2', [userId, input.requestId])).rows[0];

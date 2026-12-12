@@ -56,6 +56,8 @@ export class ShelfCustomOrnament {
   /** 从哪来的：image 图片、svg、cutout 照片抠图、theme 主题包。只用来显示。 */
   source: string = 'image';
   createdAt: number = 0;
+  /** 最后一次改名字、大小、动效或换图的时间（毫秒）；云同步两台设备都改了时以后改的为准。旧数据为 0，按 createdAt 算。 */
+  updatedAt: number = 0;
 }
 
 /**

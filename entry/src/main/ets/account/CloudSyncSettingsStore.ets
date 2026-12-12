@@ -11,6 +11,8 @@ export class CloudSyncSettings {
   customFontsEnabled: boolean = true;
   /** 自定义主题的素材与启动封面、预览图（终身超级会员，走云文件）。 */
   customThemesEnabled: boolean = true;
+  /** 自己添加的书柜摆件（终身超级会员，走云文件）。 */
+  shelfOrnamentsEnabled: boolean = true;
   readingDataEnabled: boolean = true;
   bookSourcesEnabled: boolean = true;
   readingPreferencesEnabled: boolean = true;
@@ -29,6 +31,7 @@ export class CloudSyncSettingsStore {
   static readonly STORAGE_LOCAL_BOOKS_ENABLED: string = 'cloudSyncLocalBooksEnabled';
   static readonly STORAGE_CUSTOM_FONTS_ENABLED: string = 'cloudSyncCustomFontsEnabled';
   static readonly STORAGE_CUSTOM_THEMES_ENABLED: string = 'cloudSyncCustomThemesEnabled';
+  static readonly STORAGE_SHELF_ORNAMENTS_ENABLED: string = 'cloudSyncShelfOrnamentsEnabled';
   static readonly STORAGE_READING_DATA_ENABLED: string = 'cloudSyncReadingDataEnabled';
   static readonly STORAGE_BOOK_SOURCES_ENABLED: string = 'cloudSyncBookSourcesEnabled';
   static readonly STORAGE_READING_PREFERENCES_ENABLED: string = 'cloudSyncReadingPreferencesEnabled';
@@ -63,6 +66,7 @@ export class CloudSyncSettingsStore {
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_LOCAL_BOOKS_ENABLED, true);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_CUSTOM_FONTS_ENABLED, true);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_CUSTOM_THEMES_ENABLED, true);
+    AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_SHELF_ORNAMENTS_ENABLED, true);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_READING_DATA_ENABLED, true);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_BOOK_SOURCES_ENABLED, true);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_READING_PREFERENCES_ENABLED, true);
@@ -137,6 +141,7 @@ export class CloudSyncSettingsStore {
       current.localBooksEnabled = requested.localBooksEnabled;
       current.customFontsEnabled = requested.customFontsEnabled;
       current.customThemesEnabled = requested.customThemesEnabled;
+      current.shelfOrnamentsEnabled = requested.shelfOrnamentsEnabled;
       current.readingDataEnabled = requested.readingDataEnabled;
       current.bookSourcesEnabled = requested.bookSourcesEnabled;
       current.readingPreferencesEnabled = requested.readingPreferencesEnabled;
@@ -203,6 +208,7 @@ export class CloudSyncSettingsStore {
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_LOCAL_BOOKS_ENABLED, normalized.localBooksEnabled);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_CUSTOM_FONTS_ENABLED, normalized.customFontsEnabled);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_CUSTOM_THEMES_ENABLED, normalized.customThemesEnabled);
+    AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_SHELF_ORNAMENTS_ENABLED, normalized.shelfOrnamentsEnabled);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_READING_DATA_ENABLED,
       normalized.readingDataEnabled);
     AppStorage.setOrCreate(CloudSyncSettingsStore.STORAGE_BOOK_SOURCES_ENABLED,
@@ -302,6 +308,7 @@ export class CloudSyncSettingsStore {
     result.localBooksEnabled = source.localBooksEnabled !== false;
     result.customFontsEnabled = source.customFontsEnabled !== false;
     result.customThemesEnabled = source.customThemesEnabled !== false;
+    result.shelfOrnamentsEnabled = source.shelfOrnamentsEnabled !== false;
     result.readingDataEnabled = source.readingDataEnabled !== false;
     result.bookSourcesEnabled = source.bookSourcesEnabled !== false;
     result.readingPreferencesEnabled = source.readingPreferencesEnabled !== false;
@@ -343,6 +350,7 @@ export class CloudSyncSettingsStore {
     result.localBooksEnabled = source.localBooksEnabled;
     result.customFontsEnabled = source.customFontsEnabled;
     result.customThemesEnabled = source.customThemesEnabled;
+    result.shelfOrnamentsEnabled = source.shelfOrnamentsEnabled;
     result.readingDataEnabled = source.readingDataEnabled;
     result.bookSourcesEnabled = source.bookSourcesEnabled;
     result.readingPreferencesEnabled = source.readingPreferencesEnabled;

@@ -20,6 +20,9 @@ export class CloudFileMeta {
   /** 自定义主题：主题包（packageId）或某套方案的启动封面与预览图（schemeId），二者只有一个。 */
   packageId?: string;
   schemeId?: string;
+  /** 书柜摆件：摆件 id（u 开头）与修改时间（毫秒数字串）。 */
+  ornamentId?: string;
+  modifiedAt?: string;
 }
 export class CloudFileItem {
   id: string = '';

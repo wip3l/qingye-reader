@@ -10,6 +10,7 @@ import { CloudFileClient } from './CloudFileClient';
 import { CloudFontImport } from './CloudFontImport';
 import { CloudFileItem, CloudFileMeta, CloudTombstone, CloudUploadJob } from './CloudFileModels';
 import { CloudThemeSync } from './CloudThemeSync';
+import { CloudOrnamentSync } from './CloudOrnamentSync';
 import { CloudThemeChange } from './CloudThemeChange';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { LocalBookService } from '../core/book/LocalBookService';
@@ -52,7 +53,7 @@ class LocalFontData {
 }
 
 /**
- * 终身超级会员的字体、本地书籍与自定义主题云同步，用户无感（主题的规则见 CloudThemeSync）：
+ * 终身超级会员的字体、本地书籍、自定义主题与书柜摆件云同步，用户无感（主题见 CloudThemeSync，摆件见 CloudOrnamentSync）：
  * - 本机新增的自定义字体、加入书架的本地书籍自动上传；
  * - 删除字体、移出书架时删除云端文件，并留下删除标记，其他设备据此一并移除；
  * - 其他设备上，未下载的云端字体出现在字体下拉框（置灰），未下载的书籍以占位书出现在书架（置灰），
@@ -109,7 +110,7 @@ export class CloudAutoSync {
         console.warn('[CloudAutoSync] reconcile failed:', error.message);
         const message = error.message || '文件同步失败';
         CloudAutoSync.recordIssue(context, AccountSessionStore.account().userId, `file-run:${message}`,
-          '本地书籍、字体与自定义主题同步失败', message);
+          '本地书籍、字体、自定义主题与书柜摆件同步失败', message);
       });
     }, delayMs);
   }
@@ -286,7 +287,8 @@ export class CloudAutoSync {
     if (!CloudAutoSync.scopeEnabled(userId, 'FONT')) CloudAutoSync.publishRemoteFonts([]);
     if (!CloudAutoSync.scopeEnabled(userId, CloudThemeSync.KIND)) CloudThemeSync.clearRemote();
     if (!CloudAutoSync.scopeEnabled(userId, 'FONT') && !CloudAutoSync.scopeEnabled(userId, 'BOOK') &&
-      !CloudAutoSync.scopeEnabled(userId, CloudThemeSync.KIND)) return;
+      !CloudAutoSync.scopeEnabled(userId, CloudThemeSync.KIND) &&
+      !CloudAutoSync.scopeEnabled(userId, CloudOrnamentSync.KIND)) return;
     const summary = await CloudFileClient.summary();
     if (!summary.configured || !summary.eligible) {
       CloudAutoSync.publishRemoteFonts([]);
@@ -312,11 +314,18 @@ export class CloudAutoSync {
       CrashContextTrail.mark(CloudAutoSync.TRAIL_KEY, '自定义主题对账');
       await CloudThemeSync.sync(context, userId, files, tombstones, uploads);
     }
+    const ornaments = CloudAutoSync.scopeEnabled(userId, CloudOrnamentSync.KIND);
+    if (ornaments) {
+      CrashContextTrail.mark(CloudAutoSync.TRAIL_KEY, '书柜摆件对账');
+      await CloudOrnamentSync.sync(context, userId, files, tombstones, uploads);
+    }
     try {
       const uploaded = await CloudAutoSync.runUploads(context, userId, uploads);
       if (themes) await CloudThemeSync.recordUploaded(context, userId, uploaded);
+      if (ornaments) await CloudOrnamentSync.recordUploaded(context, userId, uploaded);
     } finally {
       if (themes) CloudThemeSync.cleanupStaging(context);
+      if (ornaments) CloudOrnamentSync.cleanupStaging(context);
     }
   }
 
@@ -334,6 +343,7 @@ export class CloudAutoSync {
     // 总开关关闭时本机只算本地操作：删除不留云端删除标记，否则其他设备会跟着删。
     if (!settings.enabled) return false;
     if (kind === CloudThemeSync.KIND) return settings.customThemesEnabled;
+    if (kind === CloudOrnamentSync.KIND) return settings.shelfOrnamentsEnabled;
     return kind === 'BOOK' ? settings.localBooksEnabled : kind === 'FONT' && settings.customFontsEnabled;
   }
 
@@ -572,7 +582,7 @@ export class CloudAutoSync {
       if (CloudAutoSync.failedUploads.has(job.key) || AccountSessionStore.account().userId !== userId) continue;
       try {
         CrashContextTrail.mark(CloudAutoSync.TRAIL_KEY,
-          `上传${job.kind === 'FONT' ? '字体' : job.kind === 'BOOK' ? '本地书' : '主题'} ${uploads.indexOf(job) + 1}/${uploads.length}`);
+          `上传${CloudAutoSync.kindLabel(job.kind)} ${uploads.indexOf(job) + 1}/${uploads.length}`);
         await CloudFileClient.stage(context, job.path, job.name, job.kind, job.meta, true, job.manifestHash);
         await CloudFileClient.upload(context, () => {});
         done.push(job.key);
@@ -584,6 +594,8 @@ export class CloudAutoSync {
         let title = '';
         if (job.kind === CloudThemeSync.KIND) {
           title = full ? '自定义主题未上传：云空间不足' : `自定义主题“${job.label || job.name}”未能上传`;
+        } else if (job.kind === CloudOrnamentSync.KIND) {
+          title = full ? '书柜摆件未上传：云空间不足' : `书柜摆件“${job.label || job.name}”未能上传`;
         } else {
           const label = job.kind === 'FONT' ? `字体“${job.meta?.fontName || job.name}”` :
             `本地书籍“${job.meta?.title || job.name}”`;
@@ -597,6 +609,12 @@ export class CloudAutoSync {
     }
     if (done.length > 0) AppStorage.setOrCreate(CloudAutoSync.STORAGE_REVISION, Date.now());
     return done;
+  }
+
+  private static kindLabel(kind: string): string {
+    if (kind === 'FONT') return '字体';
+    if (kind === 'BOOK') return '本地书';
+    return kind === CloudOrnamentSync.KIND ? '摆件' : '主题';
   }
 
   private static recordIssue(context: Context, userId: string, key: string, title: string, message: string): void {

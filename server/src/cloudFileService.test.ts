@@ -328,6 +328,30 @@ test('cloud files: isolation, reservations, integrity, retries and quota enforce
   clock += 8 * 60 * 1000;
   await service.remove(stranger, theme.id, 'REMOVED');
   assert.deepEqual((await service.tombstones(stranger)).tombstones.find(t => t.id === theme.id)!.meta, themeMeta);
+  // Bookcase ornaments: one file per ornament, keyed by the device's ornament id, with the edit time.
+  await assert.rejects(service.prepare(stranger, { requestId: randomUUID(), name: 'ornament.zip', kind: 'ORNAMENT', bytes: 3 }),
+    { code: 'CLOUD_INVALID_FILE' });
+  for (const bad of [{ ornamentId: 'x1abc' }, { ornamentId: 'u../a' }, { ornamentId: 'uABC' },
+    { ornamentId: 'u1abc', modifiedAt: 'soon' }, { ornamentId: 'u1abc', modifiedAt: '1'.repeat(16) }]) {
+    await assert.rejects(service.prepare(stranger, { requestId: randomUUID(), name: 'ornament.zip', kind: 'ORNAMENT',
+      bytes: 3, meta: bad }), { code: 'CLOUD_INVALID_FILE' });
+  }
+  const ornamentMeta = { ornamentId: 'um2x9k0a7', contentHash: 'c'.repeat(64), modifiedAt: '1797064200000' };
+  // Same rule as every cloud file: only an active lifetime super member may upload.
+  await assert.rejects(service.prepare(free, { requestId: randomUUID(), name: 'ornament.zip', kind: 'ORNAMENT', bytes: 3,
+    meta: ornamentMeta }), { code: 'CLOUD_SUPER_REQUIRED' });
+  const ornament = await service.prepare(stranger, { requestId: randomUUID(), name: 'ornament-um2x9k0a7.zip',
+    kind: 'ORNAMENT', bytes: 3, meta: ornamentMeta });
+  await putChunk(stranger, ornament.id, 0, Buffer.from('orn'));
+  await service.complete(stranger, ornament.id);
+  const listedOrnament = (await service.list(stranger)).files.find(f => f.id === ornament.id)!;
+  assert.equal(listedOrnament.kind, 'ORNAMENT');
+  assert.deepEqual(listedOrnament.meta, ornamentMeta);
+  clock += 8 * 60 * 1000;
+  await service.remove(stranger, ornament.id, 'REMOVED');
+  const ornamentMark = (await service.tombstones(stranger)).tombstones.find(t => t.id === ornament.id)!;
+  assert.equal(ornamentMark.kind, 'ORNAMENT');
+  assert.deepEqual(ornamentMark.meta, ornamentMeta);
   assert.equal((await new CloudFileService(tx, null).summary(owner)).configured, false);
   await assert.rejects(new CloudFileService(tx, null).prepare(owner, input), { code: 'CLOUD_NOT_CONFIGURED' });
 });
