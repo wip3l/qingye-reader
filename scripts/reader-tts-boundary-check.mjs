@@ -12,7 +12,7 @@ const names = [
   'isSpeechSentenceEndAt', 'pushSpeechSentence', 'appendBalancedSpeechPieces', 'resplitRemainingForDirectPlay',
   'coalescePunctuationOnlyChunks', 'isSpeechOnlyPunctuation', 'isSpeechPunctuationCode',
   'buildSystemFocusCues', 'appendSystemFocusCue', 'frameAtSpeechOffset', 'speechWeightAt',
-  'pageStartsWithin', 'pagePartsOf', 'pageTurnCues',
+  'pageStartsWithin', 'pagePartsOf', 'pageTurnCues', 'updateFocusBreakOffsets', 'normalizeFocusBreakOffsets',
   'findPcmQuietRuns', 'alignAnchorsToQuietRuns', 'stripFootnoteMarkers',
   'splitSystemChunksAtPageBreaks', 'appendAbsoluteTextChunk', 'splitCloudText',
   'findLastCloudBreak', 'findFirstCloudBreak', 'isCloudBreakAt', 'isEllipsisInsideSentence',
@@ -26,8 +26,9 @@ const names = [
   'stripKaomojiForSpeech', 'stripBracketKaomoji', 'isKaomojiFace', 'isKaomojiSymbolCode', 'isKaomojiArmCode', 'hasSpeakableContent'
 ];
 const methods = names.map(name => {
-  const start = source.indexOf(`  private ${name}(`);
-  assert.ok(start >= 0, `production method ${name}`);
+  const privateStart = source.indexOf(`  private ${name}(`);
+  const start = privateStart >= 0 ? privateStart : source.indexOf(`\n  ${name}(`) + 1;
+  assert.ok(start > 0, `production method ${name}`);
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 });
 const constants = source.split('\n').filter(line => line.includes('private static readonly '));
@@ -212,6 +213,14 @@ assert.deepEqual(spoken, ['他说：“结束了。”', '然后继续。']);
   reader.readGeneration = 1;
   assert.equal(reader.pageTurnCues(1, { text: '下一句。', start: sentenceEnd, end: crossing.length }, 8).length, 0,
     'whole chunk: no cue when the chunk stays on one page');
+  // 开读时分页只排出了第一页：后来补上的页起点也要能生成句中翻页点。
+  reader.optionFocusBreakOffsets = [];
+  assert.equal(reader.pageTurnCues(1, { text: crossing, start: 0, end: crossing.length }, 7).length, 0,
+    'whole chunk: no page start known yet');
+  reader.updateFocusBreakOffsets([pageStart, crossing.length + 5, -1]);
+  assert.deepEqual(Array.from(reader.optionFocusBreakOffsets), [pageStart], 'later page starts are clamped to the read text');
+  assert.equal(reader.pageTurnCues(1, { text: crossing, start: 0, end: crossing.length }, 7).length, 1,
+    'whole chunk: page starts published after the read began still turn the page mid-paragraph');
   reader.optionFocusBreakOffsets = [];
   reader.sourceText = undefined;
 }

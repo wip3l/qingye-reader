@@ -20495,8 +20495,23 @@ ${leading}` : leading;
     setTimeout(() => {
       if (serial !== this.ttsPaginationFocusSyncSerial || chapterIndex !== this.currentChapterIndex ||
         source !== this.pagedContentText) return;
+      this.refreshTtsFocusBreakOffsets();
       this.syncActiveTtsFocusAfterPagination();
     }, 0);
+  }
+
+  /**
+   * 分页补出更多页（或重排）后，把新的页起点交给正在读本章的朗读：开读时多半只排出了前几页，
+   * 不更新的话后面的页没有句中翻页点，一段话跨页要整段读完才翻。
+   */
+  refreshTtsFocusBreakOffsets(): void {
+    const reader = this.ttsReader;
+    if (!reader || this.contentPageStarts.length === 0 ||
+      this.ttsFocusChapterIndex !== this.currentChapterIndex ||
+      this.ttsFocusContentLoadSerial !== this.contentLoadSerial ||
+      this.ttsFocusSourceIdentity !== this.currentTtsSourceIdentity()) return;
+    // 长度由朗读引擎按它手里的文本再截一遍。
+    reader.updateFocusBreakOffsets(this.getTtsFocusBreakOffsets(Number.MAX_SAFE_INTEGER));
   }
 
   syncActiveTtsFocusAfterPagination(): void {

@@ -1737,6 +1737,16 @@ export class SystemTtsReader {
   }
 
   /**
+   * 换上阅读页最新的页起点（偏移相对开读时交来的文本）。章节是边读边分页的：开读时往往只排出了前几页，
+   * 只用开读那一刻的页起点，后面的页没有句中翻页点，一段话跨页要整段读完才翻。已经切好、已经排进输出的
+   * 段不动，之后切段、估翻页点（自定义、离线、MiMo、云端、系统音色的段内提示点）都按新的页起点。
+   */
+  updateFocusBreakOffsets(offsets: number[]): void {
+    if (!this.sourceText) return;
+    this.optionFocusBreakOffsets = this.normalizeFocusBreakOffsets(offsets, this.sourceText.length);
+  }
+
+  /**
    * 连续朗读本章最后一段送去合成后（onTailQueued），调用方把下一章的朗读文本交过来：按开读时同样的切段、音色和
    * 倍速，先合成下一章开头几段，排在本章最后一段合成完之后。下一章开读时按“音色+倍速+文字”取用，对不上就照常合成。
    * 系统音色不做：它本来就写完即交接，系统引擎同一时间也只能合成一样东西，提前合成会挤占本章。
