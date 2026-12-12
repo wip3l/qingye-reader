@@ -1,7 +1,7 @@
 import { EpubChapterPlanner, EpubPlannedChapter, EpubTocEntry } from './EpubChapterPlanner';
 import { EpubPageStyle } from './EpubCssBackground';
 import { EpubConvertResult, EpubHtmlConverter } from './EpubHtmlConverter';
-import { LocalChapterContentLoader } from './LocalChapterContentLoader';
+import { LocalChapterContentLoader, LocalHtmlFileCache } from './LocalChapterContentLoader';
 import { ReaderImageMarker } from './ReaderImageMarker';
 
 /** spine 里的一个文件。 */
@@ -66,8 +66,8 @@ export class EpubSpinePlanner {
       } else {
         for (let ahead = index; ahead <= index + EpubSpinePlanner.READ_AHEAD; ahead++) startRead(ahead);
         try {
-          const chapterHtml = syncRead ? LocalChapterContentLoader.readHtmlFileSync(chapterPath) :
-            await (reads.get(index) as Promise<string>);
+          const chapterHtml = EpubHtmlConverter.dropInlineData(syncRead ?
+            LocalChapterContentLoader.readHtmlFileSync(chapterPath) : await (reads.get(index) as Promise<string>));
           const body = EpubHtmlConverter.bodyOf(chapterHtml);
           const documentTitle = EpubHtmlConverter.titleOf(chapterHtml);
           const fallbackTitle = documentTitle && documentTitle !== bookTitle ? documentTitle : '';
@@ -103,9 +103,10 @@ export class EpubSpinePlanner {
     }
     // 漫画书整本一章，正文要齐：少数夹着文字、只做了轻量扫描的章节在这里补转换。
     const parts: string[] = [];
+    const htmlFiles = new LocalHtmlFileCache();
     for (const chapter of planner.chapters) {
       const content = chapter.contentExact ? chapter.content : await LocalChapterContentLoader.loadSegments(
-        extractRoot, EpubChapterPlanner.encodeVariable(chapter.segments), '', syncRead);
+        extractRoot, EpubChapterPlanner.encodeVariable(chapter.segments), '', syncRead, htmlFiles);
       if (content.trim()) parts.push(content);
       await pause();
     }

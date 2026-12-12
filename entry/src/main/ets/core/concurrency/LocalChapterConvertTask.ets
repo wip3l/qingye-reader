@@ -1,6 +1,6 @@
 import taskpool from '@ohos.taskpool';
 import { ChapterWordCounts } from '../book/ChapterWordCounts';
-import { LocalChapterContentLoader } from '../book/LocalChapterContentLoader';
+import { LocalChapterContentLoader, LocalHtmlFileCache } from '../book/LocalChapterContentLoader';
 
 /** 一批本地书章节的正文与字数，下标与传入的章节一一对应；转换失败的章节正文为空串。 */
 export class LocalChapterConvertResult {
@@ -15,10 +15,11 @@ async function convertLocalChaptersInTask(extractRoot: string, variables: string
   // 并发函数里只能用导入的和局部的变量，结果不能用本文件里定义的类，拼成同样字段的对象。
   const contents: string[] = [];
   const chars: number[] = [];
+  const files = new LocalHtmlFileCache();
   for (let i = 0; i < variables.length; i++) {
     let content = '';
     try {
-      content = await LocalChapterContentLoader.loadSegments(extractRoot, variables[i], resourceUrls[i], true);
+      content = await LocalChapterContentLoader.loadSegments(extractRoot, variables[i], resourceUrls[i], true, files);
     } catch (error) {
       console.warn('[LocalChapterConvertTask] convert failed:', resourceUrls[i], error);
     }

@@ -77,6 +77,11 @@ export class EpubHtmlConverter {
   private static readonly SOFT_BREAK: string = '\uE003';
   private static readonly MAX_HEADINGS: number = 64;
   private static readonly MAX_HEADING_LENGTH: number = 80;
+  /** 超过这么多字符的片段分块转换（见 convertHugeSlice），每块大约这么长。 */
+  private static readonly HUGE_SLICE_CHARS: number = 1000000;
+  private static readonly HUGE_PIECE_CHARS: number = 256000;
+  /** 内嵌 data: 资源的数据部分至少这么长才去掉（见 dropInlineData）。 */
+  private static readonly INLINE_DATA_MIN_CHARS: number = 512;
   /** 轻量扫描估算正文长度时，一张图片按多少字计（图片标记的大致长度）。 */
   private static readonly PLANNED_IMAGE_CHARS: number = 64;
   private static readonly SUPERSCRIPT_DIGITS: string = '⁰¹²³⁴⁵⁶⁷⁸⁹';
@@ -126,6 +131,19 @@ export class EpubHtmlConverter {
     const open = /<body\b[^>]*>/i.exec(source);
     if (open) return source.substring(open.index + open[0].length);
     return source.replace(/<head\b[\s\S]*?<\/head>/gi, '');
+  }
+
+  /**
+   * 去掉内嵌 data: 资源（base64 图片、字体）的数据部分，只留“data:类型,”前缀：应用排版用不上它们
+   * （转换时 data: 图片一律跳过），可有的书把整章插图都这样塞进 XHTML，文件有几十兆，
+   * 后面十几遍正则替换都拖着它会把后台线程的内存撑爆。“文件排版”直接显示原文件，不经过这里。
+   */
+  static dropInlineData(html: string): string {
+    const source = html || '';
+    if (source.length < EpubHtmlConverter.INLINE_DATA_MIN_CHARS || !/data:/i.test(source)) return source;
+    const min = EpubHtmlConverter.INLINE_DATA_MIN_CHARS;
+    const pattern = new RegExp(`(\\bdata:[^,"'<>\\s]{0,128},)[A-Za-z0-9+/=%_\\s-]{${min},}`, 'gi');
+    return source.replace(pattern, '$1');
   }
 
   /** <title> 文本，供没有目录条目的章节取名。 */
@@ -270,9 +288,68 @@ export class EpubHtmlConverter {
   static convertBody(body: string, resolveImage: EpubImageResolver, startId: string = '',
     endId: string = '', resolveLink: EpubLinkResolver | null = null,
     pageStyle: EpubPageStyle | null = null): EpubConvertResult {
+    const slice = EpubHtmlConverter.sliceBody(body, startId, endId);
+    if (slice.length > EpubHtmlConverter.HUGE_SLICE_CHARS) {
+      return EpubHtmlConverter.convertHugeSlice(slice, body, resolveImage, resolveLink);
+    }
+    return EpubHtmlConverter.convertSlice(slice, body, resolveImage, startId, resolveLink, pageStyle);
+  }
+
+  /**
+   * 整本书写在一个文件里、目录只分到卷的书，一个片段能有上千万字。整段做十几遍正则替换，每遍都要一块
+   * 同样大的新字符串，后台线程会因内存不足直接闪退（不可捕获）。这样的片段在块级标签前切成小块逐块转换：
+   * 块级标签前本来就是段落边界，拼起来与整段转换相同；跨块的脚注块、<pre> 这类少见结构可能略有出入。
+   * 文字这么多的片段不会把背景图当插图，不需要 pageStyle。
+   */
+  private static convertHugeSlice(slice: string, body: string, resolveImage: EpubImageResolver,
+    resolveLink: EpubLinkResolver | null): EpubConvertResult {
+    const result = new EpubConvertResult();
+    const parts: string[] = [];
+    const imagePaths = new Set<string>();
+    let start = 0;
+    while (start < slice.length) {
+      const end = EpubHtmlConverter.hugePieceEnd(slice, start);
+      const piece = EpubHtmlConverter.convertSlice(slice.substring(start, end), body, resolveImage, '', resolveLink,
+        null);
+      start = end;
+      if (piece.content) parts.push(piece.content);
+      if (piece.hasText) result.hasText = true;
+      for (const path of piece.imagePaths) {
+        if (imagePaths.has(path)) continue;
+        imagePaths.add(path);
+        result.imagePaths.push(path);
+      }
+      for (const heading of piece.headings) {
+        if (result.headings.length < EpubHtmlConverter.MAX_HEADINGS) result.headings.push(heading);
+      }
+    }
+    if (result.headings.length > 0) result.headingText = result.headings[0].text;
+    result.content = parts.join('\n\n');
+    return result;
+  }
+
+  /** 从 start 起一小块的结尾：优先停在块级元素的开始标签前，找不到就停在任意标签前，再不行硬切。 */
+  private static hugePieceEnd(source: string, start: number): number {
+    const target = start + EpubHtmlConverter.HUGE_PIECE_CHARS;
+    if (target >= source.length) return source.length;
+    const limit = target + EpubHtmlConverter.HUGE_PIECE_CHARS;
+    const block = /<(?:p|div|section|article|h[1-6]|blockquote|table|ul|ol|dl|figure)\b/gi;
+    block.lastIndex = target;
+    const blockMatch = block.exec(source);
+    if (blockMatch && blockMatch.index < limit) return blockMatch.index;
+    const tag = /<[A-Za-z\/]/g;
+    tag.lastIndex = target;
+    const tagMatch = tag.exec(source);
+    if (tagMatch && tagMatch.index < limit) return tagMatch.index;
+    const code = source.charCodeAt(target - 1);
+    return code >= 0xD800 && code <= 0xDBFF ? target + 1 : target;
+  }
+
+  private static convertSlice(slice: string, body: string, resolveImage: EpubImageResolver, startId: string,
+    resolveLink: EpubLinkResolver | null, pageStyle: EpubPageStyle | null): EpubConvertResult {
     const result = new EpubConvertResult();
     const images: EpubPendingImage[] = [];
-    let source = EpubHtmlConverter.stripNonContent(EpubHtmlConverter.sliceBody(body, startId, endId));
+    let source = EpubHtmlConverter.stripNonContent(slice);
     if (resolveLink) {
       source = EpubHtmlConverter.removeReferencedNotes(source, EpubHtmlConverter.referencedNoteIds(body));
     }

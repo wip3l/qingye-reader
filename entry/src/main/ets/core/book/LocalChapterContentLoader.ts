@@ -20,6 +20,17 @@ export class EpubTargetChapter {
   }
 }
 
+/**
+ * 读过的一个 XHTML 文件（去掉内嵌 data: 数据后的 body 与样式上下文）。连着几章常出自同一个文件，
+ * 后台一批章节共用一份（见 LocalChapterConvertTask），整本书写在一个大文件里时不必每章都重读、重解码。
+ * 只留最近一个文件。
+ */
+export class LocalHtmlFileCache {
+  path: string = '';
+  body: string = '';
+  style: EpubPageStyle | null = null;
+}
+
 export class LocalChapterContentLoader {
   // 纯图片段（漫画、图集）的图片按整页显示，不需要逐张读取尺寸；超过这个数量就不再读。
   private static readonly MAX_SIZED_IMAGES_WITHOUT_TEXT: number = 24;
@@ -54,9 +65,10 @@ export class LocalChapterContentLoader {
   /**
    * 按章节变量里记的来源片段转换出正文，不依赖书和章节对象，后台线程补齐正文时也用它。
    * syncRead 为真时同步读文件：只能在后台线程里用，主线程上会卡住界面。
+   * files 给出时与同一批的其他章节共用读过的文件。
    */
   static async loadSegments(rawExtractRoot: string, variable: string, resourceUrl: string,
-    syncRead: boolean = false): Promise<string> {
+    syncRead: boolean = false, files: LocalHtmlFileCache | null = null): Promise<string> {
     const extractRoot = EpubHtmlConverter.normalizePath(rawExtractRoot);
     if (!extractRoot) return '';
     let segments = EpubChapterPlanner.decodeSegments(variable);
@@ -69,9 +81,7 @@ export class LocalChapterContentLoader {
       segments = [whole];
     }
     let content = '';
-    let cachedPath = '';
-    let cachedBody = '';
-    let cachedStyle: EpubPageStyle | null = null;
+    const cache = files || new LocalHtmlFileCache();
     for (const segment of segments) {
       const path = EpubHtmlConverter.normalizePath(segment.path);
       if (!path.startsWith(`${extractRoot}/`) || !this.exists(path)) continue;
@@ -79,14 +89,19 @@ export class LocalChapterContentLoader {
       if (EpubHtmlConverter.isImagePath(path)) {
         piece = ReaderImageMarker.create(path);
       } else {
-        if (cachedPath !== path) {
-          const html = syncRead ? this.readHtmlFileSync(path) : await this.readHtmlFile(path);
-          cachedBody = EpubHtmlConverter.bodyOf(html);
-          cachedStyle = await this.pageStyle(html, path, extractRoot);
-          cachedPath = path;
+        if (cache.path !== path) {
+          // 先放掉上一个文件，大文件不同时留两份。
+          cache.path = '';
+          cache.body = '';
+          cache.style = null;
+          const html = EpubHtmlConverter.dropInlineData(syncRead ? this.readHtmlFileSync(path) :
+            await this.readHtmlFile(path));
+          cache.body = EpubHtmlConverter.bodyOf(html);
+          cache.style = await this.pageStyle(html, path, extractRoot);
+          cache.path = path;
         }
-        piece = (await this.convertBody(cachedBody, path, extractRoot, segment.startId, segment.endId,
-          cachedStyle)).content;
+        piece = (await this.convertBody(cache.body, path, extractRoot, segment.startId, segment.endId,
+          cache.style)).content;
       }
       if (!piece) continue;
       // 与 EpubChapterPlanner.addPiece 的拼接方式保持一致，缓存被清理后重建的正文偏移才不会变化。
