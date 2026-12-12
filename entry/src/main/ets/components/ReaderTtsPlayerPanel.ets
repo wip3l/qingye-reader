@@ -81,6 +81,8 @@ function sleepTimerMinutesToPosition(minutes: number): number {
  */
 const OPENING_TEXT_BEFORE_CHARS: number = 600;
 const OPENING_TEXT_AFTER_CHARS: number = 900;
+/** 截短前文时往前找段落开头最多多带这么多字（再多就不按段落切）。 */
+const OPENING_TEXT_PARAGRAPH_SLACK: number = 1200;
 /** 换成完整正文后等不到尺寸回调时，最晚这么久再定位一次当前句。 */
 const SETTLE_SCROLL_FALLBACK_MS: number = 120;
 /** 展开时进度条、播放键、操作行三组弹入：起始缩放、下沉距离、组间错开与弹簧参数。 */
@@ -224,6 +226,19 @@ export struct ReaderTtsPlayerPanel {
   /** 刚换成完整正文：下一次正文尺寸回调里立即定位，不再等定时器，少一帧停在旧位置。 */
   private settleScrollPending: boolean = false;
   private settleScrollTimer: number = -1;
+  /**
+   * 换完整正文前当前句所在行的中心离视口顶部多远（vp）；换完按它摆，当前句在屏幕上不动。NaN 表示没有，按居中摆。
+   */
+  private settleAnchorY: number = NaN;
+  /** 卡片里放的是完整前后文（展开停稳后），否则是当前句附近的一段。 */
+  @State fullTextShown: boolean = true;
+  /**
+   * 换完整正文前先在看不见的地方排一遍要补到前面的那几段（截短处总在段落开头），量出高度，
+   * 换正文和把滚动位置下移这么多放在同一帧，当前句不动，也不会有一帧露出别处的文字。
+   */
+  @State prefixMeasureText: string = '';
+  private prefixMeasureStart: number = 0;
+  private prefixMeasureTimer: number = -1;
   /** 三组弹入的进度：0 在起点（透明、缩小、下沉），1 在原位。 */
   @State stepInProgress: number = 1;
   @State stepInMain: number = 1;
@@ -241,6 +256,7 @@ export struct ReaderTtsPlayerPanel {
   private skipNoticeTimer: number = -1;
 
   aboutToAppear(): void {
+    this.fullTextShown = this.motionSettled;
     this.onSubtitleBookChanged();
     this.scrollToCurrentSentence(false);
     if (!this.stepInVisible) this.resetStepIn();
@@ -283,16 +299,74 @@ export struct ReaderTtsPlayerPanel {
     this.skipNoticeTimer = -1;
     if (this.settleScrollTimer >= 0) clearTimeout(this.settleScrollTimer);
     this.settleScrollTimer = -1;
+    this.clearPrefixMeasure();
   }
 
   onMotionSettledChanged(): void {
     if (!this.motionSettled) {
+      this.clearPrefixMeasure();
+      this.fullTextShown = false;
       this.openingTextPositioned = false;
+      this.settleAnchorY = NaN;
       return;
     }
     // 截短过才需要重新定位：正文变长后当前句在 Scroll 里的位置变了。
     if (this.globalTtsTextBefore.length <= OPENING_TEXT_BEFORE_CHARS &&
-      this.globalTtsTextAfter.length <= OPENING_TEXT_AFTER_CHARS) return;
+      this.globalTtsTextAfter.length <= OPENING_TEXT_AFTER_CHARS) {
+      this.fullTextShown = true;
+      return;
+    }
+    const start = this.openingTextBeforeStart();
+    if (start > 0 && this.globalTtsTextBefore.charAt(start - 1) === '\n' && this.readingViewportHeight > 0) {
+      this.prefixMeasureStart = start;
+      this.prefixMeasureText = this.globalTtsTextBefore.substring(0, start - 1);
+      // 量不到（比如面板正被藏起）就照旧直接换。
+      this.prefixMeasureTimer = setTimeout((): void => {
+        this.prefixMeasureTimer = -1;
+        if (this.prefixMeasureText) this.showFullText();
+      }, SETTLE_SCROLL_FALLBACK_MS);
+      return;
+    }
+    this.showFullText();
+  }
+
+  private clearPrefixMeasure(): void {
+    if (this.prefixMeasureTimer >= 0) clearTimeout(this.prefixMeasureTimer);
+    this.prefixMeasureTimer = -1;
+    this.prefixMeasureText = '';
+  }
+
+  /** 补到前面的那几段排好了：同一帧换上完整正文并把滚动位置下移它的高度。 */
+  onPrefixMeasured(height: number): void {
+    if (!this.prefixMeasureText || !this.motionSettled || this.fullTextShown) return;
+    if (height <= 0 || this.openingTextBeforeStart() !== this.prefixMeasureStart) {
+      this.showFullText();
+      return;
+    }
+    let offset = NaN;
+    try {
+      offset = this.textScroller.currentOffset().yOffset;
+    } catch (_) {}
+    if (!Number.isFinite(offset)) {
+      this.showFullText();
+      return;
+    }
+    this.showFullText();
+    try {
+      this.textScroller.scrollTo({ xOffset: 0, yOffset: offset + height, animation: false });
+    } catch (_) {}
+  }
+
+  /** 换成完整前后文；换完在正文尺寸回调里按换之前当前句在屏幕上的高度摆（已经摆好时不会再动）。 */
+  private showFullText(): void {
+    this.clearPrefixMeasure();
+    if (this.fullTextShown) return;
+    // 此时还没重排，排版与滚动位置都还是截短的那份：记下当前句在屏幕上的高度，换完照着摆，免得落地后整块跳一下。
+    this.settleAnchorY = this.currentLineScreenY(this.openingTextBeforeStart());
+    this.fullTextShown = true;
+    // 还没跑的定位是按截短正文排的，换完正文由下面的尺寸回调或兜底定时器定位。
+    if (this.textUpdateTimer >= 0) clearTimeout(this.textUpdateTimer);
+    this.textUpdateTimer = -1;
     this.settleScrollPending = true;
     if (this.settleScrollTimer >= 0) clearTimeout(this.settleScrollTimer);
     this.settleScrollTimer = setTimeout(() => {
@@ -303,32 +377,47 @@ export struct ReaderTtsPlayerPanel {
     }, SETTLE_SCROLL_FALLBACK_MS);
   }
 
-  /** 朗读卡片正文或其视口尺寸变了。 */
-  onReadingAreaChanged(): void {
+  /**
+   * 朗读卡片正文或其视口尺寸变了。视口变了（预建/展开期间音色行、角色行晚到把卡片挤矮）总要重新居中，
+   * 否则展开期间按旧高度摆着，落地换完整正文时才按新高度居中，当前句会整行跳一下。
+   */
+  onReadingAreaChanged(viewportChanged: boolean): void {
     if (this.settleScrollPending) {
       this.settleScrollPending = false;
       this.positionCurrentSentence(false);
       return;
     }
-    if (!this.motionSettled && this.openingTextPositioned) return;
+    if (!viewportChanged && !this.motionSettled && this.openingTextPositioned) return;
     this.scrollToCurrentSentence(false);
+  }
+
+  /**
+   * 展开动画期间前文从哪个字开始显示；不截短时为 0。尽量从段落开头切（往前找换行），
+   * 这样切开处以后的折行和完整正文一模一样，换完整正文时只是前面多出几段。
+   */
+  private openingTextBeforeStart(): number {
+    const text = this.globalTtsTextBefore;
+    if (text.length <= OPENING_TEXT_BEFORE_CHARS) return 0;
+    let start = text.length - OPENING_TEXT_BEFORE_CHARS;
+    const lineBreak = text.lastIndexOf('\n', start - 1);
+    if (lineBreak >= 0 && start - (lineBreak + 1) <= OPENING_TEXT_PARAGRAPH_SLACK) return lineBreak + 1;
+    // 不从代理对中间切开。
+    if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start++;
+    return start;
   }
 
   /** 卡片里实际显示的前文：展开动画期间只取紧挨当前句的一段。 */
   displayTextBefore(): string {
-    const text = this.globalTtsTextBefore;
-    if (this.motionSettled || text.length <= OPENING_TEXT_BEFORE_CHARS) return text;
-    let start = text.length - OPENING_TEXT_BEFORE_CHARS;
-    // 不从代理对中间切开。
-    if (/[\uDC00-\uDFFF]/.test(text.charAt(start))) start++;
-    return text.substring(start);
+    if (this.fullTextShown) return this.globalTtsTextBefore;
+    const start = this.openingTextBeforeStart();
+    return start > 0 ? this.globalTtsTextBefore.substring(start) : this.globalTtsTextBefore;
   }
 
   /** 卡片里实际显示的后文；前文、当前句都还没有时显示整段内容或占位字。 */
   displayTextAfter(): string {
     const text = this.globalTtsTextAfter || (!this.globalTtsTextBefore && !this.globalTtsCurrentText ?
       (this.globalTtsContent || '正在准备当前朗读内容…') : '');
-    if (this.motionSettled || text.length <= OPENING_TEXT_AFTER_CHARS) return text;
+    if (this.fullTextShown || text.length <= OPENING_TEXT_AFTER_CHARS) return text;
     let end = OPENING_TEXT_AFTER_CHARS;
     if (/[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
     return text.substring(0, end);
@@ -344,6 +433,7 @@ export struct ReaderTtsPlayerPanel {
   }
 
   onCurrentTextChanged(): void {
+    this.settleAnchorY = NaN;
     this.scrollToCurrentSentence(true);
   }
 
@@ -648,46 +738,71 @@ export struct ReaderTtsPlayerPanel {
       .width('100%')
       .alignItems(VerticalAlign.Center)
 
-      Scroll(this.textScroller) {
-        Text(undefined, { controller: this.readingTextController }) {
-          Span(this.displayTextBefore())
-            .fontColor(this.subTextColor)
-          Span(this.globalTtsCurrentText)
-            .fontColor(this.primaryTextColor)
-            .fontWeight(FontWeight.Medium)
-            .textBackgroundStyle({ color: ThemeRuntime.accentSurfaceColor(this.darkMode), radius: 4 })
-          Span(this.displayTextAfter())
-            .fontColor(this.subTextColor)
+      Stack({ alignContent: Alignment.TopStart }) {
+        Scroll(this.textScroller) {
+          Text(undefined, { controller: this.readingTextController }) {
+            Span(this.displayTextBefore())
+              .fontColor(this.subTextColor)
+            Span(this.globalTtsCurrentText)
+              .fontColor(this.primaryTextColor)
+              .fontWeight(FontWeight.Medium)
+              .textBackgroundStyle({ color: ThemeRuntime.accentSurfaceColor(this.darkMode), radius: 4 })
+            Span(this.displayTextAfter())
+              .fontColor(this.subTextColor)
+          }
+          .fontSize(AppFontSize.BODY_LARGE)
+          .lineHeight(28)
+          .wordBreak(WordBreak.NORMAL)
+          .width('100%')
+          .constraintSize({ maxWidth: 840 })
+          // 点某一句从那句开始读；拖动翻看由外层 Scroll 处理，不会触发点按。
+          .onClick((event: ClickEvent) => this.onReadingTextTap(event))
+          .onAreaChange((oldArea: Area, area: Area): void => {
+            if (oldArea.width !== area.width || oldArea.height !== area.height) {
+              this.onReadingAreaChanged(false);
+            }
+          })
         }
-        .fontSize(AppFontSize.BODY_LARGE)
-        .lineHeight(28)
-        .wordBreak(WordBreak.NORMAL)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .width('100%')
-        .constraintSize({ maxWidth: 840 })
-        // 点某一句从那句开始读；拖动翻看由外层 Scroll 处理，不会触发点按。
-        .onClick((event: ClickEvent) => this.onReadingTextTap(event))
-        .onAreaChange((oldArea: Area, area: Area): void => {
-          if (oldArea.width !== area.width || oldArea.height !== area.height) {
-            this.onReadingAreaChanged();
+        .height('100%')
+        .scrollBar(BarState.Off)
+        .align(Alignment.Top)
+        .onAreaChange((_oldArea: Area, area: Area): void => {
+          const height = Number(area.height);
+          if (this.readingViewportHeight === height) return;
+          const firstMeasure = this.readingViewportHeight <= 0;
+          this.readingViewportHeight = height;
+          if (firstMeasure) {
+            this.scrollToCurrentSentence(false);
+          } else {
+            this.onReadingAreaChanged(true);
           }
         })
+
+        // 换完整正文前量前面要补的那几段有多高：同样的字号、行高、宽度，看不见也不占位置。
+        if (this.prefixMeasureText) {
+          Scroll() {
+            Text(this.prefixMeasureText)
+              .fontSize(AppFontSize.BODY_LARGE)
+              .lineHeight(28)
+              .wordBreak(WordBreak.NORMAL)
+              .width('100%')
+              .constraintSize({ maxWidth: 840 })
+              .onAreaChange((_oldArea: Area, area: Area): void => {
+                this.onPrefixMeasured(Number(area.height));
+              })
+          }
+          .width('100%')
+          .height(1)
+          .scrollBar(BarState.Off)
+          .align(Alignment.Top)
+          .visibility(Visibility.Hidden)
+          .hitTestBehavior(HitTestMode.None)
+        }
       }
-      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .layoutWeight(1)
       .width('100%')
-      .scrollBar(BarState.Off)
-      .align(Alignment.Top)
-      .onAreaChange((_oldArea: Area, area: Area): void => {
-        const height = Number(area.height);
-        if (this.readingViewportHeight === height) return;
-        const firstMeasure = this.readingViewportHeight <= 0;
-        this.readingViewportHeight = height;
-        if (firstMeasure) {
-          this.scrollToCurrentSentence(false);
-        } else {
-          this.onReadingAreaChanged();
-        }
-      })
 
       // MiMo sits in the same voice list as regular voices, so switching works both ways here.
       if (this.hasTtsVoices()) {
@@ -2167,13 +2282,16 @@ export struct ReaderTtsPlayerPanel {
     }, 0);
   }
 
-  /** 把当前句所在行滚到卡片中间。各行起点递增，按二分查找定位那一行，长段落也只取十几行的度量。 */
-  positionCurrentSentence(smooth: boolean): void {
-    if (this.isAudio() || !this.globalTtsCurrentText || this.readingViewportHeight <= 0) return;
+  /**
+   * 当前句第一个字所在行的中心在正文里的纵坐标（vp），按眼下的排版算；找不到为 NaN。
+   * 各行起点递增，按二分查找定位那一行，长段落也只取十几行的度量。
+   */
+  private currentLineCenter(shownBeforeLength: number): number {
+    if (!this.globalTtsCurrentText) return NaN;
     try {
       const manager = this.readingTextController.getLayoutManager();
       const firstSpokenCharacter = this.globalTtsCurrentText.search(/\S/);
-      const focusOffset = this.displayTextBefore().length + Math.max(0, firstSpokenCharacter);
+      const focusOffset = shownBeforeLength + Math.max(0, firstSpokenCharacter);
       let low = 0;
       let high = manager.getLineCount() - 1;
       while (low <= high) {
@@ -2184,17 +2302,43 @@ export struct ReaderTtsPlayerPanel {
         } else if (focusOffset >= line.endIndex) {
           low = middle + 1;
         } else {
-          const lineCenter = this.getUIContext().px2vp(line.baseline - line.ascent + line.height / 2);
-          this.textScroller.scrollTo({
-            xOffset: 0,
-            yOffset: Math.max(0, lineCenter - this.readingViewportHeight / 2),
-            animation: smooth ? { duration: 180, curve: Curve.EaseOut } : false
-          });
-          if (!this.motionSettled) this.openingTextPositioned = true;
-          return;
+          return this.getUIContext().px2vp(line.baseline - line.ascent + line.height / 2);
         }
       }
     } catch (_) {}
+    return NaN;
+  }
+
+  /** 当前句所在行的中心离视口顶部多远（vp）；beforeStart 是排版里前文从哪个字开始。 */
+  private currentLineScreenY(beforeStart: number): number {
+    const center = this.currentLineCenter(this.globalTtsTextBefore.length - beforeStart);
+    if (!Number.isFinite(center)) return NaN;
+    try {
+      return center - this.textScroller.currentOffset().yOffset;
+    } catch (_) {
+      return NaN;
+    }
+  }
+
+  /** 把当前句所在行滚到卡片中间；刚换完整正文时摆回换之前它在屏幕上的高度。 */
+  positionCurrentSentence(smooth: boolean): void {
+    if (this.isAudio() || !this.globalTtsCurrentText || this.readingViewportHeight <= 0) return;
+    const lineCenter = this.currentLineCenter(this.displayTextBefore().length);
+    if (!Number.isFinite(lineCenter)) return;
+    const anchorY = this.motionSettled && Number.isFinite(this.settleAnchorY) &&
+      this.settleAnchorY >= 0 && this.settleAnchorY <= this.readingViewportHeight ?
+      this.settleAnchorY : this.readingViewportHeight / 2;
+    this.settleAnchorY = NaN;
+    try {
+      this.textScroller.scrollTo({
+        xOffset: 0,
+        yOffset: Math.max(0, lineCenter - anchorY),
+        animation: smooth ? { duration: 180, curve: Curve.EaseOut } : false
+      });
+    } catch (_) {
+      return;
+    }
+    if (!this.motionSettled) this.openingTextPositioned = true;
   }
 
   /** 有声书播放进度用主题进度条的颜色与滑块图（不铺轨道图）。 */

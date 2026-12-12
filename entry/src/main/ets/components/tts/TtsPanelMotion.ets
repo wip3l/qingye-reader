@@ -16,7 +16,7 @@ export class TtsPanelMotionState {
   shown: boolean = false;
   /** 完全展开并停住：飞行封面交还面板自己的封面，起点控件不再占触摸。 */
   resting: boolean = false;
-  /** 展开已到位：面板正文从当前句附近的一小段换成完整前后文。收起结束才复位。 */
+  /** 展开已静止：面板正文从当前句附近的一小段换成完整前后文。收起结束才复位。 */
   settled: boolean = false;
   /** 进度条、播放键、操作行三组弹入。 */
   stepIn: boolean = false;
@@ -44,11 +44,7 @@ export class TtsPanelMotionRect {
  * 直接改原始对象不会触发刷新，也不会被 animateTo 收集成动画。
  */
 export class TtsPanelMotionController {
-  /**
-   * 展开、收起的弹簧：响应 0.42s、阻尼比 0.88 与 0.32s、0.95 换算成刚度、阻尼（质量 1）。
-   */
-  static readonly OPEN_STIFFNESS: number = 224;
-  static readonly OPEN_DAMPING: number = 26.3;
+  /** 收起的弹簧：响应 0.32s、阻尼比 0.95 换算成刚度、阻尼（质量 1）。展开见 OPEN_MS。 */
   static readonly CLOSE_STIFFNESS: number = 386;
   static readonly CLOSE_DAMPING: number = 37.3;
   /** 全开时背后压暗的不透明度。 */
@@ -63,10 +59,21 @@ export class TtsPanelMotionController {
   static readonly STEP_IN_AT: number = 0.55;
   static readonly STEP_IN_DELAY_MS: number = 115;
   /**
-   * 点按展开后这么久就换完整正文：弹簧在视觉上已到位，onFinish 要等到完全静止，晚得多。
-   * 内容不随外框重排，提前换不会打断动画。
+   * 完整正文等展开停稳（展开动画 onFinish）再换：外框还在缩放时换上整段正文，排版和定位都赶在动画帧里。
+   * 这个时间只是兜底：onFinish 没来时最晚这么久也换。
    */
-  static readonly SETTLE_DELAY_MS: number = 360;
+  static readonly SETTLE_FALLBACK_MS: number = 1200;
+  /**
+   * 展开用定长曲线，到点正好停在终点。原来的弹簧（刚度 224、阻尼 26.3）360ms 时离终点只剩一两个像素，之后还要冲过头
+   * 再慢慢回来三四百毫秒；那段尾巴里外框极慢地缩放，朗读卡片里的长段正文渲染跟不上，会比面板其他部分多缩放一点
+   * 再弹回来，整块正文抖半秒（真机录屏逐帧量出来的）。到点用零时长动画顶掉弹簧也不可靠：书架伴生条和屏幕差不多宽，
+   * 内容缩放的差值小到不算变化，弹簧照跑到底。曲线是那段弹簧前 360ms 的形状拟合出来的。
+   */
+  static readonly OPEN_MS: number = 360;
+  private static readonly OPEN_CURVE_X1: number = 0.228;
+  private static readonly OPEN_CURVE_Y1: number = 0.103;
+  private static readonly OPEN_CURVE_X2: number = 0.296;
+  private static readonly OPEN_CURVE_Y2: number = 1.035;
   /**
    * 收起弹簧 300ms 时进度已不到 1%，视觉上已经收完；这时就当收起完成（隐藏面板、交回起点控件），
    * 不等 onFinish 到完全静止（还要再跑两百多毫秒），宿主重建胶囊之类的活也挪到看不见的时候做。
@@ -118,7 +125,7 @@ export class TtsPanelMotionController {
     state.shown = true;
     state.resting = false;
     this.scheduleStepIn(from);
-    this.scheduleSettle(serial, from);
+    this.scheduleSettle(serial);
     const ui = this.getUi();
     if (state.sourceFade > 0) {
       ui.animateTo({
@@ -130,8 +137,8 @@ export class TtsPanelMotionController {
     }
     this.animating = true;
     ui.animateTo({
-      curve: curves.interpolatingSpring(this.normalizedVelocity(velocity, from, 1), 1,
-        TtsPanelMotionController.OPEN_STIFFNESS, TtsPanelMotionController.OPEN_DAMPING),
+      duration: TtsPanelMotionController.OPEN_MS,
+      curve: this.openCurve(this.normalizedVelocity(velocity, from, 1)),
       onFinish: (): void => {
         const current = this.getState();
         if (serial !== this.serial || !current.open) return;
@@ -297,15 +304,28 @@ export class TtsPanelMotionController {
     }, Math.max(1, delay));
   }
 
-  private scheduleSettle(serial: number, from: number): void {
+  private scheduleSettle(serial: number): void {
     this.clearSettleTimer();
     if (this.getState().settled) return;
-    const delay = Math.round(TtsPanelMotionController.SETTLE_DELAY_MS * Math.max(0.3, 1 - from));
+    const delay = TtsPanelMotionController.SETTLE_FALLBACK_MS;
     this.settleTimer = setTimeout((): void => {
       this.settleTimer = -1;
       const state = this.getState();
       if (serial === this.serial && state.open) state.settled = true;
     }, delay);
+  }
+
+  /**
+   * 展开曲线；松手时带着手速（归一化：每秒走完全程的几倍）就把起步斜率抬到和手速接上，点按时从静止起步。
+   */
+  private openCurve(velocity: number): ICurve {
+    const x1 = TtsPanelMotionController.OPEN_CURVE_X1;
+    let y1 = TtsPanelMotionController.OPEN_CURVE_Y1;
+    if (velocity > 0) {
+      y1 = Math.max(y1, Math.min(1, x1 * velocity * TtsPanelMotionController.OPEN_MS / 1000));
+    }
+    return curves.cubicBezierCurve(x1, y1,
+      TtsPanelMotionController.OPEN_CURVE_X2, TtsPanelMotionController.OPEN_CURVE_Y2);
   }
 
   private clearStepInTimer(): void {
