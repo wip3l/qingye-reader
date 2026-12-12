@@ -419,6 +419,9 @@ export struct BookshelfPage {
   /** 书柜里抽出一本书时转到的角度，以及抽出时封面相对书脊高度的宽度。 */
   static readonly SHELF_CASE_PULL_TURN: number = 72;
   static readonly SHELF_CASE_PULL_COVER_RATIO: number = 0.69;
+  /** 没下载的书：羊皮纸书脊、封面灰多少、多不透明（包封面的走 coverView：全灰、六成）。 */
+  static readonly SHELF_CASE_CLOUD_PAPER_GRAY: number = 0.6;
+  static readonly SHELF_CASE_CLOUD_PAPER_ALPHA: number = 0.75;
   /** 羊皮纸封面截图的高度（vp），宽按封面比例；放大到整屏时也不糊。 */
   static readonly SHELF_CASE_PARCHMENT_SHOT_HEIGHT: number = 320;
   // 加密的书源封面解密完成后递增，读取它的封面会重新取到本地文件地址。
@@ -885,6 +888,8 @@ export struct BookshelfPage {
   @State shelfDecoBubble: ShelfHintBubble = new ShelfHintBubble();
   /** 抽出的那本书旁边的“再点一下打开”气泡：给哪本书定的位置，和位置。 */
   @State shelfBookBubbleUrl: string = '';
+  /** 抽出的是还没下载的云端书：再点一下是下载（下载好了接着打开）。 */
+  @State shelfBookBubbleCloud: boolean = false;
   @State shelfBookBubble: ShelfHintBubble = new ShelfHintBubble();
   /** 书柜里文件夹的样式（书架设置“文件夹样式”）：改了整架重画。 */
   @StorageLink('bookshelfBookcaseFolderStyle') @Watch('onCompanionStaggerChanged')
@@ -998,6 +1003,8 @@ export struct BookshelfPage {
   private shelfCaseSpineShot: number = 0;
   private shelfCaseSpineFile: string = '';
   private shelfCaseSpinePlainFile: string = '';
+  private shelfCaseCloudFile: string = '';
+  private shelfCaseCloudKey: string = '';
   private shelfCasePrep: ShelfCasePrep | null = null;
   private shelfCasePrepChain: Promise<boolean> = Promise.resolve(true);
   private shelfCasePressTimer: number = -1;
@@ -1252,6 +1259,11 @@ export struct BookshelfPage {
     if (this.shelfCaseSpinePlainFile) {
       fs.unlink(this.shelfCaseSpinePlainFile).catch((): void => {});
       this.shelfCaseSpinePlainFile = '';
+    }
+    if (this.shelfCaseCloudFile) {
+      fs.unlink(this.shelfCaseCloudFile).catch((): void => {});
+      this.shelfCaseCloudFile = '';
+      this.shelfCaseCloudKey = '';
     }
     if (this.shelfCaseCoverFile) {
       fs.unlink(this.shelfCaseCoverFile).catch((): void => {});
@@ -7856,6 +7868,7 @@ export struct BookshelfPage {
       this.shelfBookBubble = this.shelfBubbleSpot(spot.x + spot.width / 2 + spot.height * 0.22,
         spot.y - spot.height * 0.09 - 12, spot.y + spot.height + 14, pageKey);
     }
+    this.shelfBookBubbleCloud = CloudAutoSync.isPlaceholder(book);
     this.shelfBookBubbleUrl = book.bookUrl;
   }
 
@@ -8900,7 +8913,7 @@ export struct BookshelfPage {
             .fontWeight(FontWeight.Bold)
             .fontColor(this.buttonColor())
         }
-        Text(sound ? this.shelfDecoBubbleText() : '再点一下打开')
+        Text(sound ? this.shelfDecoBubbleText() : (this.shelfBookBubbleCloud ? '再点一下下载' : '再点一下打开'))
           .fontSize(AppFontSize.CAPTION)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.primaryTextColor())
@@ -9095,6 +9108,9 @@ export struct BookshelfPage {
       }
       .width(width)
       .height(height)
+      // 没下载的书和架上那条羊皮纸书脊一样灰。
+      .grayscale(CloudAutoSync.isPlaceholder(book) ? BookshelfPage.SHELF_CASE_CLOUD_PAPER_GRAY : 0)
+      .opacity(CloudAutoSync.isPlaceholder(book) ? BookshelfPage.SHELF_CASE_CLOUD_PAPER_ALPHA : 1)
       .id(measureScope ? this.shelfCoverElementId(book, measureScope) : '')
       .onAppear(() => this.ensureShelfBookCoverCache(book))
     } else {
@@ -9329,6 +9345,74 @@ export struct BookshelfPage {
     if (typeof source !== 'string' || !source) return '';
     const path = source.replace(/^file:\/\/[^/]*/, '');
     return path.startsWith('/') ? path : '';
+  }
+
+  /**
+   * 没下载的书给 3D 书的封面：按架上书脊的样子（封面 coverView 全灰、六成不透明；羊皮纸见 SHELF_CASE_CLOUD_PAPER_*）
+   * 叠在页面底色上离屏画一张。同一张封面沿用上一张，换了就用没用过的文件名（3D 引擎按地址缓存贴图）、删掉上一张。
+   * 画不出来返回空串，照旧贴彩色封面。
+   */
+  async shelfCaseCloudTexture(source: string, parchment: boolean): Promise<string> {
+    const key = `${source}|${parchment}|${this.pageColor()}`;
+    if (key === this.shelfCaseCloudKey && this.shelfCaseCloudFile) return this.shelfCaseCloudFile;
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let file: fs.File | undefined = undefined;
+    try {
+      const info = await image.createImageSource(source).getImageInfo();
+      const ui = this.getUIContext();
+      // 按原图像素画，长边最多 400vp，够 3D 书用。
+      const scale = Math.min(1, 400 / Math.max(1, ui.px2vp(Math.max(info.size.width, info.size.height))));
+      const width = Math.max(1, Math.round(ui.px2vp(info.size.width) * scale));
+      const height = Math.max(1, Math.round(ui.px2vp(info.size.height) * scale));
+      const gray = parchment ? BookshelfPage.SHELF_CASE_CLOUD_PAPER_GRAY : 1;
+      const alpha = parchment ? BookshelfPage.SHELF_CASE_CLOUD_PAPER_ALPHA : 0.6;
+      pixelMap = await ui.getComponentSnapshot().createFromBuilder((): void => {
+        this.shelfCaseCloudCoverArt(`file://${source}`, width, height, gray, alpha);
+      }, 16, true);
+      const previous = this.shelfCaseCloudFile;
+      const path = `${getContext(this).cacheDir}/shelf_case_cloud_${Date.now()}_${++this.shelfCaseSpineShot}.png`;
+      file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      packer = image.createImagePacker();
+      await packer.packToFile(pixelMap, file.fd, { format: 'image/png', quality: 100 });
+      this.shelfCaseCloudKey = key;
+      this.shelfCaseCloudFile = path;
+      if (previous) {
+        fs.unlink(previous).catch((): void => {});
+      }
+      return path;
+    } catch (error) {
+      console.warn('画没下载的书的灰封面失败:', error);
+      return '';
+    } finally {
+      try {
+        if (file) fs.closeSync(file);
+      } catch (_) {
+        // 已经关了。
+      }
+      try {
+        await packer?.release();
+        await pixelMap?.release();
+      } catch (_) {
+        // 已经释放。
+      }
+    }
+  }
+
+  @Builder
+  shelfCaseCloudCoverArt(uri: string, width: number, height: number, gray: number, alpha: number) {
+    Stack() {
+      Image(uri)
+        .width(width)
+        .height(height)
+        .objectFit(ImageFit.Fill)
+        .syncLoad(true)
+        .grayscale(gray)
+        .opacity(alpha)
+    }
+    .width(width)
+    .height(height)
+    .backgroundColor(this.pageColor())
   }
 
   /**
@@ -9807,7 +9891,11 @@ export struct BookshelfPage {
       const framedStep: Promise<string> = coverStep.then((cover: string): Promise<string> => !cover || !frame ?
         Promise.resolve(cover) : this.shelfCaseFramedTexture(cover, frame).then((framed: string): Promise<string> =>
           framed ? Promise.resolve(framed) : (resourceCover ? Promise.resolve(cover) : this.shelfCaseCoverTexture(path))));
-      const textures = await Promise.all([framedStep, this.shelfCaseSpineTexture(book),
+      // 没下载的书：封面和架上那条书脊一样灰（书脊截图本来就是灰的）。
+      const coverReady: Promise<string> = !CloudAutoSync.isPlaceholder(book) ? framedStep :
+        framedStep.then((cover: string): Promise<string> => !cover ? Promise.resolve(cover) :
+          this.shelfCaseCloudTexture(cover, parchment).then((muted: string): string => muted || cover));
+      const textures = await Promise.all([coverReady, this.shelfCaseSpineTexture(book),
         this.shelfCasePlainSpineTexture(book, width, height, lying)]);
       const coverCopy = textures[0];
       if ((parchment || resourceCover) && !coverCopy) return false;
@@ -10488,9 +10576,9 @@ export struct BookshelfPage {
         .borderRadius(2)
         .clip(true)
         .id(live ? this.shelfCoverElementId(book, this.shelfCoverScope(pageKey, false)) : '')
-        .grayscale(CloudAutoSync.isPlaceholder(book) ? 0.6 : 0)
+        .grayscale(CloudAutoSync.isPlaceholder(book) ? BookshelfPage.SHELF_CASE_CLOUD_PAPER_GRAY : 0)
         .opacity(live && this.tileGroupHiddenCovers.length > 0 && this.tileGroupHiddenCovers.includes(book.bookUrl) ? 0 :
-          (CloudAutoSync.isPlaceholder(book) ? 0.75 : 1))
+          (CloudAutoSync.isPlaceholder(book) ? BookshelfPage.SHELF_CASE_CLOUD_PAPER_ALPHA : 1))
         .onAppear(() => this.ensureShelfBookCoverCache(book))
       } else {
         Stack({ alignContent: Alignment.TopStart }) {
