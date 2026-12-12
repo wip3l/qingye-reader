@@ -342,7 +342,7 @@ struct ShelfOrnamentSettingsPage {
         .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.MD })
     }
 
-    this.countSectionTitle('我的摆件', `${this.customIds().length} / ${ShelfOrnaments.CUSTOM_MAX}`)
+    this.customSectionTitle()
     Column({ space: AppSpacing.MD }) {
       ForEach(this.customRows(), (row: string[]) => {
         Row({ space: AppSpacing.MD }) {
@@ -659,13 +659,14 @@ struct ShelfOrnamentSettingsPage {
   }
 
   @Builder
-  countSectionTitle(title: string, count: string) {
+  // 件数在这里现读：按值传进 @Builder 的字符串不会随加减摆件刷新。
+  customSectionTitle() {
     Row() {
-      Text(title)
+      Text('我的摆件')
         .fontSize(AppFontSize.BODY)
         .fontColor(this.subTextColor())
       Blank()
-      Text(count)
+      Text(`${this.customIds().length} / ${ShelfOrnaments.CUSTOM_MAX}`)
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
     }
