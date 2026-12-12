@@ -16,7 +16,12 @@ const audio = {
 };
 const sandbox = vm.createContext({
   audio, console: { info() {}, warn() {} }, deviceInfo: { sdkApiVersion: 26 },
-  TtsAudioSession: { acquire: async () => {}, release() {} },
+  TtsAudioSession: { acquire: async () => {}, release() {}, addHintListener() {}, removeHintListener() {},
+    addOutputLostListener() {}, removeOutputLostListener() {}, outputLostRecently: () => false,
+    // Other apps' audio never ends here: only explicit RESUME hints may restart playback.
+    waitForOtherAudioToEnd: async () => false },
+  PlaybackLoudnessGain: { AUDIO: 'audio', TTS: 'tts', markSupported() {}, trackAvPlayer() {}, untrackAvPlayer() {},
+    trackRenderer() {}, untrackRenderer() {} },
   setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
 });
 for (const name of ['PlaybackSpeed', 'RemoteAudioPlayback', 'TtsAvAudioPlayer', 'TtsPcmAudioPlayer']) {
@@ -129,6 +134,8 @@ for (const kind of ['RemoteAudioPlayback', 'TtsAvAudioPlayer', 'TtsPcmAudioPlaye
     assert.equal(f.calls.includes('play'), false, `${kind}: stopped session cannot be resurrected`);
     checks++;
   }
+  // Since 128a8757 / 3c7af620 a permanent STOP is a recoverable interruption, not a user pause: the system
+  // (PAUSE_WHEN_INTERRUPTED) may still send RESUME, otherwise playback resumes once other audio ends.
   for (const force of ['SHARE', 'FORCE']) {
     const f = fixture(kind);
     f.hint('PAUSE');
@@ -136,9 +143,38 @@ for (const kind of ['RemoteAudioPlayback', 'TtsAvAudioPlayer', 'TtsPcmAudioPlaye
     f.hint('RESUME');
     f.hint('STOP', force);
     await tick();
+    assert.equal(f.calls.includes('play'), false, `${kind}/${force}: STOP invalidates a RESUME already in flight`);
+    // A forced STOP leaves the native player stopped; restarting it means rebuilding the player, which these
+    // doubles do not model. A shared STOP leaves it paused, so the next RESUME must restart it exactly once.
+    if (force === 'SHARE') {
+      f.hint('RESUME');
+      await tick();
+      assert.equal(f.calls.filter(c => c === 'play').length, 1, `${kind}/${force}: RESUME after STOP restarts audio once`);
+      assert.equal(f.native.state, f.running);
+    }
+    checks++;
+  }
+  {
+    const f = fixture(kind);
+    f.hint('STOP');
+    await tick();
+    await f.player.pause();
     f.hint('RESUME');
     await tick();
-    assert.equal(f.calls.includes('play'), false, `${kind}: STOP cancels auto-resume permanently`);
+    assert.equal(f.calls.includes('play'), false, `${kind}: user pause after STOP cancels auto-resume`);
+    checks++;
+  }
+  {
+    const f = fixture(kind);
+    sandbox.TtsAudioSession.waitForOtherAudioToEnd = async cancelled => !cancelled();
+    try {
+      f.hint('STOP');
+      await tick();
+    } finally {
+      sandbox.TtsAudioSession.waitForOtherAudioToEnd = async () => false;
+    }
+    assert.equal(f.calls.filter(c => c === 'play').length, 1, `${kind}: STOP resumes once other audio ends`);
+    assert.equal(f.native.state, f.running);
     checks++;
   }
   {

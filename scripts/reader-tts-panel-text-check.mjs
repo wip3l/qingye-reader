@@ -11,7 +11,7 @@ function method(source, name) {
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }
 const methods = ['cleanTtsPanelSlice', 'ttsCurrentSentence', 'ttsPanelTextBefore',
-  'ttsPanelTextAfter', 'ttsPanelFollowingText', 'ttsPanelHasChapterFocus',
+  'ttsPanelTextAfter', 'ttsPanelSliceRanges', 'ttsPanelFollowingText', 'ttsPanelHasChapterFocus',
   'ttsPanelHighlightStart', 'ttsPanelHighlightEnd', 'ttsPanelOffsetSource'];
 const host = vm.runInNewContext(stripTypeScriptTypes(`({${methods.map(name => method(readBook, name)).join(',')}})`));
 function slices(text, start, end) {
@@ -93,9 +93,10 @@ const context = vm.createContext({
   setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
   clearTimeout(id) { timers.delete(id); }, Curve: { EaseOut: 'easeOut' }
 });
-const follower = vm.runInContext(stripTypeScriptTypes(`({${method(panel, 'scrollToCurrentSentence')}})`), context);
+const follower = vm.runInContext(stripTypeScriptTypes(`({${['scrollToCurrentSentence', 'positionCurrentSentence',
+  'displayTextBefore'].map(name => method(panel, name)).join(',')}})`), context);
 Object.assign(follower, {
-  textUpdateTimer: -1, globalTtsTextBefore: '字'.repeat(600), globalTtsCurrentText: '\n　正在读',
+  textUpdateTimer: -1, motionSettled: true, globalTtsTextBefore: '字'.repeat(600), globalTtsCurrentText: '\n　正在读',
   readingViewportHeight: 200, isAudio: () => false,
   getUIContext: () => ({ px2vp: px => px / 2 }),
   readingTextController: { getLayoutManager: () => ({

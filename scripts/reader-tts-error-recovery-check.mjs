@@ -16,11 +16,13 @@ function method(source, name) {
 const storage = new Map();
 const toasts = [];
 let mimoEnabled = true;
+let castEnabled = true;
 const context = vm.createContext({
   AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
   readStatsTracker: { setTtsActive() {} },
   HdsFeedback: { showToast: message => toasts.push(message) },
   MimoStore: { load: () => ({ enabled: mimoEnabled }), setEnabled: value => { mimoEnabled = value; } },
+  CastVoiceStore: { setEnabled: value => { castEnabled = value; } },
   LocalTtsSelection: { clear() {}, select() {} },
   getContext: () => ({}),
   console
@@ -37,7 +39,8 @@ let backgroundStops = 0;
 let selected = -1;
 for (const name of ['cancelManualPageTurnTtsResume', 'flushTtsReadPosition', 'clearTtsSleepTimer',
   'releaseBackgroundProgressWriterAfterTtsStop', 'updateVolumeKeySubscription',
-  'invalidateTtsFocusSession', 'clearTtsHighlight', 'pauseReaderAutoScroll', 'saveTtsSettings']) {
+  'invalidateTtsFocusSession', 'clearTtsHighlight', 'pauseReaderAutoScroll', 'saveTtsSettings',
+  'clearTtsViewDetached']) {
   host[name] = () => {};
 }
 Object.assign(host, {
@@ -85,6 +88,7 @@ for (const index of [1, 2]) {
 }
 assert.equal(host.ttsPerson, 'system');
 assert.equal(mimoEnabled, false, 'explicit voice selection must disable the MiMo provider');
+assert.equal(castEnabled, false, 'explicit voice selection must disable multi-voice reading');
 assert.equal(host.ttsCustomVoiceId, '');
 await shared.toggle();
 assert.equal(retries, 1, 'play must start a new request instead of resuming failed audio');
