@@ -141,6 +141,78 @@ try {
   assert.deepEqual(ReaderRegexRuleHits.collect([spec('【.*】', { crossParagraph: true })], greedy, [])
     .map((hit) => greedy.slice(hit.start, hit.end)), ['【甲】', '【乙】']);
 
+  // 长章节按段落窗口配：结果和整章一起配一样（命中跨段不超过窗口时）。参照实现是改成窗口之前的整章配法。
+  const wholeRanges = (pattern, text, cross) => {
+    const regex = new RegExp(pattern, 'g');
+    const subject = cross ? text.split('\n').join('\uE000') : text;
+    const found = [];
+    let match = regex.exec(subject);
+    while (match) {
+      const end = match.index + match[0].length;
+      if (end > match.index) found.push([match.index, end]);
+      else {
+        if (match.index >= subject.length) break;
+        regex.lastIndex = Math.max(regex.lastIndex + 1, match.index + 1);
+      }
+      match = regex.exec(subject);
+    }
+    if (!cross) return found;
+    const out = [];
+    for (const [start, end] of found) {
+      const breakAt = text.indexOf('\n', start);
+      if (breakAt < 0 || breakAt >= end) out.push([start, end]);
+      else if (ReaderDialogueMatcher.paragraphCount(text, start, end) <= 12) {
+        ReaderDialogueMatcher.pushByParagraph(text, start, end, out);
+      } else {
+        for (const inner of wholeRanges(pattern, text.substring(start, end), false)) {
+          out.push([inner[0] + start, inner[1] + start]);
+        }
+      }
+    }
+    return out;
+  };
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const pieces = ['林舟', '阿芜', '他说：', '“你好。”', '【心声', '】', '「走吧」', '旁白，', '。', '“没收的', '他'];
+  for (let round = 0; round < 6; round++) {
+    const paragraphs = [];
+    for (let p = 0; p < 160 + round * 40; p++) {
+      let line = '　　';
+      const count = 1 + Math.floor(random() * 8);
+      for (let i = 0; i < count; i++) line += pieces[Math.floor(random() * pieces.length)];
+      if (random() < 0.6) line += '【独白】';
+      paragraphs.push(line);
+    }
+    const chapter = paragraphs.join('\n');
+    for (const pattern of ['【[^】\\n]*】', '【.*?】', '【[^】]*】', '“[^”\\n]*”', '林舟|阿芜', '^　　他', '(?<=\\n)　　林',
+      '(?=他)', ReaderDialogueMatcher.FALLBACK_PATTERN, '。$', '[“「][^”」]*[”」]']) {
+      for (const cross of [false, true]) {
+        const actual = ReaderRegexRuleHits.ranges(spec(pattern, { crossParagraph: cross }), chapter);
+        assert.deepEqual(actual, wholeRanges(pattern, chapter, cross), `${pattern} cross=${cross} round=${round}`);
+      }
+    }
+  }
+
+  // 配得太慢的规则（方舟回溯慢，“.*?”遇到没闭合的引号扫到章末）：这次不出命中，之后也不再试；改了正则重新试。
+  const slowText = '“没收的引号\n'.repeat(80);
+  const slow = spec('“.*?”', { crossParagraph: true });
+  const budget = ReaderRegexRuleHits.budgetMs;
+  const warn = console.warn;
+  try {
+    console.warn = () => {};
+    ReaderRegexRuleHits.budgetMs = -1000;
+    assert.deepEqual(ReaderRegexRuleHits.ranges(slow, slowText + '“收了”'), []);
+    ReaderRegexRuleHits.budgetMs = budget;
+    assert.deepEqual(ReaderRegexRuleHits.ranges(slow, '“收了”'), []);
+    assert.deepEqual(ReaderRegexRuleHits.ranges(spec('“.*?”'), '“收了”'), [[0, 4]]);
+    ReaderRegexRuleHits.resetSlowPatterns();
+    assert.deepEqual(ReaderRegexRuleHits.ranges(slow, '“收了”'), [[0, 4]]);
+  } finally {
+    ReaderRegexRuleHits.budgetMs = budget;
+    console.warn = warn;
+    ReaderRegexRuleHits.resetSlowPatterns();
+  }
+
   // 正则写错、零长度命中：不报错。
   assert.deepEqual(ReaderRegexRuleHits.collect([spec('(['), spec('(?=他)')], titled, []), []);
   assert.equal(ReaderRegexRuleHits.scopeAccepts('title', 0, 4, [[0, 9]]), true);
