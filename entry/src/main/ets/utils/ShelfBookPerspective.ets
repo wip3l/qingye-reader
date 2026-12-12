@@ -36,6 +36,8 @@ export class ShelfPulledShape {
   topShown: boolean = false;
   /** 投影后封面右边离书脊右棱多远（vp），调用方据此判断会不会伸出这一层的右端。 */
   coverReach: number = 0;
+  /** 投影后封面的四个角（左上起顺时针，整本书舞台的坐标 vp，书脊左上角为原点）；封面没转出来时为空。 */
+  coverQuad: number[] = [];
 }
 
 /** 书柜里展开的一本平放的书：朝上的封面那个面的矩阵（坐标 px，以封面那块的左上角为原点）。 */
@@ -183,6 +185,8 @@ export class ShelfBookPerspective {
       shape.coverMatrix = ShelfBookPerspective.poly(coverWidth, height, [
         0, 0, coverX, yAt(0, coverScale), coverX, yAt(height, coverScale), 0, height
       ], density);
+      shape.coverQuad = [spineWidth, 0, spineWidth + coverX, yAt(0, coverScale), spineWidth + coverX,
+        yAt(height, coverScale), spineWidth, height];
     }
     shape.topShown = shape.coverShown && yAt(0, backScale) < -1;
     if (shape.topShown) {

@@ -4,9 +4,117 @@ import {
   Scene, SceneResourceFactory, Vec2, Vec3
 } from '@kit.ArkGraphics3D';
 
+/** 往一块网格里一片片加面（同一种材质的面拼成一块，少建几个网格）。 */
+class BookMesh {
+  vertices: Vec3[] = [];
+  normals: Vec3[] = [];
+  uvs: Vec2[] = [];
+  indices: number[] = [];
+
+  /** a→b→c→d 从外面看是逆时针；法线取这块面自己的朝向。 */
+  quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, ua: Vec2, ub: Vec2, uc: Vec2, ud: Vec2): void {
+    const n = BookMesh.normal(a, b, d);
+    const base = this.vertices.length;
+    this.vertices.push(a, b, c, d);
+    this.normals.push(n, n, n, n);
+    this.uvs.push(ua, ub, uc, ud);
+    this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  /** 以 center 为中心、沿 ring 一圈的扇形（ring 从外面看逆时针）。 */
+  fan(center: Vec3, ring: Vec3[], uv: Vec2): void {
+    if (ring.length < 2) return;
+    const n = BookMesh.normal(center, ring[0], ring[1]);
+    const base = this.vertices.length;
+    this.vertices.push(center);
+    this.normals.push(n);
+    this.uvs.push(uv);
+    ring.forEach((point: Vec3): void => {
+      this.vertices.push(point);
+      this.normals.push(n);
+      this.uvs.push(uv);
+    });
+    for (let index = 0; index < ring.length - 1; index++) this.indices.push(base, base + 1 + index, base + 2 + index);
+  }
+
+  get empty(): boolean {
+    return this.indices.length === 0;
+  }
+
+  geometry(): CustomGeometry {
+    const geometry = new CustomGeometry();
+    geometry.topology = PrimitiveTopology.TRIANGLE_LIST;
+    geometry.vertices = this.vertices;
+    geometry.indices = this.indices;
+    geometry.normals = this.normals;
+    geometry.uvs = this.uvs;
+    return geometry;
+  }
+
+  static normal(a: Vec3, b: Vec3, d: Vec3): Vec3 {
+    const ux = b.x - a.x;
+    const uy = b.y - a.y;
+    const uz = b.z - a.z;
+    const vx = d.x - a.x;
+    const vy = d.y - a.y;
+    const vz = d.z - a.z;
+    const x = uy * vz - uz * vy;
+    const y = uz * vx - ux * vz;
+    const z = ux * vy - uy * vx;
+    const length = Math.sqrt(x * x + y * y + z * z) || 1;
+    return { x: x / length, y: y / length, z: z / length };
+  }
+}
+
+/** 一本书的样子（按书高为 1 的真实尺寸给，搭的时候再换成网格里的单位）。 */
+class BookForm {
+  hard: boolean = false;
+  /** 书板厚、书板比书页多出来的一圈（飘口）；平装的封皮几乎没有厚度、和书页齐平。 */
+  board: number = 0.003;
+  overhang: number = 0.002;
+  /** 书脊鼓出去多少、鼓成什么形：shape 1 是圆弧，越小越平、只在两边圆角。 */
+  bulge: number = 0.01;
+  shape: number = 1;
+  /** 封面上靠书脊的一道沟（精装的书沟、平装的压痕）：离书脊多远、半宽、多深。 */
+  grooveAt: number = 0.05;
+  grooveHalf: number = 0.004;
+  grooveDepth: number = 0.002;
+  /** 平装书口那头封皮微微翘起：从封面宽的几成处开始翘、翘多少度。 */
+  flareFrom: number = 1;
+  flare: number = 0;
+
+  static of(thick: number): BookForm {
+    const form = new BookForm();
+    if (ShelfBook3dStage.isHardcover(thick)) {
+      form.hard = true;
+      form.board = Math.min(thick * 0.14, 0.012);
+      form.overhang = 0.017;
+      form.bulge = thick * 0.3;
+      form.shape = 1;
+      form.grooveAt = 0.052;
+      form.grooveHalf = 0.007;
+      form.grooveDepth = Math.min(form.board * 0.45, 0.005);
+    } else {
+      form.board = Math.min(thick * 0.06, 0.003);
+      form.overhang = 0.002;
+      form.bulge = thick * 0.07;
+      form.shape = 0.2;
+      form.grooveAt = 0.036;
+      form.grooveHalf = 0.0035;
+      form.grooveDepth = Math.min(form.board * 0.5, 0.0012);
+      form.flareFrom = 0.8;
+      form.flare = 3;
+    }
+    return form;
+  }
+}
+
 /**
- * 书柜里抽出来的那一本书的 3D 场景：一本用代码搭的书（封面、封底、圆脊、书顶、书底、书口），封面图运行时贴上去，
- * 背景透明，叠在书架上那本书的位置。整个书架只有这一个场景，第一次抽书时创建，之后换封面、换厚度复用。
+ * 书柜里抽出来的那一本书的 3D 场景：一本用代码搭的书，封面图运行时贴上去，背景透明，叠在书架上那本书的位置。
+ * 整个书架只有这一个场景，第一次抽书时创建，之后换封面、换厚度复用。
+ * 书按厚度分两种搭法（见 BookForm、isHardcover）：厚书是精装——书板有厚度、四边比书页多出一圈飘口、靠书脊一道书沟、
+ * 圆脊、书头露出堵头布；薄书是平装——封皮薄、和书页齐平、书口那头微微翘起、靠书脊一道压痕、平脊。书页的切口贴一道道
+ * 纸页细纹（rawfile shelf/book_pages.png），封底接着封面的底色（取封面右下一块、压暗）。
  *
  * 坐标：书高为 1，书脊中线在原点、沿 y 轴；封面朝 +z，书身往 +x 伸出去。相机在 +z 上正对原点。
  * 立着的书：绕 y 转 90° 时书脊正对相机（和书架上的书脊重合），抽出时转到 TURN_TO、略微低头露出书顶。
@@ -24,6 +132,13 @@ export class ShelfBook3dStage {
   static readonly FORWARD: number = 0.2;
   /** 平放的书展开后往相机方向挪的距离。 */
   static readonly LIE_FORWARD: number = 0.12;
+
+  /** 书脊宽 / 书高到这个比例算厚书，按精装搭；架上的书脊也按同一个比例画精装或平装的样子。 */
+  static readonly HARDCOVER_RATIO: number = 0.24;
+
+  static isHardcover(thick: number): boolean {
+    return thick >= ShelfBook3dStage.HARDCOVER_RATIO;
+  }
 
   /** 拉近 FORWARD 之后书在画面里放大的倍数：调用方据此把书抬起，书底才仍然落在搁板上。 */
   static forwardScale(viewUnits: number): number {
@@ -49,9 +164,16 @@ export class ShelfBook3dStage {
   private body: Node | null = null;
   private coverMaterial: MetallicRoughnessMaterial | null = null;
   private spineMaterial: MetallicRoughnessMaterial | null = null;
+  private rearMaterial: MetallicRoughnessMaterial | null = null;
+  private pagesMaterial: MetallicRoughnessMaterial | null = null;
+  private paperMaterial: Material | null = null;
+  private hollowMaterial: Material | null = null;
+  private bandMaterial: Material | null = null;
   private spineImage: SceneImage | null = null;
-  private spineNode: Geometry | null = null;
-  private spineMesh: MeshResource | null = null;
+  /** 现在这本书的各块网格（换一本书整本重搭）；bodyKey 记着按什么尺寸搭的，一样就不重搭。 */
+  private parts: Geometry[] = [];
+  private meshes: MeshResource[] = [];
+  private bodyKey: string = '';
   private image: SceneImage | null = null;
   private imagePath: string = '';
   private lying: boolean = false;
@@ -85,6 +207,10 @@ export class ShelfBook3dStage {
         this.coverMaterial.baseColor.image = image;
         // 只靠灯光照封面会发灰，让它自己再发一部分光，颜色才接近原图。
         this.coverMaterial.emissive.image = image;
+        if (this.rearMaterial) {
+          this.rearMaterial.baseColor.image = image;
+          this.rearMaterial.emissive.image = image;
+        }
         try {
           previous?.destroy();
         } catch (_) {
@@ -116,7 +242,7 @@ export class ShelfBook3dStage {
         }
       }
       this.usesSnapshot = snapshot;
-      await this.rebuildSpine(factory, thick, aspect, lying, snapshot);
+      await this.rebuildBody(factory, thick, aspect, lying, snapshot);
       const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
       this.camera.position = { x: 0, y: 0, z: distance };
       this.pose(0, 0, 0);
@@ -181,6 +307,28 @@ export class ShelfBook3dStage {
   }
 
   /**
+   * 立着的书抽出到头时在画面里横向占的那一段：[左, 右]，单位是书高，相对书脊中线（=架上书脊的中心），带近大远小。
+   * 书架页按它让两侧的东西挤开。
+   */
+  pulledSpan(): number[] {
+    const distance = this.viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
+    const yaw = ShelfBook3dStage.TURN_TO * Math.PI / 180;
+    const form = BookForm.of(this.thick);
+    const half = this.thick / 2;
+    const points: number[][] = [[-form.bulge, 0], [0, half], [0, -half], [this.coverAspect, half], [this.coverAspect, -half]];
+    let left = 0;
+    let right = 0;
+    points.forEach((point: number[]): void => {
+      const x = point[0] * Math.cos(yaw) + point[1] * Math.sin(yaw);
+      const z = -point[0] * Math.sin(yaw) + point[1] * Math.cos(yaw) + ShelfBook3dStage.FORWARD;
+      const screen = x * distance / (distance - z);
+      left = Math.min(left, screen);
+      right = Math.max(right, screen);
+    });
+    return [left, right];
+  }
+
+  /**
    * 转正到头时封面完全按原图显示、不受灯光影响：阅读页接上来的那张封面就是原图，亮度不跳。
    * 没贴书脊截图时书脊也用这块材质，跟着一起变，无妨。
    */
@@ -230,9 +378,15 @@ export class ShelfBook3dStage {
     this.body = null;
     this.coverMaterial = null;
     this.spineMaterial = null;
+    this.rearMaterial = null;
+    this.pagesMaterial = null;
+    this.paperMaterial = null;
+    this.hollowMaterial = null;
+    this.bandMaterial = null;
     this.spineImage = null;
-    this.spineNode = null;
-    this.spineMesh = null;
+    this.parts = [];
+    this.meshes = [];
+    this.bodyKey = '';
     this.image = null;
     this.imagePath = '';
     this.ensuring = null;
@@ -264,26 +418,6 @@ export class ShelfBook3dStage {
     const wa = sin < 0.0001 ? 1 - t : Math.sin((1 - t) * theta) / sin;
     const wb = (sin < 0.0001 ? t : Math.sin(t * theta) / sin) * sign;
     return { x: a.x * wa + b.x * wb, y: a.y * wa + b.y * wb, z: a.z * wa + b.z * wb, w: a.w * wa + b.w * wb };
-  }
-
-  private static quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, normal: Vec3): CustomGeometry {
-    const geometry = new CustomGeometry();
-    const uvs: Vec2[] = [{ x: 0, y: 1 }, { x: 1, y: 1 }, { x: 1, y: 0 }, { x: 0, y: 0 }];
-    geometry.topology = PrimitiveTopology.TRIANGLE_LIST;
-    geometry.vertices = [a, b, c, d];
-    geometry.indices = [0, 1, 2, 0, 2, 3];
-    geometry.normals = [normal, normal, normal, normal];
-    geometry.uvs = uvs;
-    return geometry;
-  }
-
-  private async part(factory: SceneResourceFactory, name: string, geometry: CustomGeometry, material: Material,
-    parent: Node): Promise<Geometry> {
-    const mesh: MeshResource = await factory.createMesh({ name: `${name}_mesh` }, geometry);
-    const node: Geometry = await factory.createGeometry({ name: name }, mesh);
-    node.mesh.materialOverride = material;
-    parent.children.append(node);
-    return node;
   }
 
   private async tint(factory: SceneResourceFactory, name: string, r: number, g: number, b: number): Promise<Material> {
@@ -347,29 +481,24 @@ export class ShelfBook3dStage {
       MaterialType.METALLIC_ROUGHNESS) as MetallicRoughnessMaterial;
     spine.material.factor = { x: 0, y: 0.85, z: 0, w: 0 };
     spine.emissive.factor = { x: ShelfBook3dStage.GLOW, y: ShelfBook3dStage.GLOW, z: ShelfBook3dStage.GLOW, w: 1 };
-    const pages = await this.tint(factory, 'shelf_book_pages', 0.95, 0.92, 0.85);
-    const back = await this.tint(factory, 'shelf_book_back', 0.2, 0.2, 0.24);
-
-    // 封面（朝 +z）与封底（朝 -z）
-    await this.part(factory, 'shelf_book_front', ShelfBook3dStage.quad(
-      { x: 0, y: -0.5, z: 0.5 }, { x: 1, y: -0.5, z: 0.5 }, { x: 1, y: 0.5, z: 0.5 }, { x: 0, y: 0.5, z: 0.5 },
-      { x: 0, y: 0, z: 1 }), cover, body);
-    await this.part(factory, 'shelf_book_rear', ShelfBook3dStage.quad(
-      { x: 1, y: -0.5, z: -0.5 }, { x: 0, y: -0.5, z: -0.5 }, { x: 0, y: 0.5, z: -0.5 }, { x: 1, y: 0.5, z: -0.5 },
-      { x: 0, y: 0, z: -1 }), back, body);
-    // 书页：书顶、书底、书口，比封面缩进一点
-    const px = 0.98;
-    const py = 0.488;
-    const pz = 0.43;
-    await this.part(factory, 'shelf_book_top', ShelfBook3dStage.quad(
-      { x: 0, y: py, z: pz }, { x: px, y: py, z: pz }, { x: px, y: py, z: -pz }, { x: 0, y: py, z: -pz },
-      { x: 0, y: 1, z: 0 }), pages, body);
-    await this.part(factory, 'shelf_book_bottom', ShelfBook3dStage.quad(
-      { x: 0, y: -py, z: -pz }, { x: px, y: -py, z: -pz }, { x: px, y: -py, z: pz }, { x: 0, y: -py, z: pz },
-      { x: 0, y: -1, z: 0 }), pages, body);
-    await this.part(factory, 'shelf_book_edge', ShelfBook3dStage.quad(
-      { x: px, y: -py, z: pz }, { x: px, y: -py, z: -pz }, { x: px, y: py, z: -pz }, { x: px, y: py, z: pz },
-      { x: 1, y: 0, z: 0 }), pages, body);
+    // 封底：贴封面右下一块底色，压暗一点；不跟着转正变亮。
+    const rear = await factory.createMaterial({ name: 'shelf_book_rear_material' },
+      MaterialType.METALLIC_ROUGHNESS) as MetallicRoughnessMaterial;
+    rear.material.factor = { x: 0, y: 0.85, z: 0, w: 0 };
+    rear.baseColor.factor = { x: 0.5, y: 0.5, z: 0.5, w: 1 };
+    rear.emissive.factor = { x: ShelfBook3dStage.GLOW * 0.8, y: ShelfBook3dStage.GLOW * 0.8, z: ShelfBook3dStage.GLOW * 0.8, w: 1 };
+    // 书页切口：米白纸色上一道道纸页细纹；贴图读不到就是一块纸色。
+    const pages = await this.tint(factory, 'shelf_book_pages', 0.97, 0.94, 0.88) as MetallicRoughnessMaterial;
+    try {
+      const grain = await factory.createImage({ name: 'shelf_book_pages_image', uri: $rawfile('shelf/book_pages.png') });
+      pages.baseColor.image = grain;
+      pages.emissive.image = grain;
+    } catch (error) {
+      console.warn('书页纹理贴图失败:', error);
+    }
+    this.paperMaterial = await this.tint(factory, 'shelf_book_paper', 0.9, 0.86, 0.78);
+    this.hollowMaterial = await this.tint(factory, 'shelf_book_hollow', 0.1, 0.085, 0.075);
+    this.bandMaterial = await this.tint(factory, 'shelf_book_band', 0.62, 0.2, 0.15);
 
     this.scene = scene;
     this.factory = factory;
@@ -378,72 +507,192 @@ export class ShelfBook3dStage {
     this.body = body;
     this.coverMaterial = cover;
     this.spineMaterial = spine;
+    this.rearMaterial = rear;
+    this.pagesMaterial = pages;
   }
 
   /**
-   * 圆脊：从封面左棱绕到封底左棱的一段弧面。snapshot 为 true 时整条贴架子上那条书脊的截图（0–1 铺满）；
-   * 否则贴封面，范围和架子上那条平面书脊一致：立着的书脊是封面按高度铺满后居中裁的一竖条，
-   * 平放的书脊是封面按宽度铺满后居中裁的一横条。
+   * 按这本书的厚度和封面比例搭整本书（单位：x 是封面宽、y 是书高、z 是书厚，都为 1，body 再按比例缩放）。
+   * 封面、封底按“剖面”沿 x 一段段搭，书沟、平装翘起的书口都是剖面上的折点，光照自然分出明暗。
+   * 书脊从封面左棱绕到封底左棱：snapshot 为 true 时整条贴架上那条书脊的截图（0–1 铺满）；否则贴封面，范围和架上那条
+   * 平面书脊一致：立着的书脊是封面按高度铺满后居中裁的一竖条，平放的书脊是封面按宽度铺满后居中裁的一横条。
    */
-  private async rebuildSpine(factory: SceneResourceFactory, thick: number, imageAspect: number, lying: boolean,
+  private async rebuildBody(factory: SceneResourceFactory, thick: number, imageAspect: number, lying: boolean,
     snapshot: boolean): Promise<void> {
-    if (!this.body || !this.coverMaterial || !this.spineMaterial) return;
-    const geometry = new CustomGeometry();
-    const vertices: Vec3[] = [];
-    const normals: Vec3[] = [];
-    const uvs: Vec2[] = [];
-    const indices: number[] = [];
-    const segments = 10;
-    const bulge = 0.045;
-    // 立着：横向取 0.5±spread 一竖条；平放：纵向取 0.5±spread 一横条。
+    if (!this.body || !this.coverMaterial || !this.spineMaterial || !this.rearMaterial || !this.pagesMaterial ||
+      !this.paperMaterial || !this.hollowMaterial || !this.bandMaterial) {
+      return;
+    }
+    const aspect = this.coverAspect;
+    const key = `${Math.round(thick * 1000)}_${Math.round(aspect * 1000)}_${Math.round(imageAspect * 100)}_${lying}_${snapshot}`;
+    if (key === this.bodyKey && this.parts.length > 0) return;
+    const form = BookForm.of(thick);
+    // 真实尺寸（书高为 1）换成网格单位。
+    const ux = (value: number): number => value / aspect;
+    const uz = (value: number): number => value / thick;
+    const board = Math.min(0.3, uz(form.board));
+    const cover = new BookMesh();
+    const rear = new BookMesh();
+    const pages = new BookMesh();
+    const paper = new BookMesh();
+    const hollow = new BookMesh();
+    const band = new BookMesh();
+    const spine = new BookMesh();
+    const v3 = (x: number, y: number, z: number): Vec3 => ({ x: x, y: y, z: z });
+    const v2 = (x: number, y: number): Vec2 => ({ x: x, y: y });
+
+    // 封面剖面：[x, z]，从书脊到书口。
+    const front: number[][] = [];
+    const g0 = ux(form.grooveAt - form.grooveHalf);
+    const g1 = ux(form.grooveAt);
+    const g2 = ux(form.grooveAt + form.grooveHalf);
+    const sink = uz(form.grooveDepth);
+    front.push([0, 0.5], [g0, 0.5], [g1, 0.5 - sink], [g2, 0.5]);
+    if (form.flare > 0) {
+      const angle = form.flare * Math.PI / 180;
+      const rest = (1 - form.flareFrom) * aspect;
+      front.push([form.flareFrom, 0.5], [form.flareFrom + ux(rest * Math.cos(angle)), 0.5 + uz(rest * Math.sin(angle))]);
+    } else {
+      front.push([1, 0.5]);
+    }
+    for (let index = 0; index < front.length - 1; index++) {
+      const a = front[index];
+      const b = front[index + 1];
+      cover.quad(v3(a[0], -0.5, a[1]), v3(b[0], -0.5, b[1]), v3(b[0], 0.5, b[1]), v3(a[0], 0.5, a[1]),
+        v2(a[0], 1), v2(b[0], 1), v2(b[0], 0), v2(a[0], 0));
+    }
+    // 封底剖面同样带书沟；贴封面右下一块（多半只有底色和纹理，没有书名）。
+    const back: number[][] = [[1, -0.5], [g2, -0.5], [g1, -0.5 + sink], [g0, -0.5], [0, -0.5]];
+    const ru = (x: number): number => 0.55 + 0.4 * (1 - x);
+    for (let index = 0; index < back.length - 1; index++) {
+      const a = back[index];
+      const b = back[index + 1];
+      rear.quad(v3(a[0], -0.5, a[1]), v3(b[0], -0.5, b[1]), v3(b[0], 0.5, b[1]), v3(a[0], 0.5, a[1]),
+        v2(ru(a[0]), 0.95), v2(ru(b[0]), 0.95), v2(ru(b[0]), 0.55), v2(ru(a[0]), 0.55));
+    }
+
+    const ov = form.overhang;
+    const xe = 1 - ux(ov);
+    const yt = 0.5 - ov;
+    const zt = 0.5 - board - uz(0.0006);
+    const join = ux(0.004);
+    if (form.hard) {
+      // 书板的三条边：包着封面纸，取封面最边上那一圈的颜色。
+      [[0.5 - board, 0.5], [-0.5, -0.5 + board]].forEach((range: number[]): void => {
+        const z0 = range[0];
+        const z1 = range[1];
+        cover.quad(v3(0, 0.5, z1), v3(1, 0.5, z1), v3(1, 0.5, z0), v3(0, 0.5, z0), v2(0, 0.004), v2(1, 0.004), v2(1, 0.004), v2(0, 0.004));
+        cover.quad(v3(0, -0.5, z0), v3(1, -0.5, z0), v3(1, -0.5, z1), v3(0, -0.5, z1), v2(0, 0.996), v2(1, 0.996), v2(1, 0.996), v2(0, 0.996));
+        cover.quad(v3(1, -0.5, z1), v3(1, -0.5, z0), v3(1, 0.5, z0), v3(1, 0.5, z1), v2(0.996, 1), v2(0.996, 1), v2(0.996, 0), v2(0.996, 0));
+      });
+      // 书板里面（环衬）：只在飘口那一圈看得到。
+      paper.quad(v3(1, -0.5, 0.5 - board), v3(0, -0.5, 0.5 - board), v3(0, 0.5, 0.5 - board), v3(1, 0.5, 0.5 - board),
+        v2(0, 0), v2(0, 0), v2(0, 0), v2(0, 0));
+      paper.quad(v3(0, -0.5, -0.5 + board), v3(1, -0.5, -0.5 + board), v3(1, 0.5, -0.5 + board), v3(0, 0.5, -0.5 + board),
+        v2(0, 0), v2(0, 0), v2(0, 0), v2(0, 0));
+    } else if (form.flare > 0) {
+      // 翘起的那一截封皮的里面。
+      const a = front[front.length - 2];
+      const b = front[front.length - 1];
+      paper.quad(v3(b[0], -0.5, b[1] - 0.001), v3(a[0], -0.5, a[1] - 0.001), v3(a[0], 0.5, a[1] - 0.001), v3(b[0], 0.5, b[1] - 0.001),
+        v2(0, 0), v2(0, 0), v2(0, 0), v2(0, 0));
+    }
+    // 书页：书顶、书底、书口。纹理横向是书的厚度方向（u 0 在封底一侧，1 在封面一侧）。
+    pages.quad(v3(join, yt, zt), v3(xe, yt, zt), v3(xe, yt, -zt), v3(join, yt, -zt), v2(1, 0), v2(1, 1), v2(0, 1), v2(0, 0));
+    pages.quad(v3(join, -yt, -zt), v3(xe, -yt, -zt), v3(xe, -yt, zt), v3(join, -yt, zt), v2(0, 0), v2(0, 1), v2(1, 1), v2(1, 0));
+    pages.quad(v3(xe, -yt, zt), v3(xe, -yt, -zt), v3(xe, yt, -zt), v3(xe, yt, zt), v2(1, 1), v2(0, 1), v2(0, 0), v2(1, 0));
+
+    // 书脊：从封面左棱（angle π/2）绕到封底左棱（-π/2）。
+    const segments = 14;
+    const bulge = ux(form.bulge);
     const spread = snapshot ? 0.5 : (lying ? Math.min(0.5, imageAspect * thick / 2) : Math.min(0.5, thick / (2 * imageAspect)));
+    const arc: number[][] = [];
     for (let index = 0; index <= segments; index++) {
       const angle = Math.PI / 2 - Math.PI * index / segments;
-      const x = -bulge * Math.cos(angle);
-      const z = 0.5 * Math.sin(angle);
-      // across：从封面一侧（1）到封底一侧（-1）。立着时封面一侧在屏幕右边，平放时在上边。
-      // 按弧面正对着看时的位置取（sin），不是按弧长均匀取：均匀取的话正对着看中间那段被拉宽一半多，
-      // 书名签会比架子上的大一圈，换成 3D、换回平面的一瞬间书名就跳一下。
-      const across = Math.sin(angle);
-      vertices.push({ x: x, y: -0.5, z: z });
-      vertices.push({ x: x, y: 0.5, z: z });
-      normals.push({ x: -Math.cos(angle), y: 0, z: Math.sin(angle) });
-      normals.push({ x: -Math.cos(angle), y: 0, z: Math.sin(angle) });
+      arc.push([-bulge * Math.pow(Math.max(0, Math.cos(angle)), form.shape), 0.5 * Math.sin(angle), Math.sin(angle)]);
+    }
+    const spineBase = spine.vertices.length;
+    arc.forEach((point: number[], index: number): void => {
+      // 法线按相邻两点的走向算（在网格单位里，缩放后引擎会换成真实朝向）。
+      const prev = arc[Math.max(0, index - 1)];
+      const next = arc[Math.min(segments, index + 1)];
+      const tx = next[0] - prev[0];
+      const tz = next[1] - prev[1];
+      const length = Math.sqrt(tx * tx + tz * tz) || 1;
+      const normal: Vec3 = { x: tz / length, y: 0, z: -tx / length };
+      // across：从封面一侧（1）到封底一侧（-1），按正对着看时的位置取（不是按弧长均匀取），书名签大小和架上一致。
+      const across = point[2];
+      spine.vertices.push(v3(point[0], -0.5, point[1]), v3(point[0], 0.5, point[1]));
+      spine.normals.push(normal, normal);
       if (lying) {
-        // 书头（y = 0.5）在屏幕左边：u 从 0 到 1 沿书长；v 取中间一横条，封面一侧在上。
-        uvs.push({ x: 1, y: 0.5 - spread * across });
-        uvs.push({ x: 0, y: 0.5 - spread * across });
+        spine.uvs.push(v2(1, 0.5 - spread * across), v2(0, 0.5 - spread * across));
       } else {
-        uvs.push({ x: 0.5 + spread * across, y: 1 });
-        uvs.push({ x: 0.5 + spread * across, y: 0 });
+        spine.uvs.push(v2(0.5 + spread * across, 1), v2(0.5 + spread * across, 0));
       }
       if (index < segments) {
-        const base = index * 2;
-        indices.push(base, base + 1, base + 3, base, base + 3, base + 2);
+        const base = spineBase + index * 2;
+        spine.indices.push(base, base + 1, base + 3, base, base + 3, base + 2);
       }
+    });
+    // 书头、书尾：书脊和书页之间那一圈空的封上（不然从上面能看穿），精装再露出一道堵头布。
+    const capRing = (y: number): Vec3[] => arc.map((point: number[]): Vec3 => v3(Math.min(point[0], 0) * 0.96, y,
+      Math.max(-zt, Math.min(zt, point[1]))));
+    const topRing = capRing(yt + 0.0005);
+    hollow.fan(v3(join, yt + 0.0005, 0), topRing.slice().reverse(), v2(0, 0));
+    hollow.fan(v3(join, -yt - 0.0005, 0), capRing(-yt - 0.0005), v2(0, 0));
+    if (form.hard) {
+      // 书脊在飘口那一段的里面（深色），从上往下看进书脊不会看穿。
+      for (let index = 0; index < segments; index++) {
+        const a = arc[index];
+        const b = arc[index + 1];
+        [[yt, 0.5], [-0.5, -yt]].forEach((span: number[]): void => {
+          // 朝书里面（+x）的一面：从书里往外看到的是它。
+          hollow.quad(v3(a[0] * 0.9, span[0], a[1]), v3(b[0] * 0.9, span[0], b[1]), v3(b[0] * 0.9, span[1], b[1]),
+            v3(a[0] * 0.9, span[1], a[1]), v2(0, 0), v2(0, 0), v2(0, 0), v2(0, 0));
+        });
+      }
+      const bw = ux(0.006);
+      band.quad(v3(join, yt + 0.001, zt * 0.98), v3(join + bw, yt + 0.001, zt * 0.98), v3(join + bw, yt + 0.001, -zt * 0.98),
+        v3(join, yt + 0.001, -zt * 0.98), v2(0, 0), v2(0, 0), v2(0, 0), v2(0, 0));
+      band.quad(v3(join, -yt - 0.001, -zt * 0.98), v3(join + bw, -yt - 0.001, -zt * 0.98), v3(join + bw, -yt - 0.001, zt * 0.98),
+        v3(join, -yt - 0.001, zt * 0.98), v2(0, 0), v2(0, 0), v2(0, 0), v2(0, 0));
     }
-    geometry.topology = PrimitiveTopology.TRIANGLE_LIST;
-    geometry.vertices = vertices;
-    geometry.indices = indices;
-    geometry.normals = normals;
-    geometry.uvs = uvs;
 
-    const previousNode = this.spineNode;
-    const previousMesh = this.spineMesh;
-    const mesh: MeshResource = await factory.createMesh({ name: 'shelf_book_spine_mesh' }, geometry);
-    const node: Geometry = await factory.createGeometry({ name: 'shelf_book_spine' }, mesh);
-    node.mesh.materialOverride = snapshot ? this.spineMaterial : this.coverMaterial;
-    this.body.children.append(node);
-    this.spineNode = node;
-    this.spineMesh = mesh;
-    if (previousNode) {
+    const previousParts = this.parts;
+    const previousMeshes = this.meshes;
+    const parts: Geometry[] = [];
+    const meshes: MeshResource[] = [];
+    const pieces: BookMesh[] = [cover, rear, pages, paper, hollow, band, spine];
+    const materials: Material[] = [this.coverMaterial, this.rearMaterial, this.pagesMaterial, this.paperMaterial,
+      this.hollowMaterial, this.bandMaterial, snapshot ? this.spineMaterial : this.coverMaterial];
+    // 各块互不依赖，一起交给引擎建，不一块块等（真机：依次等七块约 45ms）。
+    const used: number[] = [];
+    pieces.forEach((piece: BookMesh, index: number): void => {
+      if (!piece.empty) used.push(index);
+    });
+    const built: MeshResource[] = await Promise.all(used.map((index: number): Promise<MeshResource> =>
+      factory.createMesh({ name: `shelf_book_part_${index}_mesh` }, pieces[index].geometry())));
+    const nodes: Geometry[] = await Promise.all(used.map((index: number, at: number): Promise<Geometry> =>
+      factory.createGeometry({ name: `shelf_book_part_${index}` }, built[at])));
+    if (!this.body) return;
+    used.forEach((index: number, at: number): void => {
+      const node = nodes[at];
+      node.mesh.materialOverride = materials[index];
+      this.body?.children.append(node);
+      parts.push(node);
+      meshes.push(built[at]);
+    });
+    this.parts = parts;
+    this.meshes = meshes;
+    this.bodyKey = key;
+    previousParts.forEach((node: Geometry, index: number): void => {
       try {
-        this.body.children.remove(previousNode);
-        previousNode.destroy();
-        previousMesh?.destroy();
+        this.body?.children.remove(node);
+        node.destroy();
+        previousMeshes[index]?.destroy();
       } catch (_) {
-        // 旧的书脊已经释放。
+        // 旧的已经释放。
       }
-    }
+    });
   }
 }

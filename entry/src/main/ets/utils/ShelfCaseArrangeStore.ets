@@ -3,11 +3,11 @@ import preferences from '@ohos.data.preferences';
 
 /**
  * 书柜的手动摆放：
- * - order：手动排序的先后（书 `b:<bookUrl>`、分组 `g:<groupId>`），平铺、列表等布局也按它排；没在里面的书排在最前。
+ * - order：手动排序的先后（书 `b:<bookUrl>`、分组 `g:<groupId>`），平铺、列表等布局也按它排；没在里面的书接在末尾。
  * - pages：每一页书柜（全部、各类型、各分组、隐私书架，按书架页的 key 分开记）每一层放了什么，一层是一串件的 key
  *   （书、分组同上，摆件 `d:<kind>`）。没记过的页按 order 自动装层。
  * - gaps：手动摆过的页每件左边多空出的宽度（件 key → vp），拖到空处松手就停在那里；没记过的页按层号自动散开。
- * - poses：每本书单独定的摆放（stand 竖放、lean 斜靠、lie 平放），没有就是“自动”。跟着书走，任何排序都有效。
+ * - poses：每本书单独定的摆放（stand 竖放、lean 斜靠、lie 平放、open 固定展开），没有就是“自动”。跟着书走，任何排序都有效。
  *
  * 读到内存里用；改了以后合并成一次写盘。整份随“导出到本地文件”备份（AppDataBackupService 已登记）。
  */
@@ -17,7 +17,7 @@ export class ShelfCaseArrangeStore {
   private static readonly KEY_PAGES: string = 'pages';
   private static readonly KEY_POSES: string = 'poses';
   private static readonly KEY_GAPS: string = 'gaps';
-  static readonly POSES: string[] = ['stand', 'lean', 'lie'];
+  static readonly POSES: string[] = ['stand', 'lean', 'lie', 'open'];
   /** 在别的页面（书架设置）改了摆放时写进 AppStorage 的修订号。 */
   static readonly REVISION_KEY: string = 'shelfCaseArrangeRevision';
 
@@ -114,7 +114,8 @@ export class ShelfCaseArrangeStore {
 
   /**
    * 一页书柜摆好了：记下这一页每层放什么，再把这一页的先后并进 order——这一页的书原来在 order 里占的那些位置，
-   * 按新的先后重新填一遍（别的书不动）；order 里还没有的放到这一页第一件原来的位置上。
+   * 按新的先后重新填一遍（别的书不动）；order 里还没有的插在这一页里它前面那一件的后面（前面没有就放在这一页
+   * 第一件之前，这一页全是新的就接在 order 末尾），保持眼前看到的先后。
    */
   static saveRows(context: Context, pageKey: string, rows: string[][], gaps?: Map<string, number>): void {
     const clean = rows.map((row: string[]): string[] => row.filter((key: string): boolean => key.length > 0))
@@ -144,12 +145,22 @@ export class ShelfCaseArrangeStore {
       if (inSeq.has(key)) slots.push(index);
     });
     const known = seq.filter((key: string): boolean => inOrder.has(key));
-    const fresh = seq.filter((key: string): boolean => !inOrder.has(key));
     const out = order.slice();
     slots.forEach((slot: number, index: number): void => {
       out[slot] = known[index];
     });
-    out.splice(slots.length > 0 ? slots[0] : 0, 0, ...fresh);
+    seq.forEach((key: string, index: number): void => {
+      if (inOrder.has(key)) return;
+      let at = slots.length > 0 ? out.indexOf(known[0]) : out.length;
+      for (let before = index - 1; before >= 0; before--) {
+        const found = out.indexOf(seq[before]);
+        if (found >= 0) {
+          at = found + 1;
+          break;
+        }
+      }
+      out.splice(at, 0, key);
+    });
     return ShelfCaseArrangeStore.unique(out);
   }
 

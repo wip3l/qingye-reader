@@ -24,6 +24,8 @@ export class ShelfCaseItem {
   deco: string = '';
   /** 在第几层搁板上（只数放书的层）。 */
   row: number = 0;
+  /** 固定展开的书：封面一直转出来，width 含封面转出来占的那一截。 */
+  open: boolean = false;
   /** 这件东西由哪几件组成（见 ShelfCaseArrangeStore 的件 key）：一摞平放的书是每本一件，书挡没有。 */
   pieces: string[] = [];
   /** 它左边比挨着排多空出的宽度（散开或手动摆出来的空位）。 */
@@ -53,6 +55,8 @@ export class ShelfCaseOptions {
   gaps: Map<string, number> | null = null;
   /** 分组书盒占多宽；null 时都是 BOX_WIDTH（“束带”样式按露出的本数收窄）。 */
   boxWidth: ((group: BookGroup) => number) | null = null;
+  /** 固定展开的书在书脊右边还要多占多宽（封面转出来的那一截）；null 时按书高的 0.6 估。 */
+  openReach: ((book: Book, height: number) => number) | null = null;
 }
 
 /** 一件能摆上书柜的东西：一本书（含有声书）、一个分组书盒或一件摆件。 */
@@ -238,6 +242,12 @@ export class ShelfCasePlanner {
         if (fin[index] === 'lean') {
           item.angle = ShelfBookcaseLayout.leanAngle(piece.book);
           item.width = ShelfBookcaseLayout.leanWidth(piece.book, item.angle);
+        } else if (fin[index] === 'open') {
+          // 固定展开：书脊加封面转出来的那一截都算它的，两边隔开一点，转出来的封面不压着别的东西。
+          const reach = this.options.openReach ? this.options.openReach(piece.book, item.height) : item.height * 0.6;
+          item.open = true;
+          item.width = ShelfBookcaseLayout.spineWidth(piece.book) + Math.round(reach);
+          unit.sep = true;
         } else {
           item.width = ShelfBookcaseLayout.spineWidth(piece.book);
         }
@@ -570,6 +580,15 @@ export class ShelfCaseRowDataSource implements IDataSource {
     return null;
   }
 
+  /** 某一件现在排在哪一层；没排出来返回 null。 */
+  rowWith(piece: string): ShelfCaseRow | null {
+    for (const row of this.rows) {
+      if (row.header) continue;
+      for (const item of row.items) if (item.pieces.includes(piece)) return row;
+    }
+    return null;
+  }
+
   /** 某一件现在在哪一件东西里（平放的书在它那一摞里）；没排出来返回 null。 */
   findPiece(piece: string): ShelfCaseItem | null {
     for (const row of this.rows) {
@@ -777,7 +796,7 @@ export class ShelfBookcaseLayout {
   }
 
   /**
-   * 手动排序：照记下的各层放，已经不在这一页的件跳过（空位不回填），记下以后才出现的书放到第一层最前，
+   * 手动排序：照记下的各层放，已经不在这一页的件跳过（空位不回填），记下以后才出现的书接在最后一层末尾，
    * 新摆出来的摆件放到它记的那一层；放不下的往下一层挤。
    */
   private static manualRows(planner: ShelfCasePlanner, stored: string[][], order: string[],
@@ -789,8 +808,13 @@ export class ShelfBookcaseLayout {
       return true;
     }));
     const fresh = order.filter((key: string): boolean => !seen.has(key));
-    if (rows.length === 0) rows.push([]);
-    rows[0] = fresh.concat(rows[0]);
+    let last = rows.length - 1;
+    while (last > 0 && rows[last].length === 0) last--;
+    if (last < 0) {
+      rows.push([]);
+      last = 0;
+    }
+    rows[last] = rows[last].concat(fresh);
     places.forEach((place: ShelfOrnamentPlace): void => {
       const key = `d:${place.kind}`;
       if (seen.has(key)) return;
@@ -871,7 +895,7 @@ export class ShelfBookcaseLayout {
   private static itemKey(item: ShelfCaseItem, bookKey: (book: Book) => string): string {
     if (item.kind === 'box' && item.group) return `${item.key}_${item.group.groupName}_${item.x}_${item.width}`;
     if (item.kind === 'lie') return `${item.x}_` + item.books.map((book: Book): string => bookKey(book)).join('+');
-    if (item.book) return `${item.kind}_${item.x}_${item.angle}_${bookKey(item.book)}`;
+    if (item.book) return `${item.kind}_${item.x}_${item.angle}_${item.open ? 'open_' : ''}${bookKey(item.book)}`;
     return `${item.key}_${item.x}`;
   }
 }
