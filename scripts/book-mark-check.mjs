@@ -150,3 +150,51 @@ test('shelf edits flow back into the mark, keeping source-named tags still shown
   assert.equal(BookMarkTags.same(['a', 'b'], ['a', 'b']), true);
   assert.equal(BookMarkTags.same(['a', 'b'], ['b', 'a']), false);
 });
+
+test('source switch carries the mark over when the new source spells the title or author differently', async () => {
+  const book = (name, author, origin, bookUrl) => ({ name, author, origin, bookUrl, originName: '', type: 0, coverUrl: '' });
+  const rows = new Map();
+  let shelf = [];
+  let revision = 0;
+  const service = vm.createContext({
+    BookIdentity, BookMark, BookMarkRules, BookMarkStatus, BookMarkTags,
+    console: { warn() {}, info() {} },
+    AppStorage: { get: () => revision, setOrCreate: (_key, value) => { revision = value; } },
+    appDb: {
+      getBookMark: async key => rows.has(key) ? rows.get(key).clone() : null,
+      saveBookMark: async mark => { rows.set(mark.workKey, mark.clone()); },
+      deleteBookMark: async key => { rows.delete(key); },
+      getAllBooks: async () => shelf
+    }
+  });
+  vm.runInContext(compile(readEtsModule('core/mark/BookMarkService.ets')) +
+    '\nglobalThis.BookMarkService = BookMarkService;', service);
+  const Service = service.BookMarkService;
+  const oldBook = book('三体', '刘慈欣', 'https://a.test', 'https://a.test/1');
+  const newBook = book('三体（全集）', '', 'https://b.test', 'https://b.test/9');
+  const saved = new BookMark();
+  saved.workKey = BookIdentity.markKeyOf(oldBook);
+  saved.rating = 8;
+  saved.review = '读完很震撼';
+  rows.set(saved.workKey, saved);
+
+  assert.equal(await Service.carryOverOnSourceSwitch(oldBook, newBook), true);
+  const moved = rows.get(BookIdentity.markKeyOf(newBook));
+  assert.equal(moved.review, '读完很震撼');
+  assert.equal(moved.rating, 8);
+  assert.equal(moved.bookUrl, 'https://b.test/9');
+  assert.equal(rows.has(saved.workKey), false, 'the old key is dropped when no shelf book still uses it');
+  assert.equal(revision, 1);
+
+  // Same key after normalisation: nothing to do.
+  assert.equal(await Service.carryOverOnSourceSwitch(newBook, book('三体（全集）', '', 'https://c.test', 'https://c.test/2')), false);
+  // The new key already has its own mark: keep both, never overwrite.
+  rows.set(saved.workKey, saved);
+  assert.equal(await Service.carryOverOnSourceSwitch(oldBook, newBook), false);
+  assert.equal(rows.get(saved.workKey).review, '读完很震撼');
+  // Another shelf book still uses the old key: the old mark stays too.
+  rows.delete(BookIdentity.markKeyOf(newBook));
+  shelf = [book('三体', '刘慈欣', 'https://d.test', 'https://d.test/3')];
+  assert.equal(await Service.carryOverOnSourceSwitch(oldBook, newBook), true);
+  assert.ok(rows.has(saved.workKey) && rows.has(BookIdentity.markKeyOf(newBook)));
+});

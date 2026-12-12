@@ -87,7 +87,8 @@ function harness(disk = new Map()) {
     SearchBookShelfHelper: { isNavigationResult: () => false },
     BookIdentity: { keyOfUrl: (url, origin) => origin + '|' + url, keyOfSearchBook: b => b.origin + '|' + b.bookUrl },
     SearchChineseScriptRuntime: { forSearch: async () => null, saveHints: async () => {}, ready: () => null, enabled: () => true },
-    HdsFeedback: { showToast: text => events.push(text) }
+    HdsFeedback: { showToast: text => events.push(text) },
+    BookMarkService: { carryOverOnSourceSwitch: async (from, to) => { events.push('mark-carry'); return from !== to; } }
   });
   function load(path, name, component = false) {
     let source = readEtsModule(path).replace(/^import .*;\r?\n/gm, '').replace(/export /g, '');
@@ -383,6 +384,7 @@ for (const stage of ['holdDetail', 'holdToc']) for (const close of ['requestClos
   await assert.rejects(concurrent.run({}, panel.cacheKey, h.old, book('C'), null, () => {}, () => {}), /仍在保存/);
   gate.resolve(); await running;
   assert.equal(delivered, 1); assert(h.events.includes('commit-done'));
+  assert(h.events.indexOf('mark-carry') > h.events.indexOf('commit-done'), 'book marks follow the switch after the commit');
   await assert.rejects(new h.Task(false).run({}, panel.cacheKey, original, book('C'), null,
     () => {}, () => {}, 0), /书籍已切换/, 'a panel opened during commit cannot later switch a stale target');
   await h.Cache.flush({});

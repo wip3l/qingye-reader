@@ -6,6 +6,7 @@ import { CoverUrlNormalizer } from '../../utils/CoverUrlNormalizer';
 import { WebBookService } from './WebBookService';
 import { SourceSwitchOperation } from './SourceSwitchOperation';
 import { ChapterPositionMatcher } from './ChapterPositionMatcher';
+import { BookMarkService } from '../mark/BookMarkService';
 
 /** 一个候选准备好的换源结果：新源详情与目录已取到、阅读位置已对好，还没有写库。 */
 export class PreparedSourceSwitch {
@@ -147,6 +148,8 @@ export class BookSourceSwitchTask {
       const chapters = prepared.chapters;
       await AppDatabase.getInstance().commitBookSourceSwitch(prepared.previousUrl, fullBook, chapters, false,
         (index: number, title: string): number => BookSourceSwitchTask.markChapterIndex(index, title, oldTotal, chapters));
+      // 书籍标记（评分、状态、标签、短评）按书名 + 作者存，新源写法不同时要跟着挪。
+      await BookMarkService.carryOverOnSourceSwitch(prepared.oldBook, fullBook);
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
     }
     BookSourceSwitchTask.revisions.set(prepared.previousVersion, ++BookSourceSwitchTask.revisionSerial);

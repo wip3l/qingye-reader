@@ -83,6 +83,31 @@ export class BookMarkService {
     return await BookMarkService.save(draft);
   }
 
+  /**
+   * 换源后调用：标记按书名 + 作者认作品，新书源给的书名或作者写法不同（作者留空、书名带后缀、作者别名）时，
+   * 作品键跟着变，详情页就读不到原来的标记。这里把标记挪到新键上。新键上已经有标记时两条都留着、不合并；
+   * 书架上还有别的书用旧键时旧标记也留一份。返回是否挪了。
+   */
+  static async carryOverOnSourceSwitch(oldBook: Book, newBook: Book): Promise<boolean> {
+    try {
+      const oldKey = BookMarkService.keyOf(oldBook);
+      const newKey = BookMarkService.keyOf(newBook);
+      if (!oldKey || !newKey || oldKey === newKey) return false;
+      const mark = await appDb.getBookMark(oldKey);
+      if (!mark || await appDb.getBookMark(newKey)) return false;
+      const moved = mark.clone();
+      moved.workKey = newKey;
+      BookMarkService.applyBookInfo(moved, newBook);
+      await appDb.saveBookMark(moved);
+      if ((await BookMarkService.shelfBooksOf(oldKey)).length === 0) await appDb.deleteBookMark(oldKey);
+      BookMarkService.notifyChanged();
+      return true;
+    } catch (error) {
+      console.warn('换源后挪书籍标记失败:', error);
+      return false;
+    }
+  }
+
   /** 删除标记。书架上的标签留着：书架那边也在用它们。 */
   static async remove(workKey: string): Promise<void> {
     if (!workKey) return;
