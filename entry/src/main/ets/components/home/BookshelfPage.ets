@@ -997,6 +997,7 @@ export struct BookshelfPage {
   private shelfCaseSwayAnimator: AnimatorResult | null = null;
   private shelfCaseSpineShot: number = 0;
   private shelfCaseSpineFile: string = '';
+  private shelfCaseSpinePlainFile: string = '';
   private shelfCasePrep: ShelfCasePrep | null = null;
   private shelfCasePrepChain: Promise<boolean> = Promise.resolve(true);
   private shelfCasePressTimer: number = -1;
@@ -1247,6 +1248,10 @@ export struct BookshelfPage {
     if (this.shelfCaseSpineFile) {
       fs.unlink(this.shelfCaseSpineFile).catch((): void => {});
       this.shelfCaseSpineFile = '';
+    }
+    if (this.shelfCaseSpinePlainFile) {
+      fs.unlink(this.shelfCaseSpinePlainFile).catch((): void => {});
+      this.shelfCaseSpinePlainFile = '';
     }
     if (this.shelfCaseCoverFile) {
       fs.unlink(this.shelfCaseCoverFile).catch((): void => {});
@@ -9327,6 +9332,57 @@ export struct BookshelfPage {
   }
 
   /**
+   * 不带明暗的书脊（封面、书名签）离屏画一张，给 3D 书脊垫底（见 ShelfBook3dStage 的两层书脊）：书脊转开以后明暗
+   * 由 3D 灯光给，转到封面那条棱上和封面接得上。羊皮纸书脊另有画法，不分层。封面没解码好、画不出来返回空串，
+   * 3D 书脊照旧只贴架上那条的截图。每次用没用过的文件名（3D 引擎按地址缓存贴图），删掉上一张。
+   */
+  async shelfCasePlainSpineTexture(book: Book, width: number, height: number, lying: boolean): Promise<string> {
+    if (this.shelfCaseParchment()) return '';
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let file: fs.File | undefined = undefined;
+    try {
+      pixelMap = await this.getUIContext().getComponentSnapshot().createFromBuilder((): void => {
+        this.shelfCasePlainSpineArt(book, width, height, lying);
+      }, 16, true);
+      const previous = this.shelfCaseSpinePlainFile;
+      const path = `${getContext(this).cacheDir}/shelf_case_spine_plain_${Date.now()}_${++this.shelfCaseSpineShot}.png`;
+      this.shelfCaseSpinePlainFile = path;
+      if (previous) {
+        fs.unlink(previous).catch((): void => {});
+      }
+      file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      packer = image.createImagePacker();
+      await packer.packToFile(pixelMap, file.fd, { format: 'image/png', quality: 100 });
+      return path;
+    } catch (error) {
+      console.warn('画不带明暗的书脊失败:', error);
+      return '';
+    } finally {
+      try {
+        if (file) fs.closeSync(file);
+      } catch (_) {
+        // 已经关了。
+      }
+      try {
+        await packer?.release();
+        await pixelMap?.release();
+      } catch (_) {
+        // 已经释放。
+      }
+    }
+  }
+
+  @Builder
+  shelfCasePlainSpineArt(book: Book, width: number, height: number, lying: boolean) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.shelfCaseSpineLook(book, '', width, height, lying, false, false)
+    }
+    .width(width)
+    .height(height)
+  }
+
+  /**
    * 把架子上这本书的书脊（封面、明暗、书名签）截下来存成图片，给 3D 书的书脊当贴图；截不到返回空串。
    * 每次用一个没用过的文件名：3D 引擎按地址缓存贴图，同一个地址换了内容它仍然拿旧图（真机实测：轮换着用几个
    * 文件名时，书脊贴成了之前另一本书的，横放书脊的旧图还会被拉成竖条纹）。上一次的文件随手删掉。
@@ -9751,12 +9807,13 @@ export struct BookshelfPage {
       const framedStep: Promise<string> = coverStep.then((cover: string): Promise<string> => !cover || !frame ?
         Promise.resolve(cover) : this.shelfCaseFramedTexture(cover, frame).then((framed: string): Promise<string> =>
           framed ? Promise.resolve(framed) : (resourceCover ? Promise.resolve(cover) : this.shelfCaseCoverTexture(path))));
-      const textures = await Promise.all([framedStep, this.shelfCaseSpineTexture(book)]);
+      const textures = await Promise.all([framedStep, this.shelfCaseSpineTexture(book),
+        this.shelfCasePlainSpineTexture(book, width, height, lying)]);
       const coverCopy = textures[0];
       if ((parchment || resourceCover) && !coverCopy) return false;
       if (this.shelfCasePrep !== prep || this.shelfCase3dUrl) return false;
       this.shelfCase3dCoverInUse = coverCopy || path;
-      const ready = await this.shelfCase3d.prepare(coverCopy || path, textures[1], thick, lying, boxHeight / unit);
+      const ready = await this.shelfCase3d.prepare(coverCopy || path, textures[1], thick, lying, boxHeight / unit, textures[2]);
       if (!ready) return false;
     } finally {
       // 只是按了一下、没有抽出来（滑走了、长按了、贴不上）：过一会儿照样关相机。
@@ -10415,9 +10472,11 @@ export struct BookshelfPage {
   /**
    * 书脊本身的样子（封面、明暗、压槽、书名签），单独一层：抽出来时把这一层截下来贴到 3D 书的书脊上，两边看到的内容
    * 才一样。live 为 true 是架上那一条，带量位置和截图用的 id；为 false 是挪位时飞着的那一条，不带 id、封面同步解码。
+   * shade 为 false 时不画圆柱明暗、书沟和书脚暗角：给 3D 书脊垫底的那一层（见 shelfCasePlainSpineTexture）。
    */
   @Builder
-  shelfCaseSpineLook(book: Book, pageKey: string, width: number, height: number, lying: boolean, live: boolean) {
+  shelfCaseSpineLook(book: Book, pageKey: string, width: number, height: number, lying: boolean, live: boolean,
+    shade: boolean = true) {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.shelfCaseParchment()) {
         // 羊皮纸：纯色纸面，不加载封面图。量位置的 id 与包封面时一致，开书、关书照样量这一条。
@@ -10437,12 +10496,14 @@ export struct BookshelfPage {
         Stack({ alignContent: Alignment.TopStart }) {
           this.coverView(book, width, height, ImageFit.Cover, false, live, live ? this.shelfCoverScope(pageKey, false) : '',
             0, -1, !live, true, false)
-          if (this.shelfCaseHardcover(width, height, lying)) {
+          if (!shade) {
+            // 垫底那层不要明暗。
+          } else if (this.shelfCaseHardcover(width, height, lying)) {
             this.shelfCaseHardSpineShade(width, height, lying)
           } else {
             this.shelfCaseSoftSpineShade(width, height, lying)
           }
-          if (!lying) {
+          if (shade && !lying) {
             Column()
               .width(width)
               .height(height * 0.14)

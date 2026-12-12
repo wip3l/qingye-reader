@@ -156,6 +156,13 @@ export class ShelfBook3dStage {
    * （真机实测米色底顶到纯白）。打折后正对着光时大约是原图亮度，侧过去照样变暗。
    */
   static readonly COVER_LIT: number = 0.6;
+  /** 书脊外层截图随抽出进度淡掉的曲线：前一小段几乎不动（刚换成 3D 时和架上那条完全一样），转开一半时基本淡完。 */
+  static readonly SHADE_FADE = (t: number): number => {
+    const x = Math.max(0, Math.min(1, (t - 0.04) / 0.5));
+    return x * x * (3 - 2 * x);
+  };
+  /** 混合时引擎是否已经把颜色乘过透明度（自发光也要跟着乘）。 */
+  static readonly SHADE_PREMULTIPLIED: boolean = false;
 
   scene: Scene | null = null;
   private factory: SceneResourceFactory | null = null;
@@ -164,12 +171,21 @@ export class ShelfBook3dStage {
   private body: Node | null = null;
   private coverMaterial: MetallicRoughnessMaterial | null = null;
   private spineMaterial: MetallicRoughnessMaterial | null = null;
+  /**
+   * 书脊外面贴着的一层“架上那条书脊”的截图（带圆柱明暗、书沟、书脚暗角），半透明混合。抽出那一刻完全不透明，
+   * 和架上一模一样；随着转出来慢慢变透明，露出下面不带明暗、和封面一样受灯光照的书脊——明暗由灯光给，
+   * 书脊转到封面那条棱上和封面连得上（截图里那条棱压着六成的黑，直接受光时封面亮、书脊棱黑，断成两截）。
+   */
+  private spineShadeMaterial: MetallicRoughnessMaterial | null = null;
   private rearMaterial: MetallicRoughnessMaterial | null = null;
   private pagesMaterial: MetallicRoughnessMaterial | null = null;
   private paperMaterial: Material | null = null;
   private hollowMaterial: Material | null = null;
   private bandMaterial: Material | null = null;
   private spineImage: SceneImage | null = null;
+  private spinePlainImage: SceneImage | null = null;
+  /** 书脊分两层画（见 spineShadeMaterial）。 */
+  private layered: boolean = false;
   /** 现在这本书的各块网格（换一本书整本重搭）；bodyKey 记着按什么尺寸搭的，一样就不重搭。 */
   private parts: Geometry[] = [];
   private meshes: MeshResource[] = [];
@@ -192,7 +208,8 @@ export class ShelfBook3dStage {
    * thick 是书脊宽/书高；viewUnits 是 3D 画面的高度相当于几个书高。
    * 封面贴不上（不是本地文件、格式不认）返回 false，调用方改用平面画法。
    */
-  async prepare(coverPath: string, spinePath: string, thick: number, lying: boolean, viewUnits: number): Promise<boolean> {
+  async prepare(coverPath: string, spinePath: string, thick: number, lying: boolean, viewUnits: number,
+    plainSpinePath: string = ''): Promise<boolean> {
     try {
       if (!this.ensuring) this.ensuring = this.ensure();
       await this.ensuring;
@@ -224,16 +241,32 @@ export class ShelfBook3dStage {
       this.viewUnits = viewUnits;
       this.body.scale = { x: this.coverAspect, y: 1, z: thick };
       let snapshot = false;
-      if (spinePath && this.spineMaterial) {
+      let layered = false;
+      if (spinePath && this.spineMaterial && this.spineShadeMaterial) {
         try {
-          const spine = await factory.createImage({ name: 'shelf_book_spine_image', uri: spinePath });
+          const loads: Promise<SceneImage>[] = [factory.createImage({ name: 'shelf_book_spine_image', uri: spinePath })];
+          if (plainSpinePath) loads.push(factory.createImage({ name: 'shelf_book_spine_plain_image', uri: plainSpinePath }));
+          const images = await Promise.all(loads);
+          const spine = images[0];
+          const plain: SceneImage | null = images.length > 1 && images[1].width > 0 ? images[1] : null;
           const previousSpine = this.spineImage;
+          const previousPlain = this.spinePlainImage;
           this.spineImage = spine;
-          this.spineMaterial.baseColor.image = spine;
-          this.spineMaterial.emissive.image = spine;
+          this.spinePlainImage = plain;
+          if (plain) {
+            this.spineMaterial.baseColor.image = plain;
+            this.spineMaterial.emissive.image = plain;
+            this.spineShadeMaterial.baseColor.image = spine;
+            this.spineShadeMaterial.emissive.image = spine;
+            layered = true;
+          } else {
+            this.spineMaterial.baseColor.image = spine;
+            this.spineMaterial.emissive.image = spine;
+          }
           snapshot = true;
           try {
             previousSpine?.destroy();
+            previousPlain?.destroy();
           } catch (_) {
             // 上一张已经释放。
           }
@@ -242,7 +275,8 @@ export class ShelfBook3dStage {
         }
       }
       this.usesSnapshot = snapshot;
-      await this.rebuildBody(factory, thick, aspect, lying, snapshot);
+      this.layered = layered;
+      await this.rebuildBody(factory, thick, aspect, lying, snapshot, layered);
       const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
       this.camera.position = { x: 0, y: 0, z: distance };
       this.pose(0, 0, 0);
@@ -339,6 +373,11 @@ export class ShelfBook3dStage {
     this.coverMaterial.emissive.factor = { x: glow, y: glow, z: glow, w: 1 };
     const lit = (1 - eased) * ShelfBook3dStage.COVER_LIT;
     this.coverMaterial.baseColor.factor = { x: lit, y: lit, z: lit, w: 1 };
+    // 分两层时下面那层书脊和封面一个受光法，转到棱上两边亮度接得上。
+    if (this.layered && this.spineMaterial) {
+      this.spineMaterial.emissive.factor = { x: glow, y: glow, z: glow, w: 1 };
+      this.spineMaterial.baseColor.factor = { x: lit, y: lit, z: lit, w: 1 };
+    }
   }
 
   /**
@@ -347,6 +386,14 @@ export class ShelfBook3dStage {
    */
   private lightSpine(t: number): void {
     if (!this.spineMaterial || !this.usesSnapshot) return;
+    if (this.layered && this.spineShadeMaterial) {
+      // 外面那层截图只自发光（=原图），不受灯光；按抽出进度淡掉。
+      const shown = 1 - ShelfBook3dStage.SHADE_FADE(t);
+      this.spineShadeMaterial.baseColor.factor = { x: 0, y: 0, z: 0, w: shown };
+      const glow = ShelfBook3dStage.SHADE_PREMULTIPLIED ? shown : 1;
+      this.spineShadeMaterial.emissive.factor = { x: glow, y: glow, z: glow, w: 1 };
+      return;
+    }
     const eased = t * t * (3 - 2 * t);
     const glow = 1 - (1 - ShelfBook3dStage.GLOW) * eased;
     this.spineMaterial.emissive.factor = { x: glow, y: glow, z: glow, w: 1 };
@@ -378,6 +425,9 @@ export class ShelfBook3dStage {
     this.body = null;
     this.coverMaterial = null;
     this.spineMaterial = null;
+    this.spineShadeMaterial = null;
+    this.spinePlainImage = null;
+    this.layered = false;
     this.rearMaterial = null;
     this.pagesMaterial = null;
     this.paperMaterial = null;
@@ -481,6 +531,12 @@ export class ShelfBook3dStage {
       MaterialType.METALLIC_ROUGHNESS) as MetallicRoughnessMaterial;
     spine.material.factor = { x: 0, y: 0.85, z: 0, w: 0 };
     spine.emissive.factor = { x: ShelfBook3dStage.GLOW, y: ShelfBook3dStage.GLOW, z: ShelfBook3dStage.GLOW, w: 1 };
+    const shade = await factory.createMaterial({ name: 'shelf_book_spine_shade_material' },
+      MaterialType.METALLIC_ROUGHNESS) as MetallicRoughnessMaterial;
+    shade.material.factor = { x: 0, y: 1, z: 0, w: 0 };
+    shade.baseColor.factor = { x: 0, y: 0, z: 0, w: 1 };
+    shade.emissive.factor = { x: 1, y: 1, z: 1, w: 1 };
+    shade.blend = { enabled: true };
     // 封底：贴封面右下一块底色，压暗一点；不跟着转正变亮。
     const rear = await factory.createMaterial({ name: 'shelf_book_rear_material' },
       MaterialType.METALLIC_ROUGHNESS) as MetallicRoughnessMaterial;
@@ -507,6 +563,7 @@ export class ShelfBook3dStage {
     this.body = body;
     this.coverMaterial = cover;
     this.spineMaterial = spine;
+    this.spineShadeMaterial = shade;
     this.rearMaterial = rear;
     this.pagesMaterial = pages;
   }
@@ -518,13 +575,13 @@ export class ShelfBook3dStage {
    * 平面书脊一致：立着的书脊是封面按高度铺满后居中裁的一竖条，平放的书脊是封面按宽度铺满后居中裁的一横条。
    */
   private async rebuildBody(factory: SceneResourceFactory, thick: number, imageAspect: number, lying: boolean,
-    snapshot: boolean): Promise<void> {
-    if (!this.body || !this.coverMaterial || !this.spineMaterial || !this.rearMaterial || !this.pagesMaterial ||
-      !this.paperMaterial || !this.hollowMaterial || !this.bandMaterial) {
+    snapshot: boolean, layered: boolean): Promise<void> {
+    if (!this.body || !this.coverMaterial || !this.spineMaterial || !this.spineShadeMaterial || !this.rearMaterial ||
+      !this.pagesMaterial || !this.paperMaterial || !this.hollowMaterial || !this.bandMaterial) {
       return;
     }
     const aspect = this.coverAspect;
-    const key = `${Math.round(thick * 1000)}_${Math.round(aspect * 1000)}_${Math.round(imageAspect * 100)}_${lying}_${snapshot}`;
+    const key = `${Math.round(thick * 1000)}_${Math.round(aspect * 1000)}_${Math.round(imageAspect * 100)}_${lying}_${snapshot}_${layered}`;
     if (key === this.bodyKey && this.parts.length > 0) return;
     const form = BookForm.of(thick);
     // 真实尺寸（书高为 1）换成网格单位。
@@ -538,6 +595,7 @@ export class ShelfBook3dStage {
     const hollow = new BookMesh();
     const band = new BookMesh();
     const spine = new BookMesh();
+    const shade = new BookMesh();
     const v3 = (x: number, y: number, z: number): Vec3 => ({ x: x, y: y, z: z });
     const v2 = (x: number, y: number): Vec2 => ({ x: x, y: y });
 
@@ -624,14 +682,25 @@ export class ShelfBook3dStage {
       const across = point[2];
       spine.vertices.push(v3(point[0], -0.5, point[1]), v3(point[0], 0.5, point[1]));
       spine.normals.push(normal, normal);
-      if (lying) {
-        spine.uvs.push(v2(1, 0.5 - spread * across), v2(0, 0.5 - spread * across));
-      } else {
-        spine.uvs.push(v2(0.5 + spread * across, 1), v2(0.5 + spread * across, 0));
-      }
+      const uvs: Vec2[] = lying ? [v2(1, 0.5 - spread * across), v2(0, 0.5 - spread * across)] :
+        [v2(0.5 + spread * across, 1), v2(0.5 + spread * across, 0)];
+      spine.uvs.push(uvs[0], uvs[1]);
       if (index < segments) {
         const base = spineBase + index * 2;
         spine.indices.push(base, base + 1, base + 3, base, base + 3, base + 2);
+      }
+      if (layered) {
+        // 外层：沿法线往外浮一丝（真实尺寸约 0.15%），压在书脊上不打架。
+        const lift = 0.0015;
+        const sx = point[0] + normal.x * lift / aspect;
+        const sz = point[1] + normal.z * lift / thick;
+        shade.vertices.push(v3(sx, -0.5, sz), v3(sx, 0.5, sz));
+        shade.normals.push(normal, normal);
+        shade.uvs.push(uvs[0], uvs[1]);
+        if (index < segments) {
+          const base = index * 2;
+          shade.indices.push(base, base + 1, base + 3, base, base + 3, base + 2);
+        }
       }
     });
     // 书头、书尾：书脊和书页之间那一圈空的封上（不然从上面能看穿），精装再露出一道堵头布。
@@ -662,9 +731,9 @@ export class ShelfBook3dStage {
     const previousMeshes = this.meshes;
     const parts: Geometry[] = [];
     const meshes: MeshResource[] = [];
-    const pieces: BookMesh[] = [cover, rear, pages, paper, hollow, band, spine];
+    const pieces: BookMesh[] = [cover, rear, pages, paper, hollow, band, spine, shade];
     const materials: Material[] = [this.coverMaterial, this.rearMaterial, this.pagesMaterial, this.paperMaterial,
-      this.hollowMaterial, this.bandMaterial, snapshot ? this.spineMaterial : this.coverMaterial];
+      this.hollowMaterial, this.bandMaterial, snapshot ? this.spineMaterial : this.coverMaterial, this.spineShadeMaterial];
     // 各块互不依赖，一起交给引擎建，不一块块等（真机：依次等七块约 45ms）。
     const used: number[] = [];
     pieces.forEach((piece: BookMesh, index: number): void => {
