@@ -497,9 +497,15 @@ struct ShelfOrnamentSettingsPage {
   pieceTile(kind: string) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Column({ space: 6 }) {
+        // 摆件按原尺寸放进定宽高的外框再整体缩小：直接缩自定义组件时，它的外壳会被这个小格子压窄，
+        // 里面按原尺寸从左上角画，整件就偏右偏下，和下面的名字对不齐。
         Stack({ alignContent: Alignment.Center }) {
-          ShelfOrnamentView({ kind: kind, dark: this.appDarkMode, still: true })
-            .scale({ x: this.pieceScale(kind), y: this.pieceScale(kind) })
+          Stack() {
+            ShelfOrnamentView({ kind: kind, dark: this.appDarkMode, still: true })
+          }
+          .width(ShelfOrnaments.width(kind))
+          .height(ShelfOrnaments.height(kind))
+          .scale({ x: this.pieceScale(kind), y: this.pieceScale(kind) })
         }
         .width(ShelfOrnaments.width(kind) * this.pieceScale(kind))
         .height(56)
