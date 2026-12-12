@@ -153,7 +153,8 @@ function harness(t, nestedTarget = false) {
     ReaderReplaceRuleStore: { load: async () => [], save: async () => {} },
     TtsSettingsStore: { load: async () => ({ customVoices: '' }), save: async () => {} },
     MimoStore: { reloadVoices() {} },
-    ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', load: async () => [] },
+    // 合并恢复本身由 shelf-ornament-restore-check 覆盖；这里只记下被调用。
+    ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', restoreFromBackup: async () => {} },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },
     LocalBookService: {
       TYPE_EPUB: 1,

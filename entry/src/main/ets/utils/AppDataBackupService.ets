@@ -881,9 +881,13 @@ export class AppDataBackupService {
       }
       for (const dirName of assetDirs) {
         tracker.tick('设置与资源', ++settingsIndex, settingsCount, ImportProgressTracker.ASSET_DIR_WEIGHT);
+        // 书柜摆件按 id 合并进名单，不整目录覆盖（见 restoreFromBackup）。
+        if (dirName === ShelfCustomOrnamentStore.DIR_NAME) {
+          await ShelfCustomOrnamentStore.restoreFromBackup(context, `${assetsRoot}/${dirName}`);
+          continue;
+        }
         await AppDataBackupService.copyDirectory(`${assetsRoot}/${dirName}`, `${context.filesDir}/${dirName}`);
       }
-      if (assetDirs.includes(ShelfCustomOrnamentStore.DIR_NAME)) await ShelfCustomOrnamentStore.load(context);
       const stores = AppDataBackupService.restoreFontReferences(manifest.preferenceStores || {},
         manifest.sourceFilesDir, context.filesDir);
       for (const storeName of Object.keys(stores)) {

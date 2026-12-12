@@ -58,6 +58,7 @@ jobs:
       - run: node scripts/cast-voice-policy-check.mjs
       - run: node scripts/mimo-selector-check.mjs
       - run: node scripts/app-data-backup-check.mjs
+      - run: node scripts/shelf-ornament-restore-check.mjs
       - run: node --experimental-strip-types scripts/cloud-ornament-sync-check.mjs
       - run: node --experimental-strip-types scripts/book-mark-check.mjs
       - run: node --experimental-strip-types scripts/reading-ticket-check.mjs

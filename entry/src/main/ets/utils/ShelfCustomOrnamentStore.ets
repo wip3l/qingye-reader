@@ -189,6 +189,57 @@ export class ShelfCustomOrnamentStore {
     return true;
   }
 
+  /**
+   * 从备份的 shelf_ornaments 目录恢复：按 id 合并，同 id 的以备份为准，本机多出来的照留（不受 CUSTOM_MAX 限制）。
+   * 不能整目录覆盖：那样名单里只剩备份里的几件，本机多出来的从名单消失、图片留在目录里没人用；开着摆件云同步时，
+   * 下一轮对账还会把它们当成“本机删了”删掉云端副本，别的设备跟着删。
+   * 最后删掉恢复前就在目录里、或这次拷进来的、名单里没用到的图；恢复期间别处新存的图不碰。
+   */
+  static async restoreFromBackup(context: Context, backupDir: string): Promise<void> {
+    if (!ShelfCustomOrnamentStore.loaded) await ShelfCustomOrnamentStore.load(context);
+    const dir = ShelfCustomOrnamentStore.dir(context);
+    if (!fs.accessSync(dir)) fs.mkdirSync(dir, true);
+    const candidates: string[] = fs.listFileSync(dir).filter((name: string): boolean => name.endsWith('.png'));
+    const incoming: ShelfCustomOrnament[] = [];
+    try {
+      const path = `${backupDir}/${ShelfCustomOrnamentStore.INDEX_FILE}`;
+      if (fs.accessSync(path)) {
+        const parsed = JSON.parse(fs.readTextSync(path)) as StoredCustomOrnamentList;
+        const items: StoredCustomOrnament[] = Array.isArray(parsed?.items) ? parsed.items : [];
+        for (const raw of items) {
+          const item = ShelfCustomOrnamentStore.sanitize(raw);
+          if (!item || incoming.some((other: ShelfCustomOrnament): boolean => other.id === item.id)) continue;
+          if (!fs.accessSync(`${backupDir}/${item.file}`)) continue;
+          incoming.push(item);
+        }
+      }
+    } catch (e) {
+      console.warn('读取备份里的摆件名单失败:', e);
+    }
+    const list = ShelfOrnaments.customs().slice();
+    let changed = false;
+    for (const item of incoming) {
+      const index = list.findIndex((other: ShelfCustomOrnament): boolean => other.id === item.id);
+      if (index < 0 && list.length >= ShelfCustomOrnamentStore.HARD_MAX) continue;
+      fs.copyFileSync(`${backupDir}/${item.file}`, `${dir}/${item.file}`);
+      if (!candidates.includes(item.file)) candidates.push(item.file);
+      item.uri = fileUri.getUriFromPath(`${dir}/${item.file}`);
+      if (index >= 0) list[index] = item;
+      else list.push(item);
+      changed = true;
+    }
+    if (changed) {
+      await ShelfCustomOrnamentStore.save(context, list);
+      ShelfCustomOrnamentStore.apply(list);
+      CloudThemeChange.notify();
+    }
+    for (const name of candidates) {
+      if (!list.some((item: ShelfCustomOrnament): boolean => item.file === name)) {
+        ShelfCustomOrnamentStore.removeFile(context, name);
+      }
+    }
+  }
+
   /** 这件的图在本机的路径；没有时为空。 */
   static imagePath(context: Context, item: ShelfCustomOrnament): string {
     return item.file ? `${ShelfCustomOrnamentStore.dir(context)}/${item.file}` : '';
