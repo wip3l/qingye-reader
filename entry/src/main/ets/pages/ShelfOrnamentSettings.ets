@@ -23,7 +23,7 @@ import { AmbientSoundStyles } from '../utils/AmbientSoundStyles';
  * （哪一种自然声、音量、朗读和听书时怎么处理）。设置都存在书架显示设置里，改了立刻生效。
  * “我的摆件”是用户自己上传的（图片、SVG 或照片抠图），最多 ShelfOrnaments.CUSTOM_MAX 件：
  * 点一下摆出或收起，长按调整、换图或删除；添加和调整都在 ShelfCustomOrnamentEdit 页。
- * “本主题摆件”是当前主题包自带的（见 ShelfThemeOrnaments），只在主题带了摆件时出现：点一下摆出或收起，
+ * “本主题摆件”是当前主题自带的（主题包或内置专属主题，见 ShelfThemeOrnaments），只在主题带了摆件时出现：点一下摆出或收起，
  * 长按可以留一份到“我的摆件”。应用主题时不会自动摆出，也不提示。
  */
 @Entry
@@ -115,8 +115,8 @@ struct ShelfOrnamentSettingsPage {
   }
 
   themeName(): string {
-    const pack = this.customRevision >= 0 ? ShelfThemeOrnaments.currentPack() : null;
-    return pack ? pack.name : '';
+    const source = this.customRevision >= 0 ? ShelfThemeOrnaments.current() : null;
+    return source ? source.name : '';
   }
 
   allThemeShown(): boolean {

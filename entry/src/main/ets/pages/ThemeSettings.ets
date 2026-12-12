@@ -43,6 +43,7 @@ import { ThemeCroppedImage } from '../components/theme/ThemeCroppedImage';
 import { SuperExclusiveThemes, ThemeIds, ThemePack, ThemeColorTokens, ThemeRegexEmphasisModes, ThemeVariant } from '../theme/ThemeModels';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { ResolvedBubbleFrame, ThemeImageSlots, ThemePackRegistry } from '../theme/ThemePackRegistry';
+import { BuiltinShelfOrnaments } from '../theme/BuiltinShelfOrnaments';
 import { AccountCommerceConfig } from '../account/AccountCommerceConfig';
 import { AccountApiError, ThemeCatalogItem, ThemeCatalogResponse,
   ThemeEntitlement } from '../account/AccountCommerceModels';
@@ -2551,9 +2552,10 @@ struct ThemeSettingsPage {
     .alignItems(VerticalAlign.Center)
   }
 
-  /** 主题包自带的书柜摆件（图已是本机地址）；内置主题、没带的为空。 */
+  /** 主题自带的书柜摆件（图已是本机地址）：主题包的，或内置专属主题的；没带的为空。 */
   detailOrnaments(theme: ThemePack): ThemePackageShelfOrnament[] {
-    const pack = ThemePackRegistry.isPackId(theme.id) ? ThemePackRegistry.get(theme.id) : null;
+    if (!ThemePackRegistry.isPackId(theme.id)) return BuiltinShelfOrnaments.of(theme.id);
+    const pack = ThemePackRegistry.get(theme.id);
     return pack ? pack.shelfOrnaments : [];
   }
 

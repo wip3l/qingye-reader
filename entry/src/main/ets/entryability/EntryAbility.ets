@@ -22,6 +22,8 @@ import { CoverGalleryStore } from '../utils/CoverGalleryStore';
 import { CoverFailureStore } from '../utils/CoverFailureStore';
 import { BookshelfDisplaySettingsStore } from '../utils/BookshelfDisplaySettingsStore';
 import { ShelfCustomOrnamentStore } from '../utils/ShelfCustomOrnamentStore';
+import { ShelfThemeOrnaments } from '../utils/ShelfThemeOrnaments';
+import { BuiltinShelfOrnaments } from '../theme/BuiltinShelfOrnaments';
 import { ShelfPreload } from '../utils/ShelfPreload';
 import { ContinueReadingLaunchGuard } from '../utils/ContinueReadingLaunchGuard';
 import { SearchExploreSettingsStore } from '../utils/SearchExploreSettingsStore';
@@ -424,6 +426,9 @@ export default class EntryAbility extends UIAbility {
     }).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Sync bookshelf display settings failed: %{public}s', JSON.stringify(e));
     });
+    // 内置专属主题自带的书柜摆件要从 rawfile 解出来，给了 context 再登记一次（换主题时 sync 也会再跑）。
+    BuiltinShelfOrnaments.init(this.context);
+    ShelfThemeOrnaments.sync();
     // 用户上传的书柜摆件名单，排书要用它的尺寸；读完会加修订号让书柜重排。
     ShelfCustomOrnamentStore.load(this.context);
     // 书架数据尽早开始读，启动页结束时多半已经读好。

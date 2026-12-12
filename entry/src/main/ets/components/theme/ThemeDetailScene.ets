@@ -1,5 +1,6 @@
 import { ThemePack, ThemeVariant } from '../../theme/ThemeModels';
 import { ThemeImageSlots, ThemePackRegistry } from '../../theme/ThemePackRegistry';
+import { BuiltinShelfOrnaments } from '../../theme/BuiltinShelfOrnaments';
 import { ThemeImageCrop, ThemePackageBackdropFill, ThemePackageShelfOrnament } from '../../theme/share/ThemePackageFormat';
 import { ImageFileSize } from '../../utils/ImageFileSize';
 import { ThemeCroppedImage } from './ThemeCroppedImage';
@@ -614,11 +615,12 @@ export struct ThemeDetailScene {
     return value >>> 0;
   }
 
-  /** 预览的主题包自带书柜摆件时，书柜预览摆它的第一件（让人看到这套主题带什么），不摆书架设置里的。 */
+  /** 预览的主题（主题包或内置专属主题）自带书柜摆件时，书柜预览摆它的第一件（让人看到这套主题带什么），不摆书架设置里的。 */
   casePackOrnament(): ThemePackageShelfOrnament | null {
-    if (!this.caseDecor || !ThemePackRegistry.isPackId(this.themePack.id)) return null;
-    const pack = ThemePackRegistry.get(this.themePack.id);
-    const item = pack && pack.shelfOrnaments.length > 0 ? pack.shelfOrnaments[0] : null;
+    if (!this.caseDecor) return null;
+    const pack = ThemePackRegistry.isPackId(this.themePack.id) ? ThemePackRegistry.get(this.themePack.id) : null;
+    const items = pack ? pack.shelfOrnaments : BuiltinShelfOrnaments.of(this.themePack.id);
+    const item = items.length > 0 ? items[0] : null;
     return item && ImageFileSize.aspect(item.image) > 0 ? item : null;
   }
 

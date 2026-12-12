@@ -78,6 +78,26 @@ try {
   assert.equal(moved.includes('unew01:2:0.4'), true);
   assert.equal(moved.includes(`${other}:1:0.2`), true);
 
+  // 内置专属主题自带的摆件：每件都有 rawfile 图，kind 合法，名字不超过 8 个字，高度在格式允许的范围里。
+  const builtin = fs.readFileSync('entry/src/main/ets/theme/BuiltinShelfOrnaments.ets', 'utf8');
+  const themeIds = { OBSIDIAN_ARCHIVE: 'obsidian-archive', CELESTIAL_VAULT: 'celestial-vault' };
+  let builtinCount = 0;
+  for (const [constName, themeId] of Object.entries(themeIds)) {
+    const block = builtin.split(`if (themeId === ThemeIds.${constName}) {`).pop().split(/\n\s*\}\n/)[0];
+    const specs = [...block.matchAll(/new BuiltinOrnamentSpec\('([^']+)', '([^']+)', (\d+), '(\w+)', (true|false)\)/g)];
+    assert.ok(specs.length > 0, `${themeId} has built-in ornaments`);
+    for (const [, id, name, height, effect] of specs) {
+      assert.equal(ShelfOrnaments.isThemeId(ShelfOrnaments.themeKind(themeId, id)), true, `${themeId}.${id} kind`);
+      assert.ok([...name].length <= 8, `${themeId}.${id} name`);
+      assert.ok(+height >= 40 && +height <= 130, `${themeId}.${id} height`);
+      assert.ok(['none', 'sway', 'hop'].includes(effect), `${themeId}.${id} effect`);
+      assert.ok(fs.existsSync(`entry/src/main/resources/rawfile/shelf/theme_ornaments/${themeId}/${id}.webp`),
+        `${themeId}.${id} image`);
+      builtinCount++;
+    }
+  }
+  assert.equal(builtinCount, 8);
+
   console.log('shelf-theme-ornaments-check: ok');
 } finally {
   fs.rmSync(stagingDir, { recursive: true, force: true });

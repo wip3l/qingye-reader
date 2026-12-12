@@ -16,10 +16,10 @@ export class BuiltinProgressBars {
     if (BuiltinProgressBars.cache.has(themeId)) return BuiltinProgressBars.cache.get(themeId) as ThemePackageProgressBar | null;
     let bar: ThemePackageProgressBar | null = null;
     if (themeId === ThemeIds.OBSIDIAN_ARCHIVE) {
-      // 曜黑漆面描金饰带、装饰艺术扇形徽章（深色换象牙漆面），起点金扇、终点八角金星。
+      // 已读是鎏金缎带尖拱挂菱形金坠，未读是淡金圆点夹小菱点；黑漆日出徽章（深色换象牙漆面），起点金扇、终点八角金星。
       bar = BuiltinProgressBars.build('obsidian_archive', '#8A6A35', '#C9A961', '#E4DACA', '#C9AE74', '#EBD7A6', '#3A3731');
     } else if (themeId === ThemeIds.CELESTIAL_VAULT) {
-      // 午夜蓝珐琅星轨饰带、浑天仪滑块（深色换象牙珍珠），起点新月、终点星轨四角星。
+      // 已读是起伏的鎏金星轨缀四角星，未读是雾银蓝短划线夹针尖小星；发光八芒星滑块，起点新月、终点带金环的小行星。
       bar = BuiltinProgressBars.build('celestial_vault', '#1E2A4F', '#8E6E33', '#E2D9C6', '#C9B27A', '#EAD9A8', '#2A3352');
     }
     BuiltinProgressBars.cache.set(themeId, bar);
@@ -53,20 +53,21 @@ export class BuiltinProgressBars {
     }
   }
 
-  /** media: 引用的宽高比（宽 / 高）；不认识的按 1。 */
+  /** media: 引用的宽高比（宽 / 高）；不认识的按 1（滑块图都是方的）。 */
   static aspect(ref: string): number {
-    const name = ref.substring(MEDIA_PREFIX.length);
-    if (name.endsWith('_fill_light') || name.endsWith('_fill_dark') || name.endsWith('_rest_light') ||
-      name.endsWith('_rest_dark')) {
-      return name.startsWith('theme_progress_obsidian_archive') ? 27 / 56 : 43 / 56;
-    }
-    switch (name) {
-      case 'theme_progress_celestial_vault_thumb_light':
-      case 'theme_progress_celestial_vault_thumb_dark': return 143 / 144;
-      case 'theme_progress_obsidian_archive_start': return 80 / 96;
-      case 'theme_progress_obsidian_archive_end': return 94 / 96;
-      case 'theme_progress_celestial_vault_start': return 93 / 96;
-      case 'theme_progress_celestial_vault_end': return 137 / 96;
+    switch (ref.substring(MEDIA_PREFIX.length)) {
+      case 'theme_progress_obsidian_archive_fill_light':
+      case 'theme_progress_obsidian_archive_fill_dark': return 68 / 64;
+      case 'theme_progress_obsidian_archive_rest_light':
+      case 'theme_progress_obsidian_archive_rest_dark': return 80 / 64;
+      case 'theme_progress_celestial_vault_fill_light':
+      case 'theme_progress_celestial_vault_fill_dark':
+      case 'theme_progress_celestial_vault_rest_light':
+      case 'theme_progress_celestial_vault_rest_dark': return 160 / 64;
+      case 'theme_progress_obsidian_archive_start': return 117 / 96;
+      case 'theme_progress_obsidian_archive_end': return 89 / 96;
+      case 'theme_progress_celestial_vault_start': return 91 / 96;
+      case 'theme_progress_celestial_vault_end': return 154 / 96;
       default: return 1;
     }
   }
@@ -85,13 +86,15 @@ export class BuiltinProgressBars {
     bar.restDark = restDark;
     bar.thumbImage = media('thumb_light');
     bar.thumbImageDark = media('thumb_dark');
-    bar.thumbSize = 28;
+    // 滑块图里带一圈柔光，徽章本身约占 70%。
+    bar.thumbSize = 36;
     bar.thumbLift = true;
     bar.trackFill = media('fill_light');
     bar.trackFillDark = media('fill_dark');
     bar.trackRest = media('rest_light');
     bar.trackRestDark = media('rest_dark');
-    bar.trackHeight = 14;
+    // 轨道图是透明底上的一条图案线（不是实心饰带），高 16 留出折尖、坠子和星芒的位置。
+    bar.trackHeight = 16;
     bar.trackStart = media('start');
     bar.trackEnd = media('end');
     return bar;
