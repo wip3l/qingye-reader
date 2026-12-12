@@ -22,11 +22,12 @@ const HASH = { a: 'a'.repeat(64), b: 'b'.repeat(64), c: 'c'.repeat(64), d: 'd'.r
 function fixture(settings = {}) {
   const storage = new Map();
   const prefs = new Map();
-  prefs.set('settings_u1', JSON.stringify(settings));
+  // Since 4895d982 file scopes also require the master cloud sync switch; tests start with it on.
+  prefs.set('settings_u1', JSON.stringify({ enabled: true, ...settings }));
   const files = new Map(); // path -> { mtime (seconds), size, hash }
   const books = [];
   const cloud = { files: [], tombstones: [] };
-  const log = { staged: [], removed: [], inserted: [], deleted: [], imports: [], downloads: [], copies: [], fontNames: [], fontSaves: 0, appliedFonts: [] };
+  const log = { staged: [], removed: [], inserted: [], deleted: [], imports: [], downloads: [], copies: [], fontNames: [], fontSaves: 0, appliedFonts: [], issues: [] };
   let sku = 'SUPER_LIFETIME';
 
   class Book {
@@ -95,6 +96,13 @@ function fixture(settings = {}) {
     },
     CloudFileItem: class { constructor() { this.meta = null; } },
     CloudFileMeta: class {},
+    CloudUploadJob: class {},
+    // Custom theme sync has its own rules (CloudThemeSync); here it only has to stay out of the way.
+    CloudThemeSync: { KIND: 'THEME', clearRemote() {}, sync: async () => {}, recordUploaded: async () => {},
+      cleanupStaging() {} },
+    CloudThemeChange: { listen() {} },
+    CloudSyncIssueStore: { KIND_FILE: 'file', create: (kind, key, title, message) => ({ kind, key, title, message }),
+      record: async (_ctx, _userId, issues) => { log.issues.push(...issues); } },
     AppDatabase: { getInstance: () => ({
       initWithContext: async () => {},
       getAllBooks: async () => books.slice(),
@@ -126,6 +134,8 @@ function fixture(settings = {}) {
       },
       deleteLocalBookFiles: () => {}
     },
+    // Crash breadcrumbs only; not part of the sync decisions under test.
+    CrashContextTrail: { mark() {} },
     ReaderFontHelper: { fileNameFromPath: path => path.split('/').pop(), resolveDisplayName: name => name },
     ReaderFontBootstrap: { applyApplicationFont: (_ctx, reason) => { log.appliedFonts.push(reason); } },
     ReaderSettingsStore: { FONT_MODE_DEVICE: 'device', saveFontSettings: async () => { log.fontSaves++; } }
@@ -281,10 +291,28 @@ test('both file scopes off leaves local and cloud contents untouched', async () 
   assert.equal(f.sync.remoteFonts().length, 0);
 });
 
-test('sync page gates both switches by membership and restores the previous value on save failure', async () => {
+test('master sync switch off keeps every file scope local, even with sub-switches on', async () => {
+  const f = fixture({ enabled: false });
+  f.addBook('local://aaaa', '本地书', HASH.a, NOW);
+  f.addFont('/data/files/reader_fonts/a.ttf', '本地字体', HASH.b, NOW);
+  f.cloudFile('remote-book', 'BOOK', 'm', { title: '云端书', contentHash: HASH.c, format: 'txt' });
+  f.cloudFile('remote-font', 'FONT', HASH.d);
+  await f.sync.reconcile(f.context);
+  assert.equal(f.log.staged.length, 0);
+  assert.equal(f.log.inserted.length, 0);
+  assert.equal(f.log.deleted.length, 0);
+  assert.equal(f.log.removed.length, 0);
+  assert.equal(f.sync.remoteFonts().length, 0);
+});
+
+test('sync page gates the file switches by membership and restores the previous value on save failure', async () => {
   const pageSource = fs.readFileSync(new URL('../entry/src/main/ets/pages/DataSync.ets', import.meta.url), 'utf8');
-  const match = /^  async setFileScopeEnabled\([\s\S]*?\n  }/m.exec(pageSource);
-  assert.ok(match);
+  // Since 4be2486d the switch takes a kind (BOOK / FONT / THEME) instead of an isBook flag.
+  const methods = ['fileScopeEnabled', 'applyFileScope', 'setFileScopeEnabled'].map(name => {
+    const match = new RegExp(`^  (?:async )?${name}\\([\\s\\S]*?\\n  }`, 'm').exec(pageSource);
+    assert.ok(match, name);
+    return match[0];
+  });
   let sku = '';
   let prompts = 0;
   let saves = 0;
@@ -294,33 +322,29 @@ test('sync page gates both switches by membership and restores the previous valu
     AccountSessionStore: { activeMembershipSku: () => sku },
     CloudAutoSync: { schedule: () => { scheduled++; } }, getContext: () => ({})
   });
-  vm.runInContext(stripTypeScriptTypes(`globalThis.page = { ${match[0]} }`, { mode: 'strip' }), sandbox);
+  vm.runInContext(stripTypeScriptTypes(`globalThis.page = { ${methods.join(',\n')} }`, { mode: 'strip' }), sandbox);
   const page = sandbox.page;
-  Object.assign(page, { saving: false, localBooksEnabled: false, customFontsEnabled: false,
+  Object.assign(page, { saving: false, localBooksEnabled: false, customFontsEnabled: false, customThemesEnabled: false,
     promptSuperMembership: async () => { prompts++; },
     saveSettings: async () => { saves++; return saveSucceeds; } });
+  const kinds = ['BOOK', 'FONT', 'THEME'];
+  const state = () => [page.localBooksEnabled, page.customFontsEnabled, page.customThemesEnabled];
   for (const tier of ['', 'MONTHLY', 'ANNUAL', 'LIFETIME']) {
     sku = tier;
-    await page.setFileScopeEnabled(true, true);
-    await page.setFileScopeEnabled(false, true);
-    assert.equal(page.localBooksEnabled, false);
-    assert.equal(page.customFontsEnabled, false);
+    for (const kind of kinds) await page.setFileScopeEnabled(kind, true);
+    assert.deepEqual(state(), [false, false, false]);
   }
-  assert.equal(prompts, 8);
+  assert.equal(prompts, 12);
   assert.equal(saves, 0);
   assert.equal(scheduled, 0);
   sku = 'SUPER_LIFETIME';
-  await page.setFileScopeEnabled(true, true);
-  await page.setFileScopeEnabled(false, true);
-  assert.equal(page.localBooksEnabled, true);
-  assert.equal(page.customFontsEnabled, true);
-  assert.equal(scheduled, 2);
+  for (const kind of kinds) await page.setFileScopeEnabled(kind, true);
+  assert.deepEqual(state(), [true, true, true]);
+  assert.equal(scheduled, 3);
   saveSucceeds = false;
-  await page.setFileScopeEnabled(true, false);
-  await page.setFileScopeEnabled(false, false);
-  assert.equal(page.localBooksEnabled, true);
-  assert.equal(page.customFontsEnabled, true);
-  assert.equal(scheduled, 2);
+  for (const kind of kinds) await page.setFileScopeEnabled(kind, false);
+  assert.deepEqual(state(), [true, true, true]);
+  assert.equal(scheduled, 3);
 });
 
 test('fonts: removal elsewhere follows; DETACHED keeps; re-import after removal uploads again', async () => {
