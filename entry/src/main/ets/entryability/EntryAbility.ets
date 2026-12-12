@@ -247,6 +247,8 @@ export default class EntryAbility extends UIAbility {
     }
     PersistentStorage.persistProp('bookshelfSortMode', 'recentRead');
     PersistentStorage.persistProp('videoDisplayMode', 'contain');
+    PersistentStorage.persistProp('videoPrefetchMode', 'buffer');
+    PersistentStorage.persistProp('videoPrefetchWifiOnly', true);
     PersistentStorage.persistProp('ttsPerson', 0);
     PersistentStorage.persistProp('ttsOnline', 1);
     PersistentStorage.persistProp('ttsStyle', '');

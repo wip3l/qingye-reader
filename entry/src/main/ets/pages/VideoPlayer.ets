@@ -21,16 +21,41 @@ import { MixedVideoChapter } from '../core/book/MixedVideoChapter';
 import { MixedVideoProgress } from '../utils/MixedVideoProgress';
 import { VideoListenSession, VideoListenSnapshot } from '../utils/VideoListenSession';
 import { BookCover } from '../components/book/BookCover';
+import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 
 /** 每次尝试创建独立实例，让旧组件回调携带旧编号。 */
 class VideoNativeAttempt {
   id: number;
   url: string;
+  // 列表里的稳定标识：提前准备的下一集换成当前集时 id 会改，key 不变，画面组件和它的 Surface 才不会被重建。
+  key: number;
   controller: VideoController = new VideoController();
   // 书源给了请求头时改用 AVPlayer 播到 XComponent 上；没有请求头仍用 Video 组件。
   session: VideoAvSession | null = null;
   surface: XComponentController | null = null;
-  constructor(id: number, url: string) { this.id = id; this.url = url; }
+  constructor(id: number, url: string, key: number) { this.id = id; this.url = url; this.key = key; }
+}
+
+/**
+ * 提前准备的下一集。先在后台取好播放地址；“再缓冲开头”时再开一个 AVPlayer 准备好（画到垫在下面、
+ * 看不见的 Surface 上），切过去时直接换上来。
+ */
+class VideoEpisodePrefetch {
+  index: number;
+  chapterUrl: string;
+  service: WebBookService | null = null;
+  timerId: number = -1;
+  result: VideoPlaybackSource | null = null;
+  fetchedAt: number = 0;
+  // 取地址失败、或准备好的播放器出错：这一集不再提前准备，切过去时照常现取。
+  failed: boolean = false;
+  attempt: VideoNativeAttempt | null = null;
+  bufferTried: boolean = false;
+  /** 提前准备的播放器已就绪时报的时长（秒）；还没就绪为 -1。 */
+  preparedSec: number = -1;
+  videoWidth: number = 0;
+  videoHeight: number = 0;
+  constructor(index: number, chapterUrl: string) { this.index = index; this.chapterUrl = chapterUrl; }
 }
 
 class VideoWebAttempt {
@@ -107,6 +132,12 @@ const PAUSE_REFRESH_MS: number = 10 * 60 * 1000;
 // 播放出错后自动重来的等待时间，条数即同一集最多自动重来几次。网络流频繁拖动时，
 // 源站可能短时间拒绝新连接：立刻重来往往再撞一次，隔一会儿再连才接得上。
 const ERROR_RETRY_DELAYS_MS: number[] = [1000, 2500, 5000];
+// 提前准备下一集：本集播过一半且剩不到 5 分钟时先取下一集的播放地址（url 档，长剧不会过早取到快过期的地址）；
+// buffer 档再在剩 30 秒内把下一集开头缓冲好。取到的地址超过 10 分钟没用上就作废，和暂停后重取地址一个口径。
+const PREFETCH_MODES: string[] = ['url', 'buffer', 'off'];
+const PREFETCH_URL_LEAD_SEC: number = 300;
+const PREFETCH_BUFFER_LEAD_SEC: number = 30;
+const PREFETCH_RESOLVE_TIMEOUT_MS: number = 30000;
 
 // 视频画面上的中性控件；图标保持高对比度，点击区域不少于 44vp。
 @Extend(Button)
@@ -120,7 +151,8 @@ function playerIconButton() {
 
 /**
  * 视频类书籍（短剧等）的播放页：全屏播放，页内切换集数。
- * 播放地址由书源的 content.video 给出，每次切集都重新取，避免带时效的地址过期。
+ * 播放地址由书源的 content.video 给出，每集单独取；快播完时提前取好下一集（见 VideoEpisodePrefetch），
+ * 带时效的地址放久了不用。
  */
 @Entry
 @Component
@@ -130,6 +162,12 @@ struct VideoPlayerPage {
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageLink('videoDisplayMode') displayMode: string = 'contain';
+  @StorageLink('videoPrefetchMode') prefetchMode: string = 'buffer';
+  @StorageLink('videoPrefetchWifiOnly') prefetchWifiOnly: boolean = true;
+  /** 已提前取好地址的那一集，选集面板据此标“已就绪”；没有为 -1。 */
+  @State prefetchReadyIndex: number = -1;
+  /** 提前准备的下一集播放器（垫在当前画面下面、不显示）的 key；没有为 -1。 */
+  @State warmKey: number = -1;
   @State bookName: string = '';
   @State episodeTitle: string = '';
   @State episodeIndex: number = 0;
@@ -187,6 +225,8 @@ struct VideoPlayerPage {
   private controller: VideoController = new VideoController();
   private fullScreenHandler: FullScreenExitHandler | null = null;
   private activeAttemptId: number = 0;
+  private attemptKeySeq: number = 0;
+  private prefetch: VideoEpisodePrefetch | null = null;
   private contentService: WebBookService | null = null;
   private resolveTimerId: number = -1;
   private seekTimerId: number = -1;
@@ -277,6 +317,7 @@ struct VideoPlayerPage {
     this.clearHideTimer();
     this.endBoost();
     this.saveProgress(true);
+    this.dropPrefetch();
     this.stopPlayback();
     ReaderTtsFloatingSession.resumeAfterOtherAudio();
     this.syncKeepScreenOn();
@@ -301,7 +342,7 @@ struct VideoPlayerPage {
     this.playerPageVisible = false;
     this.orientationSerial++;
     // 切后台时 Video 不一定回调 onPause，这里也记下暂停时刻，回来久了再播会先重取地址。
-    if (this.nativeAttempts.length > 0 && this.pausedAt <= 0) this.pausedAt = Date.now();
+    if (this.currentAttempt() && this.pausedAt <= 0) this.pausedAt = Date.now();
     this.playIntent = false;
     this.endBoost();
     try { this.nativePause(); } catch (_) {}
@@ -501,9 +542,20 @@ struct VideoPlayerPage {
     const chapter = this.chapters[target];
     const sameEpisode = target === this.episodeIndex;
     const previousPageUrl = (isRetry || isReload) && sameEpisode ? this.videoPageUrl : '';
+    // 切到提前准备好的那一集就直接用；本集重试、重载时留着它；切到别的集就作废。
+    const prefetch = this.prefetch;
+    const prefetched = !isRetry && !isReload && prefetch !== null && prefetch.index === target &&
+      prefetch.chapterUrl === chapter.url && prefetch.result !== null && !this.prefetchExpired(prefetch) ?
+      prefetch : null;
+    if (prefetch && !prefetched && !(sameEpisode && prefetch.index === target + 1)) this.dropPrefetch();
     this.saveProgress(true);
     this.cancelResolve();
     this.stopPlayback();
+    if (prefetched) {
+      this.prefetch = null;
+      this.prefetchReadyIndex = -1;
+      this.clearPrefetchTimer(prefetched);
+    }
     const serial = ++this.loadSerial;
     if (!isReload || !sameEpisode) {
       if (!isRetry || !sameEpisode) this.errorRetries = 0;
@@ -535,26 +587,32 @@ struct VideoPlayerPage {
     }
     this.lastSavedSec = -1;
     this.saveProgress(true);
-    this.statusText = '正在获取播放地址...';
-    const service = new WebBookService();
-    this.contentService = service;
     let result = new VideoPlaybackSource();
-    try {
-      result = await Promise.race([
-        service.getVideoContent(source, book, chapter,
-          (): boolean => serial !== this.loadSerial || this.contentService !== service),
-        new Promise<VideoPlaybackSource>((_resolve, reject): void => {
-          this.resolveTimerId = setTimeout((): void => {
-            service.cancelPendingRequests();
-            reject(new Error('获取播放地址超过 30 秒，请重试'));
-          }, 30000);
-        })
-      ]);
-    } catch (e) {
-      result.error = (e as Error).message || '获取播放地址失败';
+    if (prefetched && prefetched.result) {
+      result = prefetched.result;
+      console.info(`[VideoPlayer] use prefetched episode=${target} ageMs=${Date.now() - prefetched.fetchedAt} ` +
+        `warm=${prefetched.attempt !== null} prepared=${prefetched.preparedSec}`);
+    } else {
+      this.statusText = '正在获取播放地址...';
+      const service = new WebBookService();
+      this.contentService = service;
+      try {
+        result = await Promise.race([
+          service.getVideoContent(source, book, chapter,
+            (): boolean => serial !== this.loadSerial || this.contentService !== service),
+          new Promise<VideoPlaybackSource>((_resolve, reject): void => {
+            this.resolveTimerId = setTimeout((): void => {
+              service.cancelPendingRequests();
+              reject(new Error('获取播放地址超过 30 秒，请重试'));
+            }, 30000);
+          })
+        ]);
+      } catch (e) {
+        result.error = (e as Error).message || '获取播放地址失败';
+      }
+      if (serial !== this.loadSerial) return;
+      this.cancelResolve();
     }
-    if (serial !== this.loadSerial) return;
-    this.cancelResolve();
     this.videoPageUrl = result.pageUrl || previousPageUrl;
     if (!result.url) {
       this.statusText = result.error || '没有取到播放地址';
@@ -568,7 +626,13 @@ struct VideoPlayerPage {
     this.videoUrl = result.url;
     const headers = result.headers || {};
     this.videoHeaders = headers;
-    const attempt = new VideoNativeAttempt(++this.activeAttemptId, result.url);
+    const warm = prefetched ? prefetched.attempt : null;
+    if (prefetched && warm && warm.session && this.nativeAttempts.indexOf(warm) >= 0) {
+      this.promoteWarm(prefetched, warm, warm.session);
+      return;
+    }
+    if (warm && warm.session) warm.session.release();
+    const attempt = new VideoNativeAttempt(++this.activeAttemptId, result.url, ++this.attemptKeySeq);
     // 只有 User-Agent 时媒体服务器几乎不校验，仍用 Video 组件；有 Referer、Cookie 等才必须带上。
     // 书源要接管播放列表（content.playlist）时也用 AVPlayer：分片要带上书源请求头，Video 组件不发请求头。
     // 直播、反复读流出错在 Video 组件里播不下去（见 onVideoError），同一集改用 AVPlayer 重播。
@@ -584,7 +648,9 @@ struct VideoPlayerPage {
     this.controller = attempt.controller;
     this.avVideoWidth = 0;
     this.avVideoHeight = 0;
-    this.nativeAttempts = [attempt];
+    // 本集重试、重载时，提前准备的下一集还垫在下面，留着它的画面组件。
+    const kept = this.prefetch ? this.prefetch.attempt : null;
+    this.nativeAttempts = kept && this.nativeAttempts.indexOf(kept) >= 0 ? [kept, attempt] : [attempt];
     if (attempt.session) attempt.session.open();
     this.startStallWatch();
     this.scheduleHideControls();
@@ -593,6 +659,13 @@ struct VideoPlayerPage {
   private avListener(attempt: VideoNativeAttempt): VideoAvSessionListener {
     return {
       onPrepared: (duration: number): void => {
+        const warm = this.warmPrefetchOf(attempt);
+        if (warm) {
+          // 还没轮到它播：记下时长，换上来时再按准备好处理。
+          warm.preparedSec = Math.max(0, duration);
+          console.info(`[VideoPlayer] next episode buffered episode=${warm.index} duration=${duration}`);
+          return;
+        }
         if (this.isCurrentNative(attempt)) this.onVideoPrepared(duration);
       },
       onStart: (): void => this.handleNativeStart(attempt),
@@ -607,9 +680,25 @@ struct VideoPlayerPage {
         if (this.isCurrentNative(attempt) && this.playerPageVisible) this.onVideoFinished();
       },
       onError: (code: number): void => {
+        const warm = this.warmPrefetchOf(attempt);
+        if (warm) {
+          // 地址多半有问题：这一集不再提前准备，切过去时照常现取。
+          console.warn(`[VideoPlayer] next episode buffer failed episode=${warm.index} code=${code}`);
+          warm.failed = true;
+          warm.result = null;
+          this.prefetchReadyIndex = -1;
+          this.discardWarm(warm);
+          return;
+        }
         if (this.isCurrentNative(attempt)) this.onVideoError(code);
       },
       onVideoSize: (width: number, height: number): void => {
+        const warm = this.warmPrefetchOf(attempt);
+        if (warm) {
+          warm.videoWidth = width;
+          warm.videoHeight = height;
+          return;
+        }
         if (!this.isCurrentNative(attempt)) return;
         this.avVideoWidth = width;
         this.avVideoHeight = height;
@@ -617,9 +706,163 @@ struct VideoPlayerPage {
     };
   }
 
+  /** 正在播的这一集；nativeAttempts 里可能还垫着提前准备的下一集。 */
+  private currentAttempt(): VideoNativeAttempt | null {
+    for (const attempt of this.nativeAttempts) {
+      if (attempt.id === this.activeAttemptId) return attempt;
+    }
+    return null;
+  }
+
   private currentSession(): VideoAvSession | null {
-    const attempt = this.nativeAttempts.length > 0 ? this.nativeAttempts[0] : null;
+    const attempt = this.currentAttempt();
     return attempt && attempt.session ? attempt.session : null;
+  }
+
+  private warmPrefetchOf(attempt: VideoNativeAttempt): VideoEpisodePrefetch | null {
+    const prefetch = this.prefetch;
+    return prefetch && prefetch.attempt === attempt ? prefetch : null;
+  }
+
+  private prefetchExpired(prefetch: VideoEpisodePrefetch): boolean {
+    return prefetch.result !== null && Date.now() - prefetch.fetchedAt > PAUSE_REFRESH_MS;
+  }
+
+  /** 播放进度推进时调用：到点就提前取下一集的地址，buffer 档再提前把开头缓冲好。 */
+  private maybePrefetchNext(): void {
+    if (this.prefetchMode === 'off' || this.listening || this.webMode || !this.playerPageVisible ||
+      !this.playbackReady || this.durationSec <= 0) return;
+    const next = this.episodeIndex + 1;
+    if (next >= this.chapters.length) return;
+    const remaining = this.durationSec - this.positionSec;
+    if (this.positionSec < this.durationSec / 2 || remaining > PREFETCH_URL_LEAD_SEC) return;
+    let prefetch = this.prefetch;
+    if (prefetch && (prefetch.index !== next || this.prefetchExpired(prefetch))) {
+      this.dropPrefetch();
+      prefetch = null;
+    }
+    if (!prefetch) {
+      this.startPrefetch(next);
+      return;
+    }
+    if (this.prefetchMode === 'buffer' && remaining <= PREFETCH_BUFFER_LEAD_SEC && prefetch.result &&
+      !prefetch.attempt && !prefetch.bufferTried && this.prefetchBufferAllowed()) {
+      this.startWarmPlayer(prefetch);
+    }
+  }
+
+  private prefetchBufferAllowed(): boolean {
+    const network = AudioOfflineStore.network();
+    return network !== 'none' && (!this.prefetchWifiOnly || network !== 'cellular');
+  }
+
+  private startPrefetch(index: number): void {
+    const book = this.book;
+    const source = this.source;
+    const chapter = this.chapters[index];
+    if (!book || !source || !chapter) return;
+    const prefetch = new VideoEpisodePrefetch(index, chapter.url);
+    // 后台准备不能弹验证页打断正在看的这一集；要验证的书源等切过去时再照常取。
+    const service = new WebBookService().setSourceInteraction((): boolean => false);
+    prefetch.service = service;
+    this.prefetch = prefetch;
+    const startedAt = Date.now();
+    prefetch.timerId = setTimeout((): void => {
+      prefetch.timerId = -1;
+      if (this.prefetch !== prefetch || prefetch.result) return;
+      prefetch.failed = true;
+      prefetch.service = null;
+      service.cancelPendingRequests();
+    }, PREFETCH_RESOLVE_TIMEOUT_MS);
+    service.getVideoContent(source, book, chapter, (): boolean => this.prefetch !== prefetch || prefetch.failed)
+      .then((result: VideoPlaybackSource): void => {
+        if (this.prefetch !== prefetch || prefetch.failed) return;
+        this.clearPrefetchTimer(prefetch);
+        prefetch.service = null;
+        if (!result.url) {
+          prefetch.failed = true;
+          console.warn(`[VideoPlayer] prefetch failed episode=${index} error=${result.error}`);
+          return;
+        }
+        prefetch.result = result;
+        prefetch.fetchedAt = Date.now();
+        this.prefetchReadyIndex = index;
+        console.info(`[VideoPlayer] prefetched episode=${index} costMs=${Date.now() - startedAt}`);
+      })
+      .catch((error: Error): void => {
+        if (this.prefetch !== prefetch) return;
+        this.clearPrefetchTimer(prefetch);
+        prefetch.service = null;
+        prefetch.failed = true;
+        console.warn(`[VideoPlayer] prefetch failed episode=${index}:`, error.message);
+      });
+  }
+
+  private clearPrefetchTimer(prefetch: VideoEpisodePrefetch): void {
+    if (prefetch.timerId >= 0) clearTimeout(prefetch.timerId);
+    prefetch.timerId = -1;
+  }
+
+  /** 下一集开一个 AVPlayer 先准备好：垫在当前画面下面不显示，准备完把第一帧画好、开头缓冲着。 */
+  private startWarmPlayer(prefetch: VideoEpisodePrefetch): void {
+    const result = prefetch.result;
+    if (!result) return;
+    prefetch.bufferTried = true;
+    // id 用 -1：在换上来之前，它的回调都不会被当成当前这一集的。
+    const attempt = new VideoNativeAttempt(-1, result.url, ++this.attemptKeySeq);
+    attempt.surface = new XComponentController();
+    const session = new VideoAvSession(result.url, result.headers || {}, this.effectiveSpeed(),
+      this.avListener(attempt), result.playlist, true);
+    attempt.session = session;
+    prefetch.attempt = attempt;
+    this.warmKey = attempt.key;
+    // 排在前面的先画，压在当前这一集的画面下面。
+    this.nativeAttempts = [attempt].concat(this.nativeAttempts);
+    console.info(`[VideoPlayer] buffer next episode=${prefetch.index}`);
+    session.open();
+  }
+
+  /** 准备好的下一集播放器换成当前这一集。调用前已 stopPlayback（留下了它）、状态已重置。 */
+  private promoteWarm(prefetch: VideoEpisodePrefetch, attempt: VideoNativeAttempt, session: VideoAvSession): void {
+    attempt.id = ++this.activeAttemptId;
+    session.setSpeed(this.effectiveSpeed());
+    this.controller = attempt.controller;
+    this.avVideoWidth = prefetch.videoWidth;
+    this.avVideoHeight = prefetch.videoHeight;
+    this.nativeAttempts = [attempt];
+    this.warmKey = -1;
+    this.startStallWatch();
+    this.scheduleHideControls();
+    if (prefetch.preparedSec >= 0) this.onVideoPrepared(prefetch.preparedSec);
+  }
+
+  /** 释放提前准备的播放器，地址留着（url 档、换到流量网络时用）。 */
+  private discardWarm(prefetch: VideoEpisodePrefetch): void {
+    const attempt = prefetch.attempt;
+    prefetch.attempt = null;
+    prefetch.preparedSec = -1;
+    if (!attempt) return;
+    if (attempt.session) attempt.session.release();
+    this.nativeAttempts = this.nativeAttempts.filter((item: VideoNativeAttempt): boolean => item !== attempt);
+    if (this.warmKey === attempt.key) this.warmKey = -1;
+  }
+
+  private dropPrefetch(): void {
+    const prefetch = this.prefetch;
+    this.prefetch = null;
+    this.prefetchReadyIndex = -1;
+    if (!prefetch) return;
+    this.clearPrefetchTimer(prefetch);
+    if (prefetch.service) prefetch.service.cancelPendingRequests();
+    prefetch.service = null;
+    // 先摘掉 this.prefetch 再释放：释放时的回调不再当成提前准备的那一集。
+    const attempt = prefetch.attempt;
+    prefetch.attempt = null;
+    if (attempt) {
+      if (attempt.session) attempt.session.release();
+      this.nativeAttempts = this.nativeAttempts.filter((item: VideoNativeAttempt): boolean => item !== attempt);
+      if (this.warmKey === attempt.key) this.warmKey = -1;
+    }
   }
 
   private nativeStart(): void {
@@ -702,7 +945,7 @@ struct VideoPlayerPage {
   // Video 组件没有缓冲事件：等待起播或播放中，进度长时间不动就视为卡住。
   private checkStall(): void {
     const expectingProgress = !this.playbackReady || this.isPlaying || this.playIntent;
-    if (this.webMode || this.nativeAttempts.length === 0 || this.playbackFailed || !this.playerPageVisible ||
+    if (this.webMode || !this.currentAttempt() || this.playbackFailed || !this.playerPageVisible ||
       this.seeking || !expectingProgress) {
       this.lastProgressAt = Date.now();
       return;
@@ -751,7 +994,7 @@ struct VideoPlayerPage {
   }
 
   private isCurrentNative(attempt: VideoNativeAttempt): boolean {
-    return !this.webMode && attempt.id === this.activeAttemptId && this.nativeAttempts.length > 0;
+    return !this.webMode && attempt.id === this.activeAttemptId && this.nativeAttempts.indexOf(attempt) >= 0;
   }
 
   private isCurrentWeb(attempt: VideoWebAttempt): boolean {
@@ -806,10 +1049,12 @@ struct VideoPlayerPage {
       }
     }
     if (this.webAttempts.length > 0) AppCookies.saveSync();
+    // 提前准备的下一集留着：切到它时直接换上来，本集重试时也还用得上；不要它时由 dropPrefetch 释放。
+    const warm = this.prefetch ? this.prefetch.attempt : null;
     for (const attempt of this.nativeAttempts) {
-      if (attempt.session) attempt.session.release();
+      if (attempt !== warm && attempt.session) attempt.session.release();
     }
-    this.nativeAttempts = [];
+    this.nativeAttempts = warm && this.nativeAttempts.indexOf(warm) >= 0 ? [warm] : [];
     this.webAttempts = [];
     this.webMode = false;
     this.isPlaying = false;
@@ -818,6 +1063,7 @@ struct VideoPlayerPage {
   private openWebPlayback(automatic: boolean = false): void {
     if (!this.videoPageUrl || this.webMode) return;
     this.saveProgress(true);
+    this.dropPrefetch();
     this.stopPlayback();
     this.videoUrl = '';
     this.webMode = true;
@@ -849,7 +1095,7 @@ struct VideoPlayerPage {
    */
   private canListen(): boolean {
     return !this.webMode && !this.listening && !!this.videoUrl && !this.playbackFailed && !this.videoPlaylist &&
-      this.nativeAttempts.length > 0 && !!this.book && !!this.source && this.chapters.length > 0;
+      this.currentAttempt() !== null && !!this.book && !!this.source && this.chapters.length > 0;
   }
 
   private startListening(): void {
@@ -864,6 +1110,8 @@ struct VideoPlayerPage {
     const headers = this.videoHeaders;
     this.saveProgress(true);
     this.cancelResolve();
+    // 听视频由 VideoListenSession 自己取下一集；画面不显示，垫着的播放器也没处画。
+    this.dropPrefetch();
     this.stopPlayback();
     // 之后回到画面要重新取地址（听的时候可能已经换了集或地址过期）。
     this.videoUrl = '';
@@ -1022,7 +1270,7 @@ struct VideoPlayerPage {
 
   private canSeek(): boolean {
     return !this.webMode && this.playbackReady && !this.playbackFailed && !this.resumeSeekPending &&
-      this.durationSec > 0 && this.nativeAttempts.length > 0;
+      this.durationSec > 0 && this.currentAttempt() !== null;
   }
 
   private clearSeekTimer(): void {
@@ -1154,6 +1402,7 @@ struct VideoPlayerPage {
       this.stallReloads = 0;
     }
     this.saveProgress();
+    this.maybePrefetchNext();
   }
 
   private onVideoSeeked(seconds: number): void {
@@ -1287,6 +1536,45 @@ struct VideoPlayerPage {
   private openPlaybackSpeeds(): void {
     this.openDisplayModes();
     this.playerOptionsMode = 'speed';
+  }
+
+  private openAutoPlayOptions(): void {
+    this.openDisplayModes();
+    this.playerOptionsMode = 'auto';
+  }
+
+  private setAutoNext(enabled: boolean): void {
+    if (this.autoNext === enabled) return;
+    this.autoNext = enabled;
+    if (this.listening) VideoListenSession.get().setAutoNext(enabled);
+  }
+
+  private selectPrefetchMode(mode: string): void {
+    if (PREFETCH_MODES.indexOf(mode) < 0 || this.prefetchMode === mode) return;
+    this.prefetchMode = mode;
+    if (mode === 'off') this.dropPrefetch();
+    else if (mode === 'url' && this.prefetch) this.discardWarm(this.prefetch);
+  }
+
+  private setPrefetchWifiOnly(enabled: boolean): void {
+    this.prefetchWifiOnly = enabled;
+    if (this.prefetch && this.prefetch.attempt && !this.prefetchBufferAllowed()) this.discardWarm(this.prefetch);
+  }
+
+  private prefetchModeTitle(mode: string): string {
+    switch (mode) {
+      case 'url': return '只取播放地址';
+      case 'buffer': return '再缓冲开头';
+      default: return '不提前';
+    }
+  }
+
+  private prefetchModeHint(mode: string): string {
+    switch (mode) {
+      case 'url': return '快播完时先取下一集地址，不耗视频流量';
+      case 'buffer': return '本集剩 30 秒时预载下一集开头，几 MB 流量，切集几乎不用等';
+      default: return '和以前一样，切到下一集时再取';
+    }
   }
 
   private selectSpeed(speed: number): void {
@@ -1514,14 +1802,8 @@ struct VideoPlayerPage {
         }
           .playerIconButton()
           .width(76)
-          .accessibilityText(this.autoNext ? '自动连播，已开启' : '自动连播，已关闭')
-          .onClick(() => {
-            this.autoNext = !this.autoNext;
-            if (this.listening) VideoListenSession.get().setAutoNext(this.autoNext);
-            HdsFeedback.showToast(this.autoNext ? '已开启连播：本集结束后自动播放下一集' :
-              '已关闭连播：本集结束后停止播放');
-            this.scheduleHideControls();
-          })
+          .accessibilityText(`连播与预加载，自动连播${this.autoNext ? '已开启' : '已关闭'}`)
+          .onClick(() => this.openAutoPlayOptions())
         Button({ type: ButtonType.Normal }) {
           Text('选集').fontSize(AppFontSize.BODY).fontColor(Color.White)
         }
@@ -1666,6 +1948,58 @@ struct VideoPlayerPage {
   }
 
   @Builder
+  optionSwitchRow(title: string, hint: string, isOn: boolean, onChange: (value: boolean) => void) {
+    Row({ space: AppSpacing.MD }) {
+      Column({ space: AppSpacing.XS }) {
+        Text(title).fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+        Text(hint).fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Toggle({ type: ToggleType.Switch, isOn: isOn })
+        .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+        .accessibilityText(title)
+        .onChange((value: boolean) => onChange(value))
+    }.width('100%').constraintSize({ minHeight: 44 }).padding(AppSpacing.LG)
+  }
+
+  @Builder
+  autoPlayOptions() {
+    this.optionSwitchRow('自动连播', '本集结束后接着放下一集', this.autoNext,
+      (value: boolean): void => this.setAutoNext(value))
+    Text('提前准备下一集')
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      .width('100%')
+      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.XS })
+    ForEach(PREFETCH_MODES, (mode: string) => {
+      Button({ type: ButtonType.Normal }) {
+        Row({ space: AppSpacing.MD }) {
+          Column({ space: AppSpacing.XS }) {
+            Text(this.prefetchModeTitle(mode))
+              .fontSize(AppFontSize.BODY)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            Text(this.prefetchModeHint(mode))
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          SymbolGlyph($r('sys.symbol.checkmark'))
+            .fontSize(18)
+            .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+            .visibility(this.prefetchMode === mode ? Visibility.Visible : Visibility.Hidden)
+        }.width('100%').padding(AppSpacing.LG)
+      }
+      .width('100%')
+      .borderRadius(12)
+      .backgroundColor(this.prefetchMode === mode ? ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
+      .accessibilityText(`${this.prefetchModeTitle(mode)}，${this.prefetchModeHint(mode)}${this.prefetchMode === mode ? '，已选中' : ''}`)
+      .onClick(() => this.selectPrefetchMode(mode))
+    }, (mode: string): string => mode)
+    if (this.prefetchMode === 'buffer') {
+      this.optionSwitchRow('仅 WLAN 时缓冲', '用流量时只取地址', this.prefetchWifiOnly,
+        (value: boolean): void => this.setPrefetchWifiOnly(value))
+    }
+  }
+
+  @Builder
   displayModePanel() {
     Stack() {
       Column()
@@ -1675,7 +2009,8 @@ struct VideoPlayerPage {
         .onClick(() => this.closeDisplayModes())
       Column({ space: AppSpacing.XS }) {
         Row() {
-          Text(this.playerOptionsMode === 'speed' ? '播放速度' : '画面显示')
+          Text(this.playerOptionsMode === 'speed' ? '播放速度' :
+            this.playerOptionsMode === 'auto' ? '连播与预加载' : '画面显示')
             .fontSize(AppFontSize.BODY_LARGE)
             .fontWeight(FontWeight.Medium)
             .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
@@ -1692,7 +2027,9 @@ struct VideoPlayerPage {
         }.padding({ left: AppSpacing.LG })
         Scroll() {
           Column({ space: AppSpacing.XS }) {
-            if (this.playerOptionsMode === 'speed') {
+            if (this.playerOptionsMode === 'auto') {
+              this.autoPlayOptions()
+            } else if (this.playerOptionsMode === 'speed') {
               ForEach(SPEEDS, (speed: number) => {
                 Button({ type: ButtonType.Normal }) {
                   Row({ space: AppSpacing.MD }) {
@@ -1974,6 +2311,14 @@ struct VideoPlayerPage {
     .position({ left: 0, bottom: 0 })
   }
 
+  private episodeReady(index: number): boolean {
+    return index === this.prefetchReadyIndex && index !== this.episodeIndex;
+  }
+
+  private nextEpisodeReady(): boolean {
+    return this.prefetchReadyIndex >= 0 && this.prefetchReadyIndex === this.episodeIndex + 1;
+  }
+
   @Builder
   episodePanel() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -1986,27 +2331,46 @@ struct VideoPlayerPage {
           this.scheduleHideControls();
         })
       Column() {
-        Text(`选集 · 共 ${this.episodeCount} 集`)
-          .fontSize(AppFontSize.BODY_LARGE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-          .width('100%')
-          .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XL, bottom: AppSpacing.LG })
+        Row({ space: AppSpacing.XS }) {
+          Text(`选集 · 共 ${this.episodeCount} 集`)
+            .fontSize(AppFontSize.BODY_LARGE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+            .layoutWeight(1)
+          if (this.nextEpisodeReady()) {
+            SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(14)
+              .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+            Text('下一集已就绪').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.accentColor(this.appDarkMode))
+          }
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XL, bottom: AppSpacing.LG })
         List({ space: AppSpacing.MD, scroller: this.episodeScroller }) {
           LazyForEach(this.episodeData, (title: string, index: number) => {
             ListItem() {
-              Text(title || `第${index + 1}集`)
-                .fontSize(AppFontSize.BODY)
-                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
-                .textAlign(TextAlign.Center)
+              Row({ space: 2 }) {
+                if (this.episodeReady(index)) {
+                  SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(12)
+                    .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+                }
+                Text(title || `第${index + 1}集`)
+                  .fontSize(AppFontSize.BODY)
+                  .fontColor(this.episodeReady(index) ? ThemeRuntime.accentColor(this.appDarkMode) :
+                    ThemeRuntime.primaryTextColor(this.appDarkMode))
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  .fontWeight(index === this.episodeIndex ? FontWeight.Medium : FontWeight.Normal)
+                  .flexShrink(1)
+              }
+                .justifyContent(FlexAlign.Center)
                 .width('100%')
                 .height(40)
+                .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
                 .borderRadius(10)
-                .backgroundColor(index === this.episodeIndex ? ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
-                .fontWeight(index === this.episodeIndex ? FontWeight.Medium : FontWeight.Normal)
-                .accessibilityText(`${title || `第${index + 1}集`}${index === this.episodeIndex ? '，正在播放' : ''}`)
+                .backgroundColor(index === this.episodeIndex ? ThemeRuntime.inputColor(this.appDarkMode) :
+                  this.episodeReady(index) ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+                .accessibilityText(`${title || `第${index + 1}集`}${index === this.episodeIndex ? '，正在播放' :
+                  this.episodeReady(index) ? '，已提前准备好' : ''}`)
                 .onClick(() => {
                   this.showEpisodes = false;
                   if (this.listening) {
@@ -2018,7 +2382,8 @@ struct VideoPlayerPage {
                   }
                 })
             }
-          }, (title: string, index: number): string => `${index}_${title}_${index === this.episodeIndex ? 'on' : 'off'}`)
+          }, (title: string, index: number): string =>
+          `${index}_${title}_${index === this.episodeIndex ? 'on' : 'off'}_${this.episodeReady(index) ? 'ready' : ''}`)
         }
         .lanes(this.landscape ? 6 : 4, AppSpacing.MD)
         .width('100%')
@@ -2149,6 +2514,9 @@ struct VideoPlayerPage {
             .height('100%')
             .clip(true)
             .backgroundColor(Color.Black)
+            // 提前准备的下一集：画好第一帧垫在下面，换成当前集之前不显示。
+            .opacity(attempt.key === this.warmKey ? 0 : 1)
+            .hitTestBehavior(HitTestMode.None)
           } else {
             Video({ src: attempt.url, controller: attempt.controller, currentProgressRate: this.effectiveSpeed() })
               .width('100%')
@@ -2180,7 +2548,7 @@ struct VideoPlayerPage {
                 if (this.isCurrentNative(attempt)) this.onVideoError(error ? error.code : 0);
               })
           }
-        }, (attempt: VideoNativeAttempt): string => `${attempt.id}`)
+        }, (attempt: VideoNativeAttempt): string => `${attempt.key}`)
 
         // 点画面显示或隐藏操作栏，双击暂停或继续，长按临时加速（松手恢复）。
         // 长按手势本身不报移动，上滑升速靠 onTouch 跟踪手指位置；抬起、取消时也在这里收尾。
