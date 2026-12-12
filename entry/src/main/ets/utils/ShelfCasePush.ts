@@ -110,3 +110,41 @@ export class ShelfCasePushPlanner {
     return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
   }
 }
+
+/**
+ * 被推到的书晃一下的角度：往倒向那边晃到 peak（150ms 缓出）、回摆到 -0.3·peak（170ms 缓入缓出）、站稳（230ms 缓出）。
+ * 书架页用一个逐帧的动画量推着时间算角度，不用 keyframeAnimateTo：那个每加一段关键帧都要把整页先刷一遍，
+ * 3D 书的相机开着时每刷一遍还要等 3D 画面同步一次（真机每次 6–10ms），三本书一起晃要卡住将近 100ms，书迟迟不动。
+ */
+export class ShelfCaseSway {
+  static readonly DURATION: number = 550;
+
+  /** 第 rank 件从抽出开始晚多少毫秒才晃（对着它开始挪的那一刻）。 */
+  static delay(rank: number): number {
+    return 110 + rank * 55;
+  }
+
+  /** elapsed：从这件开始晃算起的毫秒数，不在 0–DURATION 之间时为 0。 */
+  static angle(elapsed: number, peak: number): number {
+    if (elapsed <= 0 || elapsed >= ShelfCaseSway.DURATION) return 0;
+    if (elapsed < 150) return peak * ShelfCaseSway.bezier(0, 0.58, elapsed / 150);
+    if (elapsed < 320) return peak + (-0.3 * peak - peak) * ShelfCaseSway.bezier(0.42, 0.58, (elapsed - 150) / 170);
+    return -0.3 * peak * (1 - ShelfCaseSway.bezier(0, 0.58, (elapsed - 320) / 230));
+  }
+
+  /** cubic-bezier(x1, 0, x2, 1) 在横坐标 t 处的值（缓入、缓出、缓入缓出都是这一族）。 */
+  static bezier(x1: number, x2: number, t: number): number {
+    const x = Math.max(0, Math.min(1, t));
+    const at = (p1: number, p2: number, s: number): number =>
+      3 * p1 * s * (1 - s) * (1 - s) + 3 * p2 * s * s * (1 - s) + s * s * s;
+    let lo = 0;
+    let hi = 1;
+    let s = x;
+    for (let i = 0; i < 24; i++) {
+      s = (lo + hi) / 2;
+      if (at(x1, x2, s) < x) lo = s;
+      else hi = s;
+    }
+    return at(0, 1, s);
+  }
+}
