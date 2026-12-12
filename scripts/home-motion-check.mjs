@@ -48,8 +48,12 @@ const context = vm.createContext({
   setTimeout: (callback, delay) => { timers.set(++nextTimer, { callback, due: now + delay }); return nextTimer; },
   clearTimeout: id => timers.delete(id)
 });
+vm.runInContext(['utils/HexColor.ts', 'utils/HomeTabBarSettingsStore.ets'].map(file => stripTypeScriptTypes(read(file)
+  .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''))).join('\n') +
+  '\nglobalThis.HomeTabBarSettingsStore = HomeTabBarSettingsStore;', context);
 const indexSource = read('pages/Index.ets');
-const names = ['prepareHomeTabSwitch', 'homeTabIsMounted', 'homeTabIsActive', 'finishHomeTabSwitch', 'selectHomeTab', 'clearHomeTabSwitch'];
+const names = ['prepareHomeTabSwitch', 'homeTabIsMounted', 'homeTabIsActive', 'finishHomeTabSwitch', 'selectHomeTab', 'clearHomeTabSwitch',
+  'carLayoutActive', 'homeTabIds', 'mineTabIndex', 'exploreTabIndex', 'useFloatingTabs'];
 const bodies = names.map(name => {
   const start = indexSource.indexOf(`  ${name}(`);
   assert.ok(start >= 0, name);
@@ -61,6 +65,9 @@ const changes = [];
 Object.assign(home, {
   currentIndex: 0, homeTransitionFrom: -1, homeTransitionTo: -1, homeTransitionTimer: -1,
   homeTransitionStartedAt: 0, exploreTabMounted: false, syncHomeSystemBars() {},
+  // Phone layout with discovery enabled: shelf 0, discovery 1, mine 2; floating (native HDS) tab bar style.
+  carScreenOnCar: false, labCarLayoutPreview: false, webParseEnabled: true, extraTabId: () => '',
+  homeTabBarStyle: 'floating', homeBarsSyncedDark: -1, appDarkMode: false,
   supportsImmersiveTabs: () => hds,
   immersiveTabsController: { changeIndex: index => changes.push(['hds', index]) },
   compatTabsController: { changeIndex: index => changes.push(['compat', index]) }
@@ -109,7 +116,9 @@ const indexChangeStart = indexSource.indexOf('  onCurrentIndexChanged(');
 const indexChangeBody = indexSource.slice(indexChangeStart, indexSource.indexOf('\n  }', indexChangeStart) + 4);
 const indexChange = vm.runInContext(stripTypeScriptTypes(`({${indexChangeBody}})`), context);
 const collapse = [0.75, 0.5, 0.5];
-const collapseState = { currentIndex: 0, tabHeaderCollapseProgress: collapse, syncBottomBarCollapse() {} };
+const collapseState = { currentIndex: 0, tabHeaderCollapseProgress: collapse, syncBottomBarCollapse() {},
+  shelfEnterTick: 0, mineSearchActive: false, webParseEnabled: true, extraTabId: () => '',
+  exploreTabIndex: home.exploreTabIndex, mineTabIndex: home.mineTabIndex };
 indexChange.onCurrentIndexChanged.call(collapseState);
 assert.equal(collapse[0], 0.75, 'returning shelf keeps bottom-bar progress consistent with its retained header');
 collapseState.currentIndex = 2;

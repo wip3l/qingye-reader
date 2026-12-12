@@ -15,7 +15,7 @@ const context = vm.createContext({
   systemInsetsPx: async () => null
 });
 const source = readFileSync(new URL('../entry/src/main/ets/utils/SystemBars.ets', import.meta.url), 'utf8');
-vm.runInContext(stripTypeScriptTypes(source.replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '')), context);
+vm.runInContext(stripTypeScriptTypes(source.replace(/^import [^;]*;\r?\n/gm, '').replace(/^export /gm, '')), context);
 
 function makeWindow() {
   const listeners = new Map();
