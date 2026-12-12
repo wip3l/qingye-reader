@@ -122,7 +122,8 @@ const serviceFile = 'core/book/LocalBookService.ets';
 const Service = compile(`class LocalChapterData { title = ''; content = ''; sourcePath = ''; variable = ''; }
 class BookChapter {}
 class LocalBookService { static TYPE_TXT = 0; static TYPE_EPUB = 1; static parserRebuilds = new Map();
-${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', 'rebuildEpubIndex', 'persistEpubChapters']
+${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', 'rebuildEpubIndex', 'oldChapterList',
+  'persistEpubChapters']
     .map(n => method(serviceFile, n)).join('\n')}
 }; LocalBookService`, {
   appDb: globalThis.__appDb = {},
@@ -158,6 +159,7 @@ function makeEnv({ chapterCount = 3, replaceFails = false, parseDelay = 0 } = {}
     currentEpubChapterPath: async () => '',
     currentEpubChapterContent: async () => '',
     migrateEpubProgress: () => {},
+    relocateEpubMarks: async () => {},
     deleteLocalPath: (_, path) => { log.push(`delete:${path}`); },
     parsePackage: async () => {
       log.push('parse');

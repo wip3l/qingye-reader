@@ -240,8 +240,8 @@ console.log('PASS comment panel: live resize, painted-theme reveal, stale callba
 for (const inline of [true, false]) {
   let refresh, remoteChecks=0, stabilizations=0;
   const context=vm.createContext({setTimeout:fn=>{refresh=fn;return 1;},clearTimeout(){}});
-  const reader=vm.runInContext(stripTypeScriptTypes(`({${method('scheduleReaderThemeRefresh')}})`,{mode:'strip'}),context);
-  Object.assign(reader,{readerThemeRefreshOffset:-1,readerThemeRefreshTimerId:-1,readerPageVisible:true,content:'chapter',
+  const reader=vm.runInContext(stripTypeScriptTypes(`({${['scheduleReaderThemeRefresh','relayoutReaderForTheme'].map(method).join(',')}})`,{mode:'strip'}),context);
+  Object.assign(reader,{readerThemeRefreshOffset:-1,readerThemeRefreshTimerId:-1,readerRecolorSerial:0,readerRecolorSource:()=>null,readerPageVisible:true,content:'chapter',
     readerThemeRefreshLayoutIdentity:'',readerTypographyCacheIdentity:()=>'layout',
     getReaderStableReflowOffset:()=>10,enterReaderImmersive(){},invalidateReaderTypographyLayout(){},
     refreshReaderTextRender(){},paginateContent(){},scheduleReaderLayoutStabilization(){stabilizations++;},saveReadingProgress(){},
@@ -402,11 +402,18 @@ assert.match(panel, /scrollBackward: NestedScrollMode.SELF_ONLY/);
 assert.doesNotMatch(panel, /hitTestBehavior\(HitTestMode.Block\)/, 'no inert overlay can cover the system drag handle');
 const sheetContext = vm.createContext({ SheetSize: { LARGE: 'large' }, ScrollSizeMode: { CONTINUOUS: 'continuous' },
   LengthMetrics: { vp: value => ({ vp: value }) }, ThemeRuntime: { largeRadius: () => 22 } });
+// 面板高度可在阅读设置里调整（456a6faa）：默认 60%，调到“铺满”时直接全屏打开。
+vm.runInContext(stripTypeScriptTypes(fs.readFileSync(new URL('../entry/src/main/ets/utils/ReaderCommentCardSettings.ets', import.meta.url), 'utf8')
+  .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''), { mode: 'strip' }) +
+  '\nglobalThis.ReaderCommentCardSettings = ReaderCommentCardSettings;', sheetContext);
 const sheetPage = vm.runInContext(stripTypeScriptTypes(`({${method('readerCommentSheetOptions')}})`, { mode: 'strip' }), sheetContext);
 sheetPage.readerCommentPanelWebBackground = () => '#FFFFFF';
+sheetPage.readerCommentPanelHeightSetting = sheetContext.ReaderCommentCardSettings.PANEL_DEFAULT;
 const sheet = sheetPage.readerCommentSheetOptions();
 assert.equal(sheet.dragBar, true, 'native sheet owns the functional drag handle');
 assert.deepEqual(Array.from(sheet.detents), ['60%', 'large']);
+sheetPage.readerCommentPanelHeightSetting = sheetContext.ReaderCommentCardSettings.PANEL_FULL;
+assert.deepEqual(Array.from(sheetPage.readerCommentSheetOptions().detents), ['large'], 'full-height setting opens the sheet full screen');
 assert.equal(sheet.scrollSizeMode, 'continuous');
 assert.deepEqual(sheet.radius, { vp: 22 }, 'sheet corners follow the theme large radius');
 assert.equal(sheet.onHeightDidChange, undefined, 'whole-sheet height must not be used as Web viewport height');

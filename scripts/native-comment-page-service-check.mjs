@@ -12,11 +12,12 @@ function harness() {
   const context=vm.createContext({Error,Promise,Date:{now:()=>now},
     setTimeout:(fn,ms)=>{timers.set(1,{fn,ms});return 1;},clearTimeout:id=>timers.delete(id),
     NativeHost:class {constructor(_source,_http,cancel,max){host=this;this.cancel=cancel;this.max=max;}limitCommentPage(deadline){this.deadline=deadline;}},
+    BookChapter:{typeOf:()=>''},
     NativeSourceRunner:class {setCancelCheck(fn){check=fn;return this;}setCredential(){return this;}
       commentPage(){return new Promise((r,j)=>{resolve=r;reject=j;});}}
   });
   const service=vm.runInContext(stripTypeScriptTypes(`class NativeSourceService {${method}}
-    NativeSourceService.definitionOf=()=>({}); NativeSourceService.storedVars=()=>({});
+    NativeSourceService.definitionOf=()=>({}); NativeSourceService.runtimeVars=()=>({});
     NativeSourceService.credential=()=>({}); NativeSourceService.bookInput=()=>({}); NativeSourceService;`,{mode:'strip'}),context);
   const work=service.getCommentPage({}, {}, {}, {url:'/chapter',title:'title',index:1},'action',()=>cancelled);
   return {work,timers,host,check,resolve:val=>resolve(val),reject:error=>reject(error),cancel:()=>{cancelled=true;},advance:ms=>{now+=ms;}};

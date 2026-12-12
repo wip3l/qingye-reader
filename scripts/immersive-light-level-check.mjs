@@ -9,15 +9,20 @@ const read = file => fs.readFileSync(new URL(file, root), 'utf8');
 const compile = source => stripTypeScriptTypes(source.replace(/^import .*;\r?\n/gm, '')
   .replace(/^export /gm, ''), { mode: 'strip' });
 
-function harness(api = 26, supported = true, missingHds = false) {
-  const state = { level: 'adaptive', dark: false, opened: [], closed: [], nativeMaterials: 0 };
+function harness(api = 26, supported = true, missingHds = false, deviceWeak = false) {
+  const state = { level: 'adaptive', dark: false, themeTint: false, opened: [], closed: [], nativeMaterials: 0 };
   const empty = Object.freeze({ empty: true });
   const sandbox = vm.createContext({
     console,
     deviceInfo: { sdkApiVersion: api },
-    AppStorage: { get: key => key === 'immersiveLightLevel' ? state.level : state.dark },
+    // 'immersiveThemeTint' (2b76f2d9) is its own switch, off unless a check turns it on.
+    AppStorage: { get: key => key === 'immersiveLightLevel' ? state.level :
+      key === 'immersiveThemeTint' ? state.themeTint : state.dark },
     uiMaterial: {
       Material: { empty },
+      // System-wide material level (7558a1d7): SMOOTH devices render "follow system" as balanced.
+      MaterialLevel: { SMOOTH: 'smooth', GENTLE: 'gentle', EXQUISITE: 'exquisite' },
+      getGlobalMaterialLevel: () => deviceWeak ? 'smooth' : 'exquisite',
       isImmersiveMaterialSupported: () => supported,
       ImmersiveStyle: { ULTRA_THIN: 'thin', REGULAR: 'regular', THICK: 'thick' },
       ImmersiveMaterial: class { constructor(options) { state.nativeMaterials++; Object.assign(this, options); } }
@@ -27,12 +32,15 @@ function harness(api = 26, supported = true, missingHds = false) {
       MaterialType: { IMMERSIVE: 'immersive', NONE: 'none', ADAPTIVE: 'adaptive' },
       MaterialLevel: { EXQUISITE: 'high', GENTLE: 'balanced', SMOOTH: 'weak', ADAPTIVE: 'adaptive' }
     },
-    ThemeRuntime: { glassPanelColor: () => '#40FFFFFF', cardColor: dark => dark ? '#222222' : '#FFFFFF' },
+    ThemeRuntime: { glassPanelColor: () => '#40FFFFFF', cardColor: dark => dark ? '#222222' : '#FFFFFF',
+      accentColor: dark => dark ? '#4D8DFF' : '#0A59F7' },
     Color: { Transparent: 'transparent' },
     BlurStyle: { COMPONENT_THICK: 'blur', NONE: 'none' },
     DialogAlignment: { Center: 'center' }
   });
-  vm.runInContext(compile(read('utils/ImmersiveMaterialRuntime.ets')) + '\n' +
+  // HarmonyOS build of PlatformInfo (ANDROID = false); the Android overlay is out of scope here.
+  vm.runInContext(compile(read('platform/PlatformInfo.ts')) + '\n' +
+    compile(read('utils/ImmersiveMaterialRuntime.ets')) + '\n' +
     compile(read('utils/SystemDialogSession.ets')) +
     '\nglobalThis.api = { ImmersiveMaterialRuntime, SystemDialogSession };', sandbox);
   const prompt = {
@@ -179,9 +187,11 @@ test('each UI material consumer subscribes directly and passes the reactive ligh
       for (const body of structs) {
         if (!/ImmersiveMaterialRuntime\.(materialStyle|materialLevel|selectMenuModifier|popupMenuOptions|contextMenuOptions|applySheetMaterial)\(/.test(body)) continue;
         consumers++;
-        assert.match(body, /@Storage(?:Prop|Link)\('immersiveLightLevel'\)/, url.pathname);
+        // The subscribed field may have any name (e.g. `light`); calls must pass that reactive field.
+        const field = /@Storage(?:Prop|Link)\('immersiveLightLevel'\)\s+(\w+)/.exec(body)?.[1];
+        assert.ok(field, url.pathname);
         const calls = [...body.matchAll(/ImmersiveMaterialRuntime\.(?:materialStyle|materialLevel|selectMenuModifier|popupMenuOptions|contextMenuOptions|applySheetMaterial)\(([^\n]*)/g)];
-        for (const call of calls) assert.match(call[1], /^this\.immersiveLightLevel/, url.pathname);
+        for (const call of calls) assert.ok(call[1].startsWith(`this.${field}`), `${url.pathname}: ${call[1]}`);
       }
     }
   }
@@ -257,9 +267,21 @@ test('select and dialog palettes can follow a dark reader inside a light app', (
  assert.equal(state.opened[0].systemMaterial.materialColor, '#80191B1F');
  assert.equal(runtime.surfaceColor('adaptive', true, '#11191B1F'), '#80191B1F', 'old alpha cannot weaken a panel');
  assert.equal(runtime.menuSurfaceColor('adaptive', true, '#11191B1F'), '#73191B1F', 'menus replace old alpha');
- assert.equal(runtime.surfaceColor('weak', true, '#11191B1F'), '#191B1F');
+ // Weak is solid: an opaque base drops nothing; a translucent base is composited over the card colour (2d30b4c8)
+ // instead of losing its alpha, so a faint tint never turns into a solid block.
+ assert.equal(runtime.surfaceColor('weak', true, '#191B1F'), '#191B1F');
+ assert.equal(runtime.surfaceColor('weak', true, '#11191B1F'), '#212222', '17/255 of #191B1F over the #222222 card');
 });
 
+
+test('follow-system renders as balanced on devices whose global material level is smooth', () => {
+  const weakDevice = harness(26, true, false, true).ImmersiveMaterialRuntime;
+  assert.equal(weakDevice.effectiveLevel('adaptive'), 'balanced');
+  assert.equal(weakDevice.effectiveLevel('high'), 'high', 'manual levels are kept');
+  assert.equal(harness().ImmersiveMaterialRuntime.effectiveLevel('adaptive'), 'adaptive');
+  assert.equal(harness(25, true, false, true).ImmersiveMaterialRuntime.effectiveLevel('adaptive'), 'adaptive',
+    'the global level is only read on API 26+');
+});
 
 test('API 20 can load material runtime without HDS namespace', () => {
   const { ImmersiveMaterialRuntime: runtime } = harness(20, false, true);

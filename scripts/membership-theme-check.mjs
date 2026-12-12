@@ -27,7 +27,7 @@ function fixture() {
       applyToStorage: settings => { applied.push(settings); } },
     ReaderFontBootstrap: { applyApplicationFont: () => {} }
   });
-  for (const file of ['theme/ThemeModels.ets', 'account/AccountCommerceModels.ets', 'account/AccountSessionStore.ets',
+  for (const file of ['theme/ThemeModels.ets', 'account/AccountCommerceModels.ets', 'account/AccountIdentity.ets', 'account/AccountSessionStore.ets',
     'account/MembershipThemeGuard.ets']) {
     const source = fs.readFileSync(new URL('../entry/src/main/ets/' + file, import.meta.url), 'utf8');
     vm.runInContext(stripTypeScriptTypes(source.replace(/^import\s[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, ''),

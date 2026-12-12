@@ -40,7 +40,7 @@ const context = vm.createContext({
   HuaweiAccountService: { updateProfile: async (...args) => { submitted = args; }, refresh: () => refresh() }
 });
 vm.runInContext(stripTypeScriptTypes(`globalThis.page = {
-  ${['confirmAvatarCrop', 'canUseAnimatedAvatar', 'ensureAnimatedAvatarAccess', 'useDefaultAvatar', 'saveProfile'].map(method).join(',\n')}
+  ${['confirmAvatarCrop', 'canUseAnimatedAvatar', 'ensureAnimatedAvatarAccess', 'applyAccountMembership', 'useDefaultAvatar', 'saveProfile'].map(method).join(',\n')}
 };`, { mode: 'strip' }), context);
 const page = context.page;
 Object.assign(page, { accountLoggedIn: true, processingCrop: false, cropSourceUri: 'photo://animated.gif',

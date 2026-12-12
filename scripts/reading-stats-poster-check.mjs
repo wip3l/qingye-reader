@@ -124,13 +124,17 @@ test('long book names and user quotes fit within fixed export page bounds', () =
 
 test('native multi-image sharing uses real file URIs; saving cancellation writes nothing', async () => {
   const records = []; let shown = 0, copies = 0;
-  const { ImageFileExport } = load('utils/ImageFileExport.ets', {
+  // Since a4d400bb ImageFileExport delegates to the platform layer (platform/Share.ts); run both for real.
+  const platformShare = load('platform/Share.ts', {
     fileUri: { getUriFromPath: path => `file://${path}` },
-    uniformTypeDescriptor: { UniformDataType: { IMAGE: 'image' }, getUniformDataTypeByFilenameExtension: ext => `image${ext}` },
     systemShare: { SharedData: class { constructor(row) { records.push(row); } addRecord(row) { records.push(row); } },
       ShareController: class { async show() { shown++; } }, SharePreviewMode: { DETAIL: 1 }, SelectionMode: { SINGLE: 0 } },
     photoAccessHelper: { PhotoType: { IMAGE: 1 }, getPhotoAccessHelper: () => ({ showAssetsCreationDialog: async () => [] }) },
     fileIo: { copyFile: async () => { copies++; } }
+  }, 'shareFiles,saveImages');
+  const { ImageFileExport } = load('utils/ImageFileExport.ets', {
+    ...platformShare, fileUri: { getUriFromPath: path => `file://${path}` },
+    uniformTypeDescriptor: { UniformDataType: { IMAGE: 'image' }, getUniformDataTypeByFilenameExtension: ext => `image${ext}` }
   }, 'ImageFileExport');
   await ImageFileExport.share({}, ['/cache/a.png', '/cache/b.png']);
   assert.equal(shown, 1); assert.equal(records.length, 2); assert.equal(records[1].uri, 'file:///cache/b.png');

@@ -37,8 +37,17 @@ const context = vm.createContext({
   TtsVoiceInfo: class {},
   SystemTtsReader: { parseCustomVoices: raw => JSON.parse(raw || '[]'),
     serializeCustomVoices: voices => JSON.stringify(voices), listAvailableVoices: async () => [] },
-  AccountCommerceApi: { fetchTtsCatalog: async () => ({ voices: [] }) }
+  AccountCommerceApi: { fetchTtsCatalog: async () => ({ voices: [] }) },
+  LocalTtsSelection: { clear() {} },
+  ThemedDialog: { showAlertDialog: (uiContext, options) => uiContext.showAlertDialog(options) },
+  // Deletion plays a dissolve before removing rows; the animation itself is not under test.
+  ListDissolve: { CLOSE_MS: 0, AFTER_DIALOG_MS: 0, fadeOut: async (_ui, keys, add) => keys.forEach(add),
+    particles: () => null, commit: (_ui, remove, clear) => { remove(); clear(); },
+    without: (current, keys) => current.filter(key => !keys.includes(key)) },
+  setTimeout
 });
+// Confirmed deletions are asynchronous (dissolve first, then remove, then leave selection mode on a timer).
+const settle = () => new Promise(resolve => setTimeout(resolve, 60));
 vm.runInContext(['utils/PlaybackSpeed.ts', 'utils/TtsVoiceAvailability.ts', 'utils/TtsVoiceCatalog.ets',
   'utils/TtsSettingsStore.ets']
   .map(name => compile(read(name))).join('\n'), context);
@@ -107,9 +116,12 @@ const manager = vm.runInContext(compile(`class Manager { ${[
   'toggleVoiceEnabled', 'toggleVoiceState', 'deleteVoice', 'isCurrentVoice', 'selectNativeVoice',
   'nativeSwipeActions', 'voiceSwipeActions', 'customSelectionKey', 'batchVoices', 'filteredVoices',
   'isVoiceSelected', 'setSelectionKey', 'toggleVoiceSelected', 'isAllSelected', 'toggleAllVoices',
-  'pruneSelectedVoices', 'batchSetEnabled', 'batchDelete', 'showBatchResult', 'confirmDeleteVoice', 'confirmBatchDelete'
+  'pruneSelectedVoices', 'batchSetEnabled', 'batchDelete', 'showBatchResult', 'confirmDeleteVoice', 'confirmBatchDelete',
+  'dissolveVoices', 'commitVoiceRemoval', 'batchLocalModels', 'batchLocalRemovalTargets', 'removeLocalModels'
 ].map(name => method(managerSource, name)).join('\n')} }; new Manager()`), context);
 Object.assign(manager, { ttsDisabledVoiceKeys: '', ttsCloudVoiceId: '', ttsCustomVoiceId: '',
+  dissolvingVoiceIds: [], deleteParticleBursts: [], accentColor: () => '', primaryTextColor: () => '',
+  subTextColor: () => '', voiceCardElementId: id => id,
   ttsPerson: 8, ttsOnline: 1, ttsLanguage: 'zh-CN', ttsStyle: '', searchText: '',
   systemVoices: [defaultVoice, systemVoice], cloudVoices: [cloudVoice], selectedVoiceIds: [],
   downloadingVoiceKey: '', pageAlive: true, saveSettings() {} });
@@ -155,6 +167,7 @@ dialogs.at(-1).primaryButton.action();
 assert.equal(manager.voices.length, 2, 'cancel keeps the voice');
 manager.deleteVoice(manager.voices[1]);
 dialogs.at(-1).secondaryButton.action();
+await settle();
 assert.equal(manager.ttsCustomVoiceId, '');
 assert.equal(manager.voices.length, 1);
 assert.equal(manager.systemVoices.length, 2, 'custom deletion leaves systems intact');
@@ -169,6 +182,7 @@ assert(!manager.nativeEnabled(native[1]), 'clicking native disable executes the 
 customActions[1].onAction();
 assert.equal(manager.voices.length, 1, 'swipe delete opens confirmation without deleting');
 dialogs.at(-1).secondaryButton.action();
+await settle();
 assert.equal(manager.voices.length, 0, 'confirming swipe delete executes deletion');
 
 // Mixed-category selection, search, action restrictions and the actual result dialog.
@@ -209,23 +223,24 @@ manager.batchDelete();
 assert.equal(manager.voices.length, 2, 'batch deletion waits for confirmation');
 assert.equal(manager.ttsCustomVoiceId, 'xiaoyan');
 assert.equal(dialogs.at(-1).title, '批量删除音色');
-assert(dialogs.at(-1).message.includes('2 个自定义音色'));
+assert(dialogs.at(-1).message.includes('确定删除以下 2 项'));
 assert(dialogs.at(-1).message.includes('自定义女声'));
 assert(dialogs.at(-1).message.includes('备用'));
 for (const title of ['系统默认音色', '系统女声', '温暖女声']) assert(dialogs.at(-1).message.includes(title));
-assert(dialogs.at(-1).message.includes('仅自定义音色可删除'));
+assert(dialogs.at(-1).message.includes('仅自定义和离线音色可删除'));
 dialogs.at(-1).primaryButton.action();
 assert.equal(manager.voices.length, 2, 'cancel batch deletion preserves all voices');
 assert.equal(manager.selectedVoiceIds.length, 5, 'cancel preserves checkboxes');
 manager.batchDelete();
 dialogs.at(-1).secondaryButton.action();
+await settle();
 assert.equal(manager.voices.length, 0, 'mixed deletion removes only selected custom voices');
 assert.equal(manager.ttsCustomVoiceId, '');
 assert.equal(manager.systemVoices.length, 2);
 assert.equal(manager.cloudVoices.length, 1);
 assert.equal(manager.selectedVoiceIds.length, 3, 'undeletable entries remain selected');
 for (const title of ['系统默认音色', '系统女声', '温暖女声']) assert(dialogs.at(-1).message.includes(title));
-assert(dialogs.at(-1).message.includes('仅自定义音色可删除'));
+assert(dialogs.at(-1).message.includes('仅自定义和离线音色可删除'));
 manager.batchDelete();
 assert.equal(dialogs.at(-1).title, '无法删除所选音色');
 assert(dialogs.at(-1).message.includes('未删除任何音色'), 'all-blocked selection clearly reports that nothing was deleted');
@@ -245,6 +260,7 @@ assert.equal(manager.ttsCustomVoiceId, '', 'batch disable falls back from curren
 manager.selectionMode = true;
 manager.batchDelete();
 dialogs.at(-1).secondaryButton.action();
+await settle();
 assert.equal(manager.selectionMode, false, 'deleting all selected custom voices exits selection');
 manager.searchText = '不存在';
 assert.equal(manager.isAllSelected(), false, 'empty filtered list never counts as all selected');
@@ -255,11 +271,13 @@ manager.selectedVoiceIds = ['custom:4'];
 manager.batchDelete();
 manager.selectedVoiceIds = ['custom:5'];
 dialogs.at(-1).secondaryButton.action();
+await settle();
 assert.equal(manager.voices.length, 1);
 assert.equal(manager.voices[0].id, 5, 'confirmation only deletes the captured scope');
 manager.deleteVoice(manager.voices[0]);
 manager.pageAlive = false;
 dialogs.at(-1).secondaryButton.action();
+await settle();
 assert.equal(manager.voices.length, 1, 'stale confirmation cannot delete after leaving the page');
 manager.pageAlive = true;
 
@@ -275,6 +293,7 @@ for (const [file, load, systemList, cloudList, loading, findCloud, findCustom, f
   Object.assign(page, { [loading]: false, ttsCloudVoiceId: '', ttsDisabledVoiceKeys: `${systemKey}\n${policy.cloudKey(cloudVoice.id)}`,
     ttsInstalledVoiceKeys: '', applyInstalledOverrides: voices => voices,
     [findCloud]: () => undefined, [findCustom]: () => undefined, [findSystem]: () => defaultVoice,
+    currentLocalVoice: () => undefined, currentLocalTtsVoice: () => undefined,
     publishTtsFloatingVoices() {} });
   await page[load]();
   assert.equal(page[systemList].length, 1, `${file} hides disabled system`);

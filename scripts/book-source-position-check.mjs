@@ -80,9 +80,13 @@ function harness(initial) {
     globalThis.db = {
       ${method(database, 'updateBookSourceOrders')},
       ${method(database, 'getBottomBookSourceUrls')},
-      ${method(database, 'reserveTopBookSourceOrders')}
+      ${method(database, 'reserveTopBookSourceOrders')},
+      ${method(database, 'columnIndex')},
+      ${method(database, 'columnIndexMap')}
     };
-    globalThis.AppDatabase = { getInstance: () => db };
+    globalThis.AppDatabase = { getInstance: () => db, resultSetColumns: new WeakMap() };
+    ${(start => page.slice(start, page.indexOf('\n}', start) + 2))(page.indexOf('class BookSourceListDataSource '))}
+    globalThis.BookSourceListDataSource = BookSourceListDataSource;
     globalThis.page = {
       ${['isSourceAtBottom', 'actionSourceAtBottom', 'sortFilteredSources', 'activeSourceSortMode',
         'sourceDragEnabled', 'selectSourceSortMode', 'selectSourceSortDirection',
@@ -96,11 +100,13 @@ function harness(initial) {
     isBatchOperating: false, sourceOrderSaving: false, sourceSortMode: 'custom', sourceSortAscending: false,
     sourceAddedTimes: new Map(), selectionMode: false, showSourceSortMenu: false,
     sourceFirstVisibleIndex: 0, sourceVisibleItemCount: 1, draggingSourceUrl: '',
+    sourceListDataSource: new context.BookSourceListDataSource(),
     actionSource() { return this.allSources.find(source => source.bookSourceUrl === this.actionSourceUrl); },
     closeSourceActions() { this.actionSourceUrl = ''; },
     applySourceFilters() {
       this.sources = this.sortFilteredSources(this.allSources);
       this.visibleSources = this.sources;
+      this.sourceListDataSource.replace(this.visibleSources, true);
     },
     restoreSourceListViewport() {}
   });

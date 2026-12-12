@@ -24,14 +24,24 @@ function method(source, name) {
 }
 const shelfSource = readEtsModule('components/home/BookshelfPage.ets');
 vm.runInContext([
-  'model/data/Book.ts', 'utils/BookshelfCoverBadgeSettings.ts', 'utils/BookshelfDisplaySettingsStore.ets',
+  'model/data/Book.ts', 'utils/BookshelfCoverBadgeSettings.ts', 'utils/ShelfOrnaments.ets', 'utils/ShelfParchment.ts',
+  'utils/ShelfFolderLook.ts', 'utils/AmbientSoundStyles.ets', 'utils/BookshelfDisplaySettingsStore.ets',
   'utils/BookshelfSortHelper.ets', 'utils/RecentReadCarouselGeometry.ts', 'core/book/ShelfDataSources.ets'
 ].map(file => compile(readEtsModule(file))).join('\n') + compile(`
+${/^const LATEST_READ_TILE_CACHE_SIZE\b.*$/m.exec(shelfSource)[0]}
+${/^const SHELF_UPDATE_BADGE_VARIABLE\b.*$/m.exec(shelfSource)[0]}
+${(start => shelfSource.slice(start, shelfSource.indexOf('\n}', start) + 2))(shelfSource.indexOf('class LatestReadTileCacheEntry {'))}
 class RecentShelfHarness {
+  latestReadTileCache: LatestReadTileCacheEntry[] = [];
 ${['isTileLayout', 'isCompanionLayout', 'isLatestTileCardLarge', 'shouldShowLatestExpandedTileBook', 'getLatestReadTileBook',
   'getLatestReadTileBooks', 'getTileBooksWithoutLatest', 'getSortedTileRootEntries', 'getTileFolderGroups',
   'latestTileGroupReadTime', 'latestTileGroupAddTime', 'compareTileRootEntry', 'getBookReadTime', 'getBookAddTime',
-  'normalizeBookName', 'compareBookName', 'getShelfCover', 'shelfBookViewPrefix'].map(name => method(shelfSource, name)).join('\n')}
+  'normalizeBookName', 'compareBookName', 'getShelfCover', 'shelfBookViewPrefix', 'shelfCarouselIndex',
+  'noteShelfCarouselIndex', 'isBookcaseLayout', 'pageGroupId', 'isTileGroupPageKey', 'shelfBaseGroupId', 'isTileGroupPage',
+  'shelfUpdateSortTime', 'hasShelfBookUpdate'].map(name => method(shelfSource, name)).join('\n')}
+  tileGroupBaseGroupId: number = 0;
+  normalizedBookNames: Map<string, string> = new Map();
+  shelfCarouselShown: Map<string, number> = new Map();
   shelfViewKey(): string { return 'normal'; }
 }
 globalThis.api = { Book, Store: BookshelfDisplaySettingsStore, Settings: BookshelfDisplaySettings,
@@ -99,6 +109,11 @@ const shelf = new Shelf();
 shelf.getShelfCoverList = () => ['first.jpg', 'second.jpg'];
 assert.equal(shelf.getShelfCover(a, false), 'first.jpg'); // static cards bypass the time-based picker
 assert.equal(shelf.getShelfCover(a), 'second.jpg'); // other shelf cover behavior is preserved
+// Static cards keep the slide the shelf carousel last stopped on, so a moved book does not swap images.
+shelf.noteShelfCarouselIndex(a, 'gallery', 1);
+assert.equal(shelf.getShelfCover(a, false), 'second.jpg');
+shelf.noteShelfCarouselIndex(a, 'gallery', 5);
+assert.equal(shelf.getShelfCover(a, false), 'first.jpg'); // out-of-range index falls back to the first cover
 shelf.getShelfCoverList = () => [];
 assert.equal(shelf.getShelfCover(a, false), '');
 Object.assign(shelf, { books, bookshelfLayoutMode: 'tile', bookshelfLastReadPinMode: 'large', bookshelfLastReadPinCount: 3,
@@ -117,13 +132,15 @@ assert.deepEqual(urls(shelf.getTileBooksWithoutLatest(books)), ['unread']);
 shelf.bookshelfLastReadPinMode = 'medium';
 assert.deepEqual(urls(shelf.getLatestReadTileBooks(books)), ['a']);
 for (const change of [{ bookshelfLastReadPinMode: 'off' }, { isBookMultiSelect: true },
-  { activeShelfGroupId: 8 }, { shelfAppliedSearchKeyword: 'a' }, { bookshelfLayoutMode: 'compact' }]) {
+  { shelfAppliedSearchKeyword: 'a' }, { bookshelfLayoutMode: 'compact' }]) {
   const baseline = { bookshelfLastReadPinMode: 'large', isBookMultiSelect: false, activeShelfGroupId: 0,
     shelfAppliedSearchKeyword: '', bookshelfLayoutMode: 'tile' };
   Object.assign(shelf, baseline, change);
-  assert.equal(shelf.getTileBooksWithoutLatest(books).length, 6);
+  assert.equal(shelf.getTileBooksWithoutLatest(books).length, 6, JSON.stringify(change));
   Object.assign(shelf, baseline);
 }
+// Group pages are their own layer keyed g<id>:<type>; they never carry the recent-read card.
+assert.equal(shelf.getTileBooksWithoutLatest(books, undefined, 'g8:all').length, 6);
 // Reading return promotes the new snapshot; deletion and filtered subsets never keep stale cards.
 const recentE = book('e', 900);
 assert.equal(shelf.getLatestReadTileBooks([a, b, recentE])[0].bookUrl, 'e');
@@ -139,7 +156,9 @@ ${['resetMotion', 'itemWidth', 'itemStride', 'itemTranslation', 'startDrag', 'up
 }
 globalThis.Motion = CarouselMotionHarness;`), ctx);
 const layout = new ctx.Motion();
-Object.assign(layout, { books: [a,b,c], viewportWidth: 400, positionValue: 0 });
+// itemWidthRatio is an @Prop; the harness only copies methods, so seed the component default.
+const itemWidthRatio = Number(/@Prop itemWidthRatio: number = ([\d.]+);/.exec(carouselSource)[1]);
+Object.assign(layout, { books: [a,b,c], viewportWidth: 400, positionValue: 0, itemWidthRatio });
 const isVisible = (slot, position) => {
   layout.positionValue = position;
   return Math.abs(layout.itemTranslation(slot)) < (layout.viewportWidth + layout.itemWidth()) / 2 - 0.00001;
@@ -188,7 +207,7 @@ for (const count of [3, 4, 5]) for (const anchor of [-1, 0, count - 1, count, co
 }
 const motion = new ctx.Motion();
 Object.assign(motion, { books: [a,b,c], currentIndex: 0, settledPosition: 0, positionValue: 0,
-  viewportWidth: 400, animationGeneration: 0, dragging: false, settling: false });
+  viewportWidth: 400, itemWidthRatio, animationGeneration: 0, dragging: false, settling: false });
 const completions = [];
 motion.getUIContext = () => ({ animateTo(options, update) { update(); completions.push(options.onFinish); } });
 for (let step = 1; step <= 7; step++) {

@@ -165,6 +165,8 @@ function ok(message) { passed++; console.log(`ok ${passed} - ${message}`); }
   h.context.AppStorage.setOrCreate = () => {};
   h.context.FullTextCacheCancelCoordinator = { register() {} };
   h.context.HdsFeedback = { showToast() {} }; h.context.sleepMs = async () => {};
+  h.context.BackgroundPermit = { uniqueOwner: (prefix) => `${prefix}-1`, async acquire() {}, async release() {} };
+  h.load('core/reader/ReaderSmoothMotion.ts');
   h.load('core/reader/ReaderFullTextCacheController.ets');
   const Controller = (await import('node:vm')).default.runInContext('ReaderFullTextCacheController', h.context);
   const controller = new Controller({ bookUrl: () => 'novel', bookName: () => 'fixture', abilityContext: () => ({}), onStateChanged() {}, onChaptersChanged() {} });

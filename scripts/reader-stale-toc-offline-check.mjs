@@ -37,8 +37,13 @@ function harness({ cachedUrls, network }) {
       async getBookChapterCacheDateMap() { return new Map([...db.contents.keys()].map(index => [index, 1])); },
       async getCachedChapterContent(_book, index) { return db.contents.get(index) || ''; },
       async saveCachedChapterContent(_book, chapter, text) { db.contents.set(chapter.index, text); },
-      async touchCachedChapterContent() {}
+      async touchCachedChapterContent() {},
+      async recordBookChapterUpdate() {},
+      async realignCachedChapterContents() {},
+      async realignChapterMarks() { return false; },
+      async deleteBookCachedContent() {}
     },
+    SourceEngineHost: { getError: () => '' },
     fs: { statSync: () => ({ isFile: () => true, size: 1 }) },
     AppStorage: { get: () => '/cache' },
     ReaderOpenTrace: { mark() {} },
@@ -50,7 +55,7 @@ function harness({ cachedUrls, network }) {
     SearchCoordinator: class { async search() { return []; } getLastFailureReason() { return 'offline'; } },
     BookSourceInteractionPostProcessor: { interactionCacheIdentity: () => '' }
   });
-  for (const file of ['ReaderCacheCoordinator', 'ReaderImageMarker', 'ReaderImageDimensions', 'ReaderImageReferences', 'ReaderImageCache',
+  for (const file of ['BookChapterUpdate', 'ReaderCacheCoordinator', 'ReaderImageMarker', 'ReaderImageDimensions', 'ReaderImageReferences', 'ReaderImageCache',
     'ReaderImageScheduler', 'ReaderImageResults', 'WebBookService', 'ReadBookEngine']) {
     vm.runInContext(stripTypeScriptTypes(readEtsModule(`core/book/${file}.ts`)
       .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, ''), { mode: 'strip' }), context);

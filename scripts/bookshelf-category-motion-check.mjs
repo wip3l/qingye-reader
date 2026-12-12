@@ -11,7 +11,7 @@ const names = ['setShelfPage', 'applyShelfScope', 'refreshShelfTypeTabs', 'books
   'switchShelfScopeBySelection', 'canSelectShelfPage', 'shelfCategoryPage', 'markShelfScopePanGesture', 'clearShelfScopeTransition', 'shelfBookViewPrefix', 'shelfBookRenderKey',
   'shelfScopeTabIndex', 'shelfScopeTabHighlighted', 'onPrivateShelfEnabledChanged', 'showsShelfScopeTabs',
   'toggleShelfPrivateByHeaderDoubleTap', 'shelfBaseGroupId', 'isTileGroupPageKey', 'pageGroupId', 'pageTypeKey',
-  'tileGroupPageKey'];
+  'tileGroupPageKey', 'tileGroupRowMode'];
 const methods = names.map(name => {
   const start = source.indexOf(`  ${name}(`);
   assert.ok(start >= 0, name);

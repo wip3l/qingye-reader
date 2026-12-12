@@ -19,6 +19,8 @@ const context = vm.createContext({
   CloudSyncChangeTracker: { markApplicationPreferenceChanged: () => { changes++; } }
 });
 vm.runInContext(compile(readEtsModule('utils/BookshelfCoverBadgeSettings.ts')) +
+  ['utils/ShelfOrnaments.ets', 'utils/ShelfParchment.ts', 'utils/ShelfFolderLook.ts', 'utils/AmbientSoundStyles.ets']
+    .map(file => compile(readEtsModule(file))).join('\n') +
   compile(readEtsModule('utils/BookshelfDisplaySettingsStore.ets')) +
   '\nglobalThis.api = { Rules: BookshelfCoverBadgeSettings, Store: BookshelfDisplaySettingsStore, Settings: BookshelfDisplaySettings };', context);
 const { Rules, Store, Settings } = context.api;
@@ -103,8 +105,11 @@ assert.equal(changes, previousChanges);
 
 // A retained list item must refresh when the update flag or source changes at unchanged progress.
 const shelf = readEtsModule('components/home/BookshelfPage.ets');
-const keyStart = shelf.indexOf('  shelfBookRenderKey(');
-const keyMethod = shelf.slice(keyStart, shelf.indexOf('\n  }', keyStart) + 4);
+const keyMethod = ['shelfBookRenderKey', 'shelfTileWidthKey', 'isCompanionLayout'].map(name => {
+  const keyStart = shelf.indexOf(`  ${name}(`);
+  assert.ok(keyStart >= 0, name);
+  return shelf.slice(keyStart, shelf.indexOf('\n  }', keyStart) + 4);
+}).join('\n');
 vm.runInContext(compile(`class CoverBadgeRenderKeys { ${keyMethod} } globalThis.keys = new CoverBadgeRenderKeys();`), context);
 context.keys.shelfCoverRenderVersions = new Map();
 const metadata = new Map();

@@ -10,7 +10,9 @@ function method(name) {
   assert(match, name);
   return source.slice(match.index, source.indexOf('\n  }', match.index) + 4);
 }
-const counter = source.match(/Text\((`已选择 \$\{this\.selectedSourceUrls\.length\}\/[^`]+`)\)/)?.[1];
+// Since 81a17673 the selection title bar reads "完成 · 已选 N 个书源 · 全选" (no "/total"); the filtered total is
+// what select-all covers, so it is checked against the page's visible sources and the select-all state.
+const counter = source.match(/Text\((this\.selectedSourceUrls\.length > 0 \? `已选 \$\{this\.selectedSourceUrls\.length\} 个书源` : '[^']+')\)/)?.[1];
 assert(counter, 'selection counter must be present');
 const context = vm.createContext({});
 const page = vm.runInContext(stripTypeScriptTypes(`new (class {
@@ -20,6 +22,12 @@ const page = vm.runInContext(stripTypeScriptTypes(`new (class {
     'isAllSelected', 'selectAllSources', 'toggleAllSources', 'pruneSelectedSources'].map(method).join('\n')}
   counter() { return ${counter}; }
 })()`, { mode: 'strip' }), context);
+function expectCounter(selected, total, message) {
+  assert.equal(page.counter(), selected > 0 ? `已选 ${selected} 个书源` : '选择书源', message);
+  assert.equal(page.selectedSourceUrls.length, selected, message);
+  assert.equal(page.sources.length, total, message);
+  assert.equal(page.isAllSelected(), total > 0 && selected === total, message);
+}
 
 const rows = Array.from({ length: 158 }, (_, index) => ({
   bookSourceUrl: `source-${index}`, bookSourceName: `书源 ${index}`,
@@ -53,13 +61,13 @@ for (const scenario of [
   Object.assign(page, scenario);
   page.applySourceFilters();
   page.enterSelectionMode();
-  assert.equal(page.counter(), '已选择 0/1', JSON.stringify(scenario));
+  expectCounter(0, 1, JSON.stringify(scenario));
   page.toggleAllSources();
-  assert.equal(page.counter(), '已选择 1/1');
+  expectCounter(1, 1);
   assert.deepEqual(Array.from(page.selectedSourceUrls), ['source-0']);
   assert(page.isAllSelected());
   page.toggleAllSources();
-  assert.equal(page.counter(), '已选择 0/1');
+  expectCounter(0, 1);
   assert(!page.isAllSelected());
 }
 
@@ -68,9 +76,9 @@ for (const [format, expected] of [['all', 158], ['native', 3], ['legado', 155]])
   page.sourceFormatFilter = format;
   page.applySourceFilters();
   page.enterSelectionMode();
-  assert.equal(page.counter(), `已选择 0/${expected}`);
+  expectCounter(0, expected);
   page.toggleAllSources();
-  assert.equal(page.counter(), `已选择 ${expected}/${expected}`);
+  expectCounter(expected, expected);
 }
 
 reset();
@@ -78,7 +86,7 @@ page.searchText = 'no match';
 page.applySourceFilters();
 page.enterSelectionMode();
 page.toggleAllSources();
-assert.equal(page.counter(), '已选择 0/0');
+expectCounter(0, 0);
 assert(!page.isAllSelected());
 
 reset();

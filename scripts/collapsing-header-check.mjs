@@ -112,29 +112,42 @@ assert.equal(backdrop.surfaceHeight(), 0, 'zero safe-area height produces no pha
 const searchSource = read('components/home/SearchPage');
 const searchGeometry = searchSource.slice(searchSource.indexOf('  searchFieldRowHeight():'),
   searchSource.indexOf('  searchHeaderRowOpacity('));
+// Search now lives inside discovery (cf745f73): no title row; field row = top gap + control + MD, and the
+// progress row only exists while results are shown. Use the page's real constants.
+const staticNumbers = source => Object.fromEntries(Array.from(
+  source.matchAll(/static readonly (\w+): number = (\d+(?:\.\d+)?);/g), match => [match[1], Number(match[2])]));
 const SearchGeometry = vm.runInNewContext(compile(`class SearchGeometry { ${searchGeometry} }; SearchGeometry`), {
-  SearchPage: { TITLE_ROW_HEIGHT: 56, HEADER_CONTROL_SIZE: 40, STATUS_ROW_HEIGHT: 32 }, AppSpacing: { MD: 8 }
+  SearchPage: staticNumbers(searchSource), AppSpacing: staticNumbers(read('theme/AppSpacing'))
 });
 const searchGeometryPage = new SearchGeometry();
-Object.assign(searchGeometryPage, { statusBarHeight: 40, statusMessage: '搜索完成', searchHeaderCollapseValue: () => 0 });
-assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 176, 'result message is covered by the main mask');
-searchGeometryPage.statusMessage = '';
-assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 136, 'no message leaves the mask at the search field bottom');
-searchGeometryPage.searchHeaderCollapseValue = () => 136;
+Object.assign(searchGeometryPage, { statusBarHeight: 40, showResult: true, searchHeaderCollapseValue: () => 0 });
+assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 40 + 56 + 32, 'result progress row is covered by the main mask');
+searchGeometryPage.showResult = false;
+assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 40 + 48, 'no results leaves the mask at the search field bottom');
+searchGeometryPage.showResult = true;
+searchGeometryPage.searchHeaderCollapseValue = () => searchGeometryPage.searchCollapsibleHeight();
 assert.equal(searchGeometryPage.searchHeaderBackdropHeight(), 40, 'fully collapsed search retains only the status-bar base');
 
 // Run the actual Index callbacks: the self-drawn floating bar must not restart its animation on every layout frame.
 const indexSource = read('pages/Index').replace(/\r\n/g, '\n');
 const indexMethods = indexSource.slice(indexSource.indexOf('  onCurrentIndexChanged(): void {'),
   indexSource.indexOf('  onBookSourceExploreRefreshRequested(): void {'));
-const applyStart = indexSource.indexOf('  private applyFloatingBarHidden(');
-const applyMethod = indexSource.slice(applyStart, indexSource.indexOf('\n  }\n', applyStart) + 4);
+const applyMethod = ['  private applyFloatingBarHidden(', '  private settleFloatingBar('].map(head => {
+  const start = indexSource.indexOf(head);
+  assert.ok(start >= 0, head);
+  return indexSource.slice(start, indexSource.indexOf('\n  }\n', start) + 4);
+}).join('\n');
+// A reversal before the previous hop has finished (1bd26427) settles from the current frame instead of replaying
+// the hop; tick the clock past every motion window unless a check pins it.
+let clock = 0, clockTick = 1000;
 const HomeBar = vm.runInNewContext(compile(`class HomeBar { ${indexMethods}\n${applyMethod} }; HomeBar`), {
   Index: { FLOATING_TAB_BAR_HOP: 15, FLOATING_TAB_BAR_HIDE_HOP: 12 },
+  Date: { now: () => (clock += clockTick) },
+  curves: { springMotion: () => 'spring' },
   Curve: { FastOutSlowIn: 'fast-out-slow-in', EaseIn: 'ease-in', EaseOut: 'ease-out', EaseInOut: 'ease-in-out', Friction: 'friction' }
 });
 const bar = new HomeBar();
-const animations = [];
+const animations = [], motions = [];
 Object.assign(bar, {
   currentIndex: 0,
   floatingTabBarLift: 0,
@@ -158,12 +171,14 @@ Object.assign(bar, {
   exploreTabIndex: () => 1,
   mineTabIndex: () => 3,
   getUIContext: () => ({
-    animateTo: (_options, change) => {
+    animateTo: (options, change) => {
+      motions.push(`settle:${options.curve}`);
       change();
       animations.push(`${bar.immersiveTabBarHidden ? 'hide' : 'show'}${bar.globalTtsBarMerged ? ':merged' : ''}`);
     },
     // Keyframe events all run at call time, so the final state is in place before the first frame.
     keyframeAnimateTo: (_options, frames) => {
+      motions.push('hop');
       frames.forEach((frame) => frame.event());
       assert.deepEqual([bar.floatingTabBarLift, bar.floatingTabBarScaleX, bar.floatingTabBarScaleY], [0, 1, 1],
         'the hop always ends back at rest');
@@ -197,6 +212,14 @@ bar.currentIndex = 0;
 bar.onCurrentIndexChanged();
 assert.equal(animations.at(-1), 'show', 'a recreated shelf restores the visible bar and lifts the accessory');
 bar.globalTtsActive = false;
+// Quick down-then-up scroll while the hide hop is still playing: spring straight back, no second hop.
+clock += 1000;
+clockTick = 10;
+bar.onTabHeaderCollapseChange(0, 1);
+bar.onTabHeaderCollapseChange(0, 0);
+assert.deepEqual(animations.slice(-2), ['hide', 'show'], 'mid-motion reversal still ends in the requested state');
+assert.deepEqual(motions.slice(-2), ['hop', 'settle:spring'], 'mid-motion reversal settles from the current frame');
+clockTick = 1000;
 
 let compatY, compatOpacity;
 bar.supportsImmersiveTabs = () => false;

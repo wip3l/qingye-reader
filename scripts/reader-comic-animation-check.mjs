@@ -105,6 +105,13 @@ for (const type of A.types()) for (const rtl of [false, true]) for (const direct
   } else if (type === A.STACK) {
     const stationary = direction > 0 ? v.spreadIndex : v.spreadIndex - 1;
     assert.equal(v.slotX(stationary), 0, 'stack must start as an overlay, not a two-page slide');
+  } else if (type === A.REVEAL) {
+    // 揭页：往后翻时当前跨页跟手、下一跨页不动；往前翻时上一跨页盖回来、当前跨页不动。
+    const moving = v.spreadIndex + v.revealMovingSlot();
+    const resting = direction > 0 ? v.spreadIndex + 1 : v.spreadIndex;
+    assert.equal(v.slotX(resting), 0, 'reveal keeps the uncovered page still');
+    const k = moving - v.spreadIndex;
+    assert.equal(v.slotX(moving), (rtl ? -k : k) * v.viewW() + v.dragOffset, 'reveal moving page follows the finger');
   } else {
     assert.equal(v.slotX(v.spreadIndex), v.dragOffset, 'slide should still follow the finger');
   }
@@ -309,9 +316,13 @@ assert.match(reader, /chapterLabel: this.isReaderComicModeActive\(\) \? '话数'
 assert.match(reader, /return this.readerUseChapterQuickJump \? this.readerQuickJumpHeight\(\) \+ 58 : 56;/);
 assert.match(reader, /animationOptions: this.pageTurnAnimationOptions\(true\)/);
 assert.match(reader, /ReaderPageTurnAnimation.labels\(horizontal\)/);
-assert.match(reader, /animationType: this.readerComicSettings.pageTurnAnimation/);
+// 横竖屏分开设置翻页动画（adb9b1dd）：竖屏仍取 pageTurnAnimation，宽屏取 widePageTurnAnimation。
+assert.match(reader, /animationType: this.readerComicPageTurnAnimation\(\)/);
+assert.match(reader, /readerComicPageTurnAnimation\(\): number \{\s*return this.readerComicWideActive\(\) \? this.readerComicSettings.widePageTurnAnimation :\s*this.readerComicSettings.pageTurnAnimation;/);
 assert.match(readEtsModule('components/reader/ReaderLayoutElementSettingsPanel.ets'),
   /if \(!this.comicMode[^)]*\) \{\s*this.toggleRow\('使用快速朗读组件'/);
 assert.match(readEtsModule('components/reader/ReaderComicSettingsPanels.ets'),
-  /if \(this.paged\(\)\) \{\s*ReaderSettingSelectRow\(\{\s*title: '翻页动画'/);
+  /if \(this.paged\(\)\) \{\s*this.animationRow\('翻页动画'/);
+assert.match(readEtsModule('components/reader/ReaderComicSettingsPanels.ets'),
+  /animationRow\(title: string, selected: number, wide: boolean\) \{\s*ReaderSettingSelectRow\(\{\s*title: title,/);
 console.log('Comic animation checks passed: settings, six effects, LTR/RTL, single/dual, cancel, cross-chapter, disposal and layout gates.');

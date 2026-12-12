@@ -58,6 +58,7 @@ class ParagraphBuilder {
       getGlyphPositionAtCoordinate() { return { position: 0 }; },
       getWordBoundary() { return { start: 0, end: 0 }; },
       getLongestLine() { return Math.max(0, ...this.lines.map(line => line.width)); },
+      getMaxWidth() { return this.width; },
       getHeight() { return this.lines.reduce((sum, line) => sum + line.height, 0); },
       paint() {},
       getRectsForRange({ start, end }) {

@@ -26,6 +26,11 @@ const context = vm.createContext({
   HdsFeedback: { showToast() {} },
   CoverUrlNormalizer: { prefer: (a, b) => a || b, normalize: value => value },
   BookFieldSanitizer: { prefer: (a, b) => a || b, clean: value => value },
+  // New-book default group lives in preferences + the group table; these checks only cover dedupe.
+  NewBookGroupStore: { apply: async () => '' },
+  // Side-effect notifications (source shelf hooks, tag carry-over) are outside this check.
+  SourceShelfEvents: { added() {}, removed() {} },
+  BookMarkService: { carryTagsToShelfBook: async () => {} },
   ShelfWorkDuplicatePrompt: { offerSwitch: async (_context, _ui, shelfBook, candidate) => {
     prompts.push({ shelfBook, candidate });
     return null;
@@ -33,7 +38,7 @@ const context = vm.createContext({
 });
 vm.runInContext([
   'model/data/Book.ts', 'core/book/BookTypeSupport.ts', 'utils/BookIdentity.ts',
-  'utils/SearchExplorePendingBook.ets', 'utils/SearchBookShelfHelper.ets'
+  'utils/SearchExplorePendingBook.ets', 'utils/NewBookGroup.ts', 'utils/SearchBookShelfHelper.ets'
 ].map(file => compile(readEtsModule(file))).join('\n') +
   '\nglobalThis.api = { Book, SearchBook, BookTypeSupport, BookIdentity, SearchBookShelfHelper };', context);
 const { Book, SearchBook, BookTypeSupport, BookIdentity, SearchBookShelfHelper } = context.api;

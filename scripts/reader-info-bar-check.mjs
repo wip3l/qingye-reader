@@ -305,7 +305,12 @@ equal(colors.textColor(false, false, '#808080'), '#123ABC', '页脚显示独立�
 equal(colors.textColor(true, true, '#808080'), '#FF00AA', '旧配置的颜色深色模式沿用，升级后显示不变');
 equal(colors.copy().serialize(), colors.serialize(), '颜色保存与复制后保持不变');
 equal(colors.layoutIdentity(), base.layoutIdentity(), '颜色不影响分页');
-for (const value of [undefined, null, '', 'oops', '#xyzxyz', '#123', '#AA123456', 123, {}]) {
+// 页眉页脚颜色可带透明度（27c91f06），#AARRGGBB 不再算非法值。
+const alphaColors = Config.parse(JSON.stringify({ headerColor: '#aa123456', footerColor: '80ff00aa' }));
+equal(alphaColors.textColor(true, false, '#808080'), '#AA123456', '页眉颜色保留透明度');
+equal(alphaColors.textColor(false, true, '#EEEEEE'), '#80FF00AA', '页脚颜色保留透明度，深色沿用');
+equal(alphaColors.copy().serialize(), alphaColors.serialize(), '带透明度的颜色保存与复制后保持不变');
+for (const value of [undefined, null, '', 'oops', '#xyzxyz', '#123', '#AA1234567', 123, {}]) {
   const invalid = Config.parse(JSON.stringify({ headerColor: value, footerColor: value }));
   equal(invalid.textColor(true, false, '#808080'), '#808080', '缺失或非法页眉颜色沿用主题');
   equal(invalid.textColor(false, true, '#EEEEEE'), '#EEEEEE', '缺失或非法页脚颜色沿用主题');

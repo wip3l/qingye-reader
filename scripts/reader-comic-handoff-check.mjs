@@ -5,9 +5,16 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
 import { readEtsModule } from './lib/ets-module-staging.mjs';
+import { fileURLToPath } from 'node:url';
 
 const compiledPath = process.argv[2] || new URL('../entry/build/default/cache/default/' +
   'default@CompileArkTS/esmodule/debug/entry/src/main/ets/components/reader/ReaderComicPagedView.ts', import.meta.url);
+// Everything below drives compiler-generated ViewPU code, which cannot be produced from the .ets source here.
+if (!fs.existsSync(compiledPath)) {
+  console.log(`SKIP comic compiled handoff: ${compiledPath instanceof URL ? fileURLToPath(compiledPath) : compiledPath} ` +
+    'not found (run assembleHap first, or pass a compiled ReaderComicPagedView.ts as the first argument)');
+  process.exit(0);
+}
 const strip = source => stripTypeScriptTypes(source.replace(/^import [^;]*;\r?\n/gm, '').replace(/^export /gm, ''));
 class Property {
   constructor(value) { this.value = value; }

@@ -28,6 +28,7 @@ function resultSet(rows) {
   const keys = Object.keys(rows[0] || {});
   return {
     rowCount: rows.length,
+    columnNames: keys,
     goToFirstRow() { assert(!closed); index = 0; return rows.length > 0; },
     goToNextRow() { assert(!closed); return ++index < rows.length; },
     getColumnIndex: name => keys.indexOf(name),
@@ -47,14 +48,19 @@ const context = vm.createContext({
   READER_PROGRESS_OFFSET_CHAPTER_KEY: 'readProgressCharOffsetChapterV2'
 });
 vm.runInContext(compile(readEtsModule('core/reader/ReaderScrollAnchor.ts')), context);
-vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(readEtsModule('model/data/Book.ts')) + compile(`
+vm.runInContext(compile(readEtsModule('core/reader/ReaderFrontPageText.ts')), context);
+vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(readEtsModule('model/data/Book.ts')) +
+  compile(readEtsModule('core/reader/ReaderReplaceBookState.ts').replace(/^import .*;\r?\n/gm, '')) + compile(`
   class ProgressDatabase {
     ${['insertBook', 'getBook', 'getAllBooks', 'restoreMissingChapterCounts', 'resultSetToBook',
-      'getStringColumn', 'getLongColumn'].map(name => method(dbSource, name)).join('\n')}
+      'getStringColumn', 'getLongColumn', 'columnIndex', 'columnIndexMap', 'readStringColumn', 'readLongColumn'].map(name => method(dbSource, name)
+      .replaceAll('AppDatabase.resultSetColumns', 'ProgressDatabase.resultSetColumns')).join('\n')}
+    static resultSetColumns = new WeakMap();
   }
   class ProgressShelf {
     ${['hasKnownReadProgressTotal', 'getReadProgressValue', 'getReadProgressPercentText',
-      'getShelfProgressText', 'shelfReadProgressKey', 'shelfBookRenderKey'].map(name => method(shelfSource, name)).join('\n')}
+      'getShelfProgressText', 'shelfReadProgressKey', 'shelfBookRenderKey',
+      'shelfTileWidthKey'].map(name => method(shelfSource, name)).join('\n')}
   }
   class ProgressReader {
     ${method(readerSource, 'saveReadingProgress')}
@@ -65,6 +71,7 @@ vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(r
 const { Book, ProgressDatabase, ProgressShelf, ProgressReader } = context.api;
 const shelf = new ProgressShelf();
 shelf.shelfCoverRenderVersions = new Map();
+shelf.isCompanionLayout = () => false;
 function book(url, total = 0, index = 0, pos = 0, pages = 0, metadataChapter = index) {
   const item = new Book();
   Object.assign(item, { bookUrl: url, totalChapterNum: total, durChapterIndex: index, durChapterPos: pos });
@@ -229,7 +236,9 @@ const tests = {
       captureReaderContinuousAnchor() {}, usesReaderContinuousV2: () => false,
       clampChapterIndex: index => index, getPageStartOffset: () => 0,
       hasPagedReaderArea: () => true, getCachedReaderPagination: () => ({ complete: false }),
-      getShelfLastReadPageText: () => '', getShelfLastReadPageImage: () => ''
+      getShelfLastReadPageText: () => '', getShelfLastReadPageImage: () => '',
+      readerPageVisible: true, readerFrontPageCount: () => 0, savedOffsetOnShownPage: () => false,
+      reloadRecentReadCardLater() {}
     });
     assert.equal(reader.currentChapterProgressPageCount(), 0);
     await reader.saveReadingProgress();

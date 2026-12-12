@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
 const source = (name) => stripTypeScriptTypes(
-  read(`entry/src/main/ets/${name}.ets`)
+  read(`entry/src/main/ets/${name}${path.extname(name) ? '' : '.ets'}`)
     .replace(/^import\s+[\s\S]*?\s+from\s+['"][^'"]+['"];?\r?$/gm, '')
     .replace(/\bexport /g, ''), { mode: 'transform' });
 let saved = 'default';
@@ -29,6 +29,8 @@ const sandbox = {
   $r: (name) => name,
   deviceInfo: { sdkApiVersion: 26 },
   AccountSessionStore: { hasOwnedEntitlement: id => id === 'obsidian-archive' && exclusiveGranted },
+  // No theme packs are installed in this sandbox; pack IDs come from ThemePackageFormat.isPackThemeId.
+  ThemePackRegistry: { isPackId: id => sandbox.isPackThemeId(id), get: () => undefined },
   AppIconSettings: class { iconId = 'default'; },
   AppIconSettingsStore: {
     DEFAULT_ICON_ID: 'default',
@@ -55,7 +57,7 @@ const sandbox = {
   }
 };
 vm.createContext(sandbox);
-vm.runInContext(source('theme/ThemeModels') + '\n' +
+vm.runInContext(source('theme/share/ThemePackageFormat.ts') + '\n' + source('theme/ThemeModels') + '\n' +
   source('theme/BuiltinThemeRegistry') + '\n' + source('utils/AppIconManager') +
   '\nglobalThis.manager = AppIconManager; globalThis.themes = BuiltinThemeRegistry.all();', sandbox);
 const manager = sandbox.manager;
@@ -81,6 +83,11 @@ for (const entry of manifest) {
 }
 for (const item of manager.OPTIONS) assertResource(item.preview, false);
 for (const theme of sandbox.themes) {
+  if (theme.id === 'plain-default') {
+    // Since a62e5296 the default theme is named 素笺 but intentionally keeps the app's default icon.
+    assert.equal(manager.optionForTheme(theme.id), manager.OPTIONS[0], 'Default theme uses the default icon');
+    continue;
+  }
   assert.equal(manager.optionForTheme(theme.id).title, theme.name, `Theme/icon name mismatch: ${theme.id}`);
 }
 // Exercise the production color selector with both variants of the exclusive theme.
