@@ -567,6 +567,13 @@ export struct BookshelfPage {
   /** 关书回到书架到挪位动画结束；期间不在 loadBooks 里放掉按住的阅读时间。 */
   private shelfReturnMotionActive: boolean = false;
   /**
+   * 关书回来到挪位结束之间用户按过书架（滑动、点按）。截图幕布和飞行的书都是按屏幕坐标摆的，书架一滚它们就和下面对不上：
+   * 幕布叠着滚动中的书架出重影，书飞到滚动前量的位置，量不到新位置时还会把书架滚回顶部。按过就不再演挪位，书直接出现在新位置。
+   */
+  private shelfReturnTouched: boolean = false;
+  /** 第几轮挪位；被打断的那一轮收尾时不去撤后来那一轮的图层。 */
+  private shelfReorderSerial: number = 0;
+  /**
    * 最近从书架点开的书。读完回来它的卡片会因进度变化整体重建，封面后台解码要空一两帧；这一本改成同步解码。
    * 只限这一本：整屏都同步解码会在滚动时堵主线程。
    */
@@ -3317,6 +3324,10 @@ export struct BookshelfPage {
     this.shelfLastInteractionAt = Date.now();
     if (event.type === TouchType.Down) {
       this.shelfContentTouching = true;
+      if (this.shelfReturnMotionActive) {
+        this.shelfReturnTouched = true;
+        if (this.shelfReorderCurtain || this.tileGroupFlyers.length > 0) this.clearShelfReorderLayers();
+      }
       // 按在书柜的书脊上是抽书，抽出来再点才开书（那时 3D 书转正，按下时截的图也用不上）：不白截整页。
       // 书脊的 onTouch 先于这里触发。
       if (!this.isBookcaseLayout() || Date.now() - this.shelfCaseSpinePressAt > 80) {
@@ -13565,6 +13576,7 @@ export struct BookshelfPage {
     AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY,
       Date.now() + SHELF_COVER_OPEN_DURATION + SHELF_BOOK_MOTION_SETTLE);
     this.shelfReturnMotionActive = true;
+    this.shelfReturnTouched = false;
     const refresh = (): void => {
       this.shelfBookReturnRefreshTimer = -1;
       this.playShelfReorder(bookUrl)
@@ -13615,8 +13627,16 @@ export struct BookshelfPage {
    * 关书落地后把读过的书挪到新位置：先用当前书架的截图盖住，在它下面放开按住的阅读时间、按新顺序重建
    * （新位置在屏幕外就先滚回顶部），再让一枚封面从原来那一格飞到新位置，截图同时淡出。
    * 位置没变、量不到、截不到图时直接刷新。首页的盖图在这之后才揭开，下面的重排与滚动都看不见。
+   * 用户中途按了书架（见 shelfReturnTouched）就不演了，已经盖上的幕布、飞行的书当场撤掉，也不替用户滚回顶部。
    */
   async playShelfReorder(bookUrl: string): Promise<void> {
+    const serial = ++this.shelfReorderSerial;
+    // 被打断（或后来又开了一轮）时撤掉本轮的图层并停下；书已按新顺序排好，只是不飞了。
+    const abandoned = (): boolean => {
+      if (!this.shelfReturnTouched && serial === this.shelfReorderSerial) return false;
+      if (serial === this.shelfReorderSerial) this.clearShelfReorderLayers();
+      return true;
+    };
     const held = BookshelfSortHelper.heldReadTime(bookUrl);
     const book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
     const from = held !== undefined && book ? this.measureShelfReorderCover(book, false) : undefined;
@@ -13630,8 +13650,9 @@ export struct BookshelfPage {
     BookshelfSortHelper.releaseReadTimes();
     const moved = !!fresh && held !== undefined && BookshelfSortHelper.getBookReadTime(fresh) > held;
     // 等书架画完再截：刚从阅读页退回、还没画出书时截到的只有背景，盖上去就是一整屏空书架。
-    const curtain = moved ? await this.snapshotTileGroupElement('bookshelf_motion_root', true) : undefined;
-    if (!moved || !curtain || !book || !from || !this.shelfComponentActive) {
+    const curtain = moved && !this.shelfReturnTouched ?
+      await this.snapshotTileGroupElement('bookshelf_motion_root', true) : undefined;
+    if (!moved || !curtain || this.shelfReturnTouched || !book || !from || !this.shelfComponentActive) {
       this.releaseTileGroupShot(curtain);
       await this.loadBooks(true);
       // 首页盖着阅读页留下的书架截图，等这次重建画出来再揭开。
@@ -13645,6 +13666,7 @@ export struct BookshelfPage {
     await this.waitShelfFrames(1);
     await this.loadBooks(true);
     await this.waitShelfFrames(2);
+    if (abandoned()) return;
     let to = this.measureShelfReorderCover(book, true);
     if (!to) {
       // 新位置滚出了屏幕（多半是列表往下翻过，书挪到了最前面）：截图挡着时滚回顶部再量。
@@ -13654,6 +13676,7 @@ export struct BookshelfPage {
       } catch (_) {
       }
       await this.waitShelfFrames(2);
+      if (abandoned()) return;
       to = this.measureShelfReorderCover(book, true);
     }
     const current = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl) || book;
@@ -13694,6 +13717,7 @@ export struct BookshelfPage {
     await new Promise<void>((resolve: () => void): void => {
       setTimeout(resolve, BookshelfPage.SHELF_REORDER_START_DELAY);
     });
+    if (abandoned()) return;
     if (travels) {
       // 截图比封面早一点淡完：飞到一半时下面已经是新顺序的书架，只有这一本还在路上。
       this.getUIContext().animateTo({ duration: BookshelfPage.SHELF_REORDER_CURTAIN_FADE, curve: Curve.EaseOut },
@@ -13729,11 +13753,13 @@ export struct BookshelfPage {
         });
       });
     }
+    // 飞到半路被按住时图层已在按下那一刻撤了。
+    if (abandoned()) return;
     // 封面先在新位置露出来，下一帧再撤飞行封面，中间不空一帧。
     this.tileGroupHiddenCovers = [];
     this.tileGroupHiddenBooks = [];
     await this.waitShelfFrames(1);
-    this.clearShelfReorderLayers();
+    if (serial === this.shelfReorderSerial) this.clearShelfReorderLayers();
   }
 
   armShelfReorderCurtainWatchdog(curtain: image.PixelMap): void {
