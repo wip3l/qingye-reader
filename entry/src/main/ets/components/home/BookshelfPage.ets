@@ -777,6 +777,8 @@ export struct BookshelfPage {
   /** 已从书架上拿掉、库里还在逐本删的书；删完前中途重读书架时跳过它们，免得已散掉的书又冒出来。 */
   private shelfRemovingUrls: Set<string> = new Set();
   @StorageLink('shelfUpdateTime') @Watch('onShelfChanged') shelfUpdateTime: number = 0;
+  /** 后台提前整理完一本本地书（见 LocalParserUpgrader）：`时间\n书地址`。 */
+  @StorageProp('localParserUpgradedBook') @Watch('onLocalParserUpgraded') localParserUpgraded: string = '';
   @StorageLink('bookshelfSortMode') sortMode: string = 'recentRead';
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
@@ -1430,6 +1432,28 @@ export struct BookshelfPage {
 
   onShelfChanged(): void {
     this.scheduleLoadBooks();
+  }
+
+  /**
+   * 后台整理完一本本地书，目录、章数、阅读位置都换了：只把这一本换成库里的新记录，不整架重读。
+   * 不换的话，之后在书架上改这本书（分组、置顶）会把旧的章节位置写回去。关书挪位、分组开合期间稍后再换。
+   */
+  onLocalParserUpgraded(): void {
+    const bookUrl = this.localParserUpgraded.split('\n')[1] || '';
+    if (!bookUrl || !this.allBooks.some((item: Book): boolean => item.bookUrl === bookUrl)) return;
+    const swap = (): void => {
+      if (this.shelfReturnMotionActive || this.tileGroupAnimating || this.shelfReorderCurtain) {
+        setTimeout(swap, 1500);
+        return;
+      }
+      AppDatabase.getInstance().getBook(bookUrl).then((fresh: Book | null): void => {
+        if (!fresh || !this.allBooks.some((item: Book): boolean => item.bookUrl === bookUrl)) return;
+        this.allBooks = this.allBooks.map((item: Book): Book => item.bookUrl === bookUrl ? fresh : item);
+        this.applyShelfScope();
+        this.reloadShelfDataSources(true);
+      }).catch((error: Error): void => console.warn('换上整理后的本地书记录失败:', error));
+    };
+    swap();
   }
 
   /** 有离线内容的书：下载过音频，或有手动缓存的正文、漫画。只有封面标识里放了"离线"才查。 */

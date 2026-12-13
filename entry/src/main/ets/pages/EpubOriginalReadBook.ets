@@ -12,6 +12,7 @@ import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStor
 import { SmartControlKey } from '../utils/SmartControlKey';
 import { appDb } from '../model/data/AppDatabase';
 import { LocalBookService } from '../core/book/LocalBookService';
+import { LocalParserProgress, LocalParserProgressHub } from '../core/book/LocalParserProgress';
 import { EpubTargetChapter, LocalChapterContentLoader } from '../core/book/LocalChapterContentLoader';
 import { EpubChapterPlanner, EpubChapterSegment } from '../core/book/EpubChapterPlanner';
 import { EpubConvertResult, EpubHtmlConverter } from '../core/book/EpubHtmlConverter';
@@ -872,8 +873,18 @@ struct EpubOriginalReadBookPage {
         });
       }
       this.statusText = '正在准备书籍…';
-      if (await LocalBookService.ensureLocalParserCurrent(context, book)) {
-        book = await appDb.getBook(this.bookUrl) || book;
+      // 解析版本升级后第一次打开要重建目录，说清楚在做什么、做到哪一步。
+      const stopWatching = LocalParserProgressHub.watch(book.bookUrl, (progress: LocalParserProgress): void => {
+        if (!this.alive) return;
+        this.statusText = `正在整理目录：${LocalParserProgress.STEP_LABELS[progress.step] || ''}` +
+          (progress.total > 0 && progress.chapters > 0 ? ` ${progress.chapters} / ${progress.total} 章` : '…');
+      });
+      try {
+        if (await LocalBookService.ensureLocalParserCurrent(context, book)) {
+          book = await appDb.getBook(this.bookUrl) || book;
+        }
+      } finally {
+        stopWatching();
       }
       if (!this.alive) return;
       if (!LocalBookService.canUseEpubOriginalLayout(book)) throw new Error('这本书不能用文件排版打开');

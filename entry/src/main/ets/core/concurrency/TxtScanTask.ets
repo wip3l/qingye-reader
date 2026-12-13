@@ -18,9 +18,10 @@ function scanTxtInTask(path: string, charset: string, ruleJson: string, batchCha
   let volumes: string[] = [];
   let pendingChars = 0;
   let total = 0;
+  let readBytes = 0;
   const flush = (): void => {
     if (titles.length === 0) return;
-    taskpool.Task.sendData(titles, bodies, chars, volumes);
+    taskpool.Task.sendData(titles, bodies, chars, volumes, readBytes);
     titles = [];
     bodies = [];
     chars = [];
@@ -35,6 +36,8 @@ function scanTxtInTask(path: string, charset: string, ruleJson: string, batchCha
     pendingChars += body.length;
     total++;
     if (titles.length >= batchChapters || pendingChars >= batchChars) flush();
+  }, (bytes: number): void => {
+    readBytes = bytes;
   });
   flush();
   return total;
@@ -101,12 +104,14 @@ export class TxtScanTask {
     let allReceived: (() => void) | null = null;
     const task = new taskpool.Task(scanTxtInTask, path, charset, JSON.stringify(resolved),
       TxtScanTask.BATCH_CHAPTERS, TxtScanTask.BATCH_CHARS);
-    task.onReceiveData((titles: string[], bodies: string[], chars: number[], volumes: string[]): void => {
+    task.onReceiveData((titles: string[], bodies: string[], chars: number[], volumes: string[],
+      bytes: number): void => {
       const batch = new TxtChapterBatch();
       batch.titles = titles;
       batch.bodies = bodies;
       batch.chars = chars;
       batch.volumes = volumes || [];
+      batch.bytes = typeof bytes === 'number' ? bytes : -1;
       chain = chain.then((): Promise<void> => onBatch(batch));
       received += titles.length;
       if (allReceived && received >= expected) allReceived();
@@ -137,8 +142,10 @@ export class TxtScanTask {
     onBatch: (batch: TxtChapterBatch) => Promise<void>): Promise<void> {
     let batch = new TxtChapterBatch();
     let sliceStart = Date.now();
+    let readBytes = 0;
     await TxtFileScan.scan(path, charset, new TxtChapterMatcher(resolved),
       (title: string, body: string, volume: string): void => {
+      batch.bytes = readBytes;
       batch.titles.push(title);
       batch.bodies.push(body);
       batch.chars.push(ChapterWordCounts.count(body || title));
@@ -152,6 +159,8 @@ export class TxtScanTask {
       if (Date.now() - sliceStart < TxtScanTask.SLICE_MS) return;
       await CooperativeScheduler.yieldToEventLoop();
       sliceStart = Date.now();
+    }, (bytes: number): void => {
+      readBytes = bytes;
     });
     if (batch.titles.length > 0) await onBatch(batch);
   }

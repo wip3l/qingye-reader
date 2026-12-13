@@ -52,6 +52,7 @@ import { CarExplorePage } from '../components/car/CarExplorePage';
 import { CarFootprintPage } from '../components/car/CarFootprintPage';
 import { CarMinePage } from '../components/car/CarMinePage';
 import { CarScreenState } from '../utils/CarScreenState';
+import { LocalParserUpgrader } from '../core/book/LocalParserUpgrader';
 
 /** 见 Index.webHostsMounted：进程里首页第一次出现时等这么久再挂隐藏的网页宿主，之后重建首页直接挂。 */
 const INDEX_WEB_HOSTS_DELAY_MS: number = 600;
@@ -253,6 +254,8 @@ struct Index {
     this.syncHomeSystemBars();
     // 书籍标记的标签补到书架上还没有标签的同一部作品；放在首屏之后，不占冷启动。
     setTimeout((): void => BookMarkService.fillMissingShelfTagsOnce(getContext(this)), 3000);
+    // 解析版本升级后，旧版导入的本地书趁首页空闲提前重建目录，打开时不用再等。
+    LocalParserUpgrader.start(getContext(this), (): boolean => this.shortcutRoutingActive);
     this.openPendingShortcut();
     // 冷启动时小艺等入口先写好搜索词。Tabs 还没建，控制器切页签会被忽略，直接以发现页签为初始页并打开搜索层，
     // 搜索层首次挂载时自己取走搜索词。

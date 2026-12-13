@@ -123,13 +123,15 @@ const Service = compile(`class LocalChapterData { title = ''; content = ''; sour
 class BookChapter {}
 class LocalBookService { static TYPE_TXT = 0; static TYPE_EPUB = 1; static parserRebuilds = new Map();
 ${['ensureLocalParserCurrent', 'lostChapters', 'ensureLocalParserCurrentOnce', 'rebuildEpubIndex', 'oldChapterList',
-  'persistEpubChapters']
+  'persistEpubChapters', 'adoptShelfEdits']
     .map(n => method(serviceFile, n)).join('\n')}
 }; LocalBookService`, {
   appDb: globalThis.__appDb = {},
   fileUri: { getUriFromPath: path => `file://${path}` },
   ReadBookEngine: { discardSession: () => {} },
   PdfBookService: {},
+  LocalParserProgress: { STEP_READ: 0, STEP_SPLIT: 1, STEP_WRITE: 2, STEP_ALIGN: 3 },
+  LocalParserProgressHub: { begin: () => {}, report: () => {}, end: () => {} },
   LocalBookContentFill: { schedule: (bookUrl, force = false) => { globalThis.__fills.push(`${bookUrl}:${force}`); } },
 });
 
@@ -142,6 +144,7 @@ function makeEnv({ chapterCount = 3, replaceFails = false, parseDelay = 0 } = {}
     getBookChapterCount: async () => stored.chapters,
     getBookChapters: async () => [],
     getCachedChapterContent: async () => '',
+    getBook: async () => null,
     updateBook: async book => { stored.version = book.getVariable('localParserVersion'); log.push(`update:${stored.version}`); },
     replaceBookChaptersWithContents: async (bookUrl, chapters) => {
       log.push('replace');

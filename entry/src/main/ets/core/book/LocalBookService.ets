@@ -26,6 +26,7 @@ import { TxtScanTask } from '../concurrency/TxtScanTask';
 import { FileHashTask } from '../concurrency/FileHashTask';
 import { TxtTocRuleStore } from '../../utils/TxtTocRuleStore';
 import { ReadBookEngine } from './ReadBookEngine';
+import { LocalParserProgress, LocalParserProgressHub } from './LocalParserProgress';
 import { copyFile, saveDocuments, selectDocuments } from '../../platform/Files';
 import { bookOrbitFileKey, opdsIdentityHref } from '../../opds/OpdsModels';
 
@@ -802,12 +803,35 @@ export class LocalBookService {
     return result;
   }
 
+  /** 正在导入的书数；后台提前整理（LocalParserUpgrader）在导入时让开。 */
+  private static activeImports: number = 0;
+
+  static isImporting(): boolean {
+    return LocalBookService.activeImports > 0;
+  }
+
   private static async importBook(context: Context, sourceUri: string,
     formatHint: string = '', sourceName: string = '', bookUrlOverride: string = '',
     webDavConnectionId: string = '', webDavRemotePath: string = '', webDavETag: string = '',
     webDavLastModified: number = 0, webDavRemoteSize: number = 0,
     storageVariables: Record<string, string> | null = null,
     storageOriginName: string = '', knownContentHash: string = '', identityUri: string = ''): Promise<Book> {
+    LocalBookService.activeImports++;
+    try {
+      return await LocalBookService.importBookNow(context, sourceUri, formatHint, sourceName, bookUrlOverride,
+        webDavConnectionId, webDavRemotePath, webDavETag, webDavLastModified, webDavRemoteSize, storageVariables,
+        storageOriginName, knownContentHash, identityUri);
+    } finally {
+      LocalBookService.activeImports--;
+    }
+  }
+
+  private static async importBookNow(context: Context, sourceUri: string,
+    formatHint: string, sourceName: string, bookUrlOverride: string,
+    webDavConnectionId: string, webDavRemotePath: string, webDavETag: string,
+    webDavLastModified: number, webDavRemoteSize: number,
+    storageVariables: Record<string, string> | null,
+    storageOriginName: string, knownContentHash: string, identityUri: string): Promise<Book> {
     const extension = (formatHint || LocalBookService.extensionOf(sourceUri)).toLowerCase();
     if (!LocalBookService.isSupportedFormat(extension)) throw new Error(LocalBookService.UNSUPPORTED_FORMAT_MESSAGE);
     // 压缩包里的书 sourceUri 是临时解压文件，身份另用“压缩包 URI#包内路径”。
@@ -1000,6 +1024,7 @@ export class LocalBookService {
     if (!localPath || !LocalBookService.exists(localPath)) {
       return false;
     }
+    LocalParserProgressHub.begin(book.bookUrl);
     await appDb.initWithContext(context);
     book.putVariable('localParserVersion', 'importing');
     await appDb.updateBook(book);
@@ -1017,12 +1042,53 @@ export class LocalBookService {
     if (running) return running;
     const task = LocalBookService.ensureLocalParserCurrentOnce(context, book).finally((): void => {
       LocalBookService.parserRebuilds.delete(book.bookUrl);
+      LocalParserProgressHub.end(book.bookUrl);
     });
     LocalBookService.parserRebuilds.set(book.bookUrl, task);
     return task;
   }
 
   private static parserRebuilds: Map<string, Promise<boolean>> = new Map();
+
+  /**
+   * 解析版本过期、需要按原文件重建目录的本地书（不查库里目录是否丢失）。PDF、WebDAV 与云端占位的书不算：
+   * 它们的重建要联网或很重，留到打开时再做。后台提前整理（LocalParserUpgrader）按这个挑书。
+   */
+  static needsParserUpgrade(book: Book): boolean {
+    if (!LocalBookService.isLocalBook(book) || LocalBookService.isPdfBook(book) ||
+      LocalBookService.isWebDavBook(book)) {
+      return false;
+    }
+    if (book.type !== LocalBookService.TYPE_TXT && book.type !== LocalBookService.TYPE_EPUB) return false;
+    const version = book.getVariable('localParserVersion');
+    const current = book.type === LocalBookService.TYPE_TXT ? LocalBookService.TXT_PARSER_VERSION :
+      LocalBookService.parserVersionFor(LocalBookService.formatOf(book));
+    if (version === current) return false;
+    const localPath = book.getVariable('localFilePath');
+    return !!localPath && LocalBookService.exists(localPath);
+  }
+
+  /**
+   * 重建要好几秒，后台整理时用户可能正在书架上改这本书：分组、置顶、隐私、自定义封面这些以库里最新的为准，
+   * 不让重建开始时读到的旧值整行写回去盖掉。
+   */
+  private static async adoptShelfEdits(book: Book): Promise<void> {
+    try {
+      const current = await appDb.getBook(book.bookUrl);
+      if (!current) return;
+      book.group = current.group;
+      book.isPinned = current.isPinned;
+      book.isPrivate = current.isPrivate;
+      book.order = current.order;
+      book.customCoverUrl = current.customCoverUrl;
+      book.customIntro = current.customIntro;
+      book.customTag = current.customTag;
+      book.canUpdate = current.canUpdate;
+      book.shelfModifiedTime = current.shelfModifiedTime;
+    } catch (e) {
+      console.warn('[LocalBookService] 读取书架上的最新改动失败:', e);
+    }
+  }
 
   /** 书记录说有章节、库里却一条目录都没有。 */
   private static async lostChapters(context: Context, book: Book): Promise<boolean> {
@@ -1037,6 +1103,8 @@ export class LocalBookService {
       if (!path || !LocalBookService.exists(path)) return false;
       if (book.getVariable('localParserVersion') === PdfBookService.PARSER_VERSION && PdfBookService.hasIndex(book) &&
         await appDb.getBookChapterCount(book.bookUrl) === book.totalChapterNum) return false;
+      LocalParserProgressHub.begin(book.bookUrl);
+      LocalParserProgressHub.report(book.bookUrl, LocalParserProgress.STEP_SPLIT);
       await PdfBookService.import(context, book, path, LocalBookService.hashText(book.bookUrl), book.name, book.author,
         (filePath: string): Promise<string> => LocalBookService.hashFile(filePath));
       return true;
@@ -1053,6 +1121,7 @@ export class LocalBookService {
       LocalBookContentFill.schedule(book.bookUrl);
       return false;
     }
+    LocalParserProgressHub.begin(book.bookUrl);
     await appDb.initWithContext(context);
     book.putVariable('localParserVersion', 'importing');
     await appDb.updateBook(book);
@@ -1081,6 +1150,7 @@ export class LocalBookService {
     const id = book.bookUrl.startsWith('local://') ? book.bookUrl.substring('local://'.length) :
       LocalBookService.hashText(localPath);
     const format = LocalBookService.formatOf(book);
+    LocalParserProgressHub.report(book.bookUrl, LocalParserProgress.STEP_SPLIT);
     const epub = await LocalBookService.parsePackage(context, format, localPath, id);
     const oldChapterPath = await LocalBookService.currentEpubChapterPath(book);
     const oldChapterContent = await LocalBookService.currentEpubChapterContent(book);
@@ -1111,9 +1181,12 @@ export class LocalBookService {
     book.latestChapterTime = Date.now();
     await LocalBookService.migrateEpubProgress(book, oldChapterPath, oldChapterContent, epub);
     // 先换目录、后记解析版本：中途失败时库里仍是“importing”，下次打开会重来，不会停在空目录上。
+    LocalParserProgressHub.report(book.bookUrl, LocalParserProgress.STEP_WRITE, 0, 0, chapters.length);
     await LocalBookService.persistEpubChapters(book.bookUrl, chapters);
+    LocalParserProgressHub.report(book.bookUrl, LocalParserProgress.STEP_ALIGN, 0, chapters.length, chapters.length);
     await LocalBookService.relocateEpubMarks(book, oldChapters, epub);
     book.putVariable('localParserVersion', LocalBookService.parserVersionFor(format));
+    await LocalBookService.adoptShelfEdits(book);
     await appDb.updateBook(book);
     ReadBookEngine.discardSession(book.bookUrl);
     if (oldExtractRoot && oldExtractRoot !== epub.extractRoot) {
@@ -1280,8 +1353,11 @@ export class LocalBookService {
     const oldTitles = (await LocalBookService.oldChapterList(book)).map((chapter: BookChapter): string => chapter.title);
     await appDb.deleteBookChapters(book.bookUrl);
     await appDb.deleteBookCachedContent(book.bookUrl);
+    LocalParserProgressHub.report(book.bookUrl, LocalParserProgress.STEP_SPLIT);
     const imported = await LocalBookService.importTxtChapters(
       book.bookUrl, localPath, book.charset, book.name, book.author, resolvedRule);
+    LocalParserProgressHub.report(book.bookUrl, LocalParserProgress.STEP_ALIGN, 0, imported.chapterCount,
+      imported.chapterCount);
     book.totalChapterNum = imported.chapterCount;
     book.latestChapterTitle = imported.latestTitle;
     book.latestChapterTime = Date.now();
@@ -1327,6 +1403,7 @@ export class LocalBookService {
       }
     }
     book.putVariable('localParserVersion', LocalBookService.TXT_PARSER_VERSION);
+    await LocalBookService.adoptShelfEdits(book);
     await appDb.updateBook(book);
     ReadBookEngine.discardSession(book.bookUrl);
   }
@@ -1376,6 +1453,11 @@ export class LocalBookService {
     const result = new LocalTxtImportResult();
     let position = 0;
     let lastVolume = '';
+    let fileSize = 0;
+    try {
+      fileSize = fs.statSync(path).size;
+    } catch (_) {
+    }
     const writeBatch = async (batch: TxtChapterBatch): Promise<void> => {
       const chapters: BookChapter[] = [];
       const contents: string[] = [];
@@ -1410,6 +1492,9 @@ export class LocalBookService {
         result.latestTitle = title;
       }
       await appDb.insertBookChaptersWithContents(bookUrl, chapters, contents, batch.chars);
+      // 边切边写：按文件读到哪算进度，章数照实报（总章数要切完才知道）。
+      LocalParserProgressHub.report(bookUrl, LocalParserProgress.STEP_WRITE,
+        fileSize > 0 && batch.bytes >= 0 ? batch.bytes / fileSize : 0, result.chapterCount);
     };
 
     await TxtScanTask.scan(path, charset, resolvedRule, writeBatch);

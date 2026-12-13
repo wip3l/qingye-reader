@@ -72,6 +72,8 @@ import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { ReaderImageMarker } from '../core/book/ReaderImageMarker';
 import { readStatsTracker, ReadStatsTracker } from '../core/stats/ReadStatsTracker';
 import { LocalBookService } from '../core/book/LocalBookService';
+import { LocalParserProgress, LocalParserProgressHub } from '../core/book/LocalParserProgress';
+import { LocalParserUpgrader } from '../core/book/LocalParserUpgrader';
 import lazy { WebDavBookService } from '../webdav/WebDavBookService';
 import { BookSourceRuntimeSnapshotStore, BookSourceSettingValue } from '../core/book/BookSourceRuntimeSnapshot';
 import { ReaderInteractionProviderRegistry } from '../core/book/ReaderInteractionProvider';
@@ -649,6 +651,11 @@ struct ReadBookPage {
   // 排版面板底部说明：这套排版记在哪套主题，或所有主题共用。打开排版面板时读取。
   @State readerTypographyOwnerText: string = '';
   @State loadStatus: string = '正在加载...';
+  /** 本地书正在按新解析规则重建目录时的进度（见 LocalParserProgressHub）；没在重建时为 null。 */
+  @State localRebuildProgress: LocalParserProgress | null = null;
+  /** 重建超过一秒才展开进度，很快做完的只闪转圈。 */
+  @State localRebuildDetailed: boolean = false;
+  private localRebuildDetailTimer: number = -1;
   @State verificationUrl: string = '';
   @State verificationTitle: string = '网页验证';
   @State @Watch('syncChangeSourceDialog') showChangeSourceDialog: boolean = false;
@@ -2105,6 +2112,7 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    this.clearLocalRebuildProgress();
     this.closeBookOrbitCapsule(false);
     this.ttsMotionCtl.dispose();
     this.clearTtsPanelPrebuildTimer();
@@ -2579,11 +2587,19 @@ struct ReadBookPage {
           });
       }
       if (this.book.origin === LocalBookService.ORIGIN) {
-        this.loadStatus = '正在优化本地书籍...';
-        const rebuilt = await LocalBookService.ensureLocalParserCurrent(getContext(this), this.book);
-        if (rebuilt) {
-          const rebuiltBook = await db.getBook(this.bookUrl);
-          if (rebuiltBook) this.book = rebuiltBook;
+        this.loadStatus = '正在打开本地书...';
+        // 重建目录（解析版本升级后第一次打开，或正好在后台整理这一本）时出进度；不用重建的一下就过去。
+        const stopWatching = LocalParserProgressHub.watch(this.book.bookUrl,
+          (progress: LocalParserProgress): void => this.onLocalRebuildProgress(progress));
+        try {
+          const rebuilt = await LocalBookService.ensureLocalParserCurrent(getContext(this), this.book);
+          if (rebuilt) {
+            const rebuiltBook = await db.getBook(this.bookUrl);
+            if (rebuiltBook) this.book = rebuiltBook;
+          }
+        } finally {
+          stopWatching();
+          this.clearLocalRebuildProgress();
         }
       }
       if (loadSerial !== this.bookLoadSerial) {
@@ -3217,8 +3233,153 @@ struct ReadBookPage {
     return this.loadStatus || '加载中...';
   }
 
+  onLocalRebuildProgress(progress: LocalParserProgress): void {
+    this.localRebuildProgress = progress;
+    this.loadStatus = '正在整理目录...';
+    if (this.localRebuildDetailed || this.localRebuildDetailTimer >= 0) return;
+    this.localRebuildDetailTimer = setTimeout((): void => {
+      this.localRebuildDetailTimer = -1;
+      if (this.localRebuildProgress) this.localRebuildDetailed = true;
+    }, Math.max(0, progress.startedAt + 1000 - Date.now()));
+  }
+
+  clearLocalRebuildProgress(): void {
+    if (this.localRebuildDetailTimer >= 0) {
+      clearTimeout(this.localRebuildDetailTimer);
+      this.localRebuildDetailTimer = -1;
+    }
+    this.localRebuildProgress = null;
+    this.localRebuildDetailed = false;
+  }
+
+  static groupDigits(value: number): string {
+    const text = `${Math.max(0, Math.round(value))}`;
+    let out = '';
+    for (let i = 0; i < text.length; i++) {
+      if (i > 0 && (text.length - i) % 3 === 0) out += ',';
+      out += text.charAt(i);
+    }
+    return out;
+  }
+
+  localRebuildStepText(progress: LocalParserProgress): string {
+    if (progress.step === LocalParserProgress.STEP_READ) return '正在读取文件…';
+    if (progress.step === LocalParserProgress.STEP_SPLIT) return '正在切分章节…';
+    if (progress.step === LocalParserProgress.STEP_WRITE) {
+      if (progress.total > 0) {
+        return `已写入 ${ReadBookPage.groupDigits(progress.chapters)} / ${ReadBookPage.groupDigits(progress.total)} 章`;
+      }
+      return progress.chapters > 0 ? `已写入 ${ReadBookPage.groupDigits(progress.chapters)} 章` : '正在写入目录…';
+    }
+    return '正在对齐阅读进度、书签与划线…';
+  }
+
+  /** 重建目录的等待页：版式同“正在解析漫画”（readerComicPaginationPanel），多一排四步标记。 */
+  @Builder
+  readerLocalRebuildPanel(progress: LocalParserProgress) {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column({ space: 10 }) {
+        LoadingProgress()
+          .width(44)
+          .height(44)
+          .color(this.accentColor())
+        Text('正在整理目录')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.isReaderLoadingSurfaceDark() ? '#E6E6E6' : '#333333')
+        Text(`《${this.book?.name || '本地书'}》按新版规则重新分卷分章，只需这一次`)
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.isReaderLoadingSurfaceDark() ? '#AEB4BE' : '#777777')
+          .textAlign(TextAlign.Center)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .padding({ left: 32, right: 32 })
+        Progress({ value: Math.round(progress.fraction * 1000), total: 1000, type: ProgressType.Linear })
+          .width(196)
+          .height(4)
+          .margin({ top: 6 })
+          .color(this.accentColor())
+          .backgroundColor(this.isReaderLoadingSurfaceDark() ? '#3A3D43' : '#DDD8D0')
+        Text(this.localRebuildStepText(progress))
+          .fontSize(AppFontSize.BODY)
+          .fontColor(this.isReaderLoadingSurfaceDark() ? '#AEB4BE' : '#777777')
+          .fontFeature('"tnum" on')
+        Row({ space: 18 }) {
+          ForEach(LocalParserProgress.STEP_LABELS, (label: string, index: number) => {
+            Column({ space: 6 }) {
+              this.localRebuildStepMark(index < progress.step, index === progress.step)
+              Text(label)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(index === progress.step ? this.accentColor() :
+                  (this.isReaderLoadingSurfaceDark() ? (index < progress.step ? '#AEB4BE' : '#858B94') :
+                    (index < progress.step ? '#777777' : '#999999')))
+                .maxLines(1)
+            }
+            .width(52)
+          }, (label: string): string => label)
+        }
+        .margin({ top: 14 })
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+
+      if (LocalParserUpgrader.hasPendingBesides(this.bookUrl)) {
+        Text('其余本地书正在后台提前整理，打开时不用再等')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.isReaderLoadingSurfaceDark() ? '#858B94' : '#999999')
+          .textAlign(TextAlign.Center)
+          .padding({ left: 32, right: 32 })
+          .margin({ bottom: 56 })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.readerLoadingSurfaceColor())
+  }
+
+  @Builder
+  localRebuildStepMark(done: boolean, current: boolean) {
+    Stack() {
+      if (done) {
+        Circle()
+          .width(16)
+          .height(16)
+          .fill(this.accentColor())
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(10)
+          .fontWeight(FontWeight.Bold)
+          .fontColor([this.readerLoadingSurfaceColor()])
+      } else {
+        Circle()
+          .width(13)
+          .height(13)
+          .fill(Color.Transparent)
+          .stroke(current ? this.accentColor() : (this.isReaderLoadingSurfaceDark() ? '#4A5060' : '#C8C2B6'))
+          .strokeWidth(1.6)
+        if (current) {
+          Circle()
+            .width(5)
+            .height(5)
+            .fill(this.accentColor())
+        }
+      }
+    }
+    .width(16)
+    .height(16)
+  }
+
   @Builder
   readerLoadingPanel() {
+    if (this.localRebuildDetailed && this.localRebuildProgress) {
+      this.readerLocalRebuildPanel(this.localRebuildProgress)
+    } else {
+      this.readerPlainLoadingPanel()
+    }
+  }
+
+  @Builder
+  readerPlainLoadingPanel() {
     Column() {
       LoadingProgress()
         .width(40)
