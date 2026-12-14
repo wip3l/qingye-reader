@@ -37,7 +37,7 @@ assert.equal(Text.nextTitle('  第十三章\n雨夜还书 '), '第十三章 雨�
 console.log('PASS: chapter-end text');
 
 // 接线
-assert.match(method('buildReaderPaginationCacheKey'), /readerChapterEndKeyIdentity\(\)/);
+assert.match(method('buildReaderPaginationCacheKey'), /readerChapterEndKeyIdentity\(chapterIndex\)/);
 assert.match(method('readerChapterEndKeyIdentity'), /'_end2'/, '本章说包进卡片后排法变了，键要换版本');
 assert.doesNotMatch(method('readerChapterEndKeyIdentity'), /readerTodayReadMs|readerAnnotations/,
   '会变的数字不进缓存键，否则取分页时键对不上');

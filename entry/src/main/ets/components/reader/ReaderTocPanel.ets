@@ -18,6 +18,7 @@ import { AppSpacing } from '../../theme/AppSpacing';
 import { ReaderMaterialPanel } from './ReaderFloatingMaterialBar';
 import { BookAnnotation, BookAnnotationStyles } from '../../model/reader/BookAnnotation';
 import { TocVolumeFold } from '../../core/reader/TocVolumeFold';
+import { BodyTocEntry } from '../../core/book/BodyChapterToc';
 
 /** 目录刷新的结果，由阅读页比对刷新前后的目录得出。 */
 export interface ReaderTocRefreshOutcome {
@@ -57,6 +58,29 @@ class TocChapterDataSource implements IDataSource {
 
   replace(chapters: BookChapter[]): void {
     this.chapters = chapters.slice();
+    for (const listener of this.listeners) listener.onDataReloaded();
+  }
+}
+
+/** 正文目录的行：按需建，目录可能有几千章。 */
+class BodyTocDataSource implements IDataSource {
+  private entries: BodyTocEntry[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  totalCount(): number { return this.entries.length; }
+  getData(index: number): BodyTocEntry { return this.entries[index]; }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    if (this.listeners.indexOf(listener) < 0) this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const index = this.listeners.indexOf(listener);
+    if (index >= 0) this.listeners.splice(index, 1);
+  }
+
+  replace(entries: BodyTocEntry[]): void {
+    this.entries = entries;
     for (const listener of this.listeners) listener.onDataReloaded();
   }
 }
@@ -135,6 +159,16 @@ export struct ReaderTocPanel {
   @Prop tocRuleHint: string = '';
   onOpenTocRules: () => void = (): void => {
   };
+  /** 目录规则按钮的说明（本地 TXT 是“目录规则”，其他书是“按正文分章”）和提示条上的按钮字。 */
+  tocRuleLabel: string = '目录规则';
+  tocRuleHintAction: string = '换个规则';
+  /** 正文目录（按正文分章开着时才有）：变了 bodyTocVersion 就加一，行从 bodyTocEntries() 取。 */
+  @Prop @Watch('onBodyTocChanged') bodyTocVersion: number = 0;
+  @Prop bodyTocCurrentIndex: number = -1;
+  bodyTocEntries: () => BodyTocEntry[] = (): BodyTocEntry[] => [];
+  bodyTocTitle: (entry: BodyTocEntry) => string = (entry: BodyTocEntry): string => entry.title;
+  onJumpToBodyEntry: (index: number) => void = (_index: number): void => {
+  };
   onDismissTocRuleHint: () => void = (): void => {
   };
   onShowBookmarkActions: (bookmark: Bookmark, globalX: number, globalY: number) => void =
@@ -153,6 +187,11 @@ export struct ReaderTocPanel {
   // 搜索“章”这类词会一次匹配整本目录，往下滑也只追加不回收：行要按需建，见 chapterDataSource。
   @State @Watch('onVisibleChaptersChanged') private visibleChapters: BookChapter[] = [];
   private chapterDataSource: TocChapterDataSource = new TocChapterDataSource();
+  private bodyTocDataSource: BodyTocDataSource = new BodyTocDataSource();
+  @State private bodyTocCount: number = 0;
+  /** 开着正文目录时临时看书源目录。 */
+  @State private showSourceToc: boolean = false;
+  private bodyTocScroller: ListScroller = new ListScroller();
   @State private windowStart: number = 0;
   @State private quickJumpArmed: boolean = false;
   @State private quickJumpInputVisible: boolean = false;
@@ -204,6 +243,7 @@ export struct ReaderTocPanel {
   private positionRequestSerial: number = 0;
 
   aboutToAppear(): void {
+    this.onBodyTocChanged();
     const controller = this.controller;
     if (controller) {
       controller.showTocTab = (): void => this.selectTocTab();
@@ -1277,7 +1317,11 @@ export struct ReaderTocPanel {
 
       if (this.tab === 0) {
         this.tocSummary()
-        this.chapterList()
+        if (this.showsBodyToc()) {
+          this.bodyTocList()
+        } else {
+          this.chapterList()
+        }
       } else if (this.tab === 1) {
         this.bookmarkSummary()
         this.bookmarkList()
@@ -1421,7 +1465,7 @@ export struct ReaderTocPanel {
           ImmersiveBackButton({
             icon: $r('sys.symbol.ruler'),
             iconOffsetX: 0,
-            iconColor: this.tocRuleHint ? this.accentColor : this.textColor,
+            iconColor: this.tocRuleHint || this.bodyTocCount > 0 ? this.accentColor : this.textColor,
             darkMode: this.dark,
             buttonSize: 34,
             containerWidth: 34,
@@ -1429,7 +1473,7 @@ export struct ReaderTocPanel {
             startInset: 0,
             materialScale: 0.7,
             compactLayout: true,
-            accessibilityLabel: '目录规则',
+            accessibilityLabel: this.tocRuleLabel,
             onBack: () => this.onOpenTocRules()
           })
             .margin({ left: AppSpacing.MD })
@@ -1477,7 +1521,7 @@ export struct ReaderTocPanel {
             .fontSize(AppFontSize.CAPTION)
             .fontColor(this.dark ? '#F2B766' : '#8A4500')
             .layoutWeight(1)
-          Text('换个规则')
+          Text(this.tocRuleHintAction)
             .fontSize(AppFontSize.CAPTION)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.accentColor)
@@ -1494,6 +1538,18 @@ export struct ReaderTocPanel {
         .padding({ left: AppSpacing.MD, right: AppSpacing.SM, top: AppSpacing.SM, bottom: AppSpacing.SM })
         .borderRadius(12)
         .backgroundColor(this.dark ? '#3A2C1A' : '#FFF3E6')
+      }
+
+      if (this.bodyTocCount > 0 && !this.isSearchActive()) {
+        Row() {
+          this.bodyTocSegment(`正文目录 ${this.bodyTocCount}`, !this.showSourceToc, false)
+          this.bodyTocSegment(`书源目录 ${this.chapterCountText()}`, this.showSourceToc, true)
+        }
+        .width('100%')
+        .height(34)
+        .padding(AppSpacing.XXS)
+        .borderRadius(17)
+        .backgroundColor(ThemeRuntime.softFillColor(this.dark))
       }
 
       if (this.searchVisible) {
@@ -1544,6 +1600,103 @@ export struct ReaderTocPanel {
     .width('100%')
     .padding({ left: AppSpacing.XXL, right: AppSpacing.XL, top: AppSpacing.XL, bottom: AppSpacing.MD })
     .alignItems(HorizontalAlign.Start)
+  }
+
+  private showsBodyToc(): boolean {
+    return this.bodyTocCount > 0 && !this.showSourceToc && !this.isSearchActive();
+  }
+
+  private chapterCountText(): string {
+    return `${Math.max(this.chapters.length, this.databaseChapterCount)}`;
+  }
+
+  onBodyTocChanged(): void {
+    const entries = this.bodyTocEntries();
+    this.bodyTocCount = entries.length;
+    this.bodyTocDataSource.replace(entries);
+    if (entries.length === 0) this.showSourceToc = false;
+  }
+
+  private scrollBodyTocToCurrent(): void {
+    const index = this.bodyTocCurrentIndex;
+    if (index < 0 || index >= this.bodyTocCount) return;
+    setTimeout((): void => {
+      this.bodyTocScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
+    }, 0);
+  }
+
+  @Builder
+  bodyTocSegment(label: string, selected: boolean, source: boolean) {
+    Text(label)
+      .fontSize(AppFontSize.CAPTION)
+      .fontWeight(selected ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(selected ? this.textColor : this.subTextColor)
+      .textAlign(TextAlign.Center)
+      .layoutWeight(1)
+      .height(30)
+      .borderRadius(15)
+      .backgroundColor(selected ? this.solidPanelColor : Color.Transparent)
+      .onClick(() => {
+        if (this.showSourceToc === source) return;
+        this.showSourceToc = source;
+        if (!source) this.scrollBodyTocToCurrent();
+      })
+  }
+
+  private bodyTocMeta(entry: BodyTocEntry): string {
+    if (entry.uncached) return '未缓存，先用书源章名';
+    if (entry.sourceCount > 1) {
+      return `合并书源第 ${entry.sourceIndex + 1}–${entry.sourceIndex + entry.sourceCount} 章`;
+    }
+    if (entry.split) return `拆自书源第 ${entry.sourceIndex + 1} 章`;
+    return '';
+  }
+
+  @Builder
+  bodyTocList() {
+    List({ space: 0, scroller: this.bodyTocScroller }) {
+      LazyForEach(this.bodyTocDataSource, (entry: BodyTocEntry, index: number) => {
+        ListItem() {
+          Row({ space: AppSpacing.MD }) {
+            Text(index === this.bodyTocCurrentIndex ? '•' : '·')
+              .fontSize(index === this.bodyTocCurrentIndex ? 22 : 18)
+              .fontColor(index === this.bodyTocCurrentIndex ? this.accentColor : this.subTextColor)
+              .width(18)
+              .textAlign(TextAlign.Center)
+            Column({ space: 2 }) {
+              Text(this.bodyTocTitle(entry))
+                .fontSize(entry.volume ? AppFontSize.BODY : AppFontSize.BODY_LARGE)
+                .fontWeight(index === this.bodyTocCurrentIndex || entry.volume ? FontWeight.Medium : FontWeight.Regular)
+                .fontColor(index === this.bodyTocCurrentIndex ? this.accentColor :
+                  (entry.uncached || entry.volume ? this.subTextColor : this.textColor))
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              if (this.bodyTocMeta(entry)) {
+                Text(this.bodyTocMeta(entry))
+                  .fontSize(AppFontSize.MICRO)
+                  .fontColor(this.subTextColor)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .padding({ left: AppSpacing.LG, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
+          .backgroundColor(index === this.bodyTocCurrentIndex ? this.selectedColor : Color.Transparent)
+          .border({ width: { bottom: 0.5 }, color: ThemeRuntime.softFillColor(this.dark) })
+          .onClick(() => this.onJumpToBodyEntry(index))
+        }
+      }, (entry: BodyTocEntry, index: number) =>
+        `${this.bodyTocVersion}_${index}_${entry.sourceIndex}_${entry.head}_${entry.title}`)
+    }
+    .cachedCount(8)
+    .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    .width('100%')
+    .layoutWeight(1)
+    .scrollBar(BarState.Auto)
+    .onAppear(() => this.scrollBodyTocToCurrent())
   }
 
   @Builder

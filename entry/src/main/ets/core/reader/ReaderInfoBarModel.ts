@@ -388,6 +388,11 @@ export class ReaderInfoBarContext {
   doublePage: boolean = false;
   /** 停在书封扉页：页眉页脚不显示任何内容。 */
   frontPage: boolean = false;
+  /** 按正文分章时正文目录里的序号和章数（-1 表示没开，章序号按书源目录）。 */
+  bodyChapterIndex: number = -1;
+  bodyChapterCount: number = 0;
+  /** 按正文分章时这一章由几个书源章节合成或从书源章节里拆出：页码对不上，改显示全书百分比。 */
+  pageAsPercent: boolean = false;
   timeText: string = '';
   /** 电量百分比；小于 0 表示读取不到。 */
   batteryPercent: number = -1;
@@ -400,11 +405,17 @@ export class ReaderInfoBarText {
     const chapterCount = Math.max(1, context.chapterCount);
     const chapterIndex = Math.max(0, Math.min(context.chapterIndex, chapterCount - 1));
     const bookName = context.bookName || '未命名书籍';
+    if (context.pageAsPercent && (item === ReaderInfoItem.PAGE || item === ReaderInfoItem.PAGES_LEFT ||
+      item === ReaderInfoItem.CHAPTER_PERCENT || item === ReaderInfoItem.PAGE_BOOK_PERCENT)) {
+      return ReaderInfoBarText.of(ReaderInfoItem.BOOK_PERCENT, context);
+    }
+    const shownIndex = context.bodyChapterIndex >= 0 ? context.bodyChapterIndex : chapterIndex;
+    const shownCount = context.bodyChapterIndex >= 0 ? Math.max(1, context.bodyChapterCount) : chapterCount;
     if (item === ReaderInfoItem.BOOK) return bookName;
     if (item === ReaderInfoItem.AUTHOR) return context.author;
     if (item === ReaderInfoItem.CHAPTER_TITLE) return context.chapterTitle;
     if (item === ReaderInfoItem.CHAPTER_INDEX_TITLE) {
-      return context.chapterCount <= 0 ? bookName : `${chapterIndex + 1}/${chapterCount} ${context.chapterTitle}`;
+      return context.chapterCount <= 0 ? bookName : `${shownIndex + 1}/${shownCount} ${context.chapterTitle}`;
     }
     if (item === ReaderInfoItem.BOOK_CHAPTER) {
       return context.chapterTitle ? `${bookName} · ${context.chapterTitle}` : bookName;
@@ -425,7 +436,7 @@ export class ReaderInfoBarText {
       if (context.pageCountPending && context.chapterProgressRatio < 0) return '…';
       return `${Math.round(ReaderInfoBarText.chapterPercent(context))}%`;
     }
-    if (item === ReaderInfoItem.CHAPTER_PROGRESS) return `${chapterIndex + 1}/${chapterCount} 章`;
+    if (item === ReaderInfoItem.CHAPTER_PROGRESS) return `${shownIndex + 1}/${shownCount} 章`;
     if (item === ReaderInfoItem.BOOK_PERCENT) {
       if (context.pageCountPending && context.chapterProgressRatio < 0) return '…';
       return `${ReaderInfoBarText.bookPercent(context).toFixed(1)}%`;

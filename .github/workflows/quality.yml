@@ -108,6 +108,7 @@ jobs:
       - run: node --experimental-strip-types scripts/reader-punctuation-squeeze-check.mjs
       - run: node --experimental-strip-types scripts/reader-front-page-check.mjs
       - run: node --experimental-strip-types scripts/reader-chapter-end-check.mjs
+      - run: node --experimental-strip-types scripts/body-chapter-toc-check.mjs
       - run: node --experimental-strip-types scripts/reader-word-segment-check.mjs
       - run: node --experimental-strip-types scripts/reader-image-viewer-check.mjs
       - run: node --experimental-strip-types scripts/epub-fixed-layout-check.mjs

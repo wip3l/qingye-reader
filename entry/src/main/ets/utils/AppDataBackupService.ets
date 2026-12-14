@@ -362,7 +362,8 @@ export class AppDataBackupService {
     'crash_reports': '本机崩溃记录',
     'reader_open_snapshots': '缓存',
     'sync_settings_history': '云同步设置历史，跟账号走',
-    'builtin_ornaments': '内置主题摆件的图，随时从安装包里重新解出来'
+    'builtin_ornaments': '内置主题摆件的图，随时从安装包里重新解出来',
+    'body_toc': '按正文分章的扫描记录，打开时会重新扫描'
   };
 
   private static readonly PROGRESS_VARIABLE_KEYS: string[] = [

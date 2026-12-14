@@ -229,6 +229,9 @@ import { ReaderCacheDialogContent } from '../components/reader/ReaderCacheDialog
 import { ReaderTxtCharsetDialogContent, ReaderTxtCharsets } from '../components/reader/ReaderTxtCharsetDialogContent';
 import { ReaderTxtTocRuleDialogContent } from '../components/reader/ReaderTxtTocRuleDialogContent';
 import { TxtTocRules } from '../core/book/TxtTocRules';
+import { ReaderBodyTocDialogContent } from '../components/reader/ReaderBodyTocDialogContent';
+import { BodyChapterScan, BodyChapterStart, BodyChapterToc, BodyTitleTest, BodyTocEntry } from '../core/book/BodyChapterToc';
+import { BodyChapterTocService, BodyTocState } from '../core/book/BodyChapterTocService';
 import { TxtTocRuleStore } from '../utils/TxtTocRuleStore';
 import { ReaderLayoutElementSettingsPanel } from '../components/reader/ReaderLayoutElementSettingsPanel';
 import { ReaderMenuSlotPicker, readerMenuSlotBaseIcon } from '../components/reader/ReaderMenuSlotPicker';
@@ -601,6 +604,13 @@ struct ReadBookPage {
   @State txtTocRuleMenuLabel: string = '智能识别';
   // 关掉“目录可能切错了”提示后改它，让目录面板重新取提示文字。
   @State txtTocRuleHintRevision: number = 0;
+  /** 按正文分章：正文目录（没开时为空）和它的版本号；扫描结果和章名位置不进界面状态。 */
+  @State readerBodyTocEntries: BodyTocEntry[] = [];
+  @State readerBodyTocVersion: number = 0;
+  @State @Watch('onSystemDialogFlagChanged') showBodyTocDialog: boolean = false;
+  private bodyTocDialogSession: SystemDialogSession = new SystemDialogSession();
+  private readerBodyTocState: BodyTocState | null = null;
+  private readerBodyTocHeadOffsetCache: Map<string, number[]> = new Map<string, number[]>();
   @State @Watch('restoreReaderKeyboardFocus') showReaderCommentPanel: boolean = false;
   @State readerCommentPanelTitle: string = '段评';
   @State readerCommentPanelUrl: string = '';
@@ -2030,6 +2040,10 @@ struct ReadBookPage {
       if (!this.txtTocRuleApplying) this.showTxtTocRuleDialog = false;
       return true;
     }
+    if (this.showBodyTocDialog) {
+      this.showBodyTocDialog = false;
+      return true;
+    }
     if (this.showTapZoneSettings) {
       this.showTapZoneSettings = false;
       return true;
@@ -2616,6 +2630,7 @@ struct ReadBookPage {
       this.initializeReaderComicMode();
       this.syncReaderReplaceBookState();
       await this.initializeReaderTextConvert();
+      await this.loadReaderBodyTocOnOpen();
       // 书封扉页的封面：没读过的书一打开就停在扉页，稍等一下封面（多半已在书架缓存里），免得先闪首字色块。
       this.readerFrontCoverPath = '';
       this.readerFrontFramePath = '';
@@ -6730,11 +6745,32 @@ struct ReadBookPage {
           this.jumpToBookmark(bookmark);
         },
         onRefreshToc: (): Promise<ReaderTocRefreshOutcome> => this.refreshTocFromPanel(),
-        showTocRuleButton: this.canSelectTxtCharset(),
-        tocRuleHint: this.readerTocRuleHint(),
-        onOpenTocRules: (): void => this.openTxtTocRuleDialog(),
+        showTocRuleButton: this.canSelectTxtCharset() || (this.chapters.length > 0 && !this.isReaderComicModeActive()),
+        tocRuleLabel: this.canSelectTxtCharset() ? '目录规则' : '按正文分章',
+        tocRuleHintAction: this.canSelectTxtCharset() ? '换个规则' : '按正文分章',
+        tocRuleHint: this.canSelectTxtCharset() ? this.readerTocRuleHint() :
+          (this.readerBodyTocVersion >= 0 ? this.readerBodyTocRuleHint() : ''),
+        onOpenTocRules: (): void => this.openReaderBodyTocDialog(),
         onDismissTocRuleHint: (): void => {
-          this.dismissReaderTocRuleHint();
+          if (this.canSelectTxtCharset()) {
+            this.dismissReaderTocRuleHint();
+          } else {
+            this.dismissReaderBodyTocHint();
+          }
+        },
+        bodyTocVersion: this.readerBodyTocVersion,
+        bodyTocCurrentIndex: this.readerBodyTocVersion >= 0 && this.showToc ? this.readerBodyTocCurrentIndex() : -1,
+        bodyTocEntries: (): BodyTocEntry[] => this.readerBodyTocEntries,
+        bodyTocTitle: (entry: BodyTocEntry): string => this.readerBodyTocTitleText(entry.title),
+        onJumpToBodyEntry: (index: number): void => {
+          this.showToc = false;
+          this.showMenu = false;
+          const entry = index >= 0 && index < this.readerBodyTocEntries.length ? this.readerBodyTocEntries[index] : null;
+          if (entry && MixedVideoChapter.isMixedVideo(this.book, this.chapters[entry.sourceIndex])) {
+            this.openMixedVideoChapter(entry.sourceIndex);
+            return;
+          }
+          this.jumpToReaderBodyTocEntry(index);
         },
         onLoadBookmarks: (): void => {
           this.loadBookmarks();
@@ -6931,6 +6967,7 @@ struct ReadBookPage {
   onSystemDialogFlagChanged(): void {
     if (!this.showTxtCharsetDialog) this.txtCharsetDialogSession.close(this.getUIContext());
     if (!this.showTxtTocRuleDialog) this.txtTocRuleDialogSession.close(this.getUIContext());
+    if (!this.showBodyTocDialog) this.bodyTocDialogSession.close(this.getUIContext());
     if (!this.showReaderCacheDialog) this.readerCacheDialogSession.close(this.getUIContext());
     if (!this.showReaderChapterCacheDialog) this.chapterCacheDialogSession.close(this.getUIContext());
     if (!this.showTapZoneSettings) this.tapZoneDialogSession.close(this.getUIContext());
@@ -9977,6 +10014,309 @@ struct ReadBookPage {
       ReaderTextConvertRuntime.convertNow(replaced) : replaced;
   }
 
+  // ---- 按正文分章（只改本机显示：书源目录、缓存、进度、书签和同步都还按书源章节） ----
+
+  readerBodyTocActive(): boolean {
+    return this.readerBodyTocState !== null && !this.isReaderComicModeActive();
+  }
+
+  /** 正文目录里显示的章名：和书源章名一样做标题替换、简繁转换。 */
+  readerBodyTocTitleText(title: string): string {
+    const replaced = ReaderReplaceRuleStore.applyTitleCached(title, this.readerReplaceRules, this.book);
+    return this.readerTextConvertRevision >= 0 && this.isReaderTextConvertActive() ?
+      ReaderTextConvertRuntime.convertNow(replaced) : replaced;
+  }
+
+  readerBodyTocTitleTest(): BodyTitleTest {
+    const state = this.readerBodyTocState;
+    if (!state || !state.resolved) return (_raw: string, _candidate: string): boolean => false;
+    return BodyChapterTocService.titleTest(state.resolved);
+  }
+
+  /** 章首排的章名：null 表示照书源章名，'' 表示接着上一章、章首不排章名。 */
+  readerBodyTocHeading(chapterIndex: number): string | null {
+    if (!this.readerBodyTocActive()) return null;
+    const result = this.readerBodyTocState!.result;
+    this.readerBodyTocScanLoaded(chapterIndex);
+    const start = chapterIndex >= 0 && chapterIndex < result.starts.length ? result.starts[chapterIndex] :
+      BodyChapterStart.SOURCE;
+    if (start === BodyChapterStart.CONTINUE) return '';
+    if (start !== BodyChapterStart.PROMOTE) return null;
+    const entry = result.entries[BodyChapterToc.entryOfSource(result, chapterIndex)];
+    return entry && entry.sourceIndex === chapterIndex ? this.readerBodyTocTitleText(entry.title) : null;
+  }
+
+  /** 排章首时要从正文里去掉的章名行（扫描时的序号），-1 表示不去。 */
+  readerBodyTocStripOrdinal(chapterIndex: number): number {
+    const state = this.readerBodyTocState;
+    if (!state || chapterIndex < 0 || chapterIndex >= state.scans.length) return -1;
+    const scan = state.scans[chapterIndex];
+    const start = state.result.starts[chapterIndex];
+    if (!scan || scan.leading || start === BodyChapterStart.SOURCE) return -1;
+    const kept = BodyChapterToc.keptHeads(scan);
+    return kept.length > 0 ? kept[0] : -1;
+  }
+
+  /** 章内其余的正文章名按标题样式排。 */
+  readerBodyTocHeadingHints(chapterIndex: number): ReaderV2HeadingHint[] {
+    const state = this.readerBodyTocState;
+    if (!this.readerBodyTocActive() || !state || chapterIndex < 0 || chapterIndex >= state.scans.length) return [];
+    const scan = state.scans[chapterIndex];
+    if (!scan) return [];
+    const skip = this.readerBodyTocStripOrdinal(chapterIndex);
+    const hints: ReaderV2HeadingHint[] = [];
+    for (const ordinal of BodyChapterToc.keptHeads(scan)) {
+      if (ordinal === skip) continue;
+      hints.push(new ReaderV2HeadingHint(1, this.readerBodyTocTitleText(scan.heads[ordinal])));
+    }
+    return hints;
+  }
+
+  /** 排版正文里各章名行的位置（按章和正文记住几份）。 */
+  readerBodyTocHeadOffsets(chapterIndex: number, source: string): number[] {
+    const state = this.readerBodyTocState;
+    if (!state || !source || chapterIndex < 0 || chapterIndex >= state.scans.length) return [];
+    const scan = state.scans[chapterIndex];
+    if (!scan || scan.heads.length === 0) return [];
+    const key = `${this.readerBodyTocVersion}|${chapterIndex}|${source.length}|${this.readerPaginationSourceHash(source)}`;
+    const cached = this.readerBodyTocHeadOffsetCache.get(key);
+    if (cached) return cached;
+    // 排版正文里的章名做过简繁转换，按转换后的章名找。
+    const heads = new BodyChapterScan();
+    heads.heads = scan.heads.map((head: string): string => this.readerBodyTocTitleText(head));
+    heads.chars = scan.chars;
+    const offsets = BodyChapterToc.locateHeads(source, heads, this.readerBodyTocTitleTest());
+    if (this.readerBodyTocHeadOffsetCache.size >= 6) this.readerBodyTocHeadOffsetCache.clear();
+    this.readerBodyTocHeadOffsetCache.set(key, offsets);
+    return offsets;
+  }
+
+  /** 第 chapterIndex 章 offset 处所在的正文目录项序号；没开时 -1。 */
+  readerBodyTocEntryAt(chapterIndex: number, source: string, offset: number): number {
+    if (!this.readerBodyTocActive()) return -1;
+    return BodyChapterToc.entryAt(this.readerBodyTocState!.result, chapterIndex,
+      this.readerBodyTocHeadOffsets(chapterIndex, source), offset);
+  }
+
+  /** 当前读到的位置在本章排版正文里的偏移。 */
+  readerBodyTocCurrentOffset(): number {
+    if (this.isReaderNovelContinuousScrollModeActive()) {
+      const visible = this.readerContinuousV2FirstVisibleSourceOffset();
+      if (visible >= 0) return visible;
+    }
+    return Math.max(0, this.getPageStartOffset(this.currentPageIndex));
+  }
+
+  /** 目录面板里高亮的正文目录项。 */
+  readerBodyTocCurrentIndex(): number {
+    if (!this.readerBodyTocActive() || this.readerBodyTocEntries.length === 0) return -1;
+    return this.readerBodyTocEntryAt(this.currentChapterIndex, this.pagedContentText,
+      this.readerBodyTocCurrentOffset());
+  }
+
+  applyReaderBodyTocToInfoBar(context: ReaderInfoBarContext, chapterIndex: number, source: string,
+    offset: number): void {
+    const index = this.readerBodyTocEntryAt(chapterIndex, source, offset);
+    const entries = this.readerBodyTocState?.result.entries || [];
+    if (index < 0 || index >= entries.length) return;
+    const entry = entries[index];
+    context.chapterTitle = this.readerBodyTocTitleText(entry.title);
+    context.bodyChapterIndex = index;
+    context.bodyChapterCount = entries.length;
+    context.pageAsPercent = entry.sourceCount > 1 || entry.split;
+  }
+
+  /** 下一章接着这一章（合并）：章末不放卡片。 */
+  readerBodyTocNextContinues(chapterIndex: number): boolean {
+    if (!this.readerBodyTocActive()) return false;
+    const starts = this.readerBodyTocState!.result.starts;
+    return chapterIndex + 1 < starts.length && starts[chapterIndex + 1] === BodyChapterStart.CONTINUE;
+  }
+
+  /**
+   * 读到一章正文时补扫：它可能和前后章合并或自己拆开。扫完重排正文目录，已排好的章节不动，翻到时按新目录排。
+   */
+  readerBodyTocScanLoaded(chapterIndex: number): void {
+    const state = this.readerBodyTocState;
+    if (!state || !state.resolved || chapterIndex < 0 || chapterIndex >= state.scans.length ||
+      state.scans[chapterIndex] || chapterIndex >= this.chapters.length) return;
+    const chapter = this.chapters[chapterIndex];
+    if (BookChapter.isVideoChapter(chapter)) return;
+    const raw = this.readerEngine().getCachedContent(chapterIndex);
+    if (!raw) return;
+    const scan = BodyChapterTocService.scanText(state.resolved, raw, chapter.title || '');
+    state.scans[chapterIndex] = scan;
+    state.result = BodyChapterToc.build(BodyChapterTocService.titlesOf(this.chapters), state.scans,
+      BodyChapterTocService.passThroughOf(this.chapters));
+    this.readerBodyTocVersion++;
+    this.readerBodyTocEntries = state.result.entries;
+    BodyChapterTocService.remember(getContext(this), this.bookUrl, state.ruleSignature, chapter, raw.length, scan);
+  }
+
+  /** 打开书：开着正文目录时先用记住的扫描结果（最多补扫几章），其余在后台补齐后重排当前章。 */
+  async loadReaderBodyTocOnOpen(): Promise<void> {
+    this.readerBodyTocState = null;
+    this.readerBodyTocEntries = [];
+    this.readerBodyTocVersion++;
+    this.readerBodyTocHeadOffsetCache.clear();
+    const book = this.book;
+    if (!book || !BodyChapterTocService.enabled(book) || this.chapters.length === 0) return;
+    const serial = this.bookLoadSerial;
+    const chapters = this.chapters;
+    const ref = BodyChapterTocService.ruleRef(book);
+    try {
+      const state = await BodyChapterTocService.build(getContext(this), book, chapters, ref, null,
+        (): boolean => serial !== this.bookLoadSerial, 6, false);
+      if (!state || serial !== this.bookLoadSerial) return;
+      this.readerBodyTocState = state;
+      this.readerBodyTocEntries = state.result.entries;
+      this.readerBodyTocVersion++;
+      if (state.skipped === 0) return;
+      BodyChapterTocService.build(getContext(this), book, chapters, ref, null,
+        (): boolean => serial !== this.bookLoadSerial).then((full: BodyTocState | null): void => {
+        if (!full || serial !== this.bookLoadSerial || this.chapters !== chapters ||
+          !BodyChapterTocService.enabled(this.book)) return;
+        this.applyReaderBodyTocState(full);
+      }).catch((error: Error): void => {
+        console.warn('补扫正文章名失败:', error);
+      });
+    } catch (error) {
+      console.warn('读取正文目录失败:', error);
+    }
+  }
+
+  openReaderBodyTocDialog(): void {
+    if (!this.book || this.chapters.length === 0) return;
+    if (this.canSelectTxtCharset()) {
+      // 本地 TXT 本来就按正文分章，换目录规则就是重新分章。
+      this.openTxtTocRuleDialog();
+      return;
+    }
+    this.showReaderActionMenu = false;
+    this.showBodyTocDialog = true;
+    this.bodyTocDialogSession.open(this.getUIContext(), (): void => {
+      this.readerBodyTocDialogContent();
+    }, {
+      autoCancel: false,
+      maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+      warnTag: '显示按正文分章弹窗失败:'
+    });
+  }
+
+  @Builder
+  readerBodyTocDialogContent() {
+    ReaderBodyTocDialogContent({
+      book: this.book,
+      chapters: this.chapters,
+      listHeight: Math.min(260, Math.max(120, this.pageViewHeight - 600)),
+      onApply: async (ref: string, state: BodyTocState): Promise<void> => {
+        await this.setReaderBodyTocEnabled(ref, state);
+        this.showBodyTocDialog = false;
+        HdsFeedback.showToast(`已按正文分章，共 ${state.result.entries.length} 章`);
+      },
+      onDisable: async (): Promise<void> => {
+        await this.setReaderBodyTocEnabled('', null);
+        this.showBodyTocDialog = false;
+        HdsFeedback.showToast('已改回书源目录');
+      },
+      onClose: (): void => {
+        this.showBodyTocDialog = false;
+      }
+    })
+  }
+
+  async setReaderBodyTocEnabled(ref: string, state: BodyTocState | null): Promise<void> {
+    const book = this.book;
+    if (!book) return;
+    await BodyChapterTocService.setEnabled(book, state !== null, ref);
+    this.applyReaderBodyTocState(state);
+  }
+
+  /** 换上（或去掉）正文目录，当前章按新章首重排，停在原来读到的那段字。 */
+  applyReaderBodyTocState(state: BodyTocState | null): void {
+    const previousSource = this.pagedContentText;
+    const previousOffset = previousSource && this.hasPagedReaderArea() ? this.getReaderStableReflowOffset() : -1;
+    this.readerBodyTocState = state;
+    this.readerBodyTocEntries = state ? state.result.entries : [];
+    this.readerBodyTocVersion++;
+    this.readerBodyTocHeadOffsetCache.clear();
+    this.readerPaginationCache.clear();
+    this.adjacentPaginationPreloadSerial++;
+    this.pageTurnPreviewKey = '';
+    this.pageTurnPreviewLoadingKey = '';
+    if (!this.book || this.chapters.length === 0 || this.isReaderComicModeActive()) return;
+    const processed = this.content;
+    if (!processed) return;
+    const nextSource = this.buildPagedSourceText(this.currentChapterIndex, processed);
+    if (nextSource === previousSource) return;
+    const restoreOffset = previousOffset >= 0 ?
+      BodyChapterToc.mapOffsetBySnippet(previousSource, previousOffset, nextSource) : 0;
+    this.pendingRestorePageIndex = -1;
+    this.readerTypographyRestoreOffset = restoreOffset;
+    this.invalidateReaderTypographyLayout();
+    this.refreshReaderTextRender();
+    this.paginateContent(processed, this.currentChapterIndex);
+    if (this.hasPagedReaderArea() && this.pagedContentText) {
+      this.currentPageIndex = this.normalizeReaderSpreadPageIndex(this.findPageIndexByOffset(restoreOffset));
+      this.syncCurrentPageText();
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
+    }
+    this.preloadNextChapterPaginationLater();
+    this.preloadPreviousChapterPaginationLater();
+    this.saveReadingProgress();
+  }
+
+  /** 跳到正文目录第 index 项；从章中间开始的项按章名行定位。 */
+  async jumpToReaderBodyTocEntry(index: number): Promise<boolean> {
+    const state = this.readerBodyTocState;
+    if (!state || index < 0 || index >= state.result.entries.length) return false;
+    const entry = state.result.entries[index];
+    const promoted = state.result.starts[entry.sourceIndex] === BodyChapterStart.PROMOTE &&
+      BodyChapterToc.entryOfSource(state.result, entry.sourceIndex) === index;
+    if (entry.head < 0 || promoted) {
+      await this.jumpToReaderPositionKeepingTts(entry.sourceIndex, 0);
+      return true;
+    }
+    const chapterIndex = entry.sourceIndex;
+    return await this.runReaderMenuJump(chapterIndex, (): Promise<boolean> =>
+      this.performReaderQuickJump(chapterIndex, -1, -1, false, false, (source: string): number =>
+        BodyChapterToc.entryOffset(entry, this.readerBodyTocHeadOffsets(chapterIndex, source))));
+  }
+
+  /** 菜单里的上一章、下一章：开着正文目录时按正文章节走。 */
+  async jumpToAdjacentBodyTocEntry(direction: number): Promise<boolean> {
+    const current = this.readerBodyTocCurrentIndex();
+    if (current < 0) return false;
+    const target = current + (direction > 0 ? 1 : -1);
+    const entries = this.readerBodyTocState?.result.entries || [];
+    if (target < 0 || target >= entries.length) return true;
+    return await this.jumpToReaderBodyTocEntry(target);
+  }
+
+  readerBodyTocRuleHint(): string {
+    const book = this.book;
+    if (!book || this.readerBodyTocActive() || this.canSelectTxtCharset() || this.isReaderComicModeActive() ||
+      book.getVariable(BodyChapterTocService.HINT_DISMISSED_KEY) === '1') return '';
+    const index = this.currentChapterIndex;
+    const title = this.chapters[index]?.title || '';
+    const next = this.chapters[index + 1]?.title || '';
+    if (BodyChapterToc.looksLikePart(title) || BodyChapterToc.looksLikePart(next)) {
+      return '书源把一章分成了几段，可以按正文分章合并起来';
+    }
+    return '';
+  }
+
+  dismissReaderBodyTocHint(): void {
+    const book = this.book;
+    if (!book) return;
+    book.putVariable(BodyChapterTocService.HINT_DISMISSED_KEY, '1');
+    this.readerBodyTocVersion++;
+    AppDatabase.getInstance().updateBook(book, false).catch((error: Error): void => {
+      console.warn('保存正文目录提示状态失败:', error);
+    });
+  }
+
   readerPreparedContentKey(content: string, chapterIndex: number): string {
     return ReaderPreparedContentCache.key(this.bookUrl, chapterIndex, content, this.readerContentHash(content),
       this.readerReplaceRules.length, this.readerReplaceRulesUpdateTime,
@@ -10466,8 +10806,13 @@ struct ReadBookPage {
   /** 章末卡片的内容；关着或漫画时返回 null。source 是这一章的完整正文（翻页模式是分页用的源文本）。 */
   readerChapterEndSpecFor(chapterIndex: number, source: string): ReaderChapterEndSpec | null {
     if (!this.readerChapterEndEnabled || !this.book || this.isReaderComicModeActive() || chapterIndex < 0) return null;
+    // 按正文分章时下一章接着这一章：两章读起来是一章，中间不放章末卡片。
+    if (this.readerBodyTocNextContinues(chapterIndex)) return null;
     const spec = new ReaderChapterEndSpec();
-    const title = this.getChapterTitle(chapterIndex);
+    const bodyEnd = this.readerBodyTocEntryAt(chapterIndex, source, source.length);
+    const bodyEntries = this.readerBodyTocState?.result.entries || [];
+    const title = bodyEnd >= 0 && bodyEnd < bodyEntries.length ?
+      this.readerBodyTocTitleText(bodyEntries[bodyEnd].title) : this.getChapterTitle(chapterIndex);
     spec.headLabel = ReaderChapterEndText.headLabel(title);
     spec.percentText = ReaderChapterEndText.bookPercent(chapterIndex, this.chapters.length);
     spec.words = this.readerChapterWordCount(chapterIndex, source, title);
@@ -10478,7 +10823,8 @@ struct ReadBookPage {
     }
     spec.highlights = highlights;
     if (chapterIndex + 1 < this.chapters.length) {
-      spec.nextTitle = ReaderChapterEndText.nextTitle(this.getChapterTitle(chapterIndex + 1));
+      const bodyNext = this.readerBodyTocHeading(chapterIndex + 1);
+      spec.nextTitle = ReaderChapterEndText.nextTitle(bodyNext ? bodyNext : this.getChapterTitle(chapterIndex + 1));
       spec.nextWords = ChapterWordCounts.countOf(this.chapters[chapterIndex + 1], this.book.bookUrl);
     } else {
       spec.endText = ReaderChapterEndText.endOfBook(this.book.origin === 'local');
@@ -10500,8 +10846,9 @@ struct ReadBookPage {
   }
 
   /** 分页缓存键里章末卡片那一段：只看开关，卡片里的数字变了原地重建，不重排。 */
-  readerChapterEndKeyIdentity(): string {
-    return this.readerChapterEndEnabled && !this.isReaderComicModeActive() ? '_end2' : '';
+  readerChapterEndKeyIdentity(chapterIndex: number = -1): string {
+    if (!this.readerChapterEndEnabled || this.isReaderComicModeActive()) return '';
+    return this.readerBodyTocNextContinues(chapterIndex) ? '_end2c' : '_end2';
   }
 
   /** 数字变了：按原位置重建这一页的章末卡片。 */
@@ -10616,6 +10963,10 @@ struct ReadBookPage {
       this.fillPagedReaderInfoProgress(context);
       this.applyReaderFrontPageToInfoBar(context, context.chapterIndex, this.currentPageIndex);
     }
+    if (this.readerBodyTocState) {
+      this.applyReaderBodyTocToInfoBar(context, context.chapterIndex, this.pagedContentText,
+        this.readerBodyTocCurrentOffset());
+    }
     context.timeText = this.readerInfoTimeText;
     context.batteryPercent = this.readerInfoBatteryPercent;
     return context;
@@ -10713,6 +11064,10 @@ struct ReadBookPage {
         context.chapterProgressRatio = chapterSource && end > 0 && end < chapterSource.length ?
           end / chapterSource.length : -1;
       }
+      if (this.readerBodyTocState) {
+        this.applyReaderBodyTocToInfoBar(context, chapterIndex, this.pagedContentText,
+          Math.max(0, this.getPageStartOffset(pageIndex)));
+      }
       return context;
     }
     context.chapterIndex = chapterIndex;
@@ -10728,6 +11083,11 @@ struct ReadBookPage {
     if (pagination && context.pageCountPending && pageIndex < pagination.ends.length) {
       const end = pagination.ends[pageIndex];
       if (end > 0 && end < source.length) context.chapterProgressRatio = end / source.length;
+    }
+    if (this.readerBodyTocState) {
+      const start = pagination && pageIndex > 0 && pageIndex - 1 < pagination.ends.length ?
+        pagination.ends[pageIndex - 1] : 0;
+      this.applyReaderBodyTocToInfoBar(context, chapterIndex, source, start);
     }
     return context;
   }
@@ -15244,6 +15604,7 @@ struct ReadBookPage {
 
   async jumpToAdjacentChapterFromMenu(direction: number): Promise<void> {
     if (this.quickJumpBusy || this.shouldBlockReaderInteraction()) return;
+    if (this.readerBodyTocActive() && await this.jumpToAdjacentBodyTocEntry(direction)) return;
     const target = this.currentChapterIndex + (direction > 0 ? 1 : -1);
     if (target < 0 || target >= this.chapters.length) return;
     await this.runReaderMenuJump(target, (): Promise<boolean> => this.performReaderQuickJump(target, -1));
@@ -20294,12 +20655,16 @@ struct ReadBookPage {
    * 120ms 轮询一次上一章是否排好）；正文与影响结果的设置都没变时沿用上次的结果。
    */
   buildPagedSourceText(chapterIndex: number, content: string): string {
-    const title = this.getChapterTitle(chapterIndex).trim();
+    // 按正文分章：章首换成正文章名（或不排章名，接着上一章），正文里那一行章名去掉。
+    const bodyHeading = this.readerBodyTocHeading(chapterIndex);
+    const title = bodyHeading !== null ? bodyHeading.trim() : this.getChapterTitle(chapterIndex).trim();
+    const stripOrdinal = bodyHeading !== null ? this.readerBodyTocStripOrdinal(chapterIndex) : -1;
     const commentsEnabled = this.readerParagraphCommentsEnabledForPagination();
     const indentMatcher = this.readerRegexIndentMatcher();
     const signature = `${title}${commentsEnabled}${this.readerRemovesDuplicateTitle()}` +
       `${this.readerMergesBrokenParagraphs()}${this.readerParagraphIndent}` +
-      `${this.readerRemovesChapterTitle()}${this.readerVolumeTitle(chapterIndex)}`;
+      `${this.readerRemovesChapterTitle()}${this.readerVolumeTitle(chapterIndex)}` +
+      (bodyHeading !== null ? `b${bodyHeading === '' ? 'c' : 'p'}${stripOrdinal}` : '');
     const body = content || '';
     for (const memo of this.pagedSourceMemos) {
       if (memo.chapterIndex === chapterIndex && memo.signature === signature &&
@@ -20307,7 +20672,9 @@ struct ReadBookPage {
         return memo.source;
       }
     }
-    const source = this.composePagedSourceText(chapterIndex, body, title, commentsEnabled);
+    const composeBody = stripOrdinal >= 0 ?
+      BodyChapterToc.bodyAfterHead(body, stripOrdinal, this.readerBodyTocTitleTest()) : body;
+    const source = this.composePagedSourceText(chapterIndex, composeBody, title, commentsEnabled);
     const memo = new ReaderPagedSourceMemo();
     memo.chapterIndex = chapterIndex;
     memo.content = body;
@@ -20381,7 +20748,9 @@ ${leading}` : leading;
 
   /** 排版时认作章节标题的文字；章首不排章节名时为空，免得正文首段恰好以章节名开头被当成标题。 */
   readerLayoutChapterTitle(chapterIndex: number): string {
-    return this.readerRemovesChapterTitle() ? '' : this.getChapterTitle(chapterIndex);
+    if (this.readerRemovesChapterTitle()) return '';
+    const bodyHeading = this.readerBodyTocHeading(chapterIndex);
+    return bodyHeading !== null ? bodyHeading : this.getChapterTitle(chapterIndex);
   }
 
   buildIndentedChapterBody(text: string): string {
@@ -23471,7 +23840,8 @@ ${leading}` : leading;
       return [];
     }
     const volumeTitle = this.readerVolumeTitle(chapterIndex);
-    const volumeHints = volumeTitle ? [new ReaderV2HeadingHint(1, volumeTitle)] : [];
+    const volumeHints = (volumeTitle ? [new ReaderV2HeadingHint(1, volumeTitle)] : [])
+      .concat(this.readerBodyTocHeadingHints(chapterIndex));
     if (this.book.origin !== LocalBookService.ORIGIN || this.book.type !== LocalBookService.TYPE_EPUB) {
       return volumeHints;
     }
@@ -27931,7 +28301,7 @@ ${leading}` : leading;
       `${this.readerHeaderEnabled}_${this.readerFooterEnabled}_` +
       `${this.readerExtendToStatusBar}_${this.isLandscapeDoublePageActive()}_${this.readerTypographyCacheIdentity()}_` +
       `${this.readerParagraphCommentPaginationIdentity()}_` +
-      `${source.length}_${this.readerPaginationSourceHash(source)}${this.readerFrontPageKeyIdentity(chapterIndex)}${this.readerChapterEndKeyIdentity()}`;
+      `${source.length}_${this.readerPaginationSourceHash(source)}${this.readerFrontPageKeyIdentity(chapterIndex)}${this.readerChapterEndKeyIdentity(chapterIndex)}`;
   }
 
   readerPaginationSourceHash(source: string): number {
