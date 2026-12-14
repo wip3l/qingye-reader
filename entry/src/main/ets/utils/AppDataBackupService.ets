@@ -290,6 +290,7 @@ export class AppDataBackupService {
     'tts_settings',
     'tts_voice_sections',
     'txt_toc_rules',
+    'video_player_settings',
     'webdav_settings'
   ];
 

@@ -46,7 +46,10 @@ const context = vm.createContext({
   BookChapter: { isVideoChapter: chapter => !!chapter && chapter.type === 'video' },
   MixedVideoProgress: { get: async () => 37, put: async (...args) => { mixedPuts.push(args); } },
   setTimeout: (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
-  clearTimeout: id => timers.delete(id), CONTROLS_HIDE_DELAY_MS: 4000, SPEEDS: [1, 1.25, 1.75, 2, 0.75],
+  clearTimeout: id => timers.delete(id), CONTROLS_HIDE_DELAY_MS: 4000, SPEEDS: [0.75, 1, 1.25, 1.5, 1.75, 2],
+  VIDEO_COMPONENT_SPEEDS: [0.75, 1, 1.25, 1.75, 2],
+  // 播放设置落盘：测试里只记在内存，不写 Preferences。
+  VideoPlayerSettingsStore: { saveDisplayMode: async () => {}, savePrefetchMode: async () => {}, savePrefetchWifiOnly: async () => {} },
   DISPLAY_MODES: ['contain', 'none', 'cover', 'fill'],
   ImageFit: { Contain: 0, None: 1, Cover: 2, Fill: 3 },
   RESUME_WAIT_MS: 15000, STALL_HINT_MS: 8000, STALL_RELOAD_MS: 25000, MAX_STALL_RELOADS: 2,
@@ -140,7 +143,7 @@ seeking.selectSpeed(1.25);
 assert.equal(seeking.speed, 1.25);
 assert.equal(seeking.showDisplayModes, false);
 assert.equal(seeking.controller.calls.length, beforeSpeed, 'speed selection preserves the player and position');
-seeking.selectSpeed(1.5);
+seeking.selectSpeed(3);
 assert.equal(seeking.speed, 1.25, 'unsupported video rates are rejected');
 seeking.openDisplayModes();
 assert.equal(seeking.playerOptionsMode, 'display');
