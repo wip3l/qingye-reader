@@ -24,6 +24,9 @@ import { BookCover } from '../components/book/BookCover';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 import { VideoPlayerSettingsStore } from '../utils/VideoPlayerSettingsStore';
 import { VideoEpisodeCache } from '../utils/VideoEpisodeCache';
+import { ReaderMaterialPanel } from '../components/reader/ReaderFloatingMaterialBar';
+import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
+import { PopupMenuAction } from '../components/common/PopupMenuAction';
 
 /** 每次尝试创建独立实例，让旧组件回调携带旧编号。 */
 class VideoNativeAttempt {
@@ -119,6 +122,14 @@ const SPEEDS: number[] = [0.75, 1, 1.25, 1.5, 1.75, 2];
 // Video 组件的 currentProgressRate 只接受这几档，别的值不生效；选了 1.5× 就改用 AVPlayer 播。
 const VIDEO_COMPONENT_SPEEDS: number[] = [0.75, 1, 1.25, 1.75, 2];
 const SLEEP_TIMER_MINUTES: number[] = [15, 30, 45, 60, 90];
+// 播放器面板浮在视频上，始终用深色沉浸光感，不跟随应用日夜；文字固定白色，免得自定义主题色在深色玻璃上看不清。
+const PANEL_TEXT: string = '#FFFFFF';
+const PANEL_SUB_TEXT: string = '#B3FFFFFF';
+const PANEL_SELECTED: string = '#24FFFFFF';
+/** 没有系统材质（API 26 以下）时的实色底。 */
+const PANEL_FALLBACK: string = '#26282D';
+const PANEL_RADIUS: number = 28;
+const OPTIONS_HEADER_HEIGHT: number = 44;
 
 /** 听视频时倍速可以随意调；回到画面时取最接近的一档。 */
 function nearestSpeed(value: number): number {
@@ -205,20 +216,25 @@ struct VideoPlayerPage {
   // 长按临时倍速，0 表示没在加速；播放器实际速度见 effectiveSpeed()。
   @State boostSpeed: number = 0;
   @State boostPulse: number = 0;
-  @State showControls: boolean = true;
+  @State @Watch('syncStatusBar') showControls: boolean = true;
   @State showEpisodes: boolean = false;
   @State showDisplayModes: boolean = false;
   @State playerOptionsMode: string = 'display';
+  /** 播放器设置浮卡里可滚动内容的实测高度；材质面板要明确的高，量到之前按条目数估。 */
+  @State optionsContentHeight: number = 0;
+  @State optionsMeasuredMode: string = '';
+  @State showListenTimerMenu: boolean = false;
+  @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
   @State viewportWidth: number = 360;
   @State viewportHeight: number = 640;
   @State bottomBarHeight: number = 140;
   @State autoNext: boolean = true;
-  @State landscape: boolean = false;
+  @State @Watch('syncStatusBar') landscape: boolean = false;
   @State seeking: boolean = false;
   @State nativeAttempts: VideoNativeAttempt[] = [];
   @State webAttempts: VideoWebAttempt[] = [];
-  @State @Watch('syncKeepScreenOn') webMode: boolean = false;
-  @State webFullscreen: boolean = false;
+  @State @Watch('onPlayModeChange') webMode: boolean = false;
+  @State @Watch('syncStatusBar') webFullscreen: boolean = false;
   @State webStatus: string = '';
   @State videoPageUrl: string = '';
   /** 当前这集由书源接管播放列表请求（content.playlist）；没有时为 null。 */
@@ -234,7 +250,7 @@ struct VideoPlayerPage {
   @State avVideoHeight: number = 0;
   // 熄屏听视频：画面换成封面和控件，声音交给 VideoListenSession，锁屏或离开本页都继续。
   // 下面这些都是共享播放会话发布的状态，听视频时就是这部剧的。
-  @State @Watch('syncKeepScreenOn') listening: boolean = false;
+  @State @Watch('onPlayModeChange') listening: boolean = false;
   @StorageProp('videoListenBookUrl') @Watch('onListenBookChanged') listenBookUrl: string = '';
   @StorageProp('videoListenEpisodeIndex') @Watch('onListenEpisodeChanged') listenEpisodeIndex: number = -1;
   @StorageProp('globalTtsPaused') listenPaused: boolean = false;
@@ -248,6 +264,8 @@ struct VideoPlayerPage {
   @State listenSeekSec: number = -1;
   private controller: VideoController = new VideoController();
   private fullScreenHandler: FullScreenExitHandler | null = null;
+  /** 当前已交给窗口的状态栏显隐；null 表示还没设置过（刚进页面或回到前台）。 */
+  private statusBarShown: boolean | null = null;
   private activeAttemptId: number = 0;
   private attemptKeySeq: number = 0;
   private prefetch: VideoEpisodePrefetch | null = null;
@@ -427,10 +445,54 @@ struct VideoPlayerPage {
     window.getLastWindow(getContext(this)).then((mainWindow: window.Window): void => {
       if (!this.playerPageVisible) return;
       mainWindow.setWindowLayoutFullScreen(true);
-      mainWindow.setWindowSystemBarEnable([]);
+      this.statusBarShown = null;
+      this.applyStatusBar(mainWindow);
     }).catch((error: Error): void => {
       console.warn('[VideoPlayer] enter immersive failed:', error.message);
     });
+  }
+
+  /**
+   * 竖屏时状态栏跟控件一起出现、一起收起（听视频和网页播放一直显示）；横屏顶栏没给状态栏留位置，始终收起。
+   * 导航条始终收起。顶栏的留白按“忽略可见性”的状态栏高度算，显隐时画面不跳。
+   */
+  private wantStatusBar(): boolean {
+    if (this.landscape) return false;
+    if (this.webMode) return !this.webFullscreen;
+    return this.listening || this.showControls;
+  }
+
+  private syncStatusBar(): void {
+    if (!this.playerPageVisible || this.wantStatusBar() === this.statusBarShown) return;
+    window.getLastWindow(getContext(this)).then((mainWindow: window.Window): void => {
+      this.applyStatusBar(mainWindow);
+    }).catch((error: Error): void => {
+      console.warn('[VideoPlayer] sync status bar failed:', error.message);
+    });
+  }
+
+  private applyStatusBar(mainWindow: window.Window): void {
+    if (!this.playerPageVisible) return;
+    const show = this.wantStatusBar();
+    if (show === this.statusBarShown) return;
+    this.statusBarShown = show;
+    mainWindow.setWindowSystemBarEnable(show ? ['status'] : []).catch((error: Error): void => {
+      console.warn('[VideoPlayer] toggle status bar failed:', error.message);
+    });
+    if (show) {
+      mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000',
+        isStatusBarLightIcon: true,
+        statusBarContentColor: '#FFFFFF'
+      }).catch((error: Error): void => {
+        console.warn('[VideoPlayer] status bar color failed:', error.message);
+      });
+    }
+  }
+
+  private onPlayModeChange(): void {
+    this.syncKeepScreenOn();
+    this.syncStatusBar();
   }
 
   private leaveImmersive(): void {
@@ -2211,7 +2273,7 @@ struct VideoPlayerPage {
       (value: boolean): void => this.setAutoNext(value))
     Text('提前准备下一集')
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+      .fontColor(PANEL_SUB_TEXT)
       .width('100%')
       .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.XS })
     ForEach(PREFETCH_GROUPS, (group: string) => {
@@ -2221,14 +2283,14 @@ struct VideoPlayerPage {
             Column({ space: AppSpacing.XS }) {
               Text(this.prefetchModeTitle(group))
                 .fontSize(AppFontSize.BODY)
-                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+                .fontColor(PANEL_TEXT)
               Text(this.prefetchModeHint(group))
                 .fontSize(AppFontSize.CAPTION)
-                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                .fontColor(PANEL_SUB_TEXT)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             SymbolGlyph($r('sys.symbol.checkmark'))
               .fontSize(18)
-              .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+              .fontColor([PANEL_TEXT])
               .visibility(this.prefetchGroupOf(this.prefetchMode) === group ? Visibility.Visible : Visibility.Hidden)
           }.width('100%').padding(AppSpacing.LG)
         }
@@ -2244,7 +2306,7 @@ struct VideoPlayerPage {
           }
           .padding(3)
           .borderRadius(10)
-          .backgroundColor(this.appDarkMode ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)')
+          .backgroundColor('rgba(255,255,255,0.10)')
           .margin({ left: AppSpacing.LG, right: AppSpacing.LG, bottom: AppSpacing.MD })
           .width(`calc(100% - ${AppSpacing.LG * 2}vp)`)
         }
@@ -2253,7 +2315,7 @@ struct VideoPlayerPage {
       .borderRadius(12)
       .clip(true)
       .backgroundColor(this.prefetchGroupOf(this.prefetchMode) === group ?
-        ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
+        PANEL_SELECTED : Color.Transparent)
     }, (group: string): string => group)
     if (this.prefetchMode === 'buffer' || this.prefetchMode === 'full') {
       this.optionSwitchRow('仅 WLAN 时缓冲', '用流量时只取地址', this.prefetchWifiOnly,
@@ -2263,27 +2325,27 @@ struct VideoPlayerPage {
           Row({ space: AppSpacing.SM }) {
             Text(`下一集 · ${this.prefetchStatus}`)
               .fontSize(AppFontSize.CAPTION)
-              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              .fontColor(PANEL_TEXT)
               .layoutWeight(1)
             if (this.prefetchSizeText) {
               Text(this.prefetchSizeText)
                 .fontSize(AppFontSize.CAPTION)
-                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+                .fontColor(PANEL_SUB_TEXT)
             }
           }.width('100%')
           if (this.prefetchProgress >= 0) {
             Stack({ alignContent: Alignment.Start }) {
               Row().width('100%').height(4).borderRadius(2)
-                .backgroundColor(this.appDarkMode ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)')
+                .backgroundColor('rgba(255,255,255,0.14)')
               Row().width(`${Math.round(this.prefetchProgress * 100)}%`).height(4).borderRadius(2)
-                .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+                .backgroundColor(ThemeRuntime.accentColor(true))
             }.width('100%')
           }
         }
         .width('100%')
         .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: 10, bottom: 10 })
         .borderRadius(12)
-        .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+        .backgroundColor(PANEL_SELECTED)
         .margin({ top: AppSpacing.XS })
         .accessibilityText(`下一集，${this.prefetchStatus}${this.prefetchSizeText ? '，' + this.prefetchSizeText : ''}`)
       }
@@ -2298,9 +2360,9 @@ struct VideoPlayerPage {
       .borderRadius(8)
       .fontSize(AppFontSize.BODY)
       .fontWeight(this.prefetchMode === mode ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.prefetchMode === mode ? ThemeRuntime.primaryTextColor(this.appDarkMode) :
-        ThemeRuntime.subTextColor(this.appDarkMode))
-      .backgroundColor(this.prefetchMode === mode ? ThemeRuntime.cardColor(this.appDarkMode) : Color.Transparent)
+      .fontColor(this.prefetchMode === mode ? PANEL_TEXT :
+        PANEL_SUB_TEXT)
+      .backgroundColor(this.prefetchMode === mode ? 'rgba(255,255,255,0.24)' : Color.Transparent)
       .shadow(this.prefetchMode === mode ? { radius: 4, color: 'rgba(0,0,0,0.12)', offsetY: 1 } :
         { radius: 0, color: Color.Transparent })
       .accessibilityText(`缓冲${label}${this.prefetchMode === mode ? '，已选中' : ''}`)
@@ -2315,82 +2377,109 @@ struct VideoPlayerPage {
         .height('100%')
         .backgroundColor('#33000000')
         .onClick(() => this.closeDisplayModes())
-      Column({ space: AppSpacing.XS }) {
-        Row() {
-          Text(this.playerOptionsMode === 'speed' ? '播放速度' :
-            this.playerOptionsMode === 'auto' ? '连播与预加载' : '画面显示')
-            .fontSize(AppFontSize.BODY_LARGE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-            .layoutWeight(1)
-          Button({ type: ButtonType.Normal }) {
-            SymbolGlyph($r('sys.symbol.xmark'))
-              .fontSize(18)
-              .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-          }
-          .width(44).height(44)
-          .backgroundColor(Color.Transparent)
-          .accessibilityText('关闭播放器设置')
-          .onClick(() => this.closeDisplayModes())
-        }.padding({ left: AppSpacing.LG })
-        Scroll() {
+      Column() {
+        ReaderMaterialPanel({ panelWidth: this.optionsPanelWidth(), panelHeight: this.optionsPanelHeight(),
+          cornerRadius: PANEL_RADIUS, darkMode: true, fallbackColor: PANEL_FALLBACK }) {
           Column({ space: AppSpacing.XS }) {
-            if (this.playerOptionsMode === 'auto') {
-              this.autoPlayOptions()
-            } else if (this.playerOptionsMode === 'speed') {
-              ForEach(SPEEDS, (speed: number) => {
-                Button({ type: ButtonType.Normal }) {
-                  Row({ space: AppSpacing.MD }) {
-                    Text(`${speed}×`).fontSize(AppFontSize.BODY)
-                      .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode)).layoutWeight(1)
-                    SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18)
-                      .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-                      .visibility(this.speed === speed ? Visibility.Visible : Visibility.Hidden)
-                  }.width('100%').padding(AppSpacing.LG)
+            Row() {
+              Text(this.playerOptionsMode === 'speed' ? '播放速度' :
+                this.playerOptionsMode === 'auto' ? '连播与预加载' : '画面显示')
+                .fontSize(AppFontSize.BODY_LARGE)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(PANEL_TEXT)
+                .layoutWeight(1)
+              Button({ type: ButtonType.Normal }) {
+                SymbolGlyph($r('sys.symbol.xmark'))
+                  .fontSize(18)
+                  .fontColor([PANEL_TEXT])
+              }
+              .width(44).height(44)
+              .backgroundColor(Color.Transparent)
+              .accessibilityText('关闭播放器设置')
+              .onClick(() => this.closeDisplayModes())
+            }.height(OPTIONS_HEADER_HEIGHT).padding({ left: AppSpacing.LG })
+            Scroll() {
+              Column({ space: AppSpacing.XS }) {
+                if (this.playerOptionsMode === 'auto') {
+                  this.autoPlayOptions()
+                } else if (this.playerOptionsMode === 'speed') {
+                  ForEach(SPEEDS, (speed: number) => {
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: AppSpacing.MD }) {
+                        Text(`${speed}×`).fontSize(AppFontSize.BODY)
+                          .fontColor(PANEL_TEXT).layoutWeight(1)
+                        SymbolGlyph($r('sys.symbol.checkmark')).fontSize(18)
+                          .fontColor([PANEL_TEXT])
+                          .visibility(this.speed === speed ? Visibility.Visible : Visibility.Hidden)
+                      }.width('100%').padding(AppSpacing.LG)
+                    }
+                    .width('100%').constraintSize({ minHeight: 44 }).borderRadius(12)
+                    .backgroundColor(this.speed === speed ? PANEL_SELECTED : Color.Transparent)
+                    .accessibilityText(`${speed}倍${this.speed === speed ? '，已选中' : ''}`)
+                    .onClick(() => this.selectSpeed(speed))
+                  }, (speed: number): string => `${speed}`)
+                } else {
+                  ForEach(DISPLAY_MODES, (mode: string) => {
+                    Button({ type: ButtonType.Normal }) {
+                      Row({ space: AppSpacing.MD }) {
+                        Column({ space: AppSpacing.XS }) {
+                          Text(this.displayModeTitle(mode))
+                            .fontSize(AppFontSize.BODY)
+                            .fontColor(PANEL_TEXT)
+                          Text(this.displayModeHint(mode))
+                            .fontSize(AppFontSize.CAPTION)
+                            .fontColor(PANEL_SUB_TEXT)
+                        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+                        SymbolGlyph($r('sys.symbol.checkmark'))
+                          .fontSize(18)
+                          .fontColor([PANEL_TEXT])
+                          .visibility(this.displayMode === mode ? Visibility.Visible : Visibility.Hidden)
+                      }.width('100%').padding(AppSpacing.LG)
+                    }
+                    .width('100%')
+                    .borderRadius(12)
+                    .backgroundColor(this.displayMode === mode ? PANEL_SELECTED : Color.Transparent)
+                    .accessibilityText(`${this.displayModeTitle(mode)}，${this.displayModeHint(mode)}${this.displayMode === mode ? '，已选中' : ''}`)
+                    .onClick(() => this.selectDisplayMode(mode))
+                  }, (mode: string): string => mode)
                 }
-                .width('100%').constraintSize({ minHeight: 44 }).borderRadius(12)
-                .backgroundColor(this.speed === speed ? ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
-                .accessibilityText(`${speed}倍${this.speed === speed ? '，已选中' : ''}`)
-                .onClick(() => this.selectSpeed(speed))
-              }, (speed: number): string => `${speed}`)
-            } else {
-              ForEach(DISPLAY_MODES, (mode: string) => {
-                Button({ type: ButtonType.Normal }) {
-                  Row({ space: AppSpacing.MD }) {
-                    Column({ space: AppSpacing.XS }) {
-                      Text(this.displayModeTitle(mode))
-                        .fontSize(AppFontSize.BODY)
-                        .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-                      Text(this.displayModeHint(mode))
-                        .fontSize(AppFontSize.CAPTION)
-                        .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
-                    }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                    SymbolGlyph($r('sys.symbol.checkmark'))
-                      .fontSize(18)
-                      .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-                      .visibility(this.displayMode === mode ? Visibility.Visible : Visibility.Hidden)
-                  }.width('100%').padding(AppSpacing.LG)
+              }
+              .width('100%')
+              .onSizeChange((_old: SizeOptions, size: SizeOptions): void => {
+                const height = Math.ceil(Number(size.height ?? 0));
+                if (height > 0 && (height !== this.optionsContentHeight ||
+                  this.optionsMeasuredMode !== this.playerOptionsMode)) {
+                  this.optionsContentHeight = height;
+                  this.optionsMeasuredMode = this.playerOptionsMode;
                 }
-                .width('100%')
-                .borderRadius(12)
-                .backgroundColor(this.displayMode === mode ? ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
-                .accessibilityText(`${this.displayModeTitle(mode)}，${this.displayModeHint(mode)}${this.displayMode === mode ? '，已选中' : ''}`)
-                .onClick(() => this.selectDisplayMode(mode))
-              }, (mode: string): string => mode)
+              })
             }
-          }.width('100%')
+            .width('100%')
+            .layoutWeight(1)
+            .scrollBar(BarState.Auto)
+          }
+          .width('100%')
+          .height('100%')
+          .padding(AppSpacing.MD)
         }
-        .width('100%')
-        .constraintSize({ maxHeight: Math.max(64,
-          this.viewportHeight - this.bottomBarHeight - this.statusBarHeight - 80) })
-        .scrollBar(BarState.Auto)
       }
-      .width(Math.min(300, this.viewportWidth - AppSpacing.XL * 2))
-      .padding(AppSpacing.MD)
-      .borderRadius(18)
-      .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
       .position({ right: AppSpacing.LG, bottom: this.bottomBarHeight + AppSpacing.SM })
     }.width('100%').height('100%')
+  }
+
+  private optionsPanelWidth(): number {
+    return Math.min(300, this.viewportWidth - AppSpacing.XL * 2);
+  }
+
+  /** 浮卡高度 = 标题行 + 内容；内容量到之前按条目估一个，超出可用高度时内容在卡里滚动。 */
+  private optionsPanelHeight(): number {
+    let content = this.optionsMeasuredMode === this.playerOptionsMode ? this.optionsContentHeight : 0;
+    if (content <= 0) {
+      content = this.playerOptionsMode === 'speed' ? SPEEDS.length * 48 :
+        this.playerOptionsMode === 'auto' ? 420 : DISPLAY_MODES.length * 72;
+    }
+    const maxContent = Math.max(64, this.viewportHeight - this.bottomBarHeight - this.statusBarHeight - 80);
+    return AppSpacing.MD * 2 + OPTIONS_HEADER_HEIGHT + AppSpacing.XS + Math.min(content, maxContent);
   }
 
   private listenShownSec(): number {
@@ -2413,18 +2502,25 @@ struct VideoPlayerPage {
     return `定时 ${this.formatTime(this.listenTimerRemaining)}`;
   }
 
-  private listenTimerMenu(): MenuElement[] {
-    const items: MenuElement[] = SLEEP_TIMER_MINUTES.map((minutes: number): MenuElement => {
-      const item: MenuElement = {
-        value: `${minutes} 分钟后停止`,
-        action: (): void => ReaderTtsFloatingSession.setTimer(minutes)
-      };
-      return item;
-    });
-    if (this.listenTimerMinutes > 0) {
-      items.push({ value: '关闭定时', action: (): void => ReaderTtsFloatingSession.setTimer(0) });
+  @Builder
+  listenTimerMenu() {
+    Column({ space: 4 }) {
+      ForEach(SLEEP_TIMER_MINUTES, (minutes: number) => {
+        PopupMenuAction($r('sys.symbol.timer'), `${minutes} 分钟后停止`,
+          this.listenTimerMinutes === minutes ? ThemeRuntime.accentColor(true) : PANEL_TEXT, () => {
+            this.showListenTimerMenu = false;
+            ReaderTtsFloatingSession.setTimer(minutes);
+          })
+      }, (minutes: number) => `${minutes}`)
+      if (this.listenTimerMinutes > 0) {
+        PopupMenuAction($r('sys.symbol.xmark'), '关闭定时', PANEL_TEXT, () => {
+          this.showListenTimerMenu = false;
+          ReaderTtsFloatingSession.setTimer(0);
+        })
+      }
     }
-    return items;
+    .width(220)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
   private listenCoverWidth(): number {
@@ -2599,7 +2695,15 @@ struct VideoPlayerPage {
           .borderRadius(12)
           .backgroundColor('#1FFFFFFF')
           .accessibilityText(this.listenTimerLabel())
-          .bindMenu(this.listenTimerMenu())
+          .bindPopup(this.showListenTimerMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel,
+            (): void => {
+              this.listenTimerMenu()
+            }, Placement.Top, true, ThemeRuntime.accentColor(true), () => {
+              this.showListenTimerMenu = false;
+            }))
+          .onClick(() => {
+            this.showListenTimerMenu = !this.showListenTimerMenu;
+          })
         Text('看画面')
           .fontSize(AppFontSize.BODY)
           .fontWeight(FontWeight.Medium)
@@ -2633,80 +2737,93 @@ struct VideoPlayerPage {
       Column()
         .width('100%')
         .height('100%')
-        .backgroundColor('#66000000')
+        .backgroundColor('#4D000000')
         .onClick(() => {
           this.showEpisodes = false;
           this.scheduleHideControls();
         })
       Column() {
-        Row({ space: AppSpacing.XS }) {
-          Text(`选集 · 共 ${this.episodeCount} 集`)
-            .fontSize(AppFontSize.BODY_LARGE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-            .layoutWeight(1)
-          if (this.nextEpisodeReady()) {
-            SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(14)
-              .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
-            Text('下一集已就绪').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.accentColor(this.appDarkMode))
-          }
-        }
-        .width('100%')
-        .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XL, bottom: AppSpacing.LG })
-        List({ space: AppSpacing.MD, scroller: this.episodeScroller }) {
-          LazyForEach(this.episodeData, (title: string, index: number) => {
-            ListItem() {
-              Row({ space: 2 }) {
-                if (this.episodeReady(index)) {
-                  SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(12)
-                    .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
-                }
-                Text(title || `第${index + 1}集`)
-                  .fontSize(AppFontSize.BODY)
-                  .fontColor(this.episodeReady(index) ? ThemeRuntime.accentColor(this.appDarkMode) :
-                    ThemeRuntime.primaryTextColor(this.appDarkMode))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .fontWeight(index === this.episodeIndex ? FontWeight.Medium : FontWeight.Normal)
-                  .flexShrink(1)
+        ReaderMaterialPanel({ panelWidth: this.episodePanelWidth(), panelHeight: this.episodePanelHeight(),
+          cornerRadius: PANEL_RADIUS, darkMode: true, fallbackColor: PANEL_FALLBACK }) {
+          Column() {
+            Row({ space: AppSpacing.XS }) {
+              Text(`选集 · 共 ${this.episodeCount} 集`)
+                .fontSize(AppFontSize.BODY_LARGE)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(PANEL_TEXT)
+                .layoutWeight(1)
+              if (this.nextEpisodeReady()) {
+                SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(14)
+                  .fontColor([ThemeRuntime.accentColor(true)])
+                Text('下一集已就绪').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.accentColor(true))
               }
-                .justifyContent(FlexAlign.Center)
-                .width('100%')
-                .height(40)
-                .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
-                .borderRadius(10)
-                .backgroundColor(index === this.episodeIndex ? ThemeRuntime.inputColor(this.appDarkMode) :
-                  this.episodeReady(index) ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
-                .accessibilityText(`${title || `第${index + 1}集`}${index === this.episodeIndex ? '，正在播放' :
-                  this.episodeReady(index) ? '，已提前准备好' : ''}`)
-                .onClick(() => {
-                  this.showEpisodes = false;
-                  if (this.listening) {
-                    if (index !== this.episodeIndex) VideoListenSession.get().playEpisode(index, 0);
-                  } else if (index !== this.episodeIndex) {
-                    this.playEpisode(index);
-                  } else {
-                    this.scheduleHideControls();
-                  }
-                })
             }
-          }, (title: string, index: number): string =>
-          `${index}_${title}_${index === this.episodeIndex ? 'on' : 'off'}_${this.episodeReady(index) ? 'ready' : ''}`)
+            .width('100%')
+            .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XL, bottom: AppSpacing.LG })
+            List({ space: AppSpacing.MD, scroller: this.episodeScroller }) {
+              LazyForEach(this.episodeData, (title: string, index: number) => {
+                ListItem() {
+                  Row({ space: 2 }) {
+                    if (this.episodeReady(index)) {
+                      SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(12)
+                        .fontColor([ThemeRuntime.accentColor(true)])
+                    }
+                    Text(title || `第${index + 1}集`)
+                      .fontSize(AppFontSize.BODY)
+                      .fontColor(this.episodeReady(index) ? ThemeRuntime.accentColor(true) :
+                        PANEL_TEXT)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .fontWeight(index === this.episodeIndex ? FontWeight.Medium : FontWeight.Normal)
+                      .flexShrink(1)
+                  }
+                    .justifyContent(FlexAlign.Center)
+                    .width('100%')
+                    .height(40)
+                    .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
+                    .borderRadius(10)
+                    .backgroundColor(index === this.episodeIndex ? PANEL_SELECTED :
+                      this.episodeReady(index) ? ThemeRuntime.accentSurfaceColor(true) : Color.Transparent)
+                    .accessibilityText(`${title || `第${index + 1}集`}${index === this.episodeIndex ? '，正在播放' :
+                      this.episodeReady(index) ? '，已提前准备好' : ''}`)
+                    .onClick(() => {
+                      this.showEpisodes = false;
+                      if (this.listening) {
+                        if (index !== this.episodeIndex) VideoListenSession.get().playEpisode(index, 0);
+                      } else if (index !== this.episodeIndex) {
+                        this.playEpisode(index);
+                      } else {
+                        this.scheduleHideControls();
+                      }
+                    })
+                }
+              }, (title: string, index: number): string =>
+              `${index}_${title}_${index === this.episodeIndex ? 'on' : 'off'}_${this.episodeReady(index) ? 'ready' : ''}`)
+            }
+            .lanes(this.landscape ? 6 : 4, AppSpacing.MD)
+            .width('100%')
+            .layoutWeight(1)
+            .padding({ left: AppSpacing.XL, right: AppSpacing.XL, bottom: AppSpacing.LG })
+            .scrollBar(BarState.Auto)
+          }
+          .width('100%')
+          .height('100%')
         }
-        .lanes(this.landscape ? 6 : 4, AppSpacing.MD)
-        .width('100%')
-        .layoutWeight(1)
-        .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
-        .scrollBar(BarState.Auto)
       }
-      .width('100%')
-      .height('55%')
-      .padding({ bottom: this.navBarHeight + AppSpacing.LG })
-      .backgroundColor(ThemeRuntime.cardColor(this.appDarkMode))
-      .borderRadius({ topLeft: 18, topRight: 18 })
+      .margin({ bottom: this.navBarHeight + AppSpacing.MD })
     }
     .width('100%')
     .height('100%')
+  }
+
+  /** 选集面板四边留空悬浮；宽屏不铺满，免得一行太长。 */
+  private episodePanelWidth(): number {
+    return Math.min(this.viewportWidth - 20, 760);
+  }
+
+  private episodePanelHeight(): number {
+    return Math.round(Math.min(this.viewportHeight * 0.55,
+      this.viewportHeight - this.statusBarHeight - this.navBarHeight - 64));
   }
 
   @Builder
