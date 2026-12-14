@@ -1333,13 +1333,13 @@ export class ThemePackageBackdropFillPair {
   dark: ThemePackageBackdropFill | null = null;
 }
 
-export const BACKDROP_FILL_TEXTURES: string[] = ['xuan', 'kraft', 'linen', 'water', 'crumple', 'grain'];
+export const BACKDROP_FILL_TEXTURES: string[] = ['xuan', 'kraft', 'linen', 'water', 'crumple', 'grain', 'twill'];
 export const BACKDROP_FILL_DEFAULT_STRENGTH: number = 60;
 
 /** 纹理的中文名，编辑器和导入预览用。 */
 export function backdropFillTextureName(texture: string): string {
   const names: Record<string, string> = {
-    'xuan': '宣纸', 'kraft': '牛皮纸', 'linen': '细麻布', 'water': '水彩', 'crumple': '手揉纸', 'grain': '细噪点'
+    'xuan': '宣纸', 'kraft': '牛皮纸', 'linen': '细麻布', 'water': '水彩', 'crumple': '手揉纸', 'grain': '细噪点', 'twill': '斜纹'
   };
   return names[texture] || '无';
 }

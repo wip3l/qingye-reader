@@ -6,9 +6,9 @@ import { BACKDROP_FILL_TEXTURES, backdropFillTextureName } from '../../theme/sha
 import { AdaptiveColorPicker } from '../AdaptiveColorPicker';
 import { BackdropFillLayer } from '../home/BackdropFillLayer';
 
-/** 浅色、深色各六个常用底色（米白、雾蓝、藕粉、豆青、牛皮纸、灰蓝）。 */
-const LIGHT_FILL_PRESETS: string[] = ['#F3EEE4', '#E6ECF0', '#EEE2DE', '#E2E9DD', '#F1E4CC', '#DCE2EE'];
-const DARK_FILL_PRESETS: string[] = ['#1D1E21', '#1C2730', '#2A2220', '#212820', '#2B251D', '#1A2032'];
+/** 浅色、深色各七个常用底色（米白、雾蓝、藕粉、豆青、牛皮纸、灰蓝、缁胭）。 */
+const LIGHT_FILL_PRESETS: string[] = ['#F3EEE4', '#E6ECF0', '#EEE2DE', '#E2E9DD', '#F1E4CC', '#DCE2EE', '#E0CDCF'];
+const DARK_FILL_PRESETS: string[] = ['#1D1E21', '#1C2730', '#2A2220', '#212820', '#2B251D', '#1A2032', '#3C2629'];
 
 /**
  * 纯色背景的编辑控件：底色（常用色加自定义，带透明度）、纹理（无加内置几种，格子里按当前底色预览）、纹理强度。

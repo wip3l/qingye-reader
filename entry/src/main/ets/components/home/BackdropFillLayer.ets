@@ -18,6 +18,8 @@ export function backdropTextureResource(texture: string): Resource | null {
       return $r('app.media.shelf_texture_crumple');
     case 'grain':
       return $r('app.media.shelf_texture_grain');
+    case 'twill':
+      return $r('app.media.shelf_texture_twill');
     default:
       return null;
   }

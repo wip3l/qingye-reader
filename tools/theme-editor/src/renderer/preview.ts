@@ -17,7 +17,8 @@ const TEXTURE_URLS: Record<string, string> = {
   linen: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_linen.png', import.meta.url).href,
   water: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_water.png', import.meta.url).href,
   crumple: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_crumple.png', import.meta.url).href,
-  grain: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_grain.png', import.meta.url).href
+  grain: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_grain.png', import.meta.url).href,
+  twill: new URL('../../../../entry/src/main/resources/base/media/shelf_texture_twill.png', import.meta.url).href
 };
 
 /** 纯色背景的两层：颜色，再按强度盖一层纹理。 */
