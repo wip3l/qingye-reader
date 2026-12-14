@@ -22,6 +22,8 @@ import { MixedVideoProgress } from '../utils/MixedVideoProgress';
 import { VideoListenSession, VideoListenSnapshot } from '../utils/VideoListenSession';
 import { BookCover } from '../components/book/BookCover';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
+import { VideoPlayerSettingsStore } from '../utils/VideoPlayerSettingsStore';
+import { VideoEpisodeCache } from '../utils/VideoEpisodeCache';
 
 /** 每次尝试创建独立实例，让旧组件回调携带旧编号。 */
 class VideoNativeAttempt {
@@ -37,8 +39,9 @@ class VideoNativeAttempt {
 }
 
 /**
- * 提前准备的下一集。先在后台取好播放地址；“再缓冲开头”时再开一个 AVPlayer 准备好（画到垫在下面、
- * 看不见的 Surface 上），切过去时直接换上来。
+ * 提前准备的下一集。先在后台取好播放地址；“缓冲开头”时再开一个 AVPlayer 准备好（画到垫在下面、
+ * 看不见的 Surface 上），切过去时直接换上来；“缓冲整集”先把整集下载到本机（VideoEpisodeCache），
+ * 下好后垫底的播放器从本机文件准备。
  */
 class VideoEpisodePrefetch {
   index: number;
@@ -55,6 +58,18 @@ class VideoEpisodePrefetch {
   preparedSec: number = -1;
   videoWidth: number = 0;
   videoHeight: number = 0;
+  // 缓冲整集：downloadSerial 变了就让进行中的下载停下；localPath 是下好的本机文件。
+  downloadTried: boolean = false;
+  downloading: boolean = false;
+  downloadFailed: boolean = false;
+  downloadSerial: number = 0;
+  localPath: string = '';
+  received: number = 0;
+  total: number = 0;
+  fraction: number = -1;
+  // 网络是否允许缓冲，几秒查一次（进度回调很密，每次都查系统网络太费）。
+  netAllowed: boolean = false;
+  netCheckedAt: number = 0;
   constructor(index: number, chapterUrl: string) { this.index = index; this.chapterUrl = chapterUrl; }
 }
 
@@ -100,11 +115,12 @@ class EpisodeDataSource implements IDataSource {
   }
 }
 
-// Video 组件的 currentProgressRate 只接受 0.75、1、1.25、1.75、2 这几档，别的值不生效。
-const SPEEDS: number[] = [0.75, 1, 1.25, 1.75, 2];
+const SPEEDS: number[] = [0.75, 1, 1.25, 1.5, 1.75, 2];
+// Video 组件的 currentProgressRate 只接受这几档，别的值不生效；选了 1.5× 就改用 AVPlayer 播。
+const VIDEO_COMPONENT_SPEEDS: number[] = [0.75, 1, 1.25, 1.75, 2];
 const SLEEP_TIMER_MINUTES: number[] = [15, 30, 45, 60, 90];
 
-/** 听视频时倍速可以随意调；回到画面时取最接近的一档，系统 Video 组件只认这几档。 */
+/** 听视频时倍速可以随意调；回到画面时取最接近的一档。 */
 function nearestSpeed(value: number): number {
   let best = 1;
   for (const speed of SPEEDS) {
@@ -134,7 +150,11 @@ const PAUSE_REFRESH_MS: number = 10 * 60 * 1000;
 const ERROR_RETRY_DELAYS_MS: number[] = [1000, 2500, 5000];
 // 提前准备下一集：本集播过一半且剩不到 5 分钟时先取下一集的播放地址（url 档，长剧不会过早取到快过期的地址）；
 // buffer 档再在剩 30 秒内把下一集开头缓冲好。取到的地址超过 10 分钟没用上就作废，和暂停后重取地址一个口径。
-const PREFETCH_MODES: string[] = ['url', 'buffer', 'off'];
+// full 档播过一半就取地址并把下一集整集下载到本机，下好后同样在剩 30 秒内从本机文件准备好；
+// 书源接管播放列表的、下载失败的，退回 buffer 档的做法。
+const PREFETCH_MODES: string[] = ['url', 'buffer', 'full', 'off'];
+// 面板里的三行：“提前缓冲”一行管 buffer、full 两档，选中后下面再分“开头 | 整集”。
+const PREFETCH_GROUPS: string[] = ['url', 'buffer', 'off'];
 const PREFETCH_URL_LEAD_SEC: number = 300;
 const PREFETCH_BUFFER_LEAD_SEC: number = 30;
 const PREFETCH_RESOLVE_TIMEOUT_MS: number = 30000;
@@ -166,6 +186,10 @@ struct VideoPlayerPage {
   @StorageLink('videoPrefetchWifiOnly') prefetchWifiOnly: boolean = true;
   /** 已提前取好地址的那一集，选集面板据此标“已就绪”；没有为 -1。 */
   @State prefetchReadyIndex: number = -1;
+  // 连播与预加载面板底部的下一集状态；prefetchProgress 小于 0 时不画进度条。
+  @State prefetchStatus: string = '';
+  @State prefetchSizeText: string = '';
+  @State prefetchProgress: number = -1;
   /** 提前准备的下一集播放器（垫在当前画面下面、不显示）的 key；没有为 -1。 */
   @State warmKey: number = -1;
   @State bookName: string = '';
@@ -227,6 +251,11 @@ struct VideoPlayerPage {
   private activeAttemptId: number = 0;
   private attemptKeySeq: number = 0;
   private prefetch: VideoEpisodePrefetch | null = null;
+  // 正在播的这一集来自整集缓存时的本机文件；换集或离开时删掉。
+  private playingLocalPath: string = '';
+  // 从别的档点回“提前缓冲”时用上次选的开头或整集（只记在本次播放页里，默认开头）。
+  private lastBufferMode: string = 'buffer';
+  private prefetchStatusAt: number = 0;
   private contentService: WebBookService | null = null;
   private resolveTimerId: number = -1;
   private seekTimerId: number = -1;
@@ -287,6 +316,9 @@ struct VideoPlayerPage {
 
   aboutToAppear(): void {
     if (DISPLAY_MODES.indexOf(this.displayMode) < 0) this.displayMode = 'contain';
+    if (PREFETCH_MODES.indexOf(this.prefetchMode) < 0) this.prefetchMode = 'buffer';
+    // 上次没删掉的整集缓存（闪退、被杀）。
+    VideoEpisodeCache.clearAll();
     const params = router.getParams() as VideoPlayerParams;
     const bookUrl = params && params.bookUrl ? params.bookUrl : '';
     const requestedIndex = params && params.chapterIndex !== undefined && params.chapterIndex !== '' ?
@@ -319,6 +351,7 @@ struct VideoPlayerPage {
     this.saveProgress(true);
     this.dropPrefetch();
     this.stopPlayback();
+    this.releaseLocalEpisode();
     ReaderTtsFloatingSession.resumeAfterOtherAudio();
     this.syncKeepScreenOn();
     this.leaveImmersive();
@@ -628,15 +661,33 @@ struct VideoPlayerPage {
     this.videoHeaders = headers;
     const warm = prefetched ? prefetched.attempt : null;
     if (prefetched && warm && warm.session && this.nativeAttempts.indexOf(warm) >= 0) {
+      this.useLocalEpisode(VideoEpisodeCache.isLocal(warm.url) ? warm.url : '', prefetched);
       this.promoteWarm(prefetched, warm, warm.session);
       return;
     }
     if (warm && warm.session) warm.session.release();
+    // 整集已经下到本机：直接从文件播，不用再连网。
+    const localPath = prefetched ? prefetched.localPath : '';
+    this.useLocalEpisode(localPath, prefetched);
+    if (localPath) {
+      const local = new VideoNativeAttempt(++this.activeAttemptId, localPath, ++this.attemptKeySeq);
+      local.surface = new XComponentController();
+      local.session = new VideoAvSession(localPath, {}, this.speed, this.avListener(local));
+      console.info(`[VideoPlayer] play local episode=${target} resume=${this.resumeSec}`);
+      this.controller = local.controller;
+      this.avVideoWidth = 0;
+      this.avVideoHeight = 0;
+      this.nativeAttempts = [local];
+      local.session.open();
+      this.startStallWatch();
+      this.scheduleHideControls();
+      return;
+    }
     const attempt = new VideoNativeAttempt(++this.activeAttemptId, result.url, ++this.attemptKeySeq);
     // 只有 User-Agent 时媒体服务器几乎不校验，仍用 Video 组件；有 Referer、Cookie 等才必须带上。
     // 书源要接管播放列表（content.playlist）时也用 AVPlayer：分片要带上书源请求头，Video 组件不发请求头。
     // 直播、反复读流出错在 Video 组件里播不下去（见 onVideoError），同一集改用 AVPlayer 重播。
-    const forceAv = this.avEpisode === target;
+    const forceAv = this.avEpisode === target || VIDEO_COMPONENT_SPEEDS.indexOf(this.speed) < 0;
     if (!forceAv) this.avEpisode = -1;
     if (result.playlist || forceAv ||
       Object.keys(headers).some((name: string): boolean => name.toLowerCase() !== 'user-agent')) {
@@ -664,6 +715,7 @@ struct VideoPlayerPage {
           // 还没轮到它播：记下时长，换上来时再按准备好处理。
           warm.preparedSec = Math.max(0, duration);
           console.info(`[VideoPlayer] next episode buffered episode=${warm.index} duration=${duration}`);
+          this.refreshPrefetchStatus();
           return;
         }
         if (this.isCurrentNative(attempt)) this.onVideoPrepared(duration);
@@ -725,17 +777,23 @@ struct VideoPlayerPage {
   }
 
   private prefetchExpired(prefetch: VideoEpisodePrefetch): boolean {
+    // 整集在下或已下好：用的是本机文件，地址过不过期无所谓。
+    if (prefetch.localPath || prefetch.downloading) return false;
     return prefetch.result !== null && Date.now() - prefetch.fetchedAt > PAUSE_REFRESH_MS;
   }
 
   /** 播放进度推进时调用：到点就提前取下一集的地址，buffer 档再提前把开头缓冲好。 */
   private maybePrefetchNext(): void {
+    if (this.showDisplayModes && this.playerOptionsMode === 'auto' && Date.now() - this.prefetchStatusAt > 1000) {
+      this.refreshPrefetchStatus();
+    }
     if (this.prefetchMode === 'off' || this.listening || this.webMode || !this.playerPageVisible ||
       !this.playbackReady || this.durationSec <= 0) return;
     const next = this.episodeIndex + 1;
     if (next >= this.chapters.length) return;
     const remaining = this.durationSec - this.positionSec;
-    if (this.positionSec < this.durationSec / 2 || remaining > PREFETCH_URL_LEAD_SEC) return;
+    const full = this.prefetchMode === 'full';
+    if (this.positionSec < this.durationSec / 2 || (!full && remaining > PREFETCH_URL_LEAD_SEC)) return;
     let prefetch = this.prefetch;
     if (prefetch && (prefetch.index !== next || this.prefetchExpired(prefetch))) {
       this.dropPrefetch();
@@ -745,10 +803,133 @@ struct VideoPlayerPage {
       this.startPrefetch(next);
       return;
     }
-    if (this.prefetchMode === 'buffer' && remaining <= PREFETCH_BUFFER_LEAD_SEC && prefetch.result &&
-      !prefetch.attempt && !prefetch.bufferTried && this.prefetchBufferAllowed()) {
+    const result = prefetch.result;
+    if (!result) return;
+    if (full && prefetch.downloading && !this.prefetchNetAllowed(prefetch)) {
+      // 换到了不允许缓冲的网络：先停下，网络合适了再从头下。
+      this.cancelDownload(prefetch);
+      this.refreshPrefetchStatus();
+    }
+    // 书源接管播放列表的不整集下载（分片要经本机代理处理），按缓冲开头的做法。
+    const downloadable = !result.playlist && !prefetch.downloadFailed;
+    if (full && downloadable && !prefetch.downloadTried && !prefetch.attempt && this.prefetchNetAllowed(prefetch)) {
+      this.startDownload(prefetch, result);
+      return;
+    }
+    if (remaining > PREFETCH_BUFFER_LEAD_SEC || prefetch.attempt || prefetch.bufferTried) return;
+    if (prefetch.localPath) {
+      this.startWarmPlayer(prefetch);
+    } else if ((this.prefetchMode === 'buffer' || (full && !downloadable)) && this.prefetchNetAllowed(prefetch)) {
       this.startWarmPlayer(prefetch);
     }
+  }
+
+  private prefetchNetAllowed(prefetch: VideoEpisodePrefetch): boolean {
+    const now = Date.now();
+    if (now - prefetch.netCheckedAt > 3000) {
+      prefetch.netCheckedAt = now;
+      prefetch.netAllowed = this.prefetchBufferAllowed();
+    }
+    return prefetch.netAllowed;
+  }
+
+  /** 缓冲整集：把下一集下载到本机，进度写进面板状态。 */
+  private startDownload(prefetch: VideoEpisodePrefetch, result: VideoPlaybackSource): void {
+    prefetch.downloadTried = true;
+    prefetch.downloading = true;
+    prefetch.received = 0;
+    prefetch.total = 0;
+    prefetch.fraction = -1;
+    const serial = ++prefetch.downloadSerial;
+    const stale = (): boolean => this.prefetch !== prefetch || prefetch.downloadSerial !== serial;
+    const startedAt = Date.now();
+    console.info(`[VideoPlayer] download next episode=${prefetch.index}`);
+    this.refreshPrefetchStatus();
+    VideoEpisodeCache.download(result.url, result.headers || {}, stale,
+      (received: number, total: number, fraction: number): void => {
+        if (stale()) return;
+        prefetch.received = received;
+        prefetch.total = total;
+        prefetch.fraction = fraction;
+        if (Date.now() - this.prefetchStatusAt > 400) this.refreshPrefetchStatus();
+      })
+      .then((path: string): void => {
+        if (stale()) {
+          VideoEpisodeCache.remove(path);
+          return;
+        }
+        prefetch.downloading = false;
+        prefetch.localPath = path;
+        console.info(`[VideoPlayer] downloaded next episode=${prefetch.index} bytes=${prefetch.received} ` +
+          `costMs=${Date.now() - startedAt}`);
+        this.refreshPrefetchStatus();
+      })
+      .catch((error: Error): void => {
+        if (stale()) return;
+        prefetch.downloading = false;
+        prefetch.downloadFailed = true;
+        console.warn(`[VideoPlayer] download next episode failed episode=${prefetch.index}:`, error.message);
+        this.refreshPrefetchStatus();
+      });
+  }
+
+  /** 停下进行中的整集下载，下次条件合适时可以重新下；已下好的文件不动。 */
+  private cancelDownload(prefetch: VideoEpisodePrefetch): void {
+    if (!prefetch.downloading) return;
+    prefetch.downloadSerial++;
+    prefetch.downloading = false;
+    prefetch.downloadTried = false;
+  }
+
+  /** 正在播的这一集换成 path（空串表示不是本机文件），之前那一集的本机文件删掉。 */
+  private useLocalEpisode(path: string, prefetch: VideoEpisodePrefetch | null): void {
+    if (prefetch && path && prefetch.localPath === path) prefetch.localPath = '';
+    if (this.playingLocalPath && this.playingLocalPath !== path) VideoEpisodeCache.remove(this.playingLocalPath);
+    this.playingLocalPath = path;
+  }
+
+  private releaseLocalEpisode(): void {
+    if (this.playingLocalPath) VideoEpisodeCache.remove(this.playingLocalPath);
+    this.playingLocalPath = '';
+  }
+
+  /** 面板底部的下一集状态：只在 buffer、full 两档显示。 */
+  private refreshPrefetchStatus(): void {
+    this.prefetchStatusAt = Date.now();
+    let status = '';
+    let size = '';
+    let progress = -1;
+    const mode = this.prefetchMode;
+    const prefetch = this.prefetch && this.prefetch.index === this.episodeIndex + 1 ? this.prefetch : null;
+    const hasNext = this.episodeIndex + 1 < this.chapters.length;
+    if ((mode === 'buffer' || mode === 'full') && hasNext && !this.webMode) {
+      if (prefetch && prefetch.localPath) {
+        status = '整集已存好，断网也能看';
+        size = this.formatMegabytes(prefetch.received);
+        progress = 1;
+      } else if (prefetch && prefetch.downloading) {
+        status = prefetch.fraction >= 0 ? `整集缓冲中 ${Math.floor(prefetch.fraction * 100)}%` : '整集缓冲中';
+        size = prefetch.total > 0 ?
+          `${this.formatMegabytes(prefetch.received)} / ${this.formatMegabytes(prefetch.total)}` :
+          this.formatMegabytes(prefetch.received);
+        progress = Math.max(0, prefetch.fraction);
+      } else if (prefetch && prefetch.attempt) {
+        status = prefetch.preparedSec >= 0 ? '开头已缓冲好' : '正在缓冲开头';
+      } else if (!(prefetch ? this.prefetchNetAllowed(prefetch) : this.prefetchBufferAllowed())) {
+        status = '用流量时只取地址';
+      } else if (mode === 'full' && prefetch && (prefetch.downloadFailed || (prefetch.result && prefetch.result.playlist))) {
+        status = '这一集存不了整集，剩 30 秒时缓冲开头';
+      } else {
+        status = mode === 'full' ? '本集播到一半开始缓冲整集' : '本集剩 30 秒时开始缓冲开头';
+      }
+    }
+    this.prefetchStatus = status;
+    this.prefetchSizeText = size;
+    this.prefetchProgress = progress;
+  }
+
+  private formatMegabytes(bytes: number): string {
+    return `${(Math.max(0, bytes) / 1024 / 1024).toFixed(1)} MB`;
   }
 
   private prefetchBufferAllowed(): boolean {
@@ -808,18 +989,24 @@ struct VideoPlayerPage {
     const result = prefetch.result;
     if (!result) return;
     prefetch.bufferTried = true;
+    // 整集下好了就从本机文件准备，不带请求头、不走播放列表代理。
+    const local = prefetch.localPath;
+    const url = local || result.url;
     // id 用 -1：在换上来之前，它的回调都不会被当成当前这一集的。
-    const attempt = new VideoNativeAttempt(-1, result.url, ++this.attemptKeySeq);
+    const attempt = new VideoNativeAttempt(-1, url, ++this.attemptKeySeq);
     attempt.surface = new XComponentController();
-    const session = new VideoAvSession(result.url, result.headers || {}, this.effectiveSpeed(),
-      this.avListener(attempt), result.playlist, true);
+    const session = local ?
+      new VideoAvSession(local, {}, this.effectiveSpeed(), this.avListener(attempt), null, true) :
+      new VideoAvSession(result.url, result.headers || {}, this.effectiveSpeed(),
+        this.avListener(attempt), result.playlist, true);
     attempt.session = session;
     prefetch.attempt = attempt;
     this.warmKey = attempt.key;
     // 排在前面的先画，压在当前这一集的画面下面。
     this.nativeAttempts = [attempt].concat(this.nativeAttempts);
-    console.info(`[VideoPlayer] buffer next episode=${prefetch.index}`);
+    console.info(`[VideoPlayer] buffer next episode=${prefetch.index} local=${!!local}`);
     session.open();
+    this.refreshPrefetchStatus();
   }
 
   /** 准备好的下一集播放器换成当前这一集。调用前已 stopPlayback（留下了它）、状态已重置。 */
@@ -853,6 +1040,10 @@ struct VideoPlayerPage {
     this.prefetchReadyIndex = -1;
     if (!prefetch) return;
     this.clearPrefetchTimer(prefetch);
+    prefetch.downloadSerial++;
+    prefetch.downloading = false;
+    if (prefetch.localPath && prefetch.localPath !== this.playingLocalPath) VideoEpisodeCache.remove(prefetch.localPath);
+    prefetch.localPath = '';
     if (prefetch.service) prefetch.service.cancelPendingRequests();
     prefetch.service = null;
     // 先摘掉 this.prefetch 再释放：释放时的回调不再当成提前准备的那一集。
@@ -1541,6 +1732,7 @@ struct VideoPlayerPage {
   private openAutoPlayOptions(): void {
     this.openDisplayModes();
     this.playerOptionsMode = 'auto';
+    this.refreshPrefetchStatus();
   }
 
   private setAutoNext(enabled: boolean): void {
@@ -1552,27 +1744,73 @@ struct VideoPlayerPage {
   private selectPrefetchMode(mode: string): void {
     if (PREFETCH_MODES.indexOf(mode) < 0 || this.prefetchMode === mode) return;
     this.prefetchMode = mode;
+    this.persistSetting(VideoPlayerSettingsStore.savePrefetchMode(getContext(this), mode));
+    const prefetch = this.prefetch;
     if (mode === 'off') this.dropPrefetch();
-    else if (mode === 'url' && this.prefetch) this.discardWarm(this.prefetch);
+    else if (mode !== 'full' && prefetch) {
+      this.cancelDownload(prefetch);
+      if (mode === 'url') {
+        this.discardWarm(prefetch);
+        if (prefetch.localPath) VideoEpisodeCache.remove(prefetch.localPath);
+        prefetch.localPath = '';
+      }
+    }
+    this.refreshPrefetchStatus();
   }
 
   private setPrefetchWifiOnly(enabled: boolean): void {
+    if (this.prefetchWifiOnly === enabled) return;
     this.prefetchWifiOnly = enabled;
-    if (this.prefetch && this.prefetch.attempt && !this.prefetchBufferAllowed()) this.discardWarm(this.prefetch);
+    this.persistSetting(VideoPlayerSettingsStore.savePrefetchWifiOnly(getContext(this), enabled));
+    const prefetch = this.prefetch;
+    if (prefetch) {
+      prefetch.netCheckedAt = 0;
+      const allowed = this.prefetchNetAllowed(prefetch);
+      // 下好的本机文件不再耗流量，留着它和从它准备的播放器。
+      if (!allowed && prefetch.attempt && !VideoEpisodeCache.isLocal(prefetch.attempt.url)) this.discardWarm(prefetch);
+      if (!allowed) this.cancelDownload(prefetch);
+    }
+    this.refreshPrefetchStatus();
   }
 
-  private prefetchModeTitle(mode: string): string {
-    switch (mode) {
+  private persistSetting(write: Promise<void>): void {
+    write.catch((error: Error): void => {
+      console.warn('[VideoPlayer] save setting failed:', error.message);
+      HdsFeedback.showToast('设置保存失败，请重试');
+    });
+  }
+
+  private prefetchGroupOf(mode: string): string {
+    return mode === 'full' ? 'buffer' : mode;
+  }
+
+  private selectPrefetchGroup(group: string): void {
+    if (group !== 'buffer') {
+      this.selectPrefetchMode(group);
+    } else if (this.prefetchGroupOf(this.prefetchMode) !== 'buffer') {
+      this.selectPrefetchMode(this.lastBufferMode);
+    }
+  }
+
+  private selectBufferMode(mode: string): void {
+    this.lastBufferMode = mode;
+    this.selectPrefetchMode(mode);
+  }
+
+  private prefetchModeTitle(group: string): string {
+    switch (group) {
       case 'url': return '只取播放地址';
-      case 'buffer': return '再缓冲开头';
+      case 'buffer': return '提前缓冲';
       default: return '不提前';
     }
   }
 
-  private prefetchModeHint(mode: string): string {
-    switch (mode) {
+  private prefetchModeHint(group: string): string {
+    switch (group) {
       case 'url': return '快播完时先取下一集地址，不耗视频流量';
-      case 'buffer': return '本集剩 30 秒时预载下一集开头，几 MB 流量，切集几乎不用等';
+      case 'buffer': return this.prefetchMode === 'full' ?
+        '本集播到一半就把下一集整集存好，断网也能看完；一集约 10–40 MB' :
+        '本集剩 30 秒时预载下一集开头，几 MB 流量，切集几乎不用等';
       default: return '和以前一样，切到下一集时再取';
     }
   }
@@ -1588,6 +1826,11 @@ struct VideoPlayerPage {
     const session = this.currentSession();
     if (session) session.setSpeed(this.effectiveSpeed());
     this.closeDisplayModes();
+    // 系统 Video 组件放不了这一档：本集从当前位置改用 AVPlayer 重新加载。
+    if (!session && this.videoUrl && !this.webMode && VIDEO_COMPONENT_SPEEDS.indexOf(speed) < 0) {
+      this.avEpisode = this.episodeIndex;
+      this.playEpisode(this.episodeIndex, this.durablePositionSec(), false, true);
+    }
   }
 
   private effectiveSpeed(): number {
@@ -1738,6 +1981,7 @@ struct VideoPlayerPage {
     if (DISPLAY_MODES.indexOf(mode) < 0) return;
     // 只更新绘制方式，保留 Video 实例、控制器和当前播放进度。
     this.displayMode = mode;
+    this.persistSetting(VideoPlayerSettingsStore.saveDisplayMode(getContext(this), mode));
     this.closeDisplayModes();
   }
 
@@ -1970,33 +2214,97 @@ struct VideoPlayerPage {
       .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
       .width('100%')
       .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.XS })
-    ForEach(PREFETCH_MODES, (mode: string) => {
-      Button({ type: ButtonType.Normal }) {
-        Row({ space: AppSpacing.MD }) {
-          Column({ space: AppSpacing.XS }) {
-            Text(this.prefetchModeTitle(mode))
-              .fontSize(AppFontSize.BODY)
-              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
-            Text(this.prefetchModeHint(mode))
-              .fontSize(AppFontSize.CAPTION)
-              .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
-          }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-          SymbolGlyph($r('sys.symbol.checkmark'))
-            .fontSize(18)
-            .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
-            .visibility(this.prefetchMode === mode ? Visibility.Visible : Visibility.Hidden)
-        }.width('100%').padding(AppSpacing.LG)
+    ForEach(PREFETCH_GROUPS, (group: string) => {
+      Column() {
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: AppSpacing.MD }) {
+            Column({ space: AppSpacing.XS }) {
+              Text(this.prefetchModeTitle(group))
+                .fontSize(AppFontSize.BODY)
+                .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              Text(this.prefetchModeHint(group))
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(18)
+              .fontColor([ThemeRuntime.primaryTextColor(this.appDarkMode)])
+              .visibility(this.prefetchGroupOf(this.prefetchMode) === group ? Visibility.Visible : Visibility.Hidden)
+          }.width('100%').padding(AppSpacing.LG)
+        }
+        .width('100%')
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(`${this.prefetchModeTitle(group)}，${this.prefetchModeHint(group)}` +
+          `${this.prefetchGroupOf(this.prefetchMode) === group ? '，已选中' : ''}`)
+        .onClick(() => this.selectPrefetchGroup(group))
+        if (group === 'buffer' && this.prefetchGroupOf(this.prefetchMode) === 'buffer') {
+          Row({ space: 3 }) {
+            this.bufferSegment('buffer', '开头')
+            this.bufferSegment('full', '整集')
+          }
+          .padding(3)
+          .borderRadius(10)
+          .backgroundColor(this.appDarkMode ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.06)')
+          .margin({ left: AppSpacing.LG, right: AppSpacing.LG, bottom: AppSpacing.MD })
+          .width(`calc(100% - ${AppSpacing.LG * 2}vp)`)
+        }
       }
       .width('100%')
       .borderRadius(12)
-      .backgroundColor(this.prefetchMode === mode ? ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
-      .accessibilityText(`${this.prefetchModeTitle(mode)}，${this.prefetchModeHint(mode)}${this.prefetchMode === mode ? '，已选中' : ''}`)
-      .onClick(() => this.selectPrefetchMode(mode))
-    }, (mode: string): string => mode)
-    if (this.prefetchMode === 'buffer') {
+      .clip(true)
+      .backgroundColor(this.prefetchGroupOf(this.prefetchMode) === group ?
+        ThemeRuntime.inputColor(this.appDarkMode) : Color.Transparent)
+    }, (group: string): string => group)
+    if (this.prefetchMode === 'buffer' || this.prefetchMode === 'full') {
       this.optionSwitchRow('仅 WLAN 时缓冲', '用流量时只取地址', this.prefetchWifiOnly,
         (value: boolean): void => this.setPrefetchWifiOnly(value))
+      if (this.prefetchStatus) {
+        Column({ space: 7 }) {
+          Row({ space: AppSpacing.SM }) {
+            Text(`下一集 · ${this.prefetchStatus}`)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
+              .layoutWeight(1)
+            if (this.prefetchSizeText) {
+              Text(this.prefetchSizeText)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(ThemeRuntime.subTextColor(this.appDarkMode))
+            }
+          }.width('100%')
+          if (this.prefetchProgress >= 0) {
+            Stack({ alignContent: Alignment.Start }) {
+              Row().width('100%').height(4).borderRadius(2)
+                .backgroundColor(this.appDarkMode ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.08)')
+              Row().width(`${Math.round(this.prefetchProgress * 100)}%`).height(4).borderRadius(2)
+                .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
+            }.width('100%')
+          }
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: 10, bottom: 10 })
+        .borderRadius(12)
+        .backgroundColor(ThemeRuntime.inputColor(this.appDarkMode))
+        .margin({ top: AppSpacing.XS })
+        .accessibilityText(`下一集，${this.prefetchStatus}${this.prefetchSizeText ? '，' + this.prefetchSizeText : ''}`)
+      }
     }
+  }
+
+  @Builder
+  bufferSegment(mode: string, label: string) {
+    Button(label, { type: ButtonType.Normal })
+      .layoutWeight(1)
+      .height(36)
+      .borderRadius(8)
+      .fontSize(AppFontSize.BODY)
+      .fontWeight(this.prefetchMode === mode ? FontWeight.Medium : FontWeight.Normal)
+      .fontColor(this.prefetchMode === mode ? ThemeRuntime.primaryTextColor(this.appDarkMode) :
+        ThemeRuntime.subTextColor(this.appDarkMode))
+      .backgroundColor(this.prefetchMode === mode ? ThemeRuntime.cardColor(this.appDarkMode) : Color.Transparent)
+      .shadow(this.prefetchMode === mode ? { radius: 4, color: 'rgba(0,0,0,0.12)', offsetY: 1 } :
+        { radius: 0, color: Color.Transparent })
+      .accessibilityText(`缓冲${label}${this.prefetchMode === mode ? '，已选中' : ''}`)
+      .onClick(() => this.selectBufferMode(mode))
   }
 
   @Builder

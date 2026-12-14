@@ -1,4 +1,5 @@
 import { WebParseSettingsStore } from '../utils/WebParseSettingsStore';
+import { VideoPlayerSettingsStore } from '../utils/VideoPlayerSettingsStore';
 import { ReaderRasterAssets } from '../core/reader/ReaderRasterAssets';
 import { AppAiHost } from '../utils/AppAiHost';
 import { AiAccessPolicy } from '../account/AiAccessPolicy';
@@ -249,6 +250,10 @@ export default class EntryAbility extends UIAbility {
     PersistentStorage.persistProp('videoDisplayMode', 'contain');
     PersistentStorage.persistProp('videoPrefetchMode', 'buffer');
     PersistentStorage.persistProp('videoPrefetchWifiOnly', true);
+    // 视频页打开得晚，不必挡首帧；改动以 Preferences 为准。
+    VideoPlayerSettingsStore.load(this.context).catch((error: Error) => {
+      console.warn('恢复视频播放设置失败:', error);
+    });
     PersistentStorage.persistProp('ttsPerson', 0);
     PersistentStorage.persistProp('ttsOnline', 1);
     PersistentStorage.persistProp('ttsStyle', '');

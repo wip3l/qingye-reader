@@ -580,7 +580,7 @@ export class AudioOfflineStore {
     return result;
   }
 
-  private static async fetchSegment(segment: HlsSegment, task: AudioDownloadTask,
+  static async fetchSegment(segment: HlsSegment, task: AudioDownloadTask,
     keys: Map<string, Uint8Array>): Promise<Uint8Array> {
     let data = await AudioOfflineStore.fetchBytes(segment.url, task);
     if (segment.keyMethod === 'AES-128') {
@@ -610,7 +610,7 @@ export class AudioOfflineStore {
     }
   }
 
-  private static async fetchText(url: string, task: AudioDownloadTask): Promise<string> {
+  static async fetchText(url: string, task: AudioDownloadTask): Promise<string> {
     return AudioOfflineStore.decodeText((await AudioOfflineStore.fetchBytes(url, task)).buffer as ArrayBuffer);
   }
 
@@ -724,7 +724,7 @@ export class AudioOfflineStore {
     if (free < AudioOfflineStore.MIN_FREE_BYTES + incomingBytes) throw new Error(AudioOfflineStore.STORAGE_FAILURE);
   }
 
-  private static header(headers: Record<string, Object>, name: string): string {
+  static header(headers: Record<string, Object>, name: string): string {
     for (const key of Object.keys(headers)) {
       if (key.toLowerCase() === name) {
         const value = headers[key];
@@ -734,7 +734,7 @@ export class AudioOfflineStore {
     return '';
   }
 
-  private static leadingText(chunk: ArrayBuffer): string {
+  static leadingText(chunk: ArrayBuffer): string {
     const bytes = new Uint8Array(chunk, 0, Math.min(chunk.byteLength, 16));
     let text = '';
     for (const byte of bytes) text += String.fromCharCode(byte);
@@ -742,7 +742,7 @@ export class AudioOfflineStore {
   }
 
   /** 播放列表是 ASCII/UTF-8 文本，按字节拼回字符串即可（非 ASCII 只出现在注释里）。 */
-  private static decodeText(chunk: ArrayBuffer): string {
+  static decodeText(chunk: ArrayBuffer): string {
     const bytes = new Uint8Array(chunk);
     let text = '';
     for (let i = 0; i < bytes.length; i += 4096) {

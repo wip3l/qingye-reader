@@ -1,4 +1,5 @@
 import { media } from '@kit.MediaKit';
+import fs from '@ohos.file.fs';
 import { AmbientSound } from './AmbientSound';
 import { audio } from '@kit.AudioKit';
 import { BusinessError } from '@kit.BasicServicesKit';
@@ -40,6 +41,8 @@ export class VideoAvSession {
   private live: boolean = false;
   private mediaSource: media.MediaSource | null = null;
   private showFirstFrame: boolean;
+  // 整集缓存在本机的下一集：url 是文件路径，打开后交给播放器的文件描述符，释放时关掉。
+  private localFile: fs.File | null = null;
   // 放过才算占着“视频在播”：提前准备好又没轮到播的下一集释放时，不能把正在播的这一集也记成停了。
   private started: boolean = false;
 
@@ -92,7 +95,10 @@ export class VideoAvSession {
         if (this.isCurrent(player)) this.listener.onError(error && error.code ? error.code : 0);
       });
       let url = this.url;
-      if (this.playlist) {
+      const local = url.startsWith('/');
+      if (local) {
+        await this.openLocal(player, url);
+      } else if (this.playlist) {
         // 播放列表走本机代理，分片仍由播放器直接下载；开不了代理时照常播放原地址。
         const proxySession = await VideoPlaylistProxy.shared().open(this.url, this.headers, this.playlist);
         if (!this.isCurrent(player)) {
@@ -103,17 +109,19 @@ export class VideoAvSession {
         if (proxySession) url = proxySession.entryUrl;
         console.info(`[VideoAvSession] playlist proxy=${proxySession !== null} lowLatency=${this.playlist.lowLatency}`);
       }
-      // 请求头交给播放器的每一次请求：发往本机代理的会被忽略，发往源站的分片、密钥照样带上。
-      const source = media.createMediaSourceWithUrl(url, this.headers);
-      this.mediaSource = source;
-      if (this.showFirstFrame) {
-        const strategy: media.PlaybackStrategy = { showFirstFrameOnPrepare: true };
-        await player.setMediaSource(source, strategy);
-      } else {
-        await player.setMediaSource(source);
+      if (!local) {
+        // 请求头交给播放器的每一次请求：发往本机代理的会被忽略，发往源站的分片、密钥照样带上。
+        const source = media.createMediaSourceWithUrl(url, this.headers);
+        this.mediaSource = source;
+        if (this.showFirstFrame) {
+          const strategy: media.PlaybackStrategy = { showFirstFrameOnPrepare: true };
+          await player.setMediaSource(source, strategy);
+        } else {
+          await player.setMediaSource(source);
+        }
+        // setMediaSource 返回不代表已进入 initialized，提前 prepare 会被拒绝。
+        await this.waitForState(player, 'initialized');
       }
-      // setMediaSource 返回不代表已进入 initialized，提前 prepare 会被拒绝。
-      await this.waitForState(player, 'initialized');
       if (!this.isCurrent(player)) return;
       await this.waitForSurface();
       if (!this.isCurrent(player)) return;
@@ -183,6 +191,28 @@ export class VideoAvSession {
     this.proxySession = null;
     if (proxySession) VideoPlaylistProxy.shared().close(proxySession);
     this.mediaSource = null;
+    const localFile = this.localFile;
+    this.localFile = null;
+    // 播放器释放是异步的，晚一点再关文件，免得它还在读。
+    if (localFile) setTimeout((): void => { fs.close(localFile).catch((): void => {}); }, 1000);
+  }
+
+  /** 本机文件：交给 fdSrc，进入 initialized 后再设首帧策略（只能在这个状态设）。 */
+  private async openLocal(player: media.AVPlayer, path: string): Promise<void> {
+    const file = await fs.open(path, fs.OpenMode.READ_ONLY);
+    if (!this.isCurrent(player)) {
+      fs.close(file).catch((): void => {});
+      return;
+    }
+    this.localFile = file;
+    const length = fs.statSync(file.fd).size;
+    player.fdSrc = { fd: file.fd, offset: 0, length: length };
+    await this.waitForState(player, 'initialized');
+    if (this.showFirstFrame && this.isCurrent(player)) {
+      await player.setPlaybackStrategy({ showFirstFrameOnPrepare: true }).catch((error: Error): void => {
+        console.warn('[VideoAvSession] set strategy failed:', error.message);
+      });
+    }
   }
 
   private isCurrent(player: media.AVPlayer): boolean {
@@ -241,6 +271,7 @@ export class VideoAvSession {
     let value = media.PlaybackSpeed.SPEED_FORWARD_1_00_X;
     if (this.speed === 0.75) value = media.PlaybackSpeed.SPEED_FORWARD_0_75_X;
     else if (this.speed === 1.25) value = media.PlaybackSpeed.SPEED_FORWARD_1_25_X;
+    else if (this.speed === 1.5) value = media.PlaybackSpeed.SPEED_FORWARD_1_50_X;
     else if (this.speed === 1.75) value = media.PlaybackSpeed.SPEED_FORWARD_1_75_X;
     else if (this.speed === 2) value = media.PlaybackSpeed.SPEED_FORWARD_2_00_X;
     else if (this.speed === 3) value = media.PlaybackSpeed.SPEED_FORWARD_3_00_X;
