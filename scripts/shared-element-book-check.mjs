@@ -61,7 +61,7 @@ Object.assign(host, {
   takeShelfOpeningBackdrop: () => { backdropTaken++; return Promise.resolve(backdropShot); },
   discardShelfOpeningBackdrop: () => { backdropDiscarded++; },
   playShelfReorder: async () => { refreshes++; }, shelfBookReturnRefreshTimer: -1,
-  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() {}, restoreShelfCasePrePull() {}
+  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() {}, restoreShelfCasePrePull() {}, lockShelfReturnScroll() {}, unlockShelfReturnScroll() {}
 });
 const book = { bookUrl: 'book:1', origin: 'source', name: 'book' };
 host.openShelfBook(book, 50, 100);

@@ -567,10 +567,13 @@ export struct BookshelfPage {
   /** 关书回到书架到挪位动画结束；期间不在 loadBooks 里放掉按住的阅读时间。 */
   private shelfReturnMotionActive: boolean = false;
   /**
-   * 关书回来到挪位结束之间用户按过书架（滑动、点按）。截图幕布和飞行的书都是按屏幕坐标摆的，书架一滚它们就和下面对不上：
-   * 幕布叠着滚动中的书架出重影，书飞到滚动前量的位置，量不到新位置时还会把书架滚回顶部。按过就不再演挪位，书直接出现在新位置。
+   * 关书回来到挪位结束之间锁住书架的滚动和左右切分类。截图幕布、转回架上的书和飞行的书都是按屏幕坐标摆的，
+   * 书架一滚它们就和下面对不上：幕布叠着滚动中的书架出重影，书飞到滚动前量的位置。动画一般一秒内结束，
+   * 最长锁 SHELF_RETURN_SCROLL_LOCK_MAX 兜底，卡住了也不会一直滑不动。
    */
-  private shelfReturnTouched: boolean = false;
+  @State shelfReturnScrollLocked: boolean = false;
+  private shelfReturnScrollLockTimer: number = -1;
+  private static readonly SHELF_RETURN_SCROLL_LOCK_MAX: number = 3000;
   /** 第几轮挪位；被打断的那一轮收尾时不去撤后来那一轮的图层。 */
   private shelfReorderSerial: number = 0;
   /**
@@ -3304,7 +3307,7 @@ export struct BookshelfPage {
         CategorySwipePager({
           pageKeys: this.shelfPageOrder(),
           selectedIndex: Math.max(0, this.shelfPageOrder().indexOf(this.activeShelfTypeTab())),
-          swipeEnabled: !this.isBookMultiSelect && this.shelfScope !== 'private',
+          swipeEnabled: !this.isBookMultiSelect && this.shelfScope !== 'private' && !this.shelfReturnScrollLocked,
           swipeExcludedGestureTag: 'recentReadCarouselPan',
           canSelect: (key: string): boolean => this.canSelectShelfPage(key),
           onSelect: (key: string): void => this.setShelfPage(key),
@@ -3348,10 +3351,6 @@ export struct BookshelfPage {
     this.shelfLastInteractionAt = Date.now();
     if (event.type === TouchType.Down) {
       this.shelfContentTouching = true;
-      if (this.shelfReturnMotionActive) {
-        this.shelfReturnTouched = true;
-        if (this.shelfReorderCurtain || this.tileGroupFlyers.length > 0) this.clearShelfReorderLayers();
-      }
       // 按在书柜的书脊上是抽书，抽出来再点才开书（那时 3D 书转正，按下时截的图也用不上）：不白截整页。
       // 书脊的 onTouch 先于这里触发。
       if (!this.isBookcaseLayout() || Date.now() - this.shelfCaseSpinePressAt > 80) {
@@ -3728,6 +3727,7 @@ export struct BookshelfPage {
             .height('100%')
             .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
             .backgroundColor(this.shelfSurfaceColor())
+            .enableScrollInteraction(!this.shelfReturnScrollLocked)
             .onAppear(() => this.restoreShelfPageScroll(pageKey, false))
             .onDidScroll((delta: number) => {
               this.shelfScrolledAt = Date.now();
@@ -7368,6 +7368,7 @@ export struct BookshelfPage {
     .backgroundColor(this.shelfSurfaceColor())
     .scrollBar(BarState.Off)
     .cachedCount(4)
+    .enableScrollInteraction(!this.shelfReturnScrollLocked)
     .onAppear(() => this.restoreShelfPageScroll(pageKey, true))
     .onDidScroll((delta: number) => {
       this.shelfScrolledAt = Date.now();
@@ -7451,7 +7452,7 @@ export struct BookshelfPage {
     .scrollBar(BarState.Off)
     .cachedCount(this.shelfCaseDragPiece ? BookshelfPage.SHELF_CASE_DRAG_ROWS + 3 : 3)
     // 拖摆件、拖书时列表不跟着手指滚，只在拖到上下边缘时由 autoScrollShelfDeco / autoScrollShelfCase 带着滚。
-    .enableScrollInteraction(!this.shelfDecoDragKind && !this.shelfCaseDragPiece)
+    .enableScrollInteraction(!this.shelfDecoDragKind && !this.shelfCaseDragPiece && !this.shelfReturnScrollLocked)
     // 按组件边界裁（默认按内容区，左右各缩进一个内边距）：烛台摆在层的两端时，暖光不在内边距那里被齐齐切掉。
     .clipContent(ContentClipMode.BOUNDARY)
     .onAppear(() => this.restoreShelfPageScroll(pageKey, true))
@@ -13600,7 +13601,7 @@ export struct BookshelfPage {
     AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY,
       Date.now() + SHELF_COVER_OPEN_DURATION + SHELF_BOOK_MOTION_SETTLE);
     this.shelfReturnMotionActive = true;
-    this.shelfReturnTouched = false;
+    this.lockShelfReturnScroll();
     const refresh = (): void => {
       this.shelfBookReturnRefreshTimer = -1;
       this.playShelfReorder(bookUrl)
@@ -13613,6 +13614,7 @@ export struct BookshelfPage {
           AppStorage.setOrCreate<number>('shelfReturnRefreshNonce', Date.now());
           BookshelfSortHelper.releaseReadTimes();
           this.shelfReturnMotionActive = false;
+          this.unlockShelfReturnScroll();
           this.shelfCarouselHeldBook = '';
           // 点别的书抽出时推回去的最近阅读，读完回来按新的先后再抽出来。
           this.restoreShelfCasePrePull(true);
@@ -13651,16 +13653,12 @@ export struct BookshelfPage {
    * 关书落地后把读过的书挪到新位置：先用当前书架的截图盖住，在它下面放开按住的阅读时间、按新顺序重建
    * （新位置在屏幕外就先滚回顶部），再让一枚封面从原来那一格飞到新位置，截图同时淡出。
    * 位置没变、量不到、截不到图时直接刷新。首页的盖图在这之后才揭开，下面的重排与滚动都看不见。
-   * 用户中途按了书架（见 shelfReturnTouched）就不演了，已经盖上的幕布、飞行的书当场撤掉，也不替用户滚回顶部。
+   * 整个过程书架锁着不能滚（见 shelfReturnScrollLocked）。
    */
   async playShelfReorder(bookUrl: string): Promise<void> {
     const serial = ++this.shelfReorderSerial;
-    // 被打断（或后来又开了一轮）时撤掉本轮的图层并停下；书已按新顺序排好，只是不飞了。
-    const abandoned = (): boolean => {
-      if (!this.shelfReturnTouched && serial === this.shelfReorderSerial) return false;
-      if (serial === this.shelfReorderSerial) this.clearShelfReorderLayers();
-      return true;
-    };
+    // 后来又开了一轮（又关了一本书）时本轮停下，图层归新的那一轮管。
+    const abandoned = (): boolean => serial !== this.shelfReorderSerial;
     const held = BookshelfSortHelper.heldReadTime(bookUrl);
     const book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
     const from = held !== undefined && book ? this.measureShelfReorderCover(book, false) : undefined;
@@ -13674,9 +13672,8 @@ export struct BookshelfPage {
     BookshelfSortHelper.releaseReadTimes();
     const moved = !!fresh && held !== undefined && BookshelfSortHelper.getBookReadTime(fresh) > held;
     // 等书架画完再截：刚从阅读页退回、还没画出书时截到的只有背景，盖上去就是一整屏空书架。
-    const curtain = moved && !this.shelfReturnTouched ?
-      await this.snapshotTileGroupElement('bookshelf_motion_root', true) : undefined;
-    if (!moved || !curtain || this.shelfReturnTouched || !book || !from || !this.shelfComponentActive) {
+    const curtain = moved ? await this.snapshotTileGroupElement('bookshelf_motion_root', true) : undefined;
+    if (!moved || !curtain || !book || !from || !this.shelfComponentActive) {
       this.releaseTileGroupShot(curtain);
       await this.loadBooks(true);
       // 首页盖着阅读页留下的书架截图，等这次重建画出来再揭开。
@@ -13777,13 +13774,29 @@ export struct BookshelfPage {
         });
       });
     }
-    // 飞到半路被按住时图层已在按下那一刻撤了。
     if (abandoned()) return;
     // 封面先在新位置露出来，下一帧再撤飞行封面，中间不空一帧。
     this.tileGroupHiddenCovers = [];
     this.tileGroupHiddenBooks = [];
     await this.waitShelfFrames(1);
     if (serial === this.shelfReorderSerial) this.clearShelfReorderLayers();
+  }
+
+  lockShelfReturnScroll(): void {
+    if (this.shelfReturnScrollLockTimer >= 0) clearTimeout(this.shelfReturnScrollLockTimer);
+    this.shelfReturnScrollLocked = true;
+    this.shelfReturnScrollLockTimer = setTimeout((): void => {
+      this.shelfReturnScrollLockTimer = -1;
+      this.shelfReturnScrollLocked = false;
+    }, BookshelfPage.SHELF_RETURN_SCROLL_LOCK_MAX);
+  }
+
+  unlockShelfReturnScroll(): void {
+    if (this.shelfReturnScrollLockTimer >= 0) {
+      clearTimeout(this.shelfReturnScrollLockTimer);
+      this.shelfReturnScrollLockTimer = -1;
+    }
+    this.shelfReturnScrollLocked = false;
   }
 
   armShelfReorderCurtainWatchdog(curtain: image.PixelMap): void {
