@@ -1,2 +1,4 @@
+# 仓库在 Windows 与 Linux 两边检出，统一按 LF 存取，提交时自动把 CRLF 转回 LF。
+* text=auto eol=lf
 # PDF cross-reference tables depend on exact byte offsets; never convert line endings.
 *.pdf binary
