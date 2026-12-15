@@ -160,6 +160,8 @@ export struct ReaderTtsPlayerPanel {
   @Prop hostAudioPage: boolean = false;
   @Prop hostBookName: string = '';
   @Prop @Watch('onSubtitleBookChanged') hostBookUrl: string = '';
+  /** 听书页自己发布播放会话用的主人 id；会话主人不是它时，会话里的目录和进度属于别的内容。 */
+  @Prop hostSessionOwnerId: string = '';
   @Prop hostChapterTitle: string = '';
   @Prop hostIntro: string = '';
   @Prop hostCover: ResourceStr = '';
@@ -179,6 +181,7 @@ export struct ReaderTtsPlayerPanel {
   @StorageProp('globalTtsBookUrl') @Watch('onSubtitleBookChanged') globalTtsBookUrl: string = '';
   /** 目录换了（标题、缓存标记）时变；“接下来”按它和章节名重新取。 */
   @StorageProp('globalTtsCatalogRevision') globalTtsCatalogRevision: number = 0;
+  @StorageProp('globalTtsActive') globalTtsActive: boolean = false;
   @State readyBookCover: ResourceStr = '';
   @StorageLink('globalTtsBookName') globalTtsBookName: string = '';
   @StorageLink('globalTtsChapterTitle') globalTtsChapterTitle: string = '';
@@ -2289,9 +2292,24 @@ export struct ReaderTtsPlayerPanel {
     return result;
   }
 
+  /**
+   * 浮动会话的目录和进度是不是这个面板的：朗读面板跟着会话走，总是；听书页要等它自己接上会话。
+   * 听书页还在加载目录、还没开播时，会话仍是别的书或插件节目的，不能拿它列“接下来”、算本集剩余。
+   * 读会话开关、书地址和目录修订号，会话换主人、接上本书或发布目录时跟着重算。
+   */
+  upNextSessionMatchesHost(): boolean {
+    if (!this.hostAudioPage) return true;
+    const active = this.globalTtsActive;
+    const bookUrl = this.globalTtsBookUrl;
+    const revision = this.globalTtsCatalogRevision;
+    if (!active || bookUrl === undefined || revision < 0 || !this.hostSessionOwnerId) return false;
+    return ReaderTtsFloatingSession.currentOwnerId() === this.hostSessionOwnerId;
+  }
+
   upNextVisibleCount(): number {
     const title = this.hostChapterTitle || this.globalTtsChapterTitle;
     if (title === undefined) return 0;
+    if (!this.upNextSessionMatchesHost()) return 0;
     const total = ReaderTtsFloatingSession.catalogCount();
     const current = ReaderTtsFloatingSession.catalogIndex();
     if (total <= 0 || current < 0) return 0;
@@ -2301,6 +2319,7 @@ export struct ReaderTtsPlayerPanel {
 
   /** “本集还剩 1:32:29”；时长未知时为空。 */
   chapterRemainingText(): string {
+    if (!this.upNextSessionMatchesHost()) return '';
     const duration = this.globalTtsAudioDurationMs;
     if (duration <= 0) return '';
     const left = Math.max(0, duration - this.globalTtsAudioPositionMs);

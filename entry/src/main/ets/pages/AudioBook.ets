@@ -321,6 +321,7 @@ struct AudioBookPage {
         hostChapterTitle: this.currentChapter()?.title || '',
         hostIntro: this.book ? this.displayIntro() : '',
         hostBookUrl: this.bookUrl,
+        hostSessionOwnerId: this.floatingSessionOwnerId,
         hostCover: this.book ? this.panelCover() : '',
         hostPlaying: this.isPlaying(),
         hostStatusText: this.panelStatusText(),
