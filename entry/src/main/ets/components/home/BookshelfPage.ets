@@ -94,7 +94,7 @@ import { ShelfParchment, ShelfParchmentLook } from '../../utils/ShelfParchment';
 import { ShelfFolderLook, ShelfFolderLooks } from '../../utils/ShelfFolderLook';
 import { ShelfParchmentTones } from '../../utils/ShelfParchmentTones';
 import { shelfParchmentCover, shelfSpineSurface, shelfSpineTitle } from './ShelfCaseSpineArt';
-import { LocalBookService } from '../../core/book/LocalBookService';
+import { LocalBookFile, LocalBookScanResult, LocalBookService } from '../../core/book/LocalBookService';
 import { BookChangeSourceDialog } from '../../components/BookChangeSourceDialog';
 import { SystemDialogSession } from '../../utils/SystemDialogSession';
 import { ReaderOpenTrace } from '../../utils/ReaderOpenTrace';
@@ -728,6 +728,22 @@ export struct BookshelfPage {
   /** 完成或本地刷新时的胶囊文字；检查中由 total/checked 拼出。 */
   @State shelfRefreshCapsuleText: string = '';
   @State shelfRefreshCapsuleSubText: string = '';
+  /**
+   * 在书架上直接导入本地书（“⋯”菜单›导入书籍›本地文件、空书架按钮）：不离开书架，进度和结果显示在顶栏下方的胶囊里，
+   * 和刷新胶囊同时出现时排在它下面。有重复或失败的文件时点完成胶囊看明细。
+   */
+  @State shelfImportCapsuleVisible: boolean = false;
+  @State shelfImportRunning: boolean = false;
+  @State shelfImportDoneCount: number = 0;
+  @State shelfImportTotal: number = 0;
+  @State shelfImportCurrentName: string = '';
+  @State shelfImportSummary: string = '';
+  @State shelfImportSubText: string = '';
+  @State shelfImportCapsuleWidth: number = 0;
+  private shelfImportDetails: string[] = [];
+  private shelfImportCapsuleTimer: number = -1;
+  /** 本次运行里在书架上导入的书：宽松/紧凑卡片右上角标“新”，点开读过就去掉。 */
+  @State shelfJustImportedUrls: string[] = [];
   @State shelfRefreshCapsuleScale: number = 1;
   /** 胶囊内容实测宽度，沉浸材质底板只接受具体宽度。 */
   @State shelfRefreshCapsuleWidth: number = 0;
@@ -3031,6 +3047,9 @@ export struct BookshelfPage {
       if (this.shelfRefreshCapsuleVisible) {
         this.shelfRefreshCapsule()
       }
+      if (this.shelfImportCapsuleVisible) {
+        this.shelfImportCapsule()
+      }
 
       // 长按菜单的锚点：放在手指位置的 1×1 节点，弹出层贴着它弹出。
       Column()
@@ -3644,6 +3663,41 @@ export struct BookshelfPage {
               .fontSize(AppFontSize.BODY)
               .fontColor(this.subTextColor())
               .margin({ top: AppSpacing.MD })
+            if (this.shelfEmptyShowsImport()) {
+              Button() {
+                Row({ space: AppSpacing.SM }) {
+                  SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
+                    .fontSize(18)
+                    .fontColor([ThemeRuntime.onAccentColor()])
+                  Text('导入本地书')
+                    .fontSize(AppFontSize.BODY_LARGE)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(ThemeRuntime.onAccentColor())
+                }
+                .padding({ left: 24, right: 24 })
+              }
+              .type(ButtonType.Capsule)
+              .height(44)
+              .backgroundColor(this.accentColor())
+              .margin({ top: AppSpacing.XXL })
+              .accessibilityText('导入本地书')
+              .onClick(() => this.startShelfLocalImport())
+              Text('WebDAV · OPDS 书库')
+                .fontSize(AppFontSize.BODY)
+                .fontColor(this.accentColor())
+                .height(40)
+                .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
+                .margin({ top: AppSpacing.SM })
+                .accessibilityText('从 WebDAV 或 OPDS 书库导入')
+                .onClick(() => {
+                  this.shelfMoreMenuPage = 'import';
+                  if (this.shelfSoloMenuMode()) {
+                    this.openShelfMenuFromSolo('import');
+                  } else {
+                    this.showShelfMoreMenu = true;
+                  }
+                })
+            }
           }
           .width('100%')
           .height('100%')
@@ -6737,6 +6791,10 @@ export struct BookshelfPage {
 
   /** 封面角标没放“书籍更新标识”时，在宽松/紧凑卡片右上角补一个“新”。 */
   shouldShowShelfCardUpdateCorner(book: Book): boolean {
+    return this.shelfCardUpdateCornerForUpdate(book) || this.shelfJustImportedUrls.includes(book.bookUrl);
+  }
+
+  shelfCardUpdateCornerForUpdate(book: Book): boolean {
     return this.hasShelfBookUpdate(book) &&
       BookshelfCoverBadgeSettings.location(this.bookshelfCoverBadges, 'update') < 0;
   }
@@ -6775,7 +6833,7 @@ export struct BookshelfPage {
 
   /** 列表卡片右上角的“新”：贴住卡片角，外侧圆角跟卡片一致，只在内侧左下留圆角。 */
   @Builder
-  shelfCardUpdateCorner() {
+  shelfCardUpdateCorner(book: Book) {
     Text('新')
       .fontSize(AppFontSize.MICRO)
       .fontWeight(FontWeight.Medium)
@@ -6783,7 +6841,9 @@ export struct BookshelfPage {
       .height(this.shelfCardUpdateCornerHeight())
       .padding({ left: 8, right: 8 })
       .borderRadius({ topRight: ThemeRuntime.mediumRadius(), bottomLeft: 10 })
-      .backgroundColor(ThemeRuntime.dangerColor(this.appDarkMode))
+      // 有新章节用红色；刚在书架上导入的书用强调色，和“有更新”区分开。
+      .backgroundColor(this.shelfCardUpdateCornerForUpdate(book) ? ThemeRuntime.dangerColor(this.appDarkMode) :
+        this.accentColor())
   }
 
   shelfCardUpdateCornerHeight(): number {
@@ -13119,6 +13179,9 @@ export struct BookshelfPage {
     this.cloudBookOpenRequest++;
     this.shelfLastOpenedBookUrl = book.bookUrl;
     this.shelfCarouselHeldBook = book.bookUrl;
+    if (this.shelfJustImportedUrls.includes(book.bookUrl)) {
+      this.shelfJustImportedUrls = this.shelfJustImportedUrls.filter((url: string): boolean => url !== book.bookUrl);
+    }
     if (this.bookOpenAnimationEnabled()) {
       AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY,
         Date.now() + SHELF_COVER_OPEN_START_CAP + SHELF_COVER_OPEN_DURATION + SHELF_BOOK_MOTION_SETTLE);
@@ -13981,7 +14044,7 @@ export struct BookshelfPage {
       .padding(AppSpacing.LG)
 
       if (this.shouldShowShelfCardUpdateCorner(book)) {
-        this.shelfCardUpdateCorner()
+        this.shelfCardUpdateCorner(book)
       }
     }
     .width('100%')
@@ -14056,7 +14119,7 @@ export struct BookshelfPage {
       .padding(AppSpacing.LG)
 
       if (this.shouldShowShelfCardUpdateCorner(book)) {
-        this.shelfCardUpdateCorner()
+        this.shelfCardUpdateCorner(book)
       }
     }
     .width('100%')
@@ -18760,6 +18823,11 @@ export struct BookshelfPage {
   @Builder
   shelfSoloDropdown() {
     Column({ space: AppSpacing.XXS }) {
+      this.shelfImportEntryItem((): void => this.openShelfMenuFromSolo('import'))
+      Divider()
+        .strokeWidth(0.5)
+        .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .margin({ top: AppSpacing.XXS, bottom: AppSpacing.XXS, left: 12, right: 12 })
       this.shelfSoloMenuItem('分组', this.shelfBaseGroupId() === 0 ? '全部书籍' : this.shelfGroupTitle(),
         $r('sys.symbol.folder'), false, true, (): void => this.openShelfMenuFromSolo('group'))
       if (this.bookshelfTypeCategoryEnabled) {
@@ -18864,7 +18932,7 @@ export struct BookshelfPage {
           SymbolGlyph($r('sys.symbol.chevron_left'))
             .fontSize(14)
             .fontColor([this.primaryTextColor()])
-          Text(this.shelfMoreMenuPage === 'layout' ? '布局' : '排序')
+          Text(this.shelfMoreMenuPage === 'layout' ? '布局' : (this.shelfMoreMenuPage === 'import' ? '导入书籍' : '排序'))
             .fontSize(AppFontSize.BODY_LARGE)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.primaryTextColor())
@@ -18876,7 +18944,21 @@ export struct BookshelfPage {
         .onClick(() => { this.shelfMoreMenuPage = ''; })
         Divider().color(ThemeRuntime.hairlineColor(this.appDarkMode))
       }
-      if (this.shelfMoreMenuPage === 'layout') {
+      if (this.shelfMoreMenuPage === 'import') {
+        this.shelfImportMenuItem('本地文件', 'TXT · EPUB · MOBI · PDF · ZIP', $r('sys.symbol.doc_text'), (): void => {
+          this.showShelfMoreMenu = false;
+          this.startShelfLocalImport();
+        })
+        this.shelfImportMenuItem('WebDAV', '', $r('sys.symbol.externaldrive'), (): void => {
+          this.openShelfImportPage('pages/WebDav');
+        })
+        this.shelfImportMenuItem('OPDS 书库', '', $r('sys.symbol.bookshelf'), (): void => {
+          this.openShelfImportPage('pages/OpdsServers');
+        })
+        this.shelfImportMenuItem('BookOrbit', '', $r('sys.symbol.star_planet'), (): void => {
+          this.openShelfImportPage('pages/OpdsServers', 'bookorbit');
+        })
+      } else if (this.shelfMoreMenuPage === 'layout') {
         this.layoutDropdownItem('紧凑', 'compact', $r('sys.symbol.list_bullet'))
         this.layoutDropdownItem('宽松', 'loose', $r('sys.symbol.bookshelf'))
         this.layoutDropdownItem('平铺', 'tile', $r('sys.symbol.square_grid_2x2'))
@@ -18889,12 +18971,288 @@ export struct BookshelfPage {
         this.sortDropdownItem('名称', 'name')
         this.sortDropdownItem('手动', 'manual')
       } else {
+        this.shelfImportEntryItem((): void => { this.shelfMoreMenuPage = 'import'; })
+        Divider()
+          .strokeWidth(0.5)
+          .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+          .margin({ top: AppSpacing.XXS, bottom: AppSpacing.XXS, left: 12, right: 12 })
         this.shelfMoreMenuItem('布局', this.shelfLayoutModeLabel(), $r('sys.symbol.square_grid_2x2'), 'layout')
         this.shelfMoreMenuItem('排序', this.sortModeLabel(), $r('sys.symbol.text_arrow_up_and_down'), 'sort')
       }
     }
     .width(224)
     .padding(BookshelfPage.MENU_PADDING)
+  }
+
+  /** “⋯”菜单第一项：进“导入书籍”二级菜单。 */
+  @Builder
+  shelfImportEntryItem(action: () => void) {
+    Row({ space: AppSpacing.SM }) {
+      SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
+        .fontSize(18)
+        .fontColor([this.accentColor()])
+      Text('导入书籍')
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.accentColor())
+        .layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(12)
+        .fontColor([this.accentColor()])
+    }
+    .width('100%')
+    .height(BookshelfPage.MENU_ITEM_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .borderRadius(this.shelfMenuItemRadius())
+    .accessibilityText('导入书籍')
+    .onClick(() => action())
+  }
+
+  @Builder
+  shelfImportMenuItem(label: string, desc: string, icon: Resource, action: () => void) {
+    Row({ space: AppSpacing.SM }) {
+      SymbolGlyph(icon)
+        .fontSize(18)
+        .fontColor([this.primaryTextColor()])
+      Column() {
+        Text(label)
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.primaryTextColor())
+          .maxLines(1)
+        if (desc) {
+          Text(desc)
+            .fontSize(AppFontSize.MICRO)
+            .fontColor(this.subTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .margin({ top: 2 })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+      if (!desc) {
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontSize(12)
+          .fontColor([this.subTextColor()])
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: BookshelfPage.MENU_ITEM_HEIGHT })
+    .padding({ left: 12, right: 12, top: desc ? 6 : 0, bottom: desc ? 6 : 0 })
+    .borderRadius(this.shelfMenuItemRadius())
+    .accessibilityText(desc ? `${label}，${desc}` : label)
+    .onClick(() => action())
+  }
+
+  openShelfImportPage(url: string, kind: string = ''): void {
+    this.showShelfMoreMenu = false;
+    if (kind) {
+      router.pushUrl({ url: url, params: { kind: kind } });
+    } else {
+      router.pushUrl({ url: url });
+    }
+  }
+
+  /** 导入的书要放进的分组：正在看某个具体分组（含平铺的分组页）就放进去，“全部”和“未分组”不动。 */
+  shelfImportTargetGroupId(): number {
+    const groupId = this.isTileGroupPage() ? this.tileGroupLayerGroupId : this.activeShelfGroupId;
+    return groupId > 0 && this.shelfGroups.some((group: BookGroup) => group.groupId === groupId) ? groupId : 0;
+  }
+
+  async startShelfLocalImport(): Promise<void> {
+    if (this.shelfImportRunning) {
+      HdsFeedback.showToast('正在导入，请稍候');
+      return;
+    }
+    const context = getContext(this);
+    let selected: LocalBookFile[] = [];
+    try {
+      selected = await LocalBookService.chooseBookFiles(context);
+    } catch (e) {
+      console.error('书架导入选择文件失败:', e);
+      HdsFeedback.showToast('无法打开文件选择');
+      return;
+    }
+    if (selected.length === 0 || !this.shelfComponentActive) return;
+    // 选完文件时的分组和书架范围：导入要几秒，期间切走也按开始时的位置放。
+    const groupId = this.shelfImportTargetGroupId();
+    const privateScope = this.shelfScope === 'private';
+    this.shelfImportRunning = true;
+    this.shelfImportTotal = selected.length;
+    this.shelfImportDoneCount = 0;
+    this.shelfImportCurrentName = '';
+    this.shelfImportSummary = '';
+    this.shelfImportSubText = '';
+    this.shelfImportDetails = [];
+    this.showShelfImportCapsule();
+    try {
+      const result = await LocalBookService.importSelectedFiles(context, selected,
+        (done: number, total: number, name: string): void => {
+          this.shelfImportDoneCount = done;
+          this.shelfImportTotal = total;
+          this.shelfImportCurrentName = name;
+        });
+      const db = AppDatabase.getInstance();
+      if (result.importedUrls.length > 0) {
+        if (groupId > 0) await db.updateBooksGroup(result.importedUrls, groupId);
+        if (privateScope) {
+          for (const url of result.importedUrls) await db.setBookPrivate(url, true);
+        }
+        const marked = this.shelfJustImportedUrls.filter((url: string) => !result.importedUrls.includes(url));
+        this.shelfJustImportedUrls = marked.concat(result.importedUrls);
+      }
+      await this.loadBooks();
+      AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+      CloudAutoSync.schedule(context);
+      this.finishShelfImport(result);
+    } catch (e) {
+      console.error('书架导入本地书失败:', e);
+      this.hideShelfImportCapsule();
+      HdsFeedback.showToast('导入失败，请重新选择文件');
+    } finally {
+      this.shelfImportRunning = false;
+    }
+  }
+
+  finishShelfImport(result: LocalBookScanResult): void {
+    this.shelfImportSummary = result.imported > 0 ? `已导入 ${result.imported} 本` :
+      (result.duplicates.length > 0 ? '都已在书架' : '没有导入');
+    const parts: string[] = [];
+    if (result.imported > 0 && result.duplicates.length > 0) parts.push(`${result.duplicates.length} 本已在书架`);
+    if (result.failed > 0) parts.push(`${result.failed} 个失败`);
+    this.shelfImportSubText = parts.length > 0 ? ` · ${parts.join(' · ')}` : '';
+    this.shelfImportDetails = result.duplicates.map((name: string): string => `已在书架：${name}`)
+      .concat(result.failures);
+    this.clearShelfImportCapsuleTimer();
+    this.shelfImportCapsuleTimer = setTimeout(() => {
+      this.shelfImportCapsuleTimer = -1;
+      this.hideShelfImportCapsule();
+    }, this.shelfImportDetails.length > 0 ? 5000 : 2400);
+  }
+
+  showShelfImportCapsule(): void {
+    this.clearShelfImportCapsuleTimer();
+    if (this.shelfImportCapsuleVisible) return;
+    animateTo({ curve: curves.springMotion(0.42, 0.82) }, () => {
+      this.shelfImportCapsuleVisible = true;
+    });
+  }
+
+  hideShelfImportCapsule(): void {
+    this.clearShelfImportCapsuleTimer();
+    if (!this.shelfImportCapsuleVisible) return;
+    animateTo({ duration: 240, curve: Curve.FastOutSlowIn }, () => {
+      this.shelfImportCapsuleVisible = false;
+    });
+  }
+
+  clearShelfImportCapsuleTimer(): void {
+    if (this.shelfImportCapsuleTimer >= 0) {
+      clearTimeout(this.shelfImportCapsuleTimer);
+      this.shelfImportCapsuleTimer = -1;
+    }
+  }
+
+  shelfImportCapsuleLabel(): string {
+    if (!this.shelfImportRunning) return this.shelfImportSummary;
+    return `正在导入 ${Math.min(this.shelfImportDoneCount + 1, this.shelfImportTotal)}/${this.shelfImportTotal}`;
+  }
+
+  showShelfImportDetails(): void {
+    if (this.shelfImportRunning || this.shelfImportDetails.length === 0) return;
+    this.clearShelfImportCapsuleTimer();
+    const details = this.shelfImportDetails.slice(0, 20);
+    const more = this.shelfImportDetails.length - details.length;
+    ThemedDialog.showDialog(this.getUIContext(), {
+      title: this.shelfImportSummary,
+      message: details.join('\n') + (more > 0 ? `\n……还有 ${more} 条` : ''),
+      buttons: [{ text: '知道了', color: this.accentColor() }]
+    }, this.appDarkMode).then((): void => this.hideShelfImportCapsule(), (): void => this.hideShelfImportCapsule());
+  }
+
+  /** 空书架提示下放“导入本地书”：筛选或搜索出来的空结果不放。 */
+  shelfEmptyShowsImport(): boolean {
+    return !this.isBookMultiSelect && !this.shelfSearchKeyword && this.shelfFilterKeyList().length === 0;
+  }
+
+  @Builder
+  shelfImportCapsule() {
+    Row() {
+      Stack() {
+        ImmersiveMaterialSurface({
+          surfaceWidth: Math.max(SHELF_REFRESH_CAPSULE_HEIGHT, this.shelfImportCapsuleWidth),
+          surfaceHeight: SHELF_REFRESH_CAPSULE_HEIGHT,
+          darkMode: this.appDarkMode,
+          fallbackColor: this.cardColor(),
+          glowColor: this.accentGlowColor()
+        }) {
+          Row().width('100%').height('100%')
+        }
+        Row({ space: AppSpacing.SM }) {
+          if (!this.shelfImportRunning) {
+            SymbolGlyph($r('sys.symbol.checkmark'))
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor([this.accentColor()])
+          } else if (this.shelfImportTotal > 1) {
+            Progress({ value: this.shelfImportDoneCount, total: this.shelfImportTotal, type: ProgressType.Ring })
+              .width(16)
+              .height(16)
+              .color(this.accentColor())
+              .style({ strokeWidth: 2.4 })
+          } else {
+            LoadingProgress()
+              .width(16)
+              .height(16)
+              .color(this.accentColor())
+          }
+          Text(this.shelfImportCapsuleLabel())
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primaryTextColor())
+            .maxLines(1)
+          if (this.shelfImportRunning ? !!this.shelfImportCurrentName : !!this.shelfImportSubText) {
+            Text(this.shelfImportRunning ? this.shelfImportCurrentName : this.shelfImportSubText)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.secondaryTextColor())
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .constraintSize({ maxWidth: 150 })
+          }
+          if (!this.shelfImportRunning && this.shelfImportDetails.length > 0) {
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontSize(12)
+              .fontColor([this.secondaryTextColor()])
+          }
+        }
+        .height(SHELF_REFRESH_CAPSULE_HEIGHT)
+        .padding({ left: 10, right: 14 })
+        .alignItems(VerticalAlign.Center)
+        .onAreaChange((_oldValue: Area, newValue: Area) => {
+          const width = this.areaDimension(newValue.width);
+          if (width > 0 && Math.abs(width - this.shelfImportCapsuleWidth) >= 0.5) {
+            this.shelfImportCapsuleWidth = width;
+          }
+        })
+      }
+      .hitTestBehavior(!this.shelfImportRunning && this.shelfImportDetails.length > 0 &&
+        this.shelfRefreshCapsuleCollapse() < CollapsingHeader.DISTANCE / 2 ? HitTestMode.Default : HitTestMode.None)
+      .onClick(() => this.showShelfImportDetails())
+      .accessibilityText(this.shelfImportCapsuleLabel() +
+        (this.shelfImportRunning ? this.shelfImportCurrentName : this.shelfImportSubText))
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.Center)
+    // 和刷新胶囊同一位置；两个同时在时排到它下面。
+    .position({ x: 0, y: this.bookshelfTopOverlayHeight(this.shelfPageKey()) + AppSpacing.SM +
+      (this.shelfRefreshCapsuleVisible ? SHELF_REFRESH_CAPSULE_HEIGHT + AppSpacing.SM : 0) })
+    .translate({ y: -this.shelfRefreshCapsuleCollapse() })
+    .opacity(CollapsingHeader.contentOpacity(this.shelfRefreshCapsuleCollapse()))
+    .transition(TransitionEffect.OPACITY
+      .combine(TransitionEffect.translate({ y: -10 }))
+      .combine(TransitionEffect.scale({ x: 0.88, y: 0.88, centerX: '50%', centerY: '0%' })))
+    .zIndex(3)
+    .hitTestBehavior(HitTestMode.None)
   }
 
   @Builder

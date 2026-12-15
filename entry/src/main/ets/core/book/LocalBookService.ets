@@ -49,6 +49,8 @@ export class LocalBookScanResult {
   failures: string[] = [];
   /** Files whose content is already on the shelf; nothing was imported for them. */
   duplicates: string[] = [];
+  /** 这次新加上书架的书（不含已在书架的重复文件），书架用它把新书放进当前分组、标出新书。 */
+  importedUrls: string[] = [];
 }
 
 class LocalImportOutcome {
@@ -473,11 +475,15 @@ export class LocalBookService {
     return paths;
   }
 
-  static async importSelectedFiles(context: Context, selected: LocalBookFile[]): Promise<LocalBookScanResult> {
+  /** onProgress 在每个选中的文件开始导入前回报：已处理个数、总数、文件名（压缩包按一个文件算）。 */
+  static async importSelectedFiles(context: Context, selected: LocalBookFile[],
+    onProgress?: (done: number, total: number, name: string) => void): Promise<LocalBookScanResult> {
     const result = new LocalBookScanResult();
     await appDb.initWithContext(context);
     result.discovered = selected.length;
-    for (const path of selected) {
+    for (let i = 0; i < selected.length; i++) {
+      const path = selected[i];
+      if (onProgress) onProgress(i, selected.length, path.name || LocalBookService.displayName(path.uri));
       if (LocalArchiveImport.isArchiveFormat(LocalBookService.extensionOf(path.uri))) {
         await LocalBookService.importArchive(context, path, result);
         continue;
@@ -488,6 +494,7 @@ export class LocalBookService {
           result.duplicates.push(`${path.name || LocalBookService.displayName(path.uri)}（书架中为《${outcome.book.name}》）`);
         } else {
           result.imported++;
+          result.importedUrls.push(outcome.book.bookUrl);
         }
       } catch (e) {
         result.failed++;
@@ -529,6 +536,7 @@ export class LocalBookService {
             result.duplicates.push(`${file.name}（书架中为《${outcome.book.name}》）`);
           } else {
             result.imported++;
+            result.importedUrls.push(outcome.book.bookUrl);
           }
         } catch (e) {
           result.failed++;
@@ -553,6 +561,7 @@ export class LocalBookService {
         result.duplicates.push(`${archiveName}（书架中为《${outcome.book.name}》）`);
       } else {
         result.imported++;
+        result.importedUrls.push(outcome.book.bookUrl);
       }
     } catch (e) {
       result.failed++;
