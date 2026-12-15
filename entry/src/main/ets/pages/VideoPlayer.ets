@@ -229,7 +229,7 @@ struct VideoPlayerPage {
   @State viewportHeight: number = 640;
   @State bottomBarHeight: number = 140;
   @State autoNext: boolean = true;
-  @State @Watch('syncStatusBar') landscape: boolean = false;
+  @State @Watch('onLandscapeChanged') landscape: boolean = false;
   @State seeking: boolean = false;
   @State nativeAttempts: VideoNativeAttempt[] = [];
   @State webAttempts: VideoWebAttempt[] = [];
@@ -266,6 +266,12 @@ struct VideoPlayerPage {
   private fullScreenHandler: FullScreenExitHandler | null = null;
   /** 当前已交给窗口的状态栏显隐；null 表示还没设置过（刚进页面或回到前台）。 */
   private statusBarShown: boolean | null = null;
+  /** 监听避让区的窗口：状态栏被别处放出来时收回（见 onSystemAvoidAreaChange）。 */
+  private avoidAreaWindow: window.Window | null = null;
+  private statusBarReassertAt: number = 0;
+  private readonly systemAvoidAreaChanged = (options: window.AvoidAreaOptions): void => {
+    this.onSystemAvoidAreaChange(options);
+  };
   private activeAttemptId: number = 0;
   private attemptKeySeq: number = 0;
   private prefetch: VideoEpisodePrefetch | null = null;
@@ -372,6 +378,7 @@ struct VideoPlayerPage {
     this.releaseLocalEpisode();
     ReaderTtsFloatingSession.resumeAfterOtherAudio();
     this.syncKeepScreenOn();
+    this.unwatchAvoidArea();
     this.leaveImmersive();
     this.requestShelfCloseAnimation();
   }
@@ -391,6 +398,7 @@ struct VideoPlayerPage {
   onPageHide(): void {
     this.showDisplayModes = false;
     this.playerPageVisible = false;
+    this.unwatchAvoidArea();
     this.orientationSerial++;
     // 切后台时 Video 不一定回调 onPause，这里也记下暂停时刻，回来久了再播会先重取地址。
     if (this.currentAttempt() && this.pausedAt <= 0) this.pausedAt = Date.now();
@@ -447,9 +455,49 @@ struct VideoPlayerPage {
       mainWindow.setWindowLayoutFullScreen(true);
       this.statusBarShown = null;
       this.applyStatusBar(mainWindow);
+      this.watchAvoidArea(mainWindow);
     }).catch((error: Error): void => {
       console.warn('[VideoPlayer] enter immersive failed:', error.message);
     });
+  }
+
+  private watchAvoidArea(mainWindow: window.Window): void {
+    if (this.avoidAreaWindow === mainWindow) return;
+    this.unwatchAvoidArea();
+    try {
+      mainWindow.on('avoidAreaChange', this.systemAvoidAreaChanged);
+      this.avoidAreaWindow = mainWindow;
+    } catch (error) {
+      console.warn('[VideoPlayer] watch avoid area failed:', (error as Error).message);
+    }
+  }
+
+  private unwatchAvoidArea(): void {
+    if (!this.avoidAreaWindow) return;
+    try {
+      this.avoidAreaWindow.off('avoidAreaChange', this.systemAvoidAreaChanged);
+    } catch (_) {}
+    this.avoidAreaWindow = null;
+  }
+
+  /**
+   * 本页该收起状态栏时它却出现了（避让区顶上多出一块）：被盖住的页面换配色时重设系统栏、转屏后系统放出状态栏等，
+   * 都会绕过本页记的 statusBarShown。这里收回去；半秒内只收一次，系统坚持显示时不会来回打架。
+   */
+  private onSystemAvoidAreaChange(options: window.AvoidAreaOptions): void {
+    if (options.type !== window.AvoidAreaType.TYPE_SYSTEM) return;
+    if (!this.playerPageVisible || this.wantStatusBar() || options.area.topRect.height <= 0) return;
+    const now = Date.now();
+    if (now - this.statusBarReassertAt < 500) return;
+    this.statusBarReassertAt = now;
+    this.statusBarShown = null;
+    this.syncStatusBar();
+  }
+
+  /** 横竖屏切换后重新下发一次显隐，不靠记下的状态（转屏时系统可能把状态栏放出来）。 */
+  private onLandscapeChanged(): void {
+    this.statusBarShown = null;
+    this.syncStatusBar();
   }
 
   /**
