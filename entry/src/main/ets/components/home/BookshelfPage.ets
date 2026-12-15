@@ -10855,49 +10855,27 @@ export struct BookshelfPage {
   }
 
   /**
-   * 有声书：一张方封套（就是封面），右边露出半张带纹路的黑胶唱片，唱片心用这本书的颜色。
+   * 有声书：一张方封套（就是封面），右边露出半张带纹路的黑胶唱片，唱片心是这本书的封面，在听这本书时转。
    * 书名有三种放法（见 shelfCaseRecordTitle）：底条压在封套底边并带耳机标；侧标题签借书脊书名的画法竖在封套左侧，
    * “有声”角标让到右下；顶部标签是从封套上沿露出的一张纸签，画在封套后面。占位都不变。
    */
   @Builder
   shelfCaseRecord(book: Book, pageKey: string) {
     Stack({ alignContent: Alignment.TopStart }) {
-      Stack({ alignContent: Alignment.Center }) {
-        Column()
-          .width(ShelfBookcaseLayout.REC_DISC)
-          .height(ShelfBookcaseLayout.REC_DISC)
-          .borderRadius(ShelfBookcaseLayout.REC_DISC / 2)
-          .radialGradient({ center: [ShelfBookcaseLayout.REC_DISC / 2, ShelfBookcaseLayout.REC_DISC / 2], radius: 2,
-            colors: [['#141414', 0], ['#141414', 0.5], ['#262626', 0.5], ['#262626', 1]], repeating: true })
-        Column()
-          .width(ShelfBookcaseLayout.REC_DISC)
-          .height(ShelfBookcaseLayout.REC_DISC)
-          .borderRadius(ShelfBookcaseLayout.REC_DISC / 2)
-          .sweepGradient({ center: [ShelfBookcaseLayout.REC_DISC / 2, ShelfBookcaseLayout.REC_DISC / 2],
-            colors: [['#00FFFFFF', 0], ['#00FFFFFF', 0.05], ['#42FFFFFF', 0.095], ['#00FFFFFF', 0.15],
-              ['#00FFFFFF', 0.55], ['#2EFFFFFF', 0.595], ['#00FFFFFF', 0.65], ['#00FFFFFF', 1]] })
-        Column()
-          .width(30)
-          .height(30)
-          .borderRadius(15)
-          .backgroundColor('#0B0B0B')
-        Column()
-          .width(26)
-          .height(26)
-          .borderRadius(13)
-          .backgroundColor(this.getBookColor(book.name))
-        Column()
-          .width(4)
-          .height(4)
-          .borderRadius(2)
-          .backgroundColor('#EFE9DC')
+      Stack() {
+        // 唱片心是这本书的封面，在听这本书时按 33⅓ 转转（见 ShelfRecordDisc）；书柜里的唱片小，唱片心放大到一半直径并带刻线，转起来看得出。
+        ShelfRecordDisc({
+          bookUrl: book.bookUrl, discSize: ShelfBookcaseLayout.REC_DISC, castRadius: 7,
+          castColor: this.shelfCaseCastColor(), castOffsetX: 4, castOffsetY: 2,
+          labelRatio: ShelfBookcaseLayout.REC_LABEL_RATIO, spinDuration: ShelfBookcaseLayout.REC_SPIN_MS, marked: true
+        }) {
+          this.coverView(book, Math.round(ShelfBookcaseLayout.REC_DISC * ShelfBookcaseLayout.REC_LABEL_RATIO),
+            Math.round(ShelfBookcaseLayout.REC_DISC * ShelfBookcaseLayout.REC_LABEL_RATIO), ImageFit.Cover, false, false,
+            '', 0, -1, false, true, false)
+        }
       }
-      .width(ShelfBookcaseLayout.REC_DISC)
-      .height(ShelfBookcaseLayout.REC_DISC)
-      .borderRadius(ShelfBookcaseLayout.REC_DISC / 2)
       .position({ x: ShelfBookcaseLayout.REC_WIDTH - ShelfBookcaseLayout.REC_DISC,
         y: ShelfBookcaseLayout.REC_SLEEVE - ShelfBookcaseLayout.REC_DISC - 4 })
-      .shadow({ radius: 7, color: this.shelfCaseCastColor(), offsetX: 4, offsetY: 2 })
 
       if (this.shelfCaseRecordTitle() === 'tab') {
         Row() {

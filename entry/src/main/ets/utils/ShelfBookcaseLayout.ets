@@ -636,6 +636,9 @@ export class ShelfBookcaseLayout {
   static readonly REC_WIDTH: number = 112;
   static readonly REC_SLEEVE: number = 84;
   static readonly REC_DISC: number = 76;
+  /** 唱片心直径占唱片的比例；在听时转一圈的毫秒数（33⅓ 转）。 */
+  static readonly REC_LABEL_RATIO: number = 0.5;
+  static readonly REC_SPIN_MS: number = 1800;
   /** 层末的书挡：占位宽度（三种样式画出来 16–24 宽，往外伸的脚压在空处）和高度。 */
   static readonly END_WIDTH: number = 20;
   static readonly END_HEIGHT: number = 96;
