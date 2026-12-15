@@ -38,6 +38,8 @@ class VideoNativeAttempt {
   // 书源给了请求头时改用 AVPlayer 播到 XComponent 上；没有请求头仍用 Video 组件。
   session: VideoAvSession | null = null;
   surface: XComponentController | null = null;
+  /** 已经换下去还在回调，被强行停掉过（只停一次、只记一次日志）。 */
+  silenced: boolean = false;
   constructor(id: number, url: string, key: number) { this.id = id; this.url = url; this.key = key; }
 }
 
@@ -286,6 +288,12 @@ struct VideoPlayerPage {
   private lastNativePositionSec: number = -1;
   /** 上次记作“有进度”时的位置，卡顿看门狗用。 */
   private progressMarkSec: number = -1;
+  /**
+   * 页面记着“没在播”时，播放器实际进度的参照点（位置与时刻）。进度照常往前走就说明开播回调丢了或暂停没生效：
+   * 页面可见就按在播处理（按钮、常亮、看门狗跟上），不可见就再暂停一次。
+   */
+  private unreportedRefSec: number = -1;
+  private unreportedRefAt: number = 0;
   // 合并连续点按的目标，同一时刻只向播放器提交一次 seek，避免旧回调覆盖新目标。
   private pendingSeekSec: number = -1;
   private issuedSeekSec: number = -1;
@@ -834,6 +842,7 @@ struct VideoPlayerPage {
       onPause: (): void => this.handleNativePause(attempt),
       onUpdate: (seconds: number): void => {
         if (this.isCurrentNative(attempt)) this.onVideoUpdated(seconds);
+        else if (!this.warmPrefetchOf(attempt)) this.silenceStrayAttempt(attempt, 'update');
       },
       onSeeked: (seconds: number): void => {
         if (this.isCurrentNative(attempt)) this.onVideoSeeked(seconds);
@@ -1186,13 +1195,21 @@ struct VideoPlayerPage {
   }
 
   private handleNativeStart(attempt: VideoNativeAttempt): void {
-    if (!this.isCurrentNative(attempt) || !this.playerPageVisible) {
+    if (!this.isCurrentNative(attempt)) {
+      this.silenceStrayAttempt(attempt, 'start');
+      return;
+    }
+    if (!this.playerPageVisible) {
+      // 暂停偶尔不生效（刚开播就叫停）：onVideoUpdated 里看到进度还在走会再停一次。
+      console.warn(`[VideoPlayer] started while page hidden, pause attempt=${attempt.id}`);
       try {
         if (attempt.session) attempt.session.pause();
         else attempt.controller.pause();
       } catch (_) {}
+      this.isPlaying = false;
       return;
     }
+    this.unreportedRefSec = -1;
     // 看视频途中用户又从胶囊继续了朗读/听书：视频再播时重新让它暂停，离开播放页时照样恢复。
     ReaderTtsFloatingSession.suspendForOtherAudio().catch((error: Error) => {
       console.warn('[VideoPlayer] pause tts failed:', error.message);
@@ -1204,8 +1221,57 @@ struct VideoPlayerPage {
     this.scheduleHideControls();
   }
 
+  /**
+   * 已经换下去的播放器还在开播或报进度：停掉它。换集、重试时旧的 Video 组件偶尔没随组件销毁停下来，
+   * 就会在后台接着出声，屏幕上新的那个还黑着、按钮也是暂停。提前准备的下一集不算，它本来就垫在下面。
+   */
+  private silenceStrayAttempt(attempt: VideoNativeAttempt, from: string): void {
+    if (this.warmPrefetchOf(attempt)) {
+      try { if (attempt.session) attempt.session.pause(); } catch (_) {}
+      return;
+    }
+    if (attempt.silenced) return;
+    attempt.silenced = true;
+    console.warn(`[VideoPlayer] stray player ${from}, stop attempt=${attempt.id} active=${this.activeAttemptId}`);
+    try {
+      if (attempt.session) attempt.session.release();
+      else attempt.controller.stop();
+    } catch (_) {}
+  }
+
+  /** 页面记着没在播，播放器的进度却一直在走（见 unreportedRefSec）。 */
+  private checkUnreportedPlayback(): void {
+    if (this.isPlaying || this.lastNativePositionSec < 0) {
+      this.unreportedRefSec = -1;
+      return;
+    }
+    const now = Date.now();
+    const position = this.lastNativePositionSec;
+    const elapsedSec = (now - this.unreportedRefAt) / 1000;
+    // 往回走或一下跳太远是跳转，不是在播：重新取参照点。
+    if (this.unreportedRefSec < 0 || position < this.unreportedRefSec ||
+      position - this.unreportedRefSec > elapsedSec * Math.max(1, this.effectiveSpeed()) * 1.5 + 1) {
+      this.unreportedRefSec = position;
+      this.unreportedRefAt = now;
+      return;
+    }
+    if (position - this.unreportedRefSec < 1.5 || elapsedSec < 1.5) return;
+    this.unreportedRefSec = -1;
+    const attempt = this.currentAttempt();
+    if (!attempt) return;
+    if (this.playerPageVisible) {
+      console.warn(`[VideoPlayer] playing without start callback, adopt attempt=${attempt.id} position=${position}`);
+      this.handleNativeStart(attempt);
+      this.playIntent = true;
+    } else {
+      console.warn(`[VideoPlayer] still playing while page hidden, pause again attempt=${attempt.id}`);
+      try { this.nativePause(); } catch (_) {}
+    }
+  }
+
   private handleNativePause(attempt: VideoNativeAttempt): void {
     if (!this.isCurrentNative(attempt)) return;
+    this.unreportedRefSec = -1;
     this.isPlaying = false;
     this.endBoost();
     // 用户暂停、系统因音频焦点暂停都不算卡住。
@@ -1353,8 +1419,15 @@ struct VideoPlayerPage {
     // 提前准备的下一集留着：切到它时直接换上来，本集重试时也还用得上；不要它时由 dropPrefetch 释放。
     const warm = this.prefetch ? this.prefetch.attempt : null;
     for (const attempt of this.nativeAttempts) {
-      if (attempt !== warm && attempt.session) attempt.session.release();
+      if (attempt === warm) continue;
+      // Video 组件也逐个停：只停 this.controller 时，它若已指向别的尝试，旧组件移出界面后可能还在出声。
+      if (attempt.session) {
+        attempt.session.release();
+      } else {
+        try { attempt.controller.stop(); } catch (_) {}
+      }
     }
+    this.unreportedRefSec = -1;
     this.nativeAttempts = warm && this.nativeAttempts.indexOf(warm) >= 0 ? [warm] : [];
     this.webAttempts = [];
     this.webMode = false;
@@ -1580,6 +1653,7 @@ struct VideoPlayerPage {
   }
 
   private issueSeek(seconds: number, accurate: boolean = true): void {
+    this.unreportedRefSec = -1;
     this.issuedSeekSec = seconds;
     this.seekAccurate = accurate;
     this.lastNativePositionSec = -1;
@@ -1694,6 +1768,7 @@ struct VideoPlayerPage {
       return;
     }
     if (this.seeking) return;
+    this.checkUnreportedPlayback();
     this.positionSec = VideoPlaybackSupport.position(seconds);
     if (this.resumeFailedSec >= 0 && this.positionSec >= this.resumeFailedSec - 3) this.resumeFailedSec = -1;
     if (this.recoveryFromSec >= 0 && this.positionSec >= this.recoveryFromSec + 30) {
@@ -3011,7 +3086,10 @@ struct VideoPlayerPage {
               .onStart(() => this.handleNativeStart(attempt))
               .onPause(() => this.handleNativePause(attempt))
               .onUpdate((event: PlaybackInfo) => {
-                if (!this.isCurrentNative(attempt)) return;
+                if (!this.isCurrentNative(attempt)) {
+                  this.silenceStrayAttempt(attempt, 'update');
+                  return;
+                }
                 this.onVideoUpdated(event.time);
               })
               .onSeeked((event: PlaybackInfo) => {
