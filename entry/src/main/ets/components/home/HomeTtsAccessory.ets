@@ -132,6 +132,7 @@ export struct HomeTtsAccessory {
           name: this.bookName,
           placeholderColor: this.accentColor,
           cornerRadius: HomeTtsAccessory.DISC_SIZE / 2,
+          themeFrameOpacity: 0,
           decodeWidth: 114,
           decodeHeight: 152
         })

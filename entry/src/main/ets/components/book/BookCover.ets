@@ -38,6 +38,11 @@ export struct BookCover {
    * 仍在调暗层和主题边框之下；主题自带封面不用。
    */
   @Prop enhancedCover: string = '';
+  /**
+   * 主题书封边框的不透明度。圆形小封面（首页伴生条）传 0，不画边框；从圆盘飞到面板封面的飞行封面随进度从 0 渐到 1。
+   * 边框没画满时主题自带封面按裁切铺满，不按边框的拉伸铺法，免得在方形、圆形里被压扁。
+   */
+  @Prop themeFrameOpacity: number = 1;
   @StorageProp('appDarkMode') @Watch('refreshCovers') appDarkMode: boolean = false;
   @StorageProp('bookshelfCoverAlbums') @Watch('refreshCovers') albums: string = '';
   @StorageProp('bookshelfLightCoverAlbumId') @Watch('refreshCovers') lightAlbum: string = '';
@@ -347,7 +352,7 @@ export struct BookCover {
         .syncLoad(this.preparedSync())
         .width('100%')
         .height('100%')
-        .objectFit(this.themeCover && this.themeFrame ? ImageFit.Fill : ImageFit.Cover)
+        .objectFit(this.themeCover && this.themeFrame && this.themeFrameOpacity >= 1 ? ImageFit.Fill : ImageFit.Cover)
         .sourceSize({ width: this.decodeWidth, height: this.decodeHeight })
         .borderRadius(this.cornerRadius)
         .colorFilter(this.dimFilter())
@@ -370,7 +375,7 @@ export struct BookCover {
           .width('100%')
           .height('100%')
           .sourceSize({ width: this.decodeWidth, height: this.decodeHeight })
-          .objectFit(this.themeCover && this.themeFrame ? ImageFit.Fill : ImageFit.Cover)
+          .objectFit(this.themeCover && this.themeFrame && this.themeFrameOpacity >= 1 ? ImageFit.Fill : ImageFit.Cover)
           .colorFilter(this.dimFilter())
       } else if (!this.isActiveCoverReady()) {
         Column() {
@@ -434,12 +439,13 @@ export struct BookCover {
           .transition(TransitionEffect.OPACITY.animation({ duration: 280, curve: Curve.EaseOut }))
           .hitTestBehavior(HitTestMode.None)
       }
-      if (this.themeFrame) {
+      if (this.themeFrame && this.themeFrameOpacity > 0) {
         Image(this.themeFrame)
           .syncLoad(this.preparedSync())
           .width('100%')
           .height('100%')
           .objectFit(ImageFit.Fill)
+          .opacity(this.themeFrameOpacity)
           .hitTestBehavior(HitTestMode.None)
       }
     }

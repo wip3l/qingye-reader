@@ -1330,6 +1330,8 @@ struct Index {
           name: this.globalTtsBookName,
           placeholderColor: this.tabBarActiveColor(),
           cornerRadius: 0,
+          // 圆盘里不画主题边框，飞到面板封面的过程中再渐显出来，落地时和面板自己的封面接上。
+          themeFrameOpacity: this.globalTtsPanelLerp(0, 1),
           decodeWidth: 168,
           decodeHeight: 224
         })
