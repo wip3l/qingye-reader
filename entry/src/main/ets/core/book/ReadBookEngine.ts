@@ -37,6 +37,11 @@ export class ReadBookEngine {
   isLoading: boolean = false;
   /** Background shelf refresh assigns one timestamp to all books in the batch. */
   chapterUpdateBatchTime: number = 0;
+  /**
+   * 书架检查更新的后台引擎：目录刷新写库前合并库里最新的阅读进度与书架状态。它拿的是取书那一刻的快照，
+   * 检查一本书要几秒到一分钟，用户这时可能正在读这本书，整行写回会把读完退出时存下的进度改回去。
+   */
+  private keepStoredReadingState: boolean = false;
   lastCacheError: string = '';
   /** 有声书下载：用户同意过用移动网络。书架任务与边听边下各用自己的后台引擎，互不影响。 */
   audioAllowCellular: boolean = false;
@@ -108,7 +113,9 @@ export class ReadBookEngine {
 
   /** 书架检查更新用：目录分页有一页没取到就整本算失败，保留库里原目录，不拿半截目录覆盖。 */
   static createShelfRefreshWorker(): ReadBookEngine {
-    return new ReadBookEngine(new WebBookService(null, false, true));
+    const engine = new ReadBookEngine(new WebBookService(null, false, true));
+    engine.keepStoredReadingState = true;
+    return engine;
   }
 
   /**
@@ -365,6 +372,7 @@ export class ReadBookEngine {
     const sessionBook = this.book;
     const sessionSource = this.source;
     const sessionBookUrl = sessionBook.bookUrl;
+    const baseVariable = sessionBook.variable;
     console.log('[RE] refreshToc start');
     this.isLoading = true;
     try {
@@ -422,7 +430,7 @@ export class ReadBookEngine {
           // 目录原样未变：不删表重插，只补回缓存标记并保存书籍信息。
           await this.syncChapterCacheDates(expectedGeneration, sessionBookUrl);
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
-          await appDb.updateBook(targetBook);
+          await this.saveRefreshedBook(targetBook, baseVariable);
         } else {
           if (!staleCatalog && BookChapterUpdate.hasNewChapters(previousChapters, chapters)) {
             targetBook.confirmedChapterUpdateTime = Math.max(targetBook.confirmedChapterUpdateTime,
@@ -430,7 +438,7 @@ export class ReadBookEngine {
             await appDb.recordBookChapterUpdate(targetBook.bookUrl, targetBook.confirmedChapterUpdateTime);
             if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
           }
-          await appDb.updateBook(targetBook);
+          await this.saveRefreshedBook(targetBook, baseVariable);
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
           await appDb.deleteBookChapters(targetBook.bookUrl);
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
@@ -456,7 +464,7 @@ export class ReadBookEngine {
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
           await this.syncChapterCacheDates(expectedGeneration, sessionBookUrl);
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
-          await appDb.updateBook(targetBook);
+          await this.saveRefreshedBook(targetBook, baseVariable);
         }
       } else {
         this.book.latestChapterTitle = this.book.latestChapterTitle || oldLatestChapter;
@@ -569,6 +577,63 @@ export class ReadBookEngine {
     probe.readConfig = staleBook.readConfig;
     probe.syncTime = staleBook.syncTime;
     return probe;
+  }
+
+  /**
+   * 目录刷新后写书。书架检查的后台引擎先读库里这本书，阅读进度、分组置顶、自定义封面简介等用户这期间可能改过的
+   * 以库里为准；variable 三方合并：刷新改过的键（书源规则写的变量）用刷新的，其余用库里的（阅读位置、书架角标）。
+   * 库里已经没有这本书（检查期间被删）就不写。
+   */
+  private async saveRefreshedBook(target: Book, baseVariable: string): Promise<void> {
+    if (!this.keepStoredReadingState) {
+      await appDb.updateBook(target);
+      return;
+    }
+    const stored = await appDb.getBook(target.bookUrl);
+    if (!stored) return;
+    target.group = stored.group;
+    target.isPinned = stored.isPinned;
+    target.pendingAddToShelf = stored.pendingAddToShelf;
+    target.isPrivate = stored.isPrivate;
+    target.shelfModifiedTime = stored.shelfModifiedTime;
+    target.confirmedChapterUpdateTime = Math.max(target.confirmedChapterUpdateTime, stored.confirmedChapterUpdateTime);
+    target.order = stored.order;
+    target.originOrder = stored.originOrder;
+    target.durChapterIndex = stored.durChapterIndex;
+    target.durChapterPos = stored.durChapterPos;
+    target.durChapterTitle = stored.durChapterTitle;
+    target.durChapterTime = stored.durChapterTime;
+    target.readConfig = stored.readConfig;
+    target.syncTime = stored.syncTime;
+    target.customCoverUrl = stored.customCoverUrl;
+    target.customIntro = stored.customIntro;
+    target.customTag = stored.customTag;
+    target.canUpdate = stored.canUpdate;
+    target.replaceVariable(ReadBookEngine.mergeVariables(baseVariable, target.variable, stored.variable));
+    await appDb.updateBook(target);
+  }
+
+  /**
+   * base 是刷新开始时的 variable：refreshed 里新增或改了值的键盖到 stored 上。刷新里不见了的键不跟着删，
+   * 万一哪条路径返回的书没带上原有变量，删键会连阅读位置一起删掉。
+   */
+  static mergeVariables(base: string, refreshed: string, stored: string): string {
+    const parse = (raw: string): Record<string, Object> => {
+      try {
+        const value = JSON.parse(raw || '{}') as Object;
+        return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, Object> : {};
+      } catch (e) {
+        return {};
+      }
+    };
+    const before = parse(base);
+    const after = parse(refreshed);
+    const result = parse(stored);
+    const same = (a: Object | undefined, b: Object | undefined): boolean => JSON.stringify(a) === JSON.stringify(b);
+    for (const key of Object.keys(after)) {
+      if (!same(after[key], before[key])) result[key] = after[key];
+    }
+    return JSON.stringify(result);
   }
 
   private preserveReadingState(target: Book, source: Book): void {

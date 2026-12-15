@@ -13532,12 +13532,14 @@ export struct BookshelfPage {
         this.clearShelfRefreshError(bookUrl);
       }
     }
-    if (!this.hasShelfBookUpdate(book)) {
-      return;
-    }
+    // 库里的角标不看内存里有没有：检查更新时这本刚查到新章节只写了库，书架列表要等整轮查完才重载，
+    // 这时点开书内存里还没有角标，只按内存判断就不会去清，读完回来重载就冒出来。persist 自己会先查库。
     this.persistShelfBookUpdateAcknowledgement(book.bookUrl).catch((e: Error) => {
       console.error('清除书架更新标记失败:', book.name, e);
     });
+    if (!this.hasShelfBookUpdate(book)) {
+      return;
+    }
     if (!deferVisual) {
       this.applyShelfBookUpdateAcknowledgement(book.bookUrl);
       return;
