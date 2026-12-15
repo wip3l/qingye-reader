@@ -94,8 +94,12 @@ const context = vm.createContext({
   clearTimeout(id) { timers.delete(id); }, Curve: { EaseOut: 'easeOut' }
 });
 const follower = vm.runInContext(stripTypeScriptTypes(`({${['scrollToCurrentSentence', 'positionCurrentSentence',
-  'displayTextBefore'].map(name => method(panel, name)).join(',')}})`), context);
+  'displayTextBefore'].map(name => method(panel, name)).concat(
+  // 私有方法：去掉 private 再按对象方法装进来。
+  method(panel.replace('  private currentLineCenter(', '  currentLineCenter('), 'currentLineCenter')).join(',')}})`), context);
 Object.assign(follower, {
+  // 展开动画结束后显示完整前文（displayTextBefore 不截短），这里只测当前句居中。
+  fullTextShown: true, settleAnchorY: NaN,
   textUpdateTimer: -1, motionSettled: true, globalTtsTextBefore: '字'.repeat(600), globalTtsCurrentText: '\n　正在读',
   readingViewportHeight: 200, isAudio: () => false,
   getUIContext: () => ({ px2vp: px => px / 2 }),
