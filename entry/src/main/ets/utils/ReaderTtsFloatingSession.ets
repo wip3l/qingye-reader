@@ -348,6 +348,11 @@ export class ReaderTtsFloatingSession {
     return ReaderTtsFloatingSession.catalogTitleLabels.slice();
   }
 
+  /** 目录里第 index 章的标题，越界为空串。只取几章时用它，不复制整个目录。 */
+  static catalogTitleAt(index: number): string {
+    return ReaderTtsFloatingSession.catalogTitleLabels[index] ?? '';
+  }
+
   /** 目录里正在读的那一章（下标）与章数；没有目录时章数为 0。按章定时用它写“读完第几章后停止”。 */
   static catalogPosition(): number[] {
     return [ReaderTtsFloatingSession.catalogCurrentIndex, ReaderTtsFloatingSession.catalogTitleLabels.length];

@@ -28,6 +28,13 @@ const HERO_COVER_RADIUS: number = 6;
 const SUBTITLE_SWITCH_MS: number = 300;
 /** 听书进度滑条的高度：够手指拖动，不带系统默认的上下留白。 */
 const AUDIO_PROGRESS_HEIGHT: number = 28;
+/** 听书卡片“接下来”：简介收起时的行数、每行高度、最多列几集。 */
+const INTRO_COLLAPSED_LINES: number = 3;
+const INTRO_LINE_HEIGHT: number = 22;
+const UP_NEXT_ROW_HEIGHT: number = 44;
+const UP_NEXT_ROW_GAP: number = 4;
+const UP_NEXT_HEADER_HEIGHT: number = 26;
+const UP_NEXT_MAX: number = 3;
 const SECONDARY_TIMER: string = 'timer';
 const SECONDARY_SPEED: string = 'speed';
 const SECONDARY_CATALOG: string = 'catalog';
@@ -170,6 +177,8 @@ export struct ReaderTtsPlayerPanel {
 
   @StorageLink('globalTtsPaused') globalTtsPaused: boolean = false;
   @StorageProp('globalTtsBookUrl') @Watch('onSubtitleBookChanged') globalTtsBookUrl: string = '';
+  /** 目录换了（标题、缓存标记）时变；“接下来”按它和章节名重新取。 */
+  @StorageProp('globalTtsCatalogRevision') globalTtsCatalogRevision: number = 0;
   @State readyBookCover: ResourceStr = '';
   @StorageLink('globalTtsBookName') globalTtsBookName: string = '';
   @StorageLink('globalTtsChapterTitle') globalTtsChapterTitle: string = '';
@@ -253,6 +262,11 @@ export struct ReaderTtsPlayerPanel {
   @State skipNoticeVisible: boolean = false;
   /** 听书封面下面显示字幕（true）还是简介。 */
   @State subtitleTab: boolean = false;
+  /** 听书简介展开成全文（此时不列“接下来”）。换书时收起。 */
+  @State introExpanded: boolean = false;
+  /** 简介区的宽、简介下面能放“接下来”的高，量出来决定要不要“展开”、列几集。 */
+  @State introWidth: number = 0;
+  @State upNextAreaHeight: number = 0;
   private skipNoticeTimer: number = -1;
 
   aboutToAppear(): void {
@@ -634,21 +648,22 @@ export struct ReaderTtsPlayerPanel {
             primaryTextColor: this.primaryTextColor,
             subTextColor: this.subTextColor
           })
-        } else {
-          Scroll() {
-            Text(this.globalTtsContent || this.hostIntro || '暂无书籍简介')
-              .fontSize(AppFontSize.BODY)
-              .lineHeight(22)
-              .fontColor(this.subTextColor)
-              .copyOption(CopyOptions.LocalDevice)
-              .textSelectable(TextSelectableMode.SELECTABLE_FOCUSABLE)
-              .width('100%')
+        } else if (this.introExpanded) {
+          Column() {
+            Scroll() {
+              this.introText(false)
+            }
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+            .width('100%')
+            .layoutWeight(1)
+            .scrollBar(BarState.Off)
+            .align(Alignment.Top)
+            this.introToggle()
           }
-          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
           .width('100%')
           .height('100%')
-          .scrollBar(BarState.Off)
-          .align(Alignment.Top)
+        } else {
+          this.introWithUpNext()
         }
 
         if (this.skipNoticeVisible && this.globalTtsAudioSkipNotice) {
@@ -677,6 +692,132 @@ export struct ReaderTtsPlayerPanel {
     .borderRadius(ThemeRuntime.largeRadius())
     .backgroundColor(this.glassCardColor())
     .border({ width: 0.5, color: this.glassCardBorderColor() })
+  }
+
+  @Builder
+  introText(collapsed: boolean) {
+    Text(this.introContent())
+      .fontSize(AppFontSize.BODY)
+      .lineHeight(INTRO_LINE_HEIGHT)
+      .fontColor(this.subTextColor)
+      .maxLines(collapsed ? INTRO_COLLAPSED_LINES : Number.MAX_SAFE_INTEGER)
+      .textOverflow({ overflow: collapsed ? TextOverflow.Ellipsis : TextOverflow.None })
+      .copyOption(CopyOptions.LocalDevice)
+      .textSelectable(collapsed ? TextSelectableMode.UNSELECTABLE : TextSelectableMode.SELECTABLE_FOCUSABLE)
+      .width('100%')
+  }
+
+  @Builder
+  introToggle() {
+    Row() {
+      Text(this.introExpanded ? '收起' : '展开')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.accentColor)
+        .padding({ left: AppSpacing.MD, top: AppSpacing.XS, bottom: AppSpacing.XS })
+        .onClick(() => {
+          this.getUIContext().animateTo({ duration: 260, curve: Curve.Friction }, () => {
+            this.introExpanded = !this.introExpanded;
+          });
+        })
+    }
+    .width('100%')
+    .justifyContent(FlexAlign.End)
+  }
+
+  /**
+   * 简介收成三行（长了带“展开”），下面列接下来几集：点一下就从那集播，“全部 N 集”打开目录；
+   * 最底下一行本集还剩多久。列几集按量到的剩余高度算，放不下一整行就不列。
+   */
+  @Builder
+  introWithUpNext() {
+    Column({ space: AppSpacing.SM }) {
+      Column() {
+        this.introText(true)
+        if (this.introOverflows()) {
+          this.introToggle()
+        }
+      }
+      .width('100%')
+      .onAreaChange((_old: Area, area: Area) => {
+        const width = Number(area.width);
+        if (width > 0 && Math.abs(width - this.introWidth) > 0.5) this.introWidth = width;
+      })
+
+      Column() {
+        if (this.upNextVisibleCount() > 0) {
+          Column({ space: UP_NEXT_ROW_GAP }) {
+            Row() {
+              Text('接下来')
+                .fontSize(AppFontSize.BODY)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.primaryTextColor)
+              Blank()
+              Text(`全部 ${ReaderTtsFloatingSession.catalogCount()} ${this.chapterUnit()} ›`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.subTextColor)
+                .padding({ left: AppSpacing.MD, top: AppSpacing.XS, bottom: AppSpacing.XS })
+                .onClick(() => this.onOpenCatalog())
+            }
+            .width('100%')
+            .height(UP_NEXT_HEADER_HEIGHT)
+
+            ForEach(this.upNextIndexes(), (index: number) => {
+              this.upNextRow(index)
+            }, (index: number) => `${index}:${ReaderTtsFloatingSession.catalogTitleAt(index)}`)
+          }
+          .width('100%')
+        }
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .clip(true)
+      .onAreaChange((_old: Area, area: Area) => {
+        const height = Number(area.height);
+        if (height >= 0 && Math.abs(height - this.upNextAreaHeight) > 0.5) this.upNextAreaHeight = height;
+      })
+
+      if (this.chapterRemainingText()) {
+        Text(this.chapterRemainingText())
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor)
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .height('100%')
+  }
+
+  @Builder
+  upNextRow(index: number) {
+    Row({ space: AppSpacing.MD }) {
+      Text(`${index + 1}`)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor)
+        .constraintSize({ minWidth: 26 })
+        .maxLines(1)
+      Text(ReaderTtsFloatingSession.catalogTitleAt(index))
+        .fontSize(AppFontSize.BODY)
+        .fontColor(this.primaryTextColor)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Stack() {
+        SymbolGlyph($r('sys.symbol.play_fill'))
+          .fontSize(10)
+          .fontColor([Color.White])
+      }
+      .width(22)
+      .height(22)
+      .borderRadius(11)
+      .backgroundColor(this.playButtonColor)
+    }
+    .width('100%')
+    .height(UP_NEXT_ROW_HEIGHT)
+    .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
+    .borderRadius(UP_NEXT_ROW_HEIGHT / 3)
+    .backgroundColor(ThemeRuntime.softFillColor(this.darkMode))
+    .accessibilityText(`播放第 ${index + 1} ${this.chapterUnit()}，${ReaderTtsFloatingSession.catalogTitleAt(index)}`)
+    .onClick(() => ReaderTtsFloatingSession.selectCatalogIndex(index))
   }
 
   /** 听书封面下面的“简介 | 字幕”切换。选了哪个按书记住。 */
@@ -1963,6 +2104,7 @@ export struct ReaderTtsPlayerPanel {
 
   onSubtitleBookChanged(): void {
     this.subtitleTab = AudioBookSettingsStore.subtitleTab(this.coverBookUrl());
+    this.introExpanded = false;
   }
 
   isPaused(): boolean {
@@ -2112,6 +2254,57 @@ export struct ReaderTtsPlayerPanel {
   /** 有声书按“集”数，朗读按“章”数。 */
   chapterUnit(): string {
     return this.isAudio() ? '集' : '章';
+  }
+
+  introContent(): string {
+    return this.globalTtsContent || this.hostIntro || '暂无书籍简介';
+  }
+
+  /** 简介按收起时的宽度排超过三行才给“展开”。 */
+  introOverflows(): boolean {
+    if (this.introWidth <= 0) return false;
+    try {
+      const size = this.getUIContext().getMeasureUtils().measureTextSize({
+        textContent: this.introContent(),
+        fontSize: AppFontSize.BODY,
+        lineHeight: INTRO_LINE_HEIGHT,
+        constraintWidth: this.introWidth
+      });
+      const height = this.getUIContext().px2vp(Number(size.height));
+      return height > INTRO_LINE_HEIGHT * INTRO_COLLAPSED_LINES + 2;
+    } catch (_) {
+      return this.introContent().length > 60;
+    }
+  }
+
+  /** 当前这集后面的几集（目录下标）。读章节名和目录版本，换集、换目录时跟着刷新。 */
+  upNextIndexes(): number[] {
+    const revision = this.globalTtsCatalogRevision;
+    const title = this.hostChapterTitle || this.globalTtsChapterTitle;
+    if (revision < 0 || title === undefined) return [];
+    const count = this.upNextVisibleCount();
+    const current = ReaderTtsFloatingSession.catalogIndex();
+    const result: number[] = [];
+    for (let i = 1; i <= count; i++) result.push(current + i);
+    return result;
+  }
+
+  upNextVisibleCount(): number {
+    const title = this.hostChapterTitle || this.globalTtsChapterTitle;
+    if (title === undefined) return 0;
+    const total = ReaderTtsFloatingSession.catalogCount();
+    const current = ReaderTtsFloatingSession.catalogIndex();
+    if (total <= 0 || current < 0) return 0;
+    const fits = Math.floor((this.upNextAreaHeight - UP_NEXT_HEADER_HEIGHT) / (UP_NEXT_ROW_HEIGHT + UP_NEXT_ROW_GAP));
+    return Math.max(0, Math.min(UP_NEXT_MAX, fits, total - 1 - current));
+  }
+
+  /** “本集还剩 1:32:29”；时长未知时为空。 */
+  chapterRemainingText(): string {
+    const duration = this.globalTtsAudioDurationMs;
+    if (duration <= 0) return '';
+    const left = Math.max(0, duration - this.globalTtsAudioPositionMs);
+    return `本${this.chapterUnit()}还剩 ${this.formatAudioDuration(left)}`;
   }
 
   chapterCountLabel(chapters: number): string {
