@@ -52,7 +52,7 @@ const host = vm.runInContext(stripTypeScriptTypes(`({ ${methods} })`), context);
 let backdropShot = null, backdropTaken = 0, backdropDiscarded = 0;
 Object.assign(host, {
   shelfBookRoutePending: false, bookshelfBookOpenAnimation: true,
-  cloudBookOpenRequest: 0, acknowledgeShelfBookUpdate() {},
+  cloudBookOpenRequest: 0, shelfJustImportedUrls: [], acknowledgeShelfBookUpdate() {},
   // Bounds left at zero: the cover could not be measured, so no backdrop is wanted.
   shelfOpeningCover: target => ({ bookUrl: target.bookUrl, cover: 'cover.jpg', frame: '', color: '#007DFF', initial: 'b',
     boundsX: 0, boundsY: 0, boundsWidth: 0, boundsHeight: 0, windowWidth: 400, windowHeight: 800, cropImage: true }),
