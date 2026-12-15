@@ -28,6 +28,12 @@ export class ShelfCasePushPlan {
   shift: number = 0;
 }
 
+export class ShelfCaseMultiPushPlan {
+  pushes: Map<string, ShelfCasePush> = new Map<string, ShelfCasePush>();
+  /** 抽出的书（按它的第一个 key）自己往右（正）或往左（负）挪多少。 */
+  shifts: Map<string, number> = new Map<string, number>();
+}
+
 export class ShelfCasePushPlanner {
   /**
    * spans：这一层除抽出的书以外的东西，按 left 从小到大；index：抽出的书原来插在 spans 的第几个之前；
@@ -94,6 +100,72 @@ export class ShelfCasePushPlanner {
     record(right, rightDx, -rightOver);
     record(left, leftDx, leftOver);
     return plan;
+  }
+
+  /**
+   * 同一层同时抽出好几本（预先抽出的最近阅读）：从左到右一本本抽，每本按 plan 挤开当时的其他东西（已抽出的书按
+   * 抽出后的宽度算），挪动累加。spans 含抽出的书本身，按 left 从小到大；pulled 是抽出的书在 spans 里的下标，
+   * reaches 是各自抽出到头时从 left 起占多宽。返回其他东西的挪动（rank 取最先被推到的那次），以及每本抽出的书
+   * 自己挪多少（按它的第一个 key）。
+   */
+  static planMany(spans: ShelfCaseSpan[], pulled: number[], reaches: number[], width: number): ShelfCaseMultiPushPlan {
+    const result = new ShelfCaseMultiPushPlan();
+    if (pulled.length === 0) return result;
+    const left = spans.map((span: ShelfCaseSpan): number => span.left);
+    const right = spans.map((span: ShelfCaseSpan): number => span.right);
+    const offsets = spans.map((): number => 0);
+    const ranks = spans.map((): number => -1);
+    const order = pulled.map((at: number, i: number): number[] => [at, reaches[i]])
+      .sort((a: number[], b: number[]): number => spans[a[0]].left - spans[b[0]].left);
+    for (const entry of order) {
+      const at = entry[0];
+      const reach = entry[1];
+      const others: ShelfCaseSpan[] = [];
+      const owners: number[] = [];
+      let index = 0;
+      spans.forEach((span: ShelfCaseSpan, j: number): void => {
+        if (j === at) {
+          index = others.length;
+          return;
+        }
+        const moved = new ShelfCaseSpan();
+        moved.keys = [`#${j}`];
+        moved.left = left[j];
+        moved.right = right[j];
+        moved.sways = span.sways;
+        others.push(moved);
+        owners.push(j);
+      });
+      const plan = ShelfCasePushPlanner.plan(others, index, left[at], left[at] + reach, width);
+      others.forEach((moved: ShelfCaseSpan, k: number): void => {
+        const push = plan.pushes.get(moved.keys[0]);
+        if (!push) return;
+        const j = owners[k];
+        offsets[j] += push.dx;
+        left[j] += push.dx;
+        right[j] += push.dx;
+        ranks[j] = ranks[j] < 0 ? push.rank : Math.min(ranks[j], push.rank);
+      });
+      offsets[at] += plan.shift;
+      left[at] += plan.shift;
+      right[at] = left[at] + reach;
+    }
+    const isPulled = (j: number): boolean => pulled.includes(j);
+    spans.forEach((span: ShelfCaseSpan, j: number): void => {
+      if (Math.abs(offsets[j]) < 0.5 || span.keys.length === 0) return;
+      if (isPulled(j)) {
+        result.shifts.set(span.keys[0], offsets[j]);
+        return;
+      }
+      const push = new ShelfCasePush();
+      push.dx = offsets[j];
+      push.rank = Math.max(0, ranks[j]);
+      push.sways = span.sways;
+      span.keys.forEach((key: string): void => {
+        result.pushes.set(key, push);
+      });
+    });
+    return result;
   }
 
   /**

@@ -16,7 +16,7 @@ import { ShelfRecordDisc } from './ShelfRecordDisc';
 import { AmbientSound } from '../../utils/AmbientSound';
 import { AmbientSoundStyles } from '../../utils/AmbientSoundStyles';
 import { ShelfBook3dStage } from '../../utils/ShelfBook3dStage';
-import { ShelfCasePush, ShelfCasePushPlanner, ShelfCaseSpan, ShelfCaseSway } from '../../utils/ShelfCasePush';
+import { ShelfCaseMultiPushPlan, ShelfCasePush, ShelfCasePushPlanner, ShelfCaseSpan, ShelfCaseSway } from '../../utils/ShelfCasePush';
 import { PdfPagePosition } from '../../core/book/pdf/PdfModels';
 import {
   SHELF_COVER_OPEN_DURATION, SHELF_COVER_OPEN_START_CAP, SHELF_BOOK_MOTION_UNTIL_KEY, SHELF_BOOK_MOTION_SETTLE,
@@ -1083,6 +1083,14 @@ export struct BookshelfPage {
   private shelfCasePrePullRows: ShelfCaseRow[] | null = null;
   private shelfCasePrePullKey: string = '';
   private shelfCasePrePullUrlList: string[] = [];
+  /**
+   * 预先抽出的书同样挤开同一层两侧的书和摆件（见 ShelfCasePushPlanner.planMany）：按页记，层的数组、抽出的书或
+   * 书架宽度变了才重算。挪的距离跟着预先抽出的进度走，推回去时一起合拢。
+   */
+  private shelfCasePrePushPlans: Map<string, ShelfCaseMultiPushPlan> = new Map<string, ShelfCaseMultiPushPlan>();
+  private shelfCasePrePushKeys: Map<string, string> = new Map<string, string>();
+  private shelfCasePrePushRows: Map<string, ShelfCaseRow[]> = new Map<string, ShelfCaseRow[]>();
+  private shelfCasePrePullOut: boolean = true;
   /** 书架设置“分组插画”：主题分组插画做成精装书（hardcover，默认）、不用插画只叠组里的书（stack）或只显示插画（image）。 */
   @StorageLink('bookshelfCompanionThemeFolderMode') @Watch('onCompanionStaggerChanged')
   bookshelfCompanionThemeFolderMode: string = 'hardcover';
@@ -8195,11 +8203,88 @@ export struct BookshelfPage {
 
   /** 抽出的书挤开它时这件东西现在挪了多少；没被挤到时不读抽出进度，别的件不跟着每帧重画。 */
   shelfCasePushX(key: string, pageKey: string): number {
-    if (this.shelfCasePushRevision < 0) return 0;
+    let x = 0;
+    const pre = this.shelfCasePrePushOf(key, pageKey);
+    if (pre) {
+      x += pre.dx * ShelfCasePushPlanner.amount(this.shelfCasePullProgress(true), pre.rank, this.shelfCasePrePullOut);
+    }
+    if (this.shelfCasePushRevision < 0) return x;
     const push = this.shelfCasePushes.get(key);
-    if (!push || this.shelfCasePulledPage !== pageKey) return 0;
-    return push.dx * ShelfCasePushPlanner.amount(this.shelfCasePullProgress(), push.rank, this.shelfCasePushOut) *
+    if (!push || this.shelfCasePulledPage !== pageKey) return x;
+    return x + push.dx * ShelfCasePushPlanner.amount(this.shelfCasePullProgress(), push.rank, this.shelfCasePushOut) *
       (1 - this.shelfCaseFace);
+  }
+
+  /** 预先抽出的书把这件东西挤开多少（到头时）；没开预先抽出、多选、拖动摆放时为空。 */
+  shelfCasePrePushOf(key: string, pageKey: string): ShelfCasePush | undefined {
+    if (!this.shelfCasePrePullShown || this.isBookMultiSelect || this.shelfCaseDragPiece) return undefined;
+    return this.shelfCasePrePushPlan(pageKey).pushes.get(key);
+  }
+
+  /** 预先抽出的那本书自己挪多少（到头时，vp）：被挤到层端时往左让，左边还有别的抽出的书时被它推着往右。 */
+  shelfCasePrePulledShift(book: Book, width: number, height: number, itemX: number, pageKey: string): number {
+    const plan = this.shelfCasePrePushPlan(pageKey);
+    const shift = plan.shifts.get(`b:${book.bookUrl}`);
+    if (shift !== undefined) return shift;
+    // 参与挤开却没记挪动：挤开两侧就放得下，不用挪。固定展开的书层里已经留了位置，只在伸出层右端时往左让。
+    if (this.shelfCasePoseOf(book) !== 'open' && this.shelfCasePrePullUrls(pageKey).includes(book.bookUrl)) return 0;
+    return this.shelfCasePullShift(width, height, itemX);
+  }
+
+  shelfCasePrePushPlan(pageKey: string): ShelfCaseMultiPushPlan {
+    const empty = new ShelfCaseMultiPushPlan();
+    // 固定展开的书层里已经给封面留了位置，只算“预先抽出”的最近阅读。
+    const urls = this.shelfCasePrePullUrls(pageKey);
+    if (urls.length === 0) return empty;
+    const page = (this.isTileGroupPageKey(pageKey) ? this.tileGroupPages : this.shelfCategoryPages).get(pageKey);
+    const source = page ? this.shelfCaseSources.get(page) : undefined;
+    if (!source) return empty;
+    const rows = source.allRows();
+    const width = ShelfBookcaseLayout.contentWidth(this.shelfTileViewportWidth);
+    const key = `${urls.join('|')}:${width}`;
+    const kept = this.shelfCasePrePushPlans.get(pageKey);
+    if (kept && this.shelfCasePrePushRows.get(pageKey) === rows && this.shelfCasePrePushKeys.get(pageKey) === key) {
+      return kept;
+    }
+    const plan = new ShelfCaseMultiPushPlan();
+    for (const row of rows) {
+      if (row.header) continue;
+      const spans: ShelfCaseSpan[] = [];
+      const pulled: number[] = [];
+      const reaches: number[] = [];
+      row.items.forEach((item: ShelfCaseItem): void => {
+        const span = new ShelfCaseSpan();
+        if (item.kind === 'deco') span.keys = [`d:${item.deco}`];
+        else if (item.kind === 'end') span.keys = [this.shelfCaseEndKey(item.row, item)];
+        else span.keys = item.pieces.slice();
+        if (span.keys.length === 0) return;
+        const book = item.kind === 'book' ? item.book : undefined;
+        if (book && urls.includes(book.bookUrl) && !item.open && this.shelfCasePoseOf(book) !== 'open') {
+          const spine = ShelfBookcaseLayout.spineWidth(book);
+          span.left = item.x;
+          span.right = item.x + spine;
+          pulled.push(spans.length);
+          reaches.push(spine + this.shelfCaseOpenReach(spine, item.height));
+        } else {
+          span.left = item.kind === 'book' ? this.shelfCaseLeanX(item) : item.x;
+          span.right = span.left + item.width;
+          span.sways = item.kind === 'book' && item.angle <= 0;
+        }
+        spans.push(span);
+      });
+      if (pulled.length === 0) continue;
+      const one = ShelfCasePushPlanner.planMany(spans, pulled, reaches, width);
+      one.pushes.forEach((push: ShelfCasePush, k: string): void => {
+        plan.pushes.set(k, push);
+      });
+      one.shifts.forEach((shift: number, k: string): void => {
+        plan.shifts.set(k, shift);
+      });
+    }
+    this.shelfCasePrePushPlans.set(pageKey, plan);
+    this.shelfCasePrePushRows.set(pageKey, rows);
+    this.shelfCasePrePushKeys.set(pageKey, key);
+    return plan;
   }
 
   shelfCaseWobbleAngle(key: string): number {
@@ -9274,6 +9359,7 @@ export struct BookshelfPage {
       this.shelfCasePrePullTurn = 0;
       return;
     }
+    this.shelfCasePrePullOut = false;
     this.animateShelfCasePrePull(0, 220, (): void => {
       this.shelfCasePrePullShown = false;
     });
@@ -9297,6 +9383,7 @@ export struct BookshelfPage {
       this.shelfCasePrePullTurn = 0;
       this.shelfCasePrePullShown = true;
     }
+    this.shelfCasePrePullOut = true;
     this.animateShelfCasePrePull(BookshelfPage.SHELF_CASE_PULL_TURN, 320, (): void => {});
   }
 
@@ -10234,7 +10321,8 @@ export struct BookshelfPage {
     if (shape.coverQuad.length !== 8) return;
     const progress = this.shelfCasePullProgress(true);
     const scale = 1 + 0.08 * progress;
-    const originX = ui.px2vp(anchor.windowOffset.x) + this.shelfCasePullShift(width, height, item.x) * progress;
+    const originX = ui.px2vp(anchor.windowOffset.x) +
+      this.shelfCasePrePulledShift(book, width, height, item.x, pageKey) * progress;
     const originY = ui.px2vp(anchor.windowOffset.y) - 8 * progress;
     const quad: number[] = [];
     for (let index = 0; index < 8; index += 2) {
@@ -10531,7 +10619,7 @@ export struct BookshelfPage {
     }
     .width(width + this.shelfCasePullCoverWidth(height))
     .height(height)
-    .translate({ x: (pre ? this.shelfCasePullShift(width, height, itemX) : this.shelfCasePullPlanShift) *
+    .translate({ x: (pre ? this.shelfCasePrePulledShift(book, width, height, itemX, pageKey) : this.shelfCasePullPlanShift) *
       this.shelfCasePullProgress(pre),
       y: -8 * this.shelfCasePullProgress(pre) })
     .scale({ x: 1 + 0.08 * this.shelfCasePullProgress(pre), y: 1 + 0.08 * this.shelfCasePullProgress(pre),
