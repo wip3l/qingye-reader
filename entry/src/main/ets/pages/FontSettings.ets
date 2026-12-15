@@ -191,9 +191,22 @@ struct FontSettingsPage {
     }
   }
 
+  /**
+   * 打开页面（aboutToAppear、onPageShow 各一次）时只把文件名迁成 ASCII、更新族名；真正注册只做正在用的那款。
+   * 下拉框只显示字体名字，不需要注册；每款注册都要在主线程把整个字体拷进共享内存且卸不掉，
+   * 字体多的用户打开这页会卡死、内存涨到几 GB。选别的字体时 selectCustomFont 再注册。
+   */
   registerCustomFonts(): void {
     for (const item of this.customFonts) {
-      this.registerCustomFont(item);
+      if (!item.filePath) {
+        continue;
+      }
+      if (this.readerFontFilePath === item.filePath || this.readerFontFamily === item.familyName) {
+        this.registerCustomFont(item);
+        continue;
+      }
+      item.filePath = ReaderFontHelper.ensureAsciiFontPath(item.filePath);
+      item.familyName = this.familyNameForPath(item.filePath);
     }
   }
 
