@@ -168,6 +168,10 @@ export class MimoClient {
   static coolingRemaining(): number {
     return MimoKeyPool.coolingRemaining(Date.now());
   }
+  /** 提前合成同时跑几路：存了几个能用的密钥就几路（最多 3 路）。 */
+  static prefetchLanes(): number {
+    return MimoKeyPool.prefetchLanes();
+  }
   /** 最近被限流过（连续次数还没消退完），提前合成要多备一些。 */
   static recentlyLimited(): boolean {
     return MimoKeyPool.recentlyLimited(Date.now());
@@ -187,9 +191,9 @@ export class MimoClient {
       const yieldToForeground = !foreground &&
         MimoClient.synthWaiters.some((item: MimoSynthWaiter): boolean => item.foreground);
       if (pick.wait === 0 && !yieldToForeground) {
-        MimoKeyPool.begin(pick.id, foreground, now);
         const chosen = new MimoPoolKey();
         chosen.id = pick.id; chosen.secret = pick.secret;
+        chosen.since = MimoKeyPool.begin(pick.id, foreground, now);
         return chosen;
       }
       if (pick.wait > 0 && !yieldToForeground) {
@@ -217,8 +221,8 @@ export class MimoClient {
     if (generation !== this.generation) throw new Error('MiMo 请求已停止');
   }
   /** 让出名额：叫醒所有在等的请求重新挑，正在播的那段先叫。 */
-  private static releaseSynth(id: string, foreground: boolean): void {
-    MimoKeyPool.end(id, foreground);
+  private static releaseSynth(chosen: MimoPoolKey, foreground: boolean): void {
+    MimoKeyPool.end(chosen.id, foreground, chosen.since);
     const waiters = MimoClient.synthWaiters;
     MimoClient.synthWaiters = [];
     waiters.filter((item: MimoSynthWaiter): boolean => item.foreground).forEach((item: MimoSynthWaiter): void => item.wake());
@@ -598,13 +602,14 @@ export class MimoClient {
           async (data: ArrayBuffer): Promise<void> => { delivered = true; await receive(data); }, cancel);
         MimoClient.limitedSince = 0;
         MimoKeyPool.succeeded(chosen.id, Date.now() - startedAt, Date.now());
+        MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
         console.info(`[TTS] mimo synth: chars=${text.length},ms=${Date.now() - startedAt},background=${background},` +
           `attempt=${attempt}`);
         return pcm;
       } catch (error) {
         failure = error as Error;
       } finally {
-        MimoClient.releaseSynth(chosen.id, !background);
+        MimoClient.releaseSynth(chosen, !background);
       }
       const error = failure as Error;
       if (delivered || generation !== this.generation || cancelled()) throw error;
@@ -627,6 +632,8 @@ export class MimoClient {
       }
       const transient = error.name === 'MimoTransientError' ||
         (error instanceof MimoHttpError && error.status >= 500);
+      // 超时、没连上也算一次很慢的样本：下一次先换别的密钥试。
+      if (error.name === 'MimoTransientError') MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
       if (!transient || retried) throw error;
       retried = true;
       console.warn(`[TTS] mimo synth retry after: ${error.message}`);

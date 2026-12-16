@@ -1048,19 +1048,32 @@ export class MimoReadingSession {
         return end;
       };
 
-      // Upcoming segments are synthesised into the audio cache one at a time while the current
-      // one plays, which hides the request latency that caused gaps between sentences.
+      // 后面几段在当前这段播放时提前合成进音频缓存，藏住请求的等待。按顺序开始，同时跑几路由能用的密钥数决定
+      // （MimoClient.prefetchLanes，每个密钥一路）：只有一个密钥时和以前一样一段接一段；存了不同账号的密钥，
+      // 服务器慢时备货也能快几倍。
       const prefetches: Map<string, Promise<void>> = new Map();
       adoptedDisk.forEach((task: Promise<void>, path: string): void => { prefetches.set(path, task); });
-      let prefetchTail: Promise<void> = Promise.resolve();
+      let prefetchRunning = 0;
+      const prefetchWaiters: (() => void)[] = [];
+      const takePrefetchSlot = async (): Promise<void> => {
+        if (prefetchRunning < MimoClient.prefetchLanes()) { prefetchRunning++; return; }
+        // 名额由 givePrefetchSlot 直接交过来，running 不变。
+        await new Promise<void>((resolve: () => void): void => { prefetchWaiters.push(resolve); });
+      };
+      const givePrefetchSlot = (): void => {
+        const next = prefetchWaiters.shift();
+        if (next && prefetchRunning <= MimoClient.prefetchLanes()) next();
+        else { prefetchRunning--; if (next) prefetchWaiters.unshift(next); }
+      };
       let tailQueued = false;
       const prefetch = (segment: MimoSegment): void => {
         if (!/[\p{L}\p{N}]/u.test(segment.speech)) return;
         if (prefetches.has(segment.cachePath) || this.hasAudio(segment.cachePath)) return;
         const revision = MimoStore.voiceRevision;
-        const task = prefetchTail.then(async (): Promise<void> => {
-          if (generation !== this.generation || revision !== MimoStore.voiceRevision) return;
+        const run = async (): Promise<void> => {
+          await takePrefetchSlot();
           try {
+            if (generation !== this.generation || revision !== MimoStore.voiceRevision) return;
             const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style,
               async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true);
             if (generation === this.generation && revision === MimoStore.voiceRevision &&
@@ -1070,10 +1083,12 @@ export class MimoReadingSession {
           } catch (error) {
             // 轮到这一段时再请求一次（被限流时客户端已经等过一轮冷却）。
             console.warn(`[TTS] mimo prefetch failed: chars=${segment.speech.length},${(error as Error).message}`);
+          } finally {
+            givePrefetchSlot();
           }
-        });
+        };
+        const task = run();
         prefetches.set(segment.cachePath, task);
-        prefetchTail = task;
       };
 
       let index = 0;

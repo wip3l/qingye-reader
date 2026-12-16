@@ -6,6 +6,8 @@ export class MimoPoolKey {
   secret: string = '';
   /** 测试时角色分析通过：人物识别只从这些密钥里取。 */
   analysis: boolean = false;
+  /** 合成名额是什么时候占上的（MimoKeyPool.begin 返回），让出时交回 end。 */
+  since: number = 0;
 }
 
 /** 一个密钥在本进程里的运行状态，加上今天的用量（按天清零，由 MimoStore 存盘）。 */
@@ -15,9 +17,13 @@ export class MimoKeyState {
   limitStrikes: number = 0;
   lastLimitAt: number = 0;
   lastSendAt: number = 0;
-  /** 正在路上的合成请求数，其中提前合成的个数。 */
+  /** 正在路上的合成请求数，其中提前合成的个数；各请求发出的时刻。 */
   active: number = 0;
   activeBackground: number = 0;
+  starts: number[] = [];
+  /** 最近合成耗时（每字毫秒，见 MimoKeyPool.latencySample）的滑动平均，0 表示还没有样本；最近一次样本的时刻。 */
+  latency: number = 0;
+  latencyAt: number = 0;
   /** 被小米拒绝（密钥无效、余额不足等）而暂停的原因；空串表示没暂停。 */
   paused: string = '';
   day: string = '';
@@ -46,6 +52,18 @@ export class MimoKeyPool {
   static readonly REF: string = 'mimo-key-pool';
   static readonly PER_KEY: number = 2;
   static readonly MAX_TOTAL: number = 4;
+  /** 提前合成最多同时几路（每个密钥最多一路）。 */
+  static readonly MAX_PREFETCH: number = 3;
+  /**
+   * 挑密钥时的惩罚（毫秒，加在“最早能发的时刻”上）：手上有请求没回来的，按最老那个请求已经等了多久加（封顶
+   * 30 秒），卡住的密钥自然排到后面；最近明显偏慢的再加 SLOW_PENALTY。
+   */
+  static readonly BUSY_PENALTY: number = 2000;
+  static readonly SLOW_PENALTY: number = 8000;
+  /** 每字毫秒超过这个、且是其他密钥的 1.5 倍以上，算偏慢。正常约 70～80（23 字 2.9 秒、156 字 12 秒）。 */
+  static readonly SLOW_FLOOR: number = 150;
+  /** 偏慢的判断只看这么久以内的样本；过了就当它恢复正常，再派活试一次。 */
+  static readonly SLOW_MEMORY: number = 90000;
   private static keys: MimoPoolKey[] = [];
   private static states: Map<string, MimoKeyState> = new Map<string, MimoKeyState>();
   /** 密钥被暂停时通知存储层记下原因。 */
@@ -109,26 +127,72 @@ export class MimoKeyPool {
   }
 
   /**
-   * 挑一个密钥发合成请求：在还有名额的密钥里取最早能发的（一样早时取最久没用的，等于轮流）。
-   * 都没名额 wait = -1；有名额但都在冷却或间隔里，wait 是最早能发还要等的毫秒数。
+   * 挑一个密钥发合成请求。在还有名额的密钥里按“最早能发的时刻 + 惩罚”取最小的：手上有请求迟迟没回来的、最近
+   * 明显偏慢的往后排（见 BUSY_PENALTY、SLOW_PENALTY），分数一样时取最久没用的，等于轮流。
+   * 都没名额 wait = -1；挑中的还在冷却或请求间隔里，wait 是还要等的毫秒数。
    */
   static pick(key: string, foreground: boolean, now: number): MimoKeyPick {
     const result = new MimoKeyPick();
     const candidates = MimoKeyPool.candidates(key, false);
     if (candidates.length === 0) return result;
     let best: MimoPoolKey | null = null;
+    let bestScore = 0;
     let bestAt = 0;
     for (const item of candidates) {
       const state = MimoKeyPool.state(item.id);
       if (!MimoKeyPool.canStart(state, foreground)) continue;
       const at = MimoKeyPool.nextSendAt(item.id, now);
-      if (!best || at < bestAt || (at === bestAt && state.lastSendAt < MimoKeyPool.state(best.id).lastSendAt)) {
-        best = item; bestAt = at;
+      const score = Math.max(at, now) + MimoKeyPool.penalty(item.id, candidates, now);
+      if (!best || score < bestScore ||
+        (score === bestScore && state.lastSendAt < MimoKeyPool.state(best.id).lastSendAt)) {
+        best = item; bestScore = score; bestAt = at;
       }
     }
     if (!best) { result.id = candidates[0].id; result.secret = candidates[0].secret; result.wait = -1; return result; }
     result.id = best.id; result.secret = best.secret; result.wait = Math.max(0, bestAt - now);
     return result;
+  }
+  private static penalty(id: string, candidates: MimoPoolKey[], now: number): number {
+    const state = MimoKeyPool.state(id);
+    let penalty = 0;
+    if (state.starts.length > 0) {
+      const oldest = state.starts.reduce((least: number, at: number): number => Math.min(least, at), now);
+      penalty += MimoKeyPool.BUSY_PENALTY + Math.min(30000, now - oldest);
+    }
+    if (MimoKeyPool.slow(id, candidates, now)) penalty += MimoKeyPool.SLOW_PENALTY;
+    return penalty;
+  }
+  /** 这个密钥最近明显比池里其他密钥慢（只比较 SLOW_MEMORY 内有样本的）。 */
+  static slow(id: string, candidates: MimoPoolKey[], now: number): boolean {
+    const state = MimoKeyPool.state(id);
+    if (!state.latency || now - state.latencyAt > MimoKeyPool.SLOW_MEMORY || state.latency < MimoKeyPool.SLOW_FLOOR) return false;
+    let fastest = 0;
+    for (const item of candidates) {
+      if (item.id === id) continue;
+      const other = MimoKeyPool.state(item.id);
+      // 没有样本或样本过期的密钥当作正常速度，值得一试。
+      const value = other.latency && now - other.latencyAt <= MimoKeyPool.SLOW_MEMORY ? other.latency : MimoKeyPool.SLOW_FLOOR / 2;
+      if (!fastest || value < fastest) fastest = value;
+    }
+    return fastest > 0 && state.latency >= fastest * 1.5;
+  }
+  /** 合成耗时折成“每字毫秒”：加 15 字抵掉每个请求固定的开销，长短句才好比。 */
+  static latencySample(ms: number, chars: number): number {
+    return Math.max(0, ms) / (Math.max(0, chars) + 15);
+  }
+  /** 记一次合成耗时（成功的，或超时、没连上的）。 */
+  static observe(id: string, ms: number, chars: number, now: number): void {
+    const state = MimoKeyPool.state(id);
+    const sample = MimoKeyPool.latencySample(ms, chars);
+    // 样本过期了就从这次重新算，不让一小时前的慢拖着现在。
+    state.latency = state.latency && now - state.latencyAt <= MimoKeyPool.SLOW_MEMORY ?
+      state.latency * 0.6 + sample * 0.4 : sample;
+    state.latencyAt = now;
+  }
+  /** 提前合成同时跑几路：每个能用的密钥一路，至少 1、最多 MAX_PREFETCH。 */
+  static prefetchLanes(): number {
+    const count = MimoKeyPool.candidates(MimoKeyPool.REF, false).length;
+    return Math.max(1, Math.min(MimoKeyPool.MAX_PREFETCH, count));
   }
   /** 挑一个密钥发人物识别请求（不占合成名额）：没在冷却的里面最久没用的。 */
   static pickAnalysis(key: string, now: number): MimoKeyPick {
@@ -145,16 +209,21 @@ export class MimoKeyPool {
     return result;
   }
 
-  static begin(id: string, foreground: boolean, now: number): void {
+  /** 占上一个合成名额，返回占上的时刻（让出时交回 end）。 */
+  static begin(id: string, foreground: boolean, now: number): number {
     const state = MimoKeyPool.state(id);
     state.active++;
+    state.starts.push(now);
     if (!foreground) state.activeBackground++;
     state.lastSendAt = now;
     MimoKeyPool.count(state, now).requests++;
     MimoKeyPool.onStats();
+    return now;
   }
-  static end(id: string, foreground: boolean): void {
+  static end(id: string, foreground: boolean, since: number): void {
     const state = MimoKeyPool.state(id);
+    const at = state.starts.indexOf(since);
+    if (at >= 0) state.starts.splice(at, 1); else state.starts.shift();
     state.active = Math.max(0, state.active - 1);
     if (!foreground) state.activeBackground = Math.max(0, state.activeBackground - 1);
   }

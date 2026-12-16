@@ -292,6 +292,36 @@ assert.equal(MimoPolicy.waitingStatus(0,64200),'MiMo 响应较慢，已等 64 �
   assert.deepEqual(auth,['sk-dddd','sk-dddd'],'analysis only uses keys that passed the analysis check');
   MimoKeyPool.reset();MimoKeyPool.onPaused=()=>{};
 }
+// 挑密钥：手上有请求迟迟没回来的排后面（另发的那一次不会又落到卡住的密钥上），最近明显偏慢的少派活，过一阵再试。
+{
+  const keyOf=(id,secret)=>Object.assign(new MimoPoolKey(),{id,secret,analysis:true});
+  MimoKeyPool.reset();
+  MimoKeyPool.set([keyOf('a','sk-aaaa'),keyOf('b','sk-bbbb')]);
+  let now=10_000_000;
+  // a 先发、一直没回来；b 是后发的，按轮流本该轮到 a。
+  const since=MimoKeyPool.begin('a',false,now);MimoKeyPool.sent('a',now);
+  MimoKeyPool.begin('b',true,now+500);MimoKeyPool.sent('b',now+500);MimoKeyPool.end('b',true,now+500);
+  now+=20000;
+  assert.equal(MimoKeyPool.pick(MimoKeyPool.REF,true,now).id,'b','a key with a stuck request is not picked for the retry');
+  MimoKeyPool.end('a',false,since);
+  assert.equal(MimoKeyPool.pick(MimoKeyPool.REF,true,now).id,'a','once it answers, rotation resumes');
+  // a 最近每字 400 毫秒，b 每字 80 毫秒：a 往后排；样本过期后恢复轮流。
+  MimoKeyPool.observe('a',40000,85,now);MimoKeyPool.observe('b',8000,85,now);
+  assert.equal(MimoKeyPool.slow('a',MimoKeyPool.poolKeys(),now),true);
+  assert.equal(MimoKeyPool.slow('b',MimoKeyPool.poolKeys(),now),false);
+  assert.equal(MimoKeyPool.pick(MimoKeyPool.REF,true,now).id,'b','a slow key gets work only after the fast one');
+  now+=MimoKeyPool.SLOW_MEMORY+1;
+  assert.equal(MimoKeyPool.slow('a',MimoKeyPool.poolKeys(),now),false,'an old slow sample is forgotten');
+  // 只有一个密钥时慢也照样用它。
+  MimoKeyPool.set([keyOf('a','sk-aaaa')]);
+  MimoKeyPool.observe('a',40000,85,now);
+  assert.equal(MimoKeyPool.pick(MimoKeyPool.REF,true,now).id,'a');
+  // 提前合成路数跟着能用的密钥数走，最多 3 路。
+  assert.equal(MimoKeyPool.prefetchLanes(),1);
+  MimoKeyPool.set(['a','b','c','d'].map(id=>keyOf(id,'sk-'+id.repeat(4))));
+  assert.equal(MimoKeyPool.prefetchLanes(),3);
+  MimoKeyPool.reset();
+}
 let analysisRequests=0;
 const analysisNotices=[];
 transport=()=>({
@@ -611,6 +641,8 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
 let playerSpeeds=[],rendererSpeed=true,speechStyles=[];
 class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} startGapFill(){} drain(){return Promise.resolve()} queuedFrameCount(){return 0} addPlaybackMark(){}}
 class Client {
+  static lanes=1;
+  static prefetchLanes(){return Client.lanes;}
   static coolingRemaining(){return 0;}
   static recentlyLimited(){return false;}
   stop(){clientStops++;}
@@ -688,6 +720,11 @@ await session.read(longText,options);slowSynth=false;
 assert.equal(focus.join(''),longText,'prefetched audio plays in order');
 assert.equal(focus.length,4);
 assert.equal(maxInFlight,2,'one prefetch overlaps the current stream');
+// 存了几个能用的密钥，提前合成就同时跑几路，仍按顺序播。
+files.clear();focus.length=0;slowSynth=true;maxInFlight=0;Client.lanes=2;
+await session.read(longText,options);slowSynth=false;Client.lanes=1;
+assert.equal(focus.join(''),longText,'parallel prefetches still play in order');
+assert.equal(maxInFlight,3,'two keys prefetch two segments while the current one streams');
 
 // Multi-role: the next analysis batch is requested before the current batch finishes playing.
 files.clear();events.length=0;focus.length=0;settings.multi=true;
