@@ -1,7 +1,7 @@
 import {
   Camera, CustomGeometry, Environment, EnvironmentBackgroundType, Geometry, Image as SceneImage, Light, LightType,
   Material, MaterialType, MeshResource, MetallicRoughnessMaterial, Node, PostProcessSettings, PrimitiveTopology, Quaternion,
-  Scene, SceneResourceFactory, Vec2, Vec3
+  RenderParameters, Scene, SceneResourceFactory, Vec2, Vec3
 } from '@kit.ArkGraphics3D';
 
 /** 往一块网格里一片片加面（同一种材质的面拼成一块，少建几个网格）。 */
@@ -306,6 +306,7 @@ export class ShelfBook3dStage {
         y: lift * t + (this.faceY(lift) - lift * t) * f,
         z: ShelfBook3dStage.LIE_FORWARD * t
       };
+      this.requestFrame();
       return;
     }
     const yaw = (90 - (90 - ShelfBook3dStage.TURN_TO) * t) * (1 - f);
@@ -313,6 +314,7 @@ export class ShelfBook3dStage {
       ShelfBook3dStage.axis(0, 1, 0, yaw));
     this.pivot.position = { x: shift * t + (this.faceX(shift) - shift * t) * f, y: lift * t,
       z: ShelfBook3dStage.FORWARD * t };
+    this.requestFrame();
   }
 
   /**
@@ -401,14 +403,29 @@ export class ShelfBook3dStage {
   }
 
   /**
-   * 用不用相机。场景只要有相机开着，画面组件每一帧都要重画一遍（真机测到每帧近 4ms），不管它是不是透明、
-   * 有没有挂在页面上；不用的时候把相机关掉。
+   * 用不用相机。场景只按需渲染（见 requestFrame），相机关着时请求了也不画；不用的时候关掉，打开时补画一帧当前的样子。
    */
   setActive(active: boolean): void {
     try {
       if (this.camera && this.camera.enabled !== active) this.camera.enabled = active;
     } catch (_) {
       // 场景已经释放。
+    }
+    if (active) this.requestFrame();
+  }
+
+  /**
+   * 画一帧。场景默认每一帧都渲染，画面组件跟着每帧重画（真机测到每帧近 4ms），不管它是不是透明、有没有挂在页面上；
+   * 以前靠关相机停下来，现在的系统上关了相机照样每秒渲染约 60 次，静止的书架整窗跟着重画。所以每次都按需请求（第一次请求起场景就不再每帧渲染），
+   * 只在书的姿势变了（pose）时画。按需之后再要回每帧渲染切不回去（真机：只画了两帧，书停在架上不转），别那样用。
+   */
+  private requestFrame(): void {
+    if (!this.scene) return;
+    try {
+      const params: RenderParameters = { alwaysRender: false };
+      this.scene.renderFrame(params);
+    } catch (_) {
+      // 旧系统没有按需渲染：本来就每帧渲染，不用请求。
     }
   }
 

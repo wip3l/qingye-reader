@@ -10167,7 +10167,7 @@ export struct BookshelfPage {
     this.shelfCasePressTimer = -1;
   }
 
-  /** 相机过一会儿关掉（这期间又要用就会被 wakeShelfCase3d 取消）。 */
+  /** 相机过一会儿关掉；到时候有书正用着 3D（shelfCase3dUrl 不为空）就不关，等它放回去时再排。 */
   private sleepShelfCase3dLater(): void {
     if (this.shelfCase3dIdleTimer >= 0) clearTimeout(this.shelfCase3dIdleTimer);
     this.shelfCase3dIdleTimer = setTimeout((): void => {
@@ -10178,15 +10178,18 @@ export struct BookshelfPage {
     }, 1200);
   }
 
-  /** 打开 3D 场景的相机（马上要用它）。 */
+  /**
+   * 打开 3D 场景的相机（马上要用它）。同时重新排一次关相机：抽书要等新封面画出一帧才显出来，这几十毫秒里被滑动、
+   * 点别的书打断时 shelfCase3dUrl 一直没变过，不会再排关相机，相机就一直开着——场景每帧都渲染，静止的书架也跟着
+   * 每秒重画几十帧，滑动时还和书架抢 GPU。到点时书正用着 3D 就不关（见 sleepShelfCase3dLater）。
+   */
   wakeShelfCase3d(): void {
-    if (this.shelfCase3dIdleTimer >= 0) clearTimeout(this.shelfCase3dIdleTimer);
-    this.shelfCase3dIdleTimer = -1;
     this.shelfCase3d.setActive(true);
     if (!this.shelfCase3dLive) {
       this.shelfCase3dLive = true;
       this.shelfCase3dWokeAt = Date.now();
     }
+    this.sleepShelfCase3dLater();
   }
 
   /** 3D 书不再显示后过一会儿关掉相机；留一小段是因为开书、换一本书时马上又要用。 */
