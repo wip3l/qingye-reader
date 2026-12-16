@@ -108,6 +108,8 @@ import { AppFontSize } from '../../theme/AppFontSize';
 import { ReaderChapterRange } from '../../core/reader/ReaderChapterRange';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { CloudAutoSync } from '../../account/CloudAutoSync';
+import { WlanTransferSheet } from './WlanTransferSheet';
+import { wlanTransferServer } from '../../core/lan/WlanTransferServer';
 import { CloudDownloadQueue } from '../../account/CloudDownloadQueue';
 import { PopupMenuAction } from '../common/PopupMenuAction';
 import { ReaderHaptics } from '../../utils/ReaderHaptics';
@@ -744,6 +746,12 @@ export struct BookshelfPage {
   private shelfImportCapsuleTimer: number = -1;
   /** 本次运行里在书架上导入的书：宽松/紧凑卡片右上角标“新”，点开读过就去掉。 */
   @State shelfJustImportedUrls: string[] = [];
+  /** WLAN 传书面板：开着服务才运行。分组和隐私书架按打开面板时的位置放，与本地导入一致。 */
+  @State showWlanTransferSheet: boolean = false;
+  private wlanTransferGroupId: number = 0;
+  private wlanTransferPrivate: boolean = false;
+  private wlanTransferReloadTimer: number = -1;
+  private wlanTransferPendingOpen: string = '';
   @State shelfRefreshCapsuleScale: number = 1;
   /** 胶囊内容实测宽度，沉浸材质底板只接受具体宽度。 */
   @State shelfRefreshCapsuleWidth: number = 0;
@@ -1276,6 +1284,7 @@ export struct BookshelfPage {
 
   aboutToDisappear(): void {
     this.shelfComponentActive = false;
+    this.stopWlanTransfer();
     this.endShelfDecoDrag(true);
     if (this.shelfDecoHintTimer >= 0) clearTimeout(this.shelfDecoHintTimer);
     this.shelfDecoHintTimer = -1;
@@ -3110,6 +3119,13 @@ export struct BookshelfPage {
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.showBookMarkSheet, this.shelfBookMarkSheet(), this.shelfBookMarkSheetOptions())
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: 0, y: 0 })
+        .hitTestBehavior(HitTestMode.None)
+        .bindSheet(this.showWlanTransferSheet, this.wlanTransferSheet(), this.wlanTransferSheetOptions())
 
       if (this.isBookMultiSelect) {
         this.bookMultiSelectBar()
@@ -19037,6 +19053,10 @@ export struct BookshelfPage {
           this.showShelfMoreMenu = false;
           this.startShelfLocalImport();
         })
+        this.shelfImportMenuItem('WLAN 传书', '电脑或平板用浏览器把书传进来', $r('sys.symbol.wifi'), (): void => {
+          this.showShelfMoreMenu = false;
+          this.openWlanTransfer();
+        })
         this.shelfImportMenuItem('WebDAV', '', $r('sys.symbol.externaldrive'), (): void => {
           this.openShelfImportPage('pages/WebDav');
         })
@@ -19200,6 +19220,104 @@ export struct BookshelfPage {
     } finally {
       this.shelfImportRunning = false;
     }
+  }
+
+  openWlanTransfer(): void {
+    if (this.showWlanTransferSheet) return;
+    this.wlanTransferGroupId = this.shelfImportTargetGroupId();
+    this.wlanTransferPrivate = this.shelfScope === 'private';
+    this.wlanTransferPendingOpen = '';
+    wlanTransferServer.setImportListener((result: LocalBookScanResult): void => {
+      this.onWlanTransferImported(result).catch((e: Error) => console.error('WLAN 传书入架失败:', e));
+    });
+    wlanTransferServer.start(getContext(this)).catch((e: Error) => {
+      console.error('WLAN 传书启动失败:', e);
+      HdsFeedback.showToast('WLAN 传书开启失败');
+    });
+    this.showWlanTransferSheet = true;
+  }
+
+  /** 面板收起（完成、关闭、下滑、返回）或书架页销毁时停服务。 */
+  stopWlanTransfer(): void {
+    this.flushWlanTransferReload();
+    wlanTransferServer.setImportListener(null);
+    wlanTransferServer.stop().catch((e: Error) => console.error('WLAN 传书停止失败:', e));
+  }
+
+  /** 每传完一本：放进打开面板时所在的分组/隐私书架，标“新”，书架攒半秒刷新一次（连着传多本时不逐本重排）。 */
+  async onWlanTransferImported(result: LocalBookScanResult): Promise<void> {
+    const db = AppDatabase.getInstance();
+    if (this.wlanTransferGroupId > 0) await db.updateBooksGroup(result.importedUrls, this.wlanTransferGroupId);
+    if (this.wlanTransferPrivate) {
+      for (const url of result.importedUrls) await db.setBookPrivate(url, true);
+    }
+    const marked = this.shelfJustImportedUrls.filter((url: string) => !result.importedUrls.includes(url));
+    this.shelfJustImportedUrls = marked.concat(result.importedUrls);
+    if (this.wlanTransferReloadTimer >= 0) clearTimeout(this.wlanTransferReloadTimer);
+    this.wlanTransferReloadTimer = setTimeout(() => {
+      this.wlanTransferReloadTimer = -1;
+      this.reloadShelfAfterWlanTransfer();
+    }, 500);
+  }
+
+  /** 面板收起或点“打开”时，攒着没做的那次刷新马上做，不能随定时器一起丢掉。 */
+  flushWlanTransferReload(): void {
+    if (this.wlanTransferReloadTimer < 0) return;
+    clearTimeout(this.wlanTransferReloadTimer);
+    this.wlanTransferReloadTimer = -1;
+    this.reloadShelfAfterWlanTransfer();
+  }
+
+  reloadShelfAfterWlanTransfer(): void {
+    AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    CloudAutoSync.schedule(getContext(this));
+    if (!this.shelfComponentActive) return;
+    this.loadBooks().catch((e: Error) => console.error('WLAN 传书刷新书架失败:', e));
+  }
+
+  @Builder
+  wlanTransferSheet() {
+    WlanTransferSheet({
+      darkMode: this.appDarkMode,
+      bottomInset: this.navBarHeight,
+      onOpenBook: (bookUrl: string): void => {
+        this.wlanTransferPendingOpen = bookUrl;
+        this.showWlanTransferSheet = false;
+      },
+      onClose: (): void => {
+        this.showWlanTransferSheet = false;
+      }
+    })
+  }
+
+  wlanTransferSheetOptions(): SheetOptions {
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      detents: ['80%', SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      onDisappear: (): void => {
+        this.showWlanTransferSheet = false;
+        this.stopWlanTransfer();
+        const url = this.wlanTransferPendingOpen;
+        this.wlanTransferPendingOpen = '';
+        if (url) this.openWlanTransferredBook(url).catch((e: Error) => console.error('打开传入的书失败:', e));
+      }
+    }, this.appDarkMode, this.accentColor());
+  }
+
+  /** 面板上点“打开”：等面板收起、书架刷新到这本书再按普通点书打开。 */
+  async openWlanTransferredBook(bookUrl: string): Promise<void> {
+    let book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
+    if (!book) {
+      await this.loadBooks();
+      book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
+    }
+    if (!book) {
+      HdsFeedback.showToast('书架上没找到这本书');
+      return;
+    }
+    // 不给点按位置：开书动画按这本书在书架上的封面位置起步，找不到就走默认。
+    this.openShelfBook(book, -1, -1);
   }
 
   finishShelfImport(result: LocalBookScanResult): void {

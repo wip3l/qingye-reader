@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>WLAN 传书</title>
+<style>
+:root{--bg:#F5F3EE;--card:rgba(255,255,255,.78);--text:#1E2227;--sub:#5F636A;--accent:#2E5A88;--accent2:#3C6C9C;--line:rgba(30,34,39,.07);--soft:rgba(30,34,39,.05);--ok:#22744A;--okdot:#2F8F5B;--warn:#A4532A;--bad:#B23B3B;--shadow:0 0 0 1px rgba(30,34,39,.05),0 18px 40px rgba(30,34,39,.08),inset 0 1px 0 #fff;--input:#fff}
+@media (prefers-color-scheme:dark){:root{--bg:#16181C;--card:rgba(38,41,47,.82);--text:#ECEEF1;--sub:#A3A8B0;--accent:#8DB4DD;--accent2:#6E9CCB;--line:rgba(255,255,255,.07);--soft:rgba(255,255,255,.07);--ok:#6CC596;--okdot:#4DB07E;--warn:#E09A6E;--bad:#EE8A8A;--shadow:0 0 0 1px rgba(255,255,255,.05),0 18px 40px rgba(0,0,0,.35);--input:#2B2F36}}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:radial-gradient(90% 60% at 100% 0%,rgba(46,90,136,.12),transparent 60%),var(--bg);color:var(--text);font:15px/1.5 "HarmonyOS Sans SC","PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;cursor:pointer}
+.hidden{display:none!important}
+.wrap{max-width:1120px;margin:0 auto;padding:28px 32px 40px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
+.logo{width:40px;height:40px;border-radius:12px;background:linear-gradient(160deg,#3C6C9C,#1F3F63);box-shadow:0 6px 14px rgba(46,90,136,.3),inset 0 1px 0 rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;flex:none}
+h1{margin:0;font-size:22px;font-weight:700}
+.lead{font-size:13px;color:var(--sub);margin-top:2px}
+.grow{flex:1;min-width:200px}
+.chip{display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:18px;background:var(--card);box-shadow:var(--shadow);font-size:13px}
+.dot{width:8px;height:8px;border-radius:4px;background:var(--okdot);box-shadow:0 0 0 3px rgba(47,143,91,.16)}
+.chip.down .dot{background:var(--bad);box-shadow:0 0 0 3px rgba(178,59,59,.16)}
+main{display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start;margin-top:24px}
+.panel{border-radius:28px;background:var(--card);box-shadow:var(--shadow);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
+.drop-card{flex:1 1 340px;min-width:0;padding:10px}
+.drop{min-height:400px;border-radius:20px;border:2px dashed rgba(46,90,136,.35);background:linear-gradient(180deg,rgba(46,90,136,.06),rgba(46,90,136,.02));display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:24px;transition:background .15s,border-color .15s}
+.drop.over{border-color:var(--accent);background:rgba(46,90,136,.12)}
+.drop-icon{width:76px;height:76px;border-radius:24px;background:var(--input);box-shadow:0 10px 24px rgba(46,90,136,.18);display:flex;align-items:center;justify-content:center}
+.drop-title{font-size:20px;font-weight:600}
+.sub{font-size:13px;color:var(--sub)}
+.primary{height:44px;padding:0 26px;border:0;border-radius:22px;background:var(--accent);color:#fff;font-size:15px;font-weight:500;box-shadow:0 8px 18px rgba(46,90,136,.28)}
+@media (prefers-color-scheme:dark){.primary{color:#10202F}}
+.ghost{height:34px;padding:0 14px;border:0;border-radius:17px;background:var(--soft);font-size:13px}
+.link{border:0;background:none;color:var(--accent);font-size:13px;padding:6px}
+.formats{font-size:12px;color:var(--sub);line-height:1.7;margin-top:4px}
+.list-card{flex:999 1 560px;min-width:0;overflow:hidden}
+.list-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:20px 20px 14px}
+.list-head h2{margin:0;font-size:17px;font-weight:600}
+.row{display:grid;grid-template-columns:40px minmax(0,1fr) 84px minmax(150px,210px);gap:14px;align-items:center;min-height:64px;padding:10px 20px;border-top:1px solid var(--line)}
+.fi{width:34px;height:42px;border-radius:6px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:5px;font:700 9px/1 system-ui,sans-serif;letter-spacing:.3px;background:linear-gradient(170deg,#E9EEF4,#D7E0EA);color:#2E5A88}
+.fi.epub,.fi.fb2,.fi.fbz{background:linear-gradient(170deg,#ECE6F2,#DBD0E8);color:#5D4A7C}
+.fi.mobi,.fi.azw3,.fi.azw{background:linear-gradient(170deg,#EEF0E6,#DDE2CC);color:#5A6A2E}
+.fi.pdf,.fi.cbz,.fi.zip{background:linear-gradient(170deg,#F4E6E4,#EAD0CB);color:#8A3A2E}
+.fi.other{background:linear-gradient(170deg,#F4ECE4,#EADBCB);color:#8A5A2E}
+.name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bar{margin-top:8px;height:5px;border-radius:3px;background:rgba(46,90,136,.14)}
+.bar>i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,var(--accent2),var(--accent));width:0;transition:width .2s}
+.size{font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums}
+.state{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums}
+.state.up{color:var(--accent)}.state.ok{color:var(--ok)}.state.warn{color:var(--warn)}.state.bad{color:var(--bad)}
+.x{width:32px;height:32px;border:0;border-radius:16px;background:transparent;display:flex;align-items:center;justify-content:center;flex:none}
+.x:hover{background:var(--soft)}
+.empty{padding:40px 20px 44px;text-align:center;color:var(--sub);font-size:14px;border-top:1px solid var(--line)}
+.foot{padding:14px 20px 18px;border-top:1px solid var(--line);font-size:12px;color:var(--sub)}
+.pair{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px}
+.pair-card{width:100%;max-width:420px;padding:36px 32px 28px;display:flex;flex-direction:column;align-items:center;text-align:center}
+.digits{display:flex;gap:14px;margin-top:26px}
+.digits input{width:64px;height:76px;border:0;border-radius:18px;background:var(--input);box-shadow:0 0 0 1px var(--line),0 6px 14px rgba(30,34,39,.06);text-align:center;font:600 32px/1 "HarmonyOS Sans SC",ui-monospace,monospace;color:var(--text);outline:none}
+.digits input:focus{box-shadow:0 0 0 2px var(--accent),0 6px 14px rgba(46,90,136,.18)}
+.pair .primary{width:100%;margin-top:28px;height:48px;font-size:16px}
+.err{min-height:20px;margin-top:12px;font-size:13px;color:var(--bad)}
+@media (pointer:coarse){#pickDir{display:none}}
+@media (max-width:640px){.wrap{padding:20px 16px 32px}.drop{min-height:260px}.row{grid-template-columns:36px minmax(0,1fr);row-gap:4px}.row .size{display:none}.row .state{grid-column:2}.digits{gap:10px}.digits input{width:56px;height:68px}}
+</style>
+</head>
+<body>
+<section id="pairView" class="pair hidden">
+  <div class="panel pair-card">
+    <div class="logo" style="width:56px;height:56px;border-radius:18px"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg></div>
+    <h1 style="margin-top:18px">输入配对码</h1>
+    <p class="sub" style="margin:8px 0 0;font-size:14px">手机 WLAN 传书面板上显示的 4 位数字</p>
+    <form id="pairForm" style="width:100%;display:flex;flex-direction:column;align-items:center">
+      <div class="digits">
+        <input inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="配对码第 1 位">
+        <input inputmode="numeric" maxlength="1" aria-label="配对码第 2 位">
+        <input inputmode="numeric" maxlength="1" aria-label="配对码第 3 位">
+        <input inputmode="numeric" maxlength="1" aria-label="配对码第 4 位">
+      </div>
+      <div class="err" id="pairErr" role="alert"></div>
+      <button class="primary" type="submit" id="pairBtn">连接</button>
+    </form>
+    <p class="sub" style="margin:16px 0 0;font-size:12px">扫手机上的二维码可跳过这一步。连续输错 5 次会锁 1 分钟。</p>
+  </div>
+</section>
+
+<div id="mainView" class="wrap hidden">
+  <header>
+    <div class="logo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 9.5a12 12 0 0 1 17 0"/><path d="M6.5 12.8a7.6 7.6 0 0 1 11 0"/><path d="M9.6 16a3.2 3.2 0 0 1 4.8 0"/><circle cx="12" cy="19" r=".9" fill="#fff"/></svg></div>
+    <div class="grow"><h1>WLAN 传书</h1><div class="lead">传进来的书会直接出现在手机书架上</div></div>
+    <div class="chip" id="chip"><span class="dot"></span><span id="chipText">已连接手机</span></div>
+  </header>
+  <main>
+    <section class="panel drop-card">
+      <div class="drop" id="drop">
+        <div class="drop-icon"><svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)" aria-hidden="true"><path d="M12 15V4"/><path d="M7.5 8.5L12 4l4.5 4.5"/><path d="M4 14v3.5A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V14"/></svg></div>
+        <div class="drop-title">把书拖到这里</div>
+        <div class="sub">可一次拖入多本，或整个文件夹</div>
+        <button class="primary" type="button" id="pick">选择文件</button>
+        <button class="link" type="button" id="pickDir">选择文件夹</button>
+        <div class="formats" id="formats"></div>
+      </div>
+      <input type="file" id="fileInput" multiple class="hidden">
+      <input type="file" id="dirInput" webkitdirectory multiple class="hidden">
+    </section>
+    <section class="panel list-card">
+      <div class="list-head">
+        <h2>上传列表</h2>
+        <span class="sub" id="summary"></span>
+        <span style="flex:1"></span>
+        <button class="ghost" type="button" id="clear">清除已完成</button>
+      </div>
+      <div id="rows"></div>
+      <div class="empty" id="empty">还没有文件。拖进左边的框，或点“选择文件”。</div>
+      <div class="foot">手机上关闭 WLAN 传书面板后，这个页面就失效了；传完可以直接关掉网页。</div>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var TOKEN_KEY = 'wlanTransferToken';
+  var token = '';
+  var formats = ['txt', 'epub', 'mobi', 'azw3', 'azw', 'fb2', 'fbz', 'pdf', 'cbz', 'zip'];
+  var maxBytes = 500 * 1024 * 1024;
+  var items = [];
+  var seed = 0;
+  var current = null;
+  var online = true;
+
+  var hash = location.hash || '';
+  var match = /[#&]k=([0-9a-f]{8,64})/i.exec(hash);
+  try {
+    if (match) sessionStorage.setItem(TOKEN_KEY, match[1]);
+    token = sessionStorage.getItem(TOKEN_KEY) || '';
+  } catch (e) {
+    token = match ? match[1] : '';
+  }
+  if (hash) history.replaceState(null, document.title, location.pathname);
+
+  function $(id) { return document.getElementById(id); }
+  function show(view) {
+    $('pairView').classList.toggle('hidden', view !== 'pair');
+    $('mainView').classList.toggle('hidden', view !== 'main');
+    if (view === 'pair') setTimeout(function () { digits()[0].focus(); }, 0);
+  }
+  function digits() { return Array.prototype.slice.call(document.querySelectorAll('.digits input')); }
+  function setToken(value) {
+    token = value;
+    try { if (value) sessionStorage.setItem(TOKEN_KEY, value); else sessionStorage.removeItem(TOKEN_KEY); } catch (e) {}
+  }
+
+  function session() {
+    return fetch('/api/session', { headers: { 'X-Transfer-Token': token }, cache: 'no-store' }).then(function (r) {
+      if (r.status === 401) { setToken(''); throw new Error('auth'); }
+      if (!r.ok) throw new Error('http');
+      return r.json();
+    });
+  }
+  function enter() {
+    if (!token) { show('pair'); return; }
+    session().then(function (data) {
+      if (data.formats && data.formats.length) formats = data.formats;
+      if (data.maxBytes) maxBytes = data.maxBytes;
+      renderFormats();
+      show('main');
+      setOnline(true);
+      next();
+    }).catch(function (e) {
+      show('pair');
+      if (e.message !== 'auth') $('pairErr').textContent = '连不上手机，请确认手机上的 WLAN 传书面板还开着';
+    });
+  }
+  function renderFormats() {
+    var upper = formats.filter(function (f) { return f !== 'azw' && f !== 'fbz'; }).map(function (f) { return f.toUpperCase(); });
+    var half = Math.ceil(upper.length / 2);
+    $('formats').innerHTML = '';
+    [upper.slice(0, half).join(' · '), upper.slice(half).join(' · '), '单个文件最大 ' + Math.round(maxBytes / 1048576) + ' MB']
+      .forEach(function (line) { var d = document.createElement('div'); d.textContent = line; $('formats').appendChild(d); });
+  }
+
+  digits().forEach(function (input, i, all) {
+    input.addEventListener('input', function () {
+      input.value = input.value.replace(/\D/g, '').slice(-1);
+      if (input.value && i < all.length - 1) all[i + 1].focus();
+      if (all.every(function (d) { return d.value; })) $('pairForm').requestSubmit();
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Backspace' && !input.value && i > 0) { all[i - 1].focus(); all[i - 1].value = ''; }
+    });
+    input.addEventListener('paste', function (e) {
+      var text = (e.clipboardData && e.clipboardData.getData('text') || '').replace(/\D/g, '').slice(0, 4);
+      if (!text) return;
+      e.preventDefault();
+      all.forEach(function (d, j) { d.value = text[j] || ''; });
+      if (text.length === 4) $('pairForm').requestSubmit(); else all[text.length].focus();
+    });
+  });
+  $('pairForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var code = digits().map(function (d) { return d.value; }).join('');
+    if (code.length !== 4) { $('pairErr').textContent = '请输入 4 位数字'; return; }
+    $('pairBtn').disabled = true;
+    $('pairErr').textContent = '';
+    fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }); })
+      .then(function (data) {
+        if (data.ok && data.token) { setToken(data.token); enter(); return; }
+        $('pairErr').textContent = data.message || '配对失败';
+        digits().forEach(function (d) { d.value = ''; });
+        digits()[0].focus();
+      })
+      .catch(function () { $('pairErr').textContent = '连不上手机，请确认手机上的 WLAN 传书面板还开着'; })
+      .then(function () { $('pairBtn').disabled = false; });
+  });
+
+  function setOnline(value) {
+    online = value;
+    $('chip').classList.toggle('down', !value);
+    $('chipText').textContent = value ? '已连接手机 · ' + location.hostname : '连不上手机';
+  }
+  setInterval(function () {
+    if ($('mainView').classList.contains('hidden') || current) return;
+    session().then(function () { setOnline(true); }).catch(function (e) {
+      if (e.message === 'auth') { show('pair'); return; }
+      setOnline(false);
+    });
+  }, 5000);
+
+  function ext(name) { var i = name.lastIndexOf('.'); return i > 0 ? name.slice(i + 1).toLowerCase() : ''; }
+  function mb(bytes) {
+    if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+    return (bytes / 1048576).toFixed(bytes < 10 * 1048576 ? 1 : 0) + ' MB';
+  }
+  function addFiles(files) {
+    files.forEach(function (file) {
+      var item = { id: ++seed, file: file, name: file.name, size: file.size, state: 'queued', loaded: 0, message: '', speed: 0 };
+      var e = ext(file.name);
+      if (formats.indexOf(e) < 0) { item.state = 'skipped'; item.message = '格式不支持，已跳过'; }
+      else if (file.size > maxBytes) { item.state = 'skipped'; item.message = '超过 ' + Math.round(maxBytes / 1048576) + ' MB，已跳过'; }
+      else if (file.size === 0) { item.state = 'skipped'; item.message = '空文件，已跳过'; }
+      items.push(item);
+    });
+    render();
+    next();
+  }
+
+  function next() {
+    if (current) return;
+    var item = items.find(function (it) { return it.state === 'queued'; });
+    if (!item) { render(); return; }
+    current = item;
+    item.state = 'uploading';
+    var started = Date.now();
+    var xhr = new XMLHttpRequest();
+    item.xhr = xhr;
+    xhr.open('PUT', '/api/upload?name=' + encodeURIComponent(item.name));
+    xhr.setRequestHeader('X-Transfer-Token', token);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.upload.onprogress = function (e) {
+      item.loaded = e.loaded;
+      var seconds = (Date.now() - started) / 1000;
+      item.speed = seconds > 0.3 ? e.loaded / seconds : 0;
+      if (e.loaded >= item.size) item.state = 'importing';
+      renderRow(item);
+    };
+    xhr.onload = function () {
+      var data = {};
+      try { data = JSON.parse(xhr.responseText || '{}'); } catch (e) {}
+      if (xhr.status === 401) { item.state = 'failed'; item.message = '需要重新配对'; setToken(''); finish(); show('pair'); return; }
+      var status = data.status || (xhr.status === 200 ? 'imported' : 'failed');
+      item.state = status === 'imported' ? 'done' : (status === 'duplicate' ? 'dup' : (status === 'unsupported' ? 'skipped' : 'failed'));
+      item.message = data.message || (xhr.status === 200 ? '已加入书架' : '上传失败');
+      setOnline(true);
+      finish();
+    };
+    xhr.onerror = function () { item.state = 'failed'; item.message = '连接中断'; setOnline(false); finish(); };
+    xhr.onabort = function () { item.state = 'canceled'; item.message = '已取消'; finish(); };
+    xhr.send(item.file);
+    render();
+  }
+  function finish() {
+    if (current) { current.xhr = null; current.file = null; }
+    current = null;
+    render();
+    next();
+  }
+  function cancel(item) {
+    if (item.state === 'queued') { item.state = 'canceled'; item.message = '已取消'; render(); return; }
+    if (item === current && item.xhr && item.state === 'uploading') item.xhr.abort();
+  }
+
+  var FINAL = ['done', 'dup', 'skipped', 'failed', 'canceled'];
+  function stateView(item) {
+    if (item.state === 'queued') return { cls: '', text: '排队中', x: true };
+    if (item.state === 'uploading') {
+      var pct = item.size ? Math.floor(item.loaded * 100 / item.size) : 0;
+      return { cls: 'up', text: '上传中 ' + pct + '%' + (item.speed ? ' · ' + mb(item.speed) + '/s' : ''), x: true };
+    }
+    if (item.state === 'importing') return { cls: 'up', text: '手机正在导入…', x: false };
+    if (item.state === 'done') return { cls: 'ok', text: '✓ ' + item.message, x: false };
+    if (item.state === 'dup') return { cls: '', text: item.message, x: false };
+    if (item.state === 'skipped') return { cls: 'warn', text: item.message, x: false };
+    if (item.state === 'canceled') return { cls: '', text: '已取消', x: false };
+    return { cls: 'bad', text: item.message || '上传失败', x: false };
+  }
+  function buildRow(item) {
+    var row = document.createElement('div');
+    row.className = 'row';
+    row.id = 'r' + item.id;
+    var e = ext(item.name);
+    var fi = document.createElement('div');
+    var known = ['txt', 'epub', 'fb2', 'fbz', 'mobi', 'azw3', 'azw', 'pdf', 'cbz', 'zip'].indexOf(e) >= 0;
+    fi.className = 'fi ' + (known ? e : 'other');
+    fi.textContent = (e || '?').toUpperCase().slice(0, 4);
+    var mid = document.createElement('div');
+    mid.style.minWidth = '0';
+    var name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.name;
+    var bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.appendChild(document.createElement('i'));
+    mid.appendChild(name);
+    mid.appendChild(bar);
+    var size = document.createElement('div');
+    size.className = 'size';
+    size.textContent = mb(item.size);
+    var state = document.createElement('div');
+    state.className = 'state';
+    var text = document.createElement('span');
+    var x = document.createElement('button');
+    x.className = 'x';
+    x.type = 'button';
+    x.setAttribute('aria-label', '取消 ' + item.name);
+    x.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+    x.addEventListener('click', function () { cancel(item); });
+    state.appendChild(text);
+    state.appendChild(x);
+    row.appendChild(fi);
+    row.appendChild(mid);
+    row.appendChild(size);
+    row.appendChild(state);
+    return row;
+  }
+  function renderRow(item) {
+    var row = $('r' + item.id);
+    if (!row) return;
+    var view = stateView(item);
+    var bar = row.querySelector('.bar');
+    var showBar = item.state === 'uploading' || item.state === 'importing';
+    bar.classList.toggle('hidden', !showBar);
+    bar.firstChild.style.width = (item.size ? Math.min(100, item.loaded * 100 / item.size) : 0) + '%';
+    var state = row.querySelector('.state');
+    state.className = 'state ' + view.cls;
+    state.firstChild.textContent = view.text;
+    state.lastChild.classList.toggle('hidden', !view.x);
+  }
+  function render() {
+    var rows = $('rows');
+    items.forEach(function (item) { if (!$('r' + item.id)) rows.appendChild(buildRow(item)); renderRow(item); });
+    Array.prototype.slice.call(rows.children).forEach(function (row) {
+      if (!items.some(function (it) { return 'r' + it.id === row.id; })) rows.removeChild(row);
+    });
+    $('empty').classList.toggle('hidden', items.length > 0);
+    var done = items.filter(function (it) { return it.state === 'done'; }).length;
+    var active = items.filter(function (it) { return it.state === 'uploading' || it.state === 'importing'; }).length;
+    var queued = items.filter(function (it) { return it.state === 'queued'; }).length;
+    var parts = [items.length + ' 个文件'];
+    if (done) parts.push('已加入 ' + done);
+    if (active) parts.push('进行中 ' + active);
+    if (queued) parts.push('排队 ' + queued);
+    $('summary').textContent = items.length ? parts.join(' · ') : '';
+  }
+  $('clear').addEventListener('click', function () {
+    items = items.filter(function (it) { return FINAL.indexOf(it.state) < 0; });
+    render();
+  });
+
+  $('pick').addEventListener('click', function () { $('fileInput').click(); });
+  $('pickDir').addEventListener('click', function () { $('dirInput').click(); });
+  [$('fileInput'), $('dirInput')].forEach(function (input) {
+    input.addEventListener('change', function () {
+      addFiles(Array.prototype.slice.call(input.files || []));
+      input.value = '';
+    });
+  });
+
+  function readEntry(entry) {
+    return new Promise(function (resolve) {
+      if (!entry) { resolve([]); return; }
+      if (entry.isFile) { entry.file(function (f) { resolve([f]); }, function () { resolve([]); }); return; }
+      if (!entry.isDirectory) { resolve([]); return; }
+      var reader = entry.createReader();
+      var all = [];
+      (function more() {
+        reader.readEntries(function (batch) {
+          if (!batch.length) {
+            Promise.all(all.map(readEntry)).then(function (lists) { resolve([].concat.apply([], lists)); });
+            return;
+          }
+          all = all.concat(Array.prototype.slice.call(batch));
+          more();
+        }, function () { resolve([]); });
+      })();
+    });
+  }
+  var drop = $('drop');
+  var depth = 0;
+  window.addEventListener('dragover', function (e) { e.preventDefault(); });
+  window.addEventListener('drop', function (e) { e.preventDefault(); });
+  drop.addEventListener('dragenter', function (e) { e.preventDefault(); depth++; drop.classList.add('over'); });
+  drop.addEventListener('dragleave', function () { depth = Math.max(0, depth - 1); if (!depth) drop.classList.remove('over'); });
+  drop.addEventListener('drop', function (e) {
+    e.preventDefault();
+    depth = 0;
+    drop.classList.remove('over');
+    var dt = e.dataTransfer;
+    var entries = dt && dt.items ? Array.prototype.slice.call(dt.items)
+      .map(function (it) { return it.webkitGetAsEntry ? it.webkitGetAsEntry() : null; }) : [];
+    if (entries.length && entries.every(function (en) { return en; })) {
+      Promise.all(entries.map(readEntry)).then(function (lists) { addFiles([].concat.apply([], lists)); });
+    } else {
+      addFiles(Array.prototype.slice.call(dt ? dt.files : []));
+    }
+  });
+
+  window.addEventListener('beforeunload', function (e) {
+    if (current || items.some(function (it) { return it.state === 'queued'; })) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  enter();
+})();
+</script>
+</body>
+</html>
