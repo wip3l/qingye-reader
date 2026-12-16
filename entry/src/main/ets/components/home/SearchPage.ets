@@ -30,6 +30,7 @@ import { AppSpacing } from '../../theme/AppSpacing';
 import { ExploreRankStyle } from '../../utils/ExploreRankStyle';
 import { WindowWidthTracker } from '../../utils/WindowWidthTracker';
 import { SearchChineseScriptRuntime } from '../../core/book/SearchChineseScriptRuntime';
+import { SearchSiteQuery } from '../../core/book/SearchSiteQuery';
 
 const SEARCH_CATEGORY_ALL = 'all';
 // 小说、漫画、有声、视频各自的结果上限，互不挤占。
@@ -124,6 +125,8 @@ export struct SearchPage {
   @StorageLink('searchExploreSimpTradSearch') @Watch('onSearchAggregationChanged') simpTradSearch: boolean = true;
   /** 这次搜索关键词的另一种写法（简繁同搜），进度行显示；没有差异时为空。 */
   @State scriptVariantText: string = '';
+  /** 这次搜索用“书名@源站”写法时的源站名，进度行显示“只搜 番茄”；普通搜索为空。 */
+  @State searchSite: string = '';
   @StorageLink('searchExploreSearchConcurrency') searchConcurrency: number = 6;
   @StorageLink('searchExploreSelectedSourceGroups') selectedSourceGroupsRaw: string = '';
   @StorageLink('searchExploreSelectedSourceUrls') selectedSourceUrlsRaw: string =
@@ -820,9 +823,28 @@ export struct SearchPage {
       .layoutWeight(1)
     } else if (this.showResult && this.searchBooksForCategory(category).length === 0) {
       Column({ space: AppSpacing.LG }) {
-        Text(this.searchResults.length > 0 ? '该类型下没有结果' : '未找到相关书籍')
+        Text(this.searchResults.length > 0 ? '该类型下没有结果' :
+          (this.searchSite ? `没有书源按“${this.searchSite}”找到这本书` : '未找到相关书籍'))
           .fontSize(AppFontSize.BODY_LARGE)
           .fontColor(this.subTextColor())
+          .textAlign(TextAlign.Center)
+          .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
+        if (this.searchResults.length === 0 && this.searchSite) {
+          // “@源站”要靠书源配合：说清楚对哪些书源有效，再给一条去掉源站重搜的路。
+          Text(`“@${this.searchSite}”只对认得源站的聚合书源，和名字里带“${this.searchSite}”的书源有效`)
+            .fontSize(AppFontSize.BODY)
+            .fontColor(this.subTextColor())
+            .textAlign(TextAlign.Center)
+            .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
+          Text(`搜全部源站：${this.searchSiteBookKeyword()}`)
+            .fontSize(AppFontSize.BODY)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.accentColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.SM, bottom: AppSpacing.SM })
+            .onClick(() => this.searchAllSites())
+        }
         if (this.searchResults.length === 0 && this.relevanceFilteredCount > 0) {
           // 书源其实有返回，只是书名、作者都对不上关键词：说清楚，免得以为书源坏了。
           Text(`书源返回了 ${this.relevanceFilteredCount} 条结果，但书名和作者都不匹配，可以换个关键词试试`)
@@ -961,6 +983,27 @@ export struct SearchPage {
           .border({ width: 1, color: this.secondaryTextColor() })
           .borderRadius(ThemeRuntime.mediumRadius())
           .accessibilityText(`简繁同搜，同时搜索${this.scriptVariantText}`)
+      }
+
+      if (this.searchSite) {
+        Row({ space: 2 }) {
+          Text(`只搜 ${this.searchSite}`)
+            .fontSize(AppFontSize.MICRO)
+            .fontColor(this.accentColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(1)
+          SymbolGlyph($r('sys.symbol.xmark'))
+            .fontSize(10)
+            .fontColor([this.accentColor()])
+        }
+        .constraintSize({ maxWidth: '40%' })
+        .flexShrink(0)
+        .padding({ left: AppSpacing.SM, right: AppSpacing.SM - 2, top: 1, bottom: 1 })
+        .border({ width: 1, color: this.accentColor() })
+        .borderRadius(ThemeRuntime.mediumRadius())
+        .accessibilityText(`只搜源站${this.searchSite}，点按去掉源站搜全部`)
+        .onClick(() => this.searchAllSites())
       }
 
       if (this.verificationUrl) {
@@ -1521,12 +1564,30 @@ export struct SearchPage {
     this.verificationTitle = '';
   }
 
+  /** “书名@源站”里的书名；关键词已经改得不带源站时就是关键词本身。 */
+  searchSiteBookKeyword(): string {
+    const query = SearchSiteQuery.parse(this.keyword);
+    return query ? query.bookKeyword : this.keyword.trim();
+  }
+
+  /** 去掉关键词末尾的“@源站”，在全部源站里重搜。 */
+  searchAllSites(): void {
+    this.keyword = this.searchSiteBookKeyword();
+    this.searchSite = '';
+    this.hideKeyboard();
+    this.doSearch();
+  }
+
   async doSearch() {
-    const keyword = this.keyword.trim();
-    if (!keyword) {
+    const typedKeyword = this.keyword.trim();
+    if (!typedKeyword) {
       HdsFeedback.showToast('请输入搜索关键词');
       return;
     }
+    // “书名@源站”：书源按源站搜，相关度、排序、简繁写法都只看书名；历史里记用户打的整串。
+    const siteQuery = SearchSiteQuery.parse(typedKeyword);
+    const keyword = siteQuery ? siteQuery.bookKeyword : typedKeyword;
+    this.searchSite = siteQuery ? siteQuery.site : '';
 
     let sessionId = 0;
     let activeCoordinator: SearchCoordinator | null = null;
@@ -1597,7 +1658,7 @@ export struct SearchPage {
       const coordinator = new SearchCoordinator(SearchExploreSettingsStore.getSearchConcurrency());
       activeCoordinator = coordinator;
       this.coordinator = coordinator;
-      this.saveSearchHistoryLater(db, keyword);
+      this.saveSearchHistoryLater(db, typedKeyword);
 
       const callback: SearchCallback = (p: SearchProgress) => {
         if (sessionId !== this.searchSessionId || this.coordinator !== coordinator) {
@@ -1634,7 +1695,8 @@ export struct SearchPage {
         exactMatchAuthor: this.exactSearchMatchAuthor,
         targetSources: targetSources,
         maxResultsPerCategory: SEARCH_RESULTS_PER_CATEGORY,
-        chineseScript: chineseScript || undefined
+        chineseScript: chineseScript || undefined,
+        siteQuery: siteQuery || undefined
       });
       SearchChineseScriptRuntime.saveHints(getContext(this));
       if (sessionId !== this.searchSessionId || this.coordinator !== coordinator) {
@@ -1653,7 +1715,8 @@ export struct SearchPage {
           (failureReason ? `搜索完成：${failureReason}` :
             (this.relevanceFilteredCount > 0 ?
               `搜索完成：书源返回了 ${this.relevanceFilteredCount} 条结果，但书名和作者都不匹配「${keyword}」` :
-              '搜索完成，未找到相关书籍'));
+              (this.searchSite ? `搜索完成，没有书源按“${this.searchSite}”找到「${keyword}」` :
+                '搜索完成，未找到相关书籍')));
         this.statusMessage = verifyUrl ? `${resultText}；有书源需要网页验证` : resultText;
       }
     } catch (e) {

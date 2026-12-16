@@ -1,0 +1,61 @@
+/**
+ * 搜索框里的“书名@源站”写法，例如“最美的牛马@番茄”：只要这个源站的结果，多用于聚合书源（一个书源背后接着多个站）。
+ *
+ * 末尾一个“@”或“＠”（两边可以有空格），后面 1～10 个字、中间没有空白，前面还有书名时才算；带点、冒号、斜杠的后缀像邮箱或网址，不当源站。
+ * 各书源收到的关键词：
+ * - 兼容（阅读格式）书源拿“书名@源站”整串，由书源脚本自己拆，和安卓阅读一致；
+ * - 原生书源和名字里带源站名的书源（如“番茄小说”）只拿书名；原生聚合书源再按结果标的分站（site）只留这一站。
+ * 相关度、精准搜索、排序都只比书名。
+ */
+export class SearchSiteQuery {
+  /** “@”前面的书名。 */
+  readonly bookKeyword: string;
+  /** “@”后面的源站名，按用户打的原样。 */
+  readonly site: string;
+  private readonly separator: string;
+  private readonly normalizedSite: string;
+
+  private constructor(bookKeyword: string, separator: string, site: string) {
+    this.bookKeyword = bookKeyword;
+    this.separator = separator;
+    this.site = site;
+    this.normalizedSite = SearchSiteQuery.normalize(site);
+  }
+
+  static parse(keyword: string): SearchSiteQuery | null {
+    const value = (keyword || '').trim();
+    const at = Math.max(value.lastIndexOf('@'), value.lastIndexOf('＠'));
+    if (at <= 0) return null;
+    const site = value.substring(at + 1).trim();
+    const bookKeyword = value.substring(0, at).trim();
+    if (!bookKeyword || site.length === 0 || site.length > 10 || /[\s.:/\\]/.test(site)) return null;
+    return new SearchSiteQuery(bookKeyword, value.charAt(at), site);
+  }
+
+  /** 交给兼容书源的关键词：书名（或它的简繁另一写法）接回“@源站”。 */
+  requestKeyword(bookKeyword: string): string {
+    return `${bookKeyword}${this.separator}${this.site}`;
+  }
+
+  /** 去掉兼容书源关键词末尾的“@源站”，拿来比相关度。 */
+  stripSuffix(keyword: string): string {
+    const suffix = `${this.separator}${this.site}`;
+    return keyword.endsWith(suffix) ? keyword.substring(0, keyword.length - suffix.length) : keyword;
+  }
+
+  /** 书源名里带源站名（“番茄小说”对“番茄”），这个书源的结果都算这一站。 */
+  matchesSourceName(name: string): boolean {
+    return !!this.normalizedSite && SearchSiteQuery.normalize(name).includes(this.normalizedSite);
+  }
+
+  /** 结果标的分站与源站名互相包含即算同一站（“番茄小说”与“番茄”）。 */
+  matchesSiteLabel(label: string): boolean {
+    const site = SearchSiteQuery.normalize(label);
+    if (!site || !this.normalizedSite) return false;
+    return site.includes(this.normalizedSite) || (site.length >= 2 && this.normalizedSite.includes(site));
+  }
+
+  private static normalize(value: string): string {
+    return (value || '').replace(/\s+/g, '').toLowerCase();
+  }
+}

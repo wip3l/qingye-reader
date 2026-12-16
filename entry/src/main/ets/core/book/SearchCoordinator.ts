@@ -4,6 +4,7 @@ import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
 import { BookSourceMetadataSupport } from './BookSourceMetadataSupport';
 import { BookSourceStageRuleSupport } from './BookSourceStageRuleSupport';
 import { SearchChineseScript, SearchKeywordVariants, SearchSourcePlan } from './SearchChineseScript';
+import { SearchSiteQuery } from './SearchSiteQuery';
 import { SourceHostProbe } from './SourceHostProbe';
 import { SourceHostQueue } from './SourceHostQueue';
 import { SourceFormProfile } from './SourceFormProfile';
@@ -214,6 +215,11 @@ export interface SearchOptions {
    * 不传时逐字比较，与以前一样。
    */
   chineseScript?: SearchChineseScript;
+  /**
+   * 搜索框里的“书名@源站”：keyword 传书名，这里给源站。兼容书源收到“书名@源站”整串，原生书源和名字带源站名的书源收到书名；
+   * 标了分站的结果只留这一站，没标分站的原生书源结果算别的站（名字带源站名的书源除外）。不传时与普通搜索一样。
+   */
+  siteQuery?: SearchSiteQuery;
 }
 
 interface ScoredSearchBook {
@@ -247,6 +253,7 @@ export class SearchCoordinator {
   private relevanceFilteredCount: number = 0;
   private chineseScript: SearchChineseScript | null = null;
   private keywordVariants: SearchKeywordVariants | null = null;
+  private siteQuery: SearchSiteQuery | null = null;
 
   getLastFailureReason(): string {
     return this.lastFailureReason;
@@ -277,6 +284,7 @@ export class SearchCoordinator {
     this.relevanceFilteredCount = 0;
     this.chineseScript = options.validationOnly === true ? null : (options.chineseScript || null);
     this.keywordVariants = this.chineseScript ? this.chineseScript.variants(keyword) : null;
+    this.siteQuery = options.validationOnly === true ? null : (options.siteQuery || null);
     VerificationSupport.clearVerification();
     const safeCallback = (progress: SearchProgress): void => {
       try {
@@ -382,7 +390,8 @@ export class SearchCoordinator {
       const onPartial = validationOnly ? null : (books: SearchBook[]): void => {
         if (this.cancelled || resultBudgetSpent()) return;
         const fresh = books.filter((book: SearchBook): boolean => !emittedKeys.has(this.searchBookKey(book)));
-        const displayBooks = this.booksForDisplay(this.filterSearchResults(fresh, keyword, options), categoryLimit,
+        const displayBooks = this.booksForDisplay(
+          this.keepSiteResults(source, this.filterSearchResults(fresh, keyword, options)), categoryLimit,
           categoryCounts, Math.max(0, totalResultLimit - all.length));
         if (displayBooks.length === 0) return;
         for (const book of displayBooks) emittedKeys.add(this.searchBookKey(book));
@@ -412,8 +421,8 @@ export class SearchCoordinator {
       if (!validationOnly) this.relevanceFilteredCount += Math.max(0, books.length - matchedBooks.length);
       if (options.debugContext && !validationOnly) options.debugContext.addLog('info',
         `搜索展示过滤：有效记录 ${sourceResult.books.length}，相关性匹配 ${matchedBooks.length + emittedKeys.size}`);
-      const displayBooks = this.booksForDisplay(matchedBooks, categoryLimit, categoryCounts,
-        Math.max(0, totalResultLimit - all.length));
+      const displayBooks = this.booksForDisplay(this.keepSiteResults(source, matchedBooks), categoryLimit,
+        categoryCounts, Math.max(0, totalResultLimit - all.length));
       if (options.debugContext && !validationOnly) {
         options.debugContext.addLog('info', `本书源纳入展示：${displayBooks.length + emittedKeys.size}`);
       }
@@ -486,20 +495,47 @@ export class SearchCoordinator {
     onPartial: ((books: SearchBook[]) => void) | null): Promise<SearchSourceResult> {
     const script = this.chineseScript;
     const variants = this.keywordVariants;
-    if (!script || !variants) return await this.searchOneWithDeadline(source, keyword, options, onPartial);
+    if (!script || !variants) {
+      return await this.searchOneWithDeadline(source, this.requestKeywordFor(source, keyword), options, onPartial);
+    }
     const plan: SearchSourcePlan = script.plan(source, variants);
-    const first = await this.searchOneWithDeadline(source, plan.first, options, onPartial);
+    const first = await this.searchOneWithDeadline(source, this.requestKeywordFor(source, plan.first), options,
+      onPartial);
     let result = first;
     let workedScript = plan.firstScript;
     let relevant = this.filterSearchResults(first.books, keyword, options).length;
     if (relevant === 0 && plan.second && !this.cancelled && this.canRetryWithVariant(first)) {
-      const second = await this.searchOneWithDeadline(source, plan.second, options, onPartial);
+      const second = await this.searchOneWithDeadline(source, this.requestKeywordFor(source, plan.second), options,
+        onPartial);
       result = this.mergeSourceResults(first, second);
       workedScript = plan.secondScript;
       relevant = this.filterSearchResults(second.books, keyword, options).length;
     }
     if (!this.cancelled) script.learn(source, result.books, relevant > 0 ? workedScript : '');
     return result;
+  }
+
+  /** “书名@源站”时兼容书源拿整串，由书源脚本自己拆；原生书源和名字带源站名的书源只拿书名。 */
+  private requestKeywordFor(source: BookSource, keyword: string): string {
+    const query = this.siteQuery;
+    if (!query || NativeSourceService.isNative(source) || query.matchesSourceName(source.bookSourceName || '')) {
+      return keyword;
+    }
+    return query.requestKeyword(keyword);
+  }
+
+  /**
+   * “书名@源站”时只留这一站的结果：名字带源站名的书源全留；标了分站的按分站比；没标分站的原生书源拿的是书名，
+   * 结果来自别的站，不留；没标分站的兼容书源已由脚本按整串分站，照留。
+   */
+  private keepSiteResults(source: BookSource, books: SearchBook[]): SearchBook[] {
+    const query = this.siteQuery;
+    if (!query || books.length === 0 || query.matchesSourceName(source.bookSourceName || '')) return books;
+    const native = NativeSourceService.isNative(source);
+    return books.filter((book: SearchBook): boolean => {
+      const site = NativeSourceService.siteOf(book);
+      return site ? query.matchesSiteLabel(site) : !native;
+    });
   }
 
   /** 超时、网络或规则出错时换写法也没用，只有“正常搜完但没有相关结果”才补搜。 */
@@ -782,7 +818,9 @@ export class SearchCoordinator {
     }
 
     const books = parsed.books;
-    const normalizedKeyword = this.normalizeSearchText(keyword);
+    // 兼容书源拿的可能是“书名@源站”整串，精准搜索只比书名。
+    const normalizedKeyword = this.normalizeSearchText(this.siteQuery ? this.siteQuery.stripSuffix(keyword) :
+      keyword);
     const sourceBackendHost = BookSourceDataUrlSupport.sourceBackendHost(source);
     const fieldRequest = new RuleBatchExecutionRequest();
     fieldRequest.source = source;

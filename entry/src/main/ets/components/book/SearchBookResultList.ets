@@ -1,5 +1,5 @@
 import { SharedElementMotion } from '../../utils/SharedElementMotion';
-import { SearchBook, BookTypeSupport } from '@legado/sourceengine';
+import { SearchBook, BookTypeSupport, NativeSourceService } from '@legado/sourceengine';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { BookDisplayHelper } from '../../utils/BookDisplayHelper';
 import { BookTileLayout } from '../../utils/BookTileLayout';
@@ -1044,12 +1044,18 @@ export struct SearchBookResultList {
             }
 
             if (this.showSourceLine) {
-              Text(this.sourceLine(this.resultBook(key)))
-                .fontSize(AppFontSize.CAPTION)
-                .fontColor(this.subTextColor)
-                .margin({ top: this.showResultTags && this.getTags(this.resultBook(key)).length > 0 ? 6 : 4 })
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              // 聚合书源给结果标了分站时，书源名后面用强调色写出是哪个站（搜“书名@源站”时一眼看出按源站搜到了）。
+              Text() {
+                Span(this.sourceLine(this.resultBook(key)))
+                Span(this.sourceSiteSuffix(this.resultBook(key)))
+                  .fontColor(this.accentColor())
+                  .fontWeight(FontWeight.Medium)
+              }
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.subTextColor)
+              .margin({ top: this.showResultTags && this.getTags(this.resultBook(key)).length > 0 ? 6 : 4 })
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }
           .layoutWeight(1)
@@ -1200,6 +1206,13 @@ export struct SearchBookResultList {
       return `已聚合 ${book.aggregationCount} 个同名结果，点击展开`;
     }
     return this.safeText(book.originName, '');
+  }
+
+  /** 结果标的分站，接在书源名后面；聚合了多个同名结果或没标分站时为空。 */
+  sourceSiteSuffix(book: SearchBook): string {
+    if (book.aggregationCount > 1) return '';
+    const site = NativeSourceService.siteOf(book);
+    return site ? ` · ${site}` : '';
   }
 
   getTags(book: SearchBook): string[] {
