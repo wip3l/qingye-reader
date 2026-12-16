@@ -7,6 +7,7 @@ import { ReadBookEngine } from '../book/ReadBookEngine';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { BackgroundPermit } from '../../utils/BackgroundPermit';
 import { FullTextCacheCancelCoordinator, FullTextCacheCancelSignal } from '../../utils/FullTextCacheCancelCoordinator';
+import { CacheProgressView, CacheTaskProgress } from './CacheCoverage';
 
 const NOTIFICATION_INTERVAL_MS = 5000;
 const NOTIFICATION_ID = 2601;
@@ -31,6 +32,8 @@ export interface ReaderFullTextCacheHost {
  */
 export class ReaderFullTextCacheController {
   caching: boolean = false;
+  /** 正在第几章、失败几章、估剩余时间，给缓存弹窗的分布条用。 */
+  readonly progress: CacheTaskProgress = new CacheTaskProgress();
   done: number = 0;
   total: number = 0;
   status: string = '';
@@ -72,6 +75,20 @@ export class ReaderFullTextCacheController {
   /** 进行中优先显示状态文字，其次是进度。 */
   panelStatus(): string {
     return this.caching ? (this.status || this.progressText()) : '';
+  }
+
+  progressView(): CacheProgressView {
+    return this.progress.view(this.caching);
+  }
+
+  /** 弹窗标题下那行：缓存中说明在后台、关弹窗不停；正在停止时照实说。 */
+  dialogRunningText(): string {
+    return this.status === '正在停止缓存…' ? this.status : `${this.scopeLabel} · 后台进行中，关掉弹窗也不停`;
+  }
+
+  /** 缓存弹窗里点“停止缓存”。 */
+  requestStop(): void {
+    this.beginStopping(AppStorage.get<number>('fullTextCacheCancelNonce') || 0, true);
   }
 
   private notifyStateChanged(): void {
@@ -164,6 +181,7 @@ export class ReaderFullTextCacheController {
     this.taskKey = `reader_${taskId}_${this.startedAt}`;
     this.total = 0;
     this.done = 0;
+    this.progress.begin([], []);
     this.status = `${this.scopeLabel}缓存后台进行中`;
     this.notifyStateChanged();
     FullTextCacheCancelCoordinator.register(this.taskKey, bookUrl,
@@ -205,6 +223,7 @@ export class ReaderFullTextCacheController {
     this.chapters = [...engine.chapters];
     this.total = targets.length;
     this.done = 0;
+    this.progress.begin(targets, engine.chapters);
     this.notifyStateChanged();
 
     if (!this.shouldCancel()) await this.publishProgress(true);
@@ -215,9 +234,14 @@ export class ReaderFullTextCacheController {
       const chapter = engine.chapters[index];
       if (!chapter) continue;
 
+      const wasCached = chapter.cacheDate > 0;
+      this.progress.beforeChapter(index, wasCached);
       const ok = await this.cacheChapter(engine, index, taskId);
       if (engine.lastCacheError) throw new Error(engine.lastCacheError);
       if (taskId !== this.taskId) break;
+      if (!ok && this.shouldCancel()) break;
+      this.progress.afterChapter(ok, wasCached);
+      if (!ok) this.notifyStateChanged();
       if (ok) {
         this.done++;
         this.chapters = [...engine.chapters];

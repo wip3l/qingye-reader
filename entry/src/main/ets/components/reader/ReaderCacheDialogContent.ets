@@ -9,6 +9,8 @@ import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { DialogStyle } from '../../theme/DialogStyle';
+import { CacheCoverage, CacheProgressView } from '../../core/reader/CacheCoverage';
+import { CacheCoverageCard } from '../common/CacheCoverageCard';
 
 /**
  * 阅读页"缓存"对话框的内容（配合系统自定义对话框使用）。两种形态共用这一个组件：
@@ -43,6 +45,8 @@ export struct ReaderCacheDialogContent {
   @State private rangeDraft: string = '';
   @State private caching: boolean = false;
   @State private cachingStatus: string = '';
+  @State private progress: CacheProgressView = new CacheProgressView();
+  @State private runningText: string = '';
   private loadSerial: number = 0;
   private unsubscribe: (() => void) | null = null;
 
@@ -72,15 +76,22 @@ export struct ReaderCacheDialogContent {
     return ThemeRuntime.subTextColor(this.appDarkMode);
   }
 
+  private accentColor(): string {
+    return ThemeRuntime.accentColor(this.appDarkMode);
+  }
+
   private syncTaskState(): void {
     const controller = this.controller;
     const wasCaching = this.caching;
     this.caching = !!controller && controller.caching;
     this.cachingStatus = controller ? controller.panelStatus() : '';
+    this.progress = controller ? controller.progressView() : new CacheProgressView();
+    this.runningText = controller && this.caching ? controller.dialogRunningText() : '';
     if (controller && controller.chapters.length > 0 && (this.caching || wasCaching)) {
       this.chapters = [...controller.chapters];
     }
-    if (wasCaching && !this.caching) this.status = this.summary();
+    // 任务结束：标题下写结果（完成、几章没缓存、已取消），分布条已经是最新的。
+    if (wasCaching && !this.caching) this.status = controller ? controller.status : '';
   }
 
   private summary(): string {
@@ -89,8 +100,21 @@ export struct ReaderCacheDialogContent {
     return `${cachedCount}章已缓存 ${this.chapters.length - cachedCount}章待缓存`;
   }
 
+  /** 章节列表顶上那行。 */
   private panelStatus(): string {
-    return this.caching ? this.cachingStatus : this.status;
+    if (this.caching) return this.controller ? this.controller.progressText() : this.cachingStatus;
+    return this.status || (this.chapters.length > 0 ? this.summary() : '');
+  }
+
+  /** 入口菜单标题下那行：缓存中说明在后台；平时有提示就写提示，否则解释分布条的深浅。 */
+  private menuStatus(): string {
+    if (this.caching) return this.runningText || this.cachingStatus;
+    if (this.status) return this.status;
+    return this.chapters.length > 0 ? '深色是已缓存的章节，浅色还要联网' : '';
+  }
+
+  private stopCaching(): void {
+    if (this.controller && this.caching) this.controller.requestStop();
   }
 
   private publishChapters(chapters: BookChapter[]): void {
@@ -108,7 +132,8 @@ export struct ReaderCacheDialogContent {
       await engine.syncChapterCacheDates();
       if (serial !== this.loadSerial) return;
       this.publishChapters(engine.chapters);
-      this.status = this.summary();
+      // 入口菜单的已缓存章数在分布条上；章节列表顶上那行由 panelStatus() 补上摘要。
+      if (this.status === '正在加载目录...') this.status = '';
     } catch (error) {
       console.warn('读取阅读页缓存目录失败:', error);
       if (serial === this.loadSerial) this.status = '目录加载失败，请稍后重试';
@@ -200,18 +225,43 @@ export struct ReaderCacheDialogContent {
         .textAlign(TextAlign.Center)
         .margin({ bottom: AppSpacing.MD })
 
-      if (this.panelStatus()) {
-        Text(this.panelStatus())
-          .fontSize(AppFontSize.BODY)
+      if (this.menuStatus()) {
+        Text(this.menuStatus())
+          .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
           .width('100%')
           .textAlign(TextAlign.Center)
           .margin({ bottom: AppSpacing.MD })
       }
 
-      this.actionItem(this.caching ? '正在缓存...' : '缓存全文', () => {
-        this.onStartFullTextCache();
-      }, this.caching)
+      if (this.chapters.length > 0) {
+        CacheCoverageCard({
+          darkMode: this.appDarkMode,
+          fractions: CacheCoverage.fractions(this.chapters),
+          chapterCount: this.chapters.length,
+          cachedCount: CacheCoverage.cachedCount(this.chapters),
+          readingIndex: this.readingStartIndex(),
+          running: this.caching,
+          progress: this.progress
+        })
+          .margin({ bottom: AppSpacing.XS })
+      }
+
+      if (this.caching) {
+        Button('停止缓存')
+          .width('100%')
+          .height(44)
+          .margin({ top: AppSpacing.SM })
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.accentColor())
+          .backgroundColor(DialogStyle.tint(this.accentColor(), this.appDarkMode))
+          .enabled(this.runningText !== '正在停止缓存…')
+          .onClick(() => this.stopCaching())
+      } else {
+        this.actionItem('缓存全文', () => {
+          this.onStartFullTextCache();
+        })
+      }
       this.readingPositionItem()
       this.actionItem('缓存指定章节', () => {
         this.onOpenChapterMode();

@@ -106,6 +106,8 @@ import { BiometricAuth, BiometricAuthOutcome } from '../../utils/BiometricAuth';
 import { RecentReadCardUpdater } from '../../utils/RecentReadCardUpdater';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { ReaderChapterRange } from '../../core/reader/ReaderChapterRange';
+import { CacheCoverage, CacheProgressView, CacheTaskProgress } from '../../core/reader/CacheCoverage';
+import { CacheCoverageCard } from '../common/CacheCoverageCard';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { CloudAutoSync } from '../../account/CloudAutoSync';
 import { WlanTransferSheet } from './WlanTransferSheet';
@@ -366,6 +368,8 @@ interface ShelfFullTextCacheTask {
   scopeLabel: string;
   /** 有声书下载：用户同意过用移动网络；为 false 时离开 Wi-Fi 就暂停等待。 */
   allowCellular: boolean;
+  /** 正在第几章、失败几章、估剩余时间，给缓存弹窗的分布条用。 */
+  progress: CacheTaskProgress;
 }
 
 /** 首页"书架"页签：书架展示、分组与排序、封面加载、更新检查、全文缓存与书籍操作。 */
@@ -704,6 +708,8 @@ export struct BookshelfPage {
   private shelfWindowWidthTracker: WindowWidthTracker | null = null;
   @State cacheTargetBook: Book | null = null;
   @State cacheChapters: BookChapter[] = [];
+  /** 缓存弹窗分布条下的本次进度，只跟弹窗正在看的那本书。 */
+  @State cacheProgressView: CacheProgressView = new CacheProgressView();
   @State cacheStatus: string = '';
   @State cacheRangeDraft: string = '';
   @State isCaching: boolean = false;
@@ -14783,19 +14789,45 @@ export struct BookshelfPage {
         .textAlign(TextAlign.Center)
         .margin({ bottom: AppSpacing.MD })
 
-      if (this.cacheStatus) {
-        Text(this.cacheStatus)
-          .fontSize(AppFontSize.BODY)
+      if (this.shelfCacheMenuStatus()) {
+        Text(this.shelfCacheMenuStatus())
+          .fontSize(AppFontSize.CAPTION)
           .fontColor(this.subTextColor())
           .width('100%')
           .textAlign(TextAlign.Center)
           .margin({ bottom: AppSpacing.MD })
       }
 
-      this.actionItem(this.isCacheTargetBookCaching() ? (this.cacheTargetIsAudio() ? '正在下载...' : '正在缓存...') :
-        (this.cacheTargetIsAudio() ? '下载全部音频' : '缓存全文'), this.primaryTextColor(), () => {
-        this.cacheWholeBook();
-      })
+      if (this.cacheChapters.length > 0) {
+        CacheCoverageCard({
+          darkMode: this.appDarkMode,
+          fractions: CacheCoverage.fractions(this.cacheChapters),
+          chapterCount: this.cacheChapters.length,
+          cachedCount: CacheCoverage.cachedCount(this.cacheChapters),
+          readingIndex: this.readingPositionCacheStart(),
+          running: this.cacheTargetRunning(),
+          progress: this.cacheProgressView,
+          verb: this.cacheTargetIsAudio() ? '下载' : '缓存',
+          statusOverride: this.shelfCacheStatusOverride()
+        })
+          .margin({ bottom: AppSpacing.XS })
+      }
+
+      if (this.cacheTargetRunning()) {
+        Button(this.cacheTargetIsAudio() ? '停止下载' : '停止缓存')
+          .width('100%')
+          .height(44)
+          .margin({ top: 10 })
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.accentColor())
+          .backgroundColor(DialogStyle.tint(this.accentColor(), this.appDarkMode))
+          .enabled(this.cacheStatus !== '正在停止缓存…')
+          .onClick(() => this.stopCacheTargetTask())
+      } else {
+        this.actionItem(this.cacheTargetIsAudio() ? '下载全部音频' : '缓存全文', this.primaryTextColor(), () => {
+          this.cacheWholeBook();
+        })
+      }
       this.readingPositionCacheItem()
       this.actionItem(this.cacheTargetIsAudio() ? '下载指定章节' : '缓存指定章节', this.primaryTextColor(), () => {
         this.showCacheDialog = false;
@@ -15218,6 +15250,8 @@ export struct BookshelfPage {
     this.cacheTargetBook = book;
     this.cacheChapters = [];
     this.cacheStatus = this.isBookCaching(book) ? this.currentFullTextCacheDialogStatus(book) : '正在加载目录...';
+    const runningTask = this.getShelfFullTextCacheTask(book.bookUrl);
+    this.cacheProgressView = runningTask ? runningTask.progress.view(true) : new CacheProgressView();
     this.cacheRangeDraft = '';
     this.cacheDialogOpenedAt = Date.now();
     this.showCacheDialog = true;
@@ -16098,7 +16132,45 @@ export struct BookshelfPage {
     task.status = status;
     if (this.cacheTargetBook?.bookUrl && this.cacheTargetBook.bookUrl === task.bookUrl) {
       this.cacheStatus = status;
+      this.cacheProgressView = task.progress.view(this.isShelfFullTextCacheTaskActive(task));
     }
+  }
+
+  /** 弹窗里判断“正在缓存”读这个 @State，任务表本身不触发重绘，任务结束时按钮才能换回来。 */
+  cacheTargetRunning(): boolean {
+    const bookUrl = this.cacheTargetBook?.bookUrl || '';
+    return !!bookUrl && this.activeFullTextCacheBookUrls.includes(bookUrl);
+  }
+
+  /** 缓存弹窗标题下那行：缓存中说明在后台；平时有提示就写提示，否则解释分布条的深浅。 */
+  shelfCacheMenuStatus(): string {
+    const book = this.cacheTargetBook;
+    const task = book && this.cacheTargetRunning() ? this.getShelfFullTextCacheTask(book.bookUrl) : null;
+    if (task) {
+      if (task.status === '正在停止缓存…') return task.status;
+      const label = task.scopeLabel === '音频' ? '全部音频' : task.scopeLabel;
+      return `${label} · 后台进行中，关掉弹窗也不停`;
+    }
+    if (this.cacheChapters.length > 0 &&
+      (!this.cacheStatus || this.cacheStatus === this.cacheSummaryText(this.cacheChapters))) {
+      return this.cacheTargetIsAudio() ? '深色是已下载的章节，浅色还要联网' : '深色是已缓存的章节，浅色还要联网';
+    }
+    return this.cacheStatus;
+  }
+
+  /** 有声书下载中的状态（已收到多少数据、在等 Wi-Fi）代替“正在下载第几章”那行。 */
+  shelfCacheStatusOverride(): string {
+    const book = this.cacheTargetBook;
+    const task = book ? this.getShelfFullTextCacheTask(book.bookUrl) : null;
+    if (!task || !task.scopeLabel.startsWith('音频')) return '';
+    return task.status === '正在停止缓存…' ? '' : task.status;
+  }
+
+  stopCacheTargetTask(): void {
+    const book = this.cacheTargetBook;
+    const task = book ? this.getShelfFullTextCacheTask(book.bookUrl) : null;
+    if (!task) return;
+    this.beginStoppingShelfFullTextCache(task, AppStorage.get<number>('fullTextCacheCancelNonce') || 0, true);
   }
 
   onFullTextCacheCancelNonceChanged(): void {
@@ -16289,6 +16361,7 @@ export struct BookshelfPage {
       const targets = this.shelfFullTextCacheTargetIndexes(task, total);
       task.total = targets.length;
       task.done = 0;
+      task.progress.begin(targets, engine.chapters);
       if (targets.length === 0) {
         this.setFullTextCacheStatus(task, '所选章节均已缓存');
         await this.publishShelfFullTextCacheNotification(task, '所选章节均已缓存',
@@ -16317,6 +16390,8 @@ export struct BookshelfPage {
           if (batch.length === 0) {
             continue;
           }
+          const wasCached = batch.map((i: number): boolean => engine.chapters[i].cacheDate > 0);
+          task.progress.beforeChapter(batch[0], wasCached.every((cached: boolean): boolean => cached));
           this.setFullTextCacheStatus(task, audio ? this.shelfAudioDownloadStatus(task, engine) :
             `正在缓存 ${position + 1}/${targets.length}`);
           const results = await Promise.all(batch.map(async (i: number): Promise<boolean> => {
@@ -16331,6 +16406,9 @@ export struct BookshelfPage {
             if (ok) task.done++;
           }
           if (engine.lastCacheError) throw new Error(engine.lastCacheError);
+          if (!this.shouldCancelShelfFullTextCache(task)) {
+            results.forEach((ok: boolean, i: number): void => task.progress.afterChapter(ok, wasCached[i]));
+          }
           this.syncCacheDialogChapterState(task, engine.chapters);
           if (this.shouldCancelShelfFullTextCache(task)) break;
           await this.publishShelfFullTextCacheProgress(task, false);
@@ -16410,10 +16488,11 @@ export struct BookshelfPage {
    * engine, so its chapter objects are not the ones the panel renders.
    */
   syncCacheDialogChapterState(task: ShelfFullTextCacheTask, taskChapters: BookChapter[]): void {
-    if (!this.showChapterCacheDialog || this.cacheTargetBook?.bookUrl !== task.bookUrl ||
+    if (!(this.showChapterCacheDialog || this.showCacheDialog) || this.cacheTargetBook?.bookUrl !== task.bookUrl ||
       this.cacheChapters.length === 0) {
       return;
     }
+    this.cacheProgressView = task.progress.view(this.isShelfFullTextCacheTaskActive(task));
     let changed = false;
     for (const chapter of this.cacheChapters) {
       const taskChapter = taskChapters[chapter.index];
@@ -16457,7 +16536,8 @@ export struct BookshelfPage {
       stoppingNotificationTask: null,
       chapterIndexes: chapterIndexes,
       scopeLabel: scopeLabel,
-      allowCellular: allowCellular
+      allowCellular: allowCellular,
+      progress: new CacheTaskProgress()
     };
   }
 
