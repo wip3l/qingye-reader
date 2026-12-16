@@ -121,6 +121,12 @@ export class ReaderReplaceRuleStore {
   /** 内置“智能分段”：把书源拆碎的半句接回同一段，默认关闭；只对网络书和 TXT 生效。 */
   static readonly BUILTIN_SMART_PARAGRAPH: string = 'smartParagraph';
   private static readonly BUILTIN_SMART_PARAGRAPH_ID: number = 8888000000003;
+  /**
+   * 内置“合并断行”：TXT 等按固定宽度硬换行时，把没说完的短行接回一段（ReaderTextNormalizer.mergeSoftWrappedLines），
+   * 默认开启。以前是排版时总做的基础整理，做成规则后和其他内置规则一样受本书开关管：本书关着就按文件原样断行。
+   */
+  static readonly BUILTIN_SOFT_WRAP: string = 'mergeSoftWrap';
+  private static readonly BUILTIN_SOFT_WRAP_ID: number = 8888000000004;
 
   static async load(context: Context, force: boolean = false): Promise<ReaderReplaceRule[]> {
     if (!force && ReaderReplaceRuleStore.cachedRules && ReaderReplaceRuleStore.bookKindsLoaded) {
@@ -250,7 +256,17 @@ export class ReaderReplaceRuleStore {
         ReaderReplaceRuleStore.matchesBookScope(rule, book));
   }
 
+  /** 本书是否启用了内置“合并断行”（同样受特定范围、排除范围限制）。 */
+  static mergesSoftWrappedLines(rules: ReaderReplaceRule[], book: Book | null): boolean {
+    return ReaderReplaceRuleStore.bookEnabled(book) && rules.some((rule: ReaderReplaceRule): boolean =>
+      rule.builtin === ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP && rule.enabled !== false &&
+        ReaderReplaceRuleStore.matchesBookScope(rule, book));
+  }
+
   static builtinDescription(rule: ReaderReplaceRule): string {
+    if (rule.builtin === ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP) {
+      return 'TXT 等按固定宽度换行时，把没说完的短行接回一段；只删换行，不改文字';
+    }
     if (rule.builtin === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH) {
       return '书源把一句话拆成好几段时接回同一段，只对网络书和 TXT 生效';
     }
@@ -638,6 +654,7 @@ export class ReaderReplaceRuleStore {
     });
     // 倒序 unshift，补回后的顺序与这里列出的一致。
     const defaults: ReaderReplaceRule[] = [
+      ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP_ID, true),
       ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_REMOVE_TITLE_ID, false),
       ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_REMOVE_DUPLICATE_TITLE_ID, true),
       ReaderReplaceRuleStore.builtinRule(ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH_ID, false)
@@ -683,6 +700,10 @@ export class ReaderReplaceRuleStore {
       rule.id === ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH_ID) {
       ReaderReplaceRuleStore.fixBuiltin(rule, ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH_ID,
         ReaderReplaceRuleStore.BUILTIN_SMART_PARAGRAPH, '智能分段', false, true);
+    } else if (source?.builtin === ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP ||
+      rule.id === ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP_ID) {
+      ReaderReplaceRuleStore.fixBuiltin(rule, ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP_ID,
+        ReaderReplaceRuleStore.BUILTIN_SOFT_WRAP, '合并断行', false, true);
     }
     return rule;
   }

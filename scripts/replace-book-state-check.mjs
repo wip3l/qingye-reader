@@ -61,10 +61,13 @@ assert.equal(State.migrateRaw('{bad'), '');
 // 接线：规则执行、数据库、备份与同步都经过这个开关。
 const store = read('entry/src/main/ets/utils/ReaderReplaceRuleStore.ets');
 assert.match(store, /static rulesForBook[\s\S]{0,200}if \(!ReaderReplaceRuleStore\.bookEnabled\(book\)\) return \[\];/);
-for (const name of ['removesChapterTitle', 'removesDuplicateTitle']) {
+for (const name of ['removesChapterTitle', 'removesDuplicateTitle', 'mergesSoftWrappedLines']) {
   assert.match(store, new RegExp(`static ${name}[^{]*\\{\\s*return ReaderReplaceRuleStore\\.bookEnabled\\(book\\) &&`));
 }
 assert.match(store, /!ReaderReplaceRuleStore\.userRulesAllowed\(book\)\) \{\s*return text;/);
+// 合并断行也是内置规则：本书关着时阅读页按文件原样断行。
+assert.match(read('entry/src/main/ets/pages/ReadBook.ets'),
+  /normalizeChapterBody\(contentBody,\s*this\.readerRemovesDuplicateTitle\(\) \? title : '', this\.readerMergesSoftWrappedLines\(\)\)/);
 const db = read('entry/src/main/ets/model/data/AppDatabase.ts');
 assert.equal((db.match(/ReaderReplaceBookState\.ensureStored\(book\);/g) || []).length, 3);
 assert.match(db, /schemaVersion < 30\) \{\s*await this\.migrateBookReplaceState\(\);/);

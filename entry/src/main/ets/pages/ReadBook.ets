@@ -10378,17 +10378,18 @@ struct ReadBookPage {
   }
 
   /**
-   * previousMerge：调用前已经改了本书开关时，改之前智能分段开没开（开关一改，按当前书再算就分不出前后了）。
+   * previousWhitespaceKey：调用前已经改了本书开关时，改之前的 readerWhitespaceLayoutKey（开关一改，按当前书再算就
+   * 分不出前后了）。
    */
-  async reloadReaderReplaceRules(repaginate: boolean, previousMerge?: boolean): Promise<void> {
+  async reloadReaderReplaceRules(repaginate: boolean, previousWhitespaceKey?: string): Promise<void> {
     const nextRules = await ReaderReplaceRuleStore.load(getContext(this), true);
     // 生效范围（按书籍类型）或本书开关改了也要重排：规则没变，但这本书可能从执行变成不执行。
     const kindsKey = this.readerReplaceScopeKey();
     const rulesChanged = JSON.stringify(nextRules) !== JSON.stringify(this.readerReplaceRules) ||
       kindsKey !== this.readerReplaceKindsKey;
-    const paragraphMergeChanged = ReaderReplaceRuleStore.mergesBrokenParagraphs(nextRules, this.book) !==
-      (previousMerge ?? this.readerMergesBrokenParagraphs());
-    // 智能分段只增删换行和缩进：记下当前页首在旧正文里的位置，重排后按非空白字符换算回去，免得按页码恢复跳页。
+    const paragraphMergeChanged = this.readerWhitespaceLayoutKey(nextRules) !==
+      (previousWhitespaceKey ?? this.readerWhitespaceLayoutKey(this.readerReplaceRules));
+    // 合并断行、智能分段只增删换行和缩进：记下当前页首在旧正文里的位置，重排后按非空白字符换算回去，免得按页码恢复跳页。
     const previousSource = paragraphMergeChanged ? this.pagedContentText : '';
     const previousOffset = paragraphMergeChanged && previousSource ? this.getReaderStableReflowOffset() : -1;
     this.readerReplaceRules = nextRules;
@@ -10452,13 +10453,13 @@ struct ReadBookPage {
       this.readerReplaceBookOn = on;
       return;
     }
-    const previousMerge = this.readerMergesBrokenParagraphs();
+    const previousWhitespaceKey = this.readerWhitespaceLayoutKey(this.readerReplaceRules);
     ReaderReplaceBookState.set(this.book, on);
     this.readerReplaceBookOn = on;
     AppDatabase.getInstance().updateBook(this.book).catch((error: Error) => {
       console.warn('保存本书替换净化开关失败:', error);
     });
-    await this.reloadReaderReplaceRules(true, previousMerge);
+    await this.reloadReaderReplaceRules(true, previousWhitespaceKey);
   }
 
   toggleReaderReplaceBookFromSlot(): void {
@@ -20662,7 +20663,8 @@ struct ReadBookPage {
     const commentsEnabled = this.readerParagraphCommentsEnabledForPagination();
     const indentMatcher = this.readerRegexIndentMatcher();
     const signature = `${title}${commentsEnabled}${this.readerRemovesDuplicateTitle()}` +
-      `${this.readerMergesBrokenParagraphs()}${this.readerParagraphIndent}` +
+      `${this.readerMergesBrokenParagraphs()}${this.readerMergesSoftWrappedLines()}` +
+      `${this.readerParagraphIndent}` +
       `${this.readerRemovesChapterTitle()}${this.readerVolumeTitle(chapterIndex)}` +
       (bodyHeading !== null ? `b${bodyHeading === '' ? 'c' : 'p'}${stripOrdinal}` : '');
     const body = content || '';
@@ -20699,7 +20701,7 @@ struct ReadBookPage {
       effectiveContent.substring(leadingAction.end).replace(/^\s+/, '') :
       effectiveContent;
     const normalizedBody = ReaderTextNormalizer.normalizeChapterBody(contentBody,
-      this.readerRemovesDuplicateTitle() ? title : '');
+      this.readerRemovesDuplicateTitle() ? title : '', this.readerMergesSoftWrappedLines());
     const sourceBody = this.readerMergesBrokenParagraphs() ?
       ReaderTextNormalizer.mergeBrokenParagraphs(normalizedBody) : normalizedBody;
     const body = this.buildIndentedChapterBody(sourceBody);
@@ -20740,6 +20742,17 @@ ${leading}` : leading;
   /** 替换净化里的内置“智能分段”（默认关，只对网络书和 TXT）。 */
   readerMergesBrokenParagraphs(): boolean {
     return ReaderReplaceRuleStore.mergesBrokenParagraphs(this.readerReplaceRules, this.book);
+  }
+
+  /** 替换净化里的内置“合并断行”（默认开；本书关掉替换净化时也不执行，按文件原样断行）。 */
+  readerMergesSoftWrappedLines(): boolean {
+    return ReaderReplaceRuleStore.mergesSoftWrappedLines(this.readerReplaceRules, this.book);
+  }
+
+  /** 只增删换行、空行的两条内置规则（合并断行、智能分段）的开关组合；变了就按非空白字符换算阅读位置。 */
+  readerWhitespaceLayoutKey(rules: ReaderReplaceRule[]): string {
+    return `${ReaderReplaceRuleStore.mergesSoftWrappedLines(rules, this.book) ? 1 : 0}` +
+      `${ReaderReplaceRuleStore.mergesBrokenParagraphs(rules, this.book) ? 1 : 0}`;
   }
 
   readerRemovesChapterTitle(): boolean {

@@ -55,17 +55,21 @@ export class ReaderTextNormalizer {
    * 传入 title 时同时剥离正文开头的重复标题。剥离放在软换行合并之前：标题行没有句末标点，又和较短的
    * 首段一起不足 48 字时会被并成一段，之后就认不出来了。合并前没认出来（如书源把标题拆成了两行）再合并后试一次。
    */
-  static normalizeChapterBody(text: string, title: string = ''): string {
+  static normalizeChapterBody(text: string, title: string = '', mergeSoftWraps: boolean = true): string {
     const normalized = ReaderTextNormalizer.normalizeText(text);
     if (!title) {
-      return ReaderTextNormalizer.mergeSoftWrappedLines(normalized);
+      return ReaderTextNormalizer.mergeSoftWrappedLines(normalized, mergeSoftWraps);
     }
     const stripped = ReaderTextNormalizer.stripDuplicatedTitle(normalized, title);
-    const merged = ReaderTextNormalizer.mergeSoftWrappedLines(stripped);
+    const merged = ReaderTextNormalizer.mergeSoftWrappedLines(stripped, mergeSoftWraps);
     return stripped !== normalized ? merged : ReaderTextNormalizer.stripDuplicatedTitle(merged, title);
   }
 
-  static mergeSoftWrappedLines(text: string): string {
+  /**
+   * 合并断行（替换净化内置规则“合并断行”，默认开）：硬换行拆开的半句接回一段。merge 为 false 时不接，只裁掉每行
+   * 首尾空白、把连续空行压成一个，行的划分保持文件原样。
+   */
+  static mergeSoftWrappedLines(text: string, merge: boolean = true): string {
     if (!text || text.indexOf('\n') < 0) {
       return text;
     }
@@ -88,7 +92,7 @@ export class ReaderTextNormalizer {
         current = line;
         continue;
       }
-      if (ReaderTextNormalizer.shouldMergeSoftLine(current, rawLine)) {
+      if (merge && ReaderTextNormalizer.shouldMergeSoftLine(current, rawLine)) {
         current += ReaderTextNormalizer.softLineJoiner(current, line) + line;
       } else {
         result.push(current);

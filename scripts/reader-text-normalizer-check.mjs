@@ -28,6 +28,11 @@ try {
   equal(N.mergeSoftWrappedLines('他走了过来。\n然后停下。'), '他走了过来。\n然后停下。', '上一行以句末标点结束时不合并');
   equal(N.mergeSoftWrappedLines('短行没有标点\n另一短行'), '短行没有标点另一短行', '两行都短且无句末标点时合并');
   equal(N.mergeSoftWrappedLines('短行没有标点\n　　另一段'), '短行没有标点\n另一段', '下一行带缩进视为新段');
+  // 内置规则“合并断行”关掉（或本书关了替换净化）时按文件原样断行，只裁每行首尾空白、压连续空行。
+  equal(N.mergeSoftWrappedLines('短行没有标点\n另一短行', false), '短行没有标点\n另一短行', '合并断行关：不接短行');
+  equal(N.mergeSoftWrappedLines('　　第一行 \n\n\n　　第二行', false), '第一行\n\n第二行', '合并断行关：裁空白、压空行');
+  equal(N.normalizeChapterBody('第一章 起\n短行没有标点\n另一短行', '第一章 起', false), '短行没有标点\n另一短行',
+    '合并断行关：仍去重复标题，不接短行');
   equal(N.mergeSoftWrappedLines('短行没有标点\n第十二章 归来'), '短行没有标点\n第十二章 归来', '章节标题行不合并');
   equal(N.mergeSoftWrappedLines('The quick\nbrown fox'), 'The quick brown fox', '英文软换行补空格');
   equal(N.mergeSoftWrappedLines('inter-\nnational'), 'inter-national', '连字符断行不补空格');
