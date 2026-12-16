@@ -205,10 +205,12 @@ export class ShelfBookPerspective {
 
   /**
    * 书柜里把一本平放的书展开：书脊仍朝外，朝上的封面从书脊上沿往后露出来，正对着看，远的那条边两头各收进一点，
-   * 所以封面不会比书脊长。封面那块按竖着的封面排版（coverWidth×length，左上角在 (coverX, coverY)），
-   * 矩阵把它放倒：书头在左，书脊一边在前。
+   * 所以封面不会比书脊长。封面那块已经在一块横放的 length×coverWidth 框里转成书头在左、书脊一边在下
+   * （框的左上角在 (0, boxY)），矩阵只把这块框压扁、远边收窄，贴到书脊上沿。
+   * 矩阵里不能带转角：transform 会把矩阵拆成平移、缩放、旋转、透视分别套，转 90° 加透视时拆出来的不对，
+   * 真机上封面比书脊大一圈、往右下偏。
    */
-  static pulledFlat(length: number, coverWidth: number, coverX: number, coverY: number, progress: number,
+  static pulledFlat(length: number, coverWidth: number, boxY: number, progress: number,
     density: number): ShelfPulledFlatShape {
     const t = Math.max(0, Math.min(1, progress));
     const shape = new ShelfPulledFlatShape();
@@ -216,9 +218,8 @@ export class ShelfBookPerspective {
     shape.shown = rise >= 2;
     if (!shape.shown) return shape;
     const inset = length * 0.05 * t;
-    shape.coverMatrix = ShelfBookPerspective.poly(coverWidth, length, [
-      0 - coverX, 0 - coverY, inset - coverX, -rise - coverY, length - inset - coverX, -rise - coverY,
-      length - coverX, 0 - coverY
+    shape.coverMatrix = ShelfBookPerspective.poly(length, coverWidth, [
+      inset, -rise - boxY, length - inset, -rise - boxY, length, 0 - boxY, 0, 0 - boxY
     ], density);
     return shape;
   }
