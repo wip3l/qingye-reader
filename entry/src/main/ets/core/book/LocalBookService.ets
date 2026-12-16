@@ -2,6 +2,7 @@ import { Context } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
 import { fileUri } from '../../platform/FileUri';
 import picker from '@ohos.file.picker';
+import deviceInfo from '@ohos.deviceInfo';
 import util from '@ohos.util';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import zlib from '@ohos.zlib';
@@ -460,7 +461,8 @@ export class LocalBookService {
   static async chooseBookFiles(context: Context): Promise<LocalBookFile[]> {
     const options = new picker.DocumentSelectOptions();
     options.selectMode = picker.DocumentSelectMode.FILE;
-    options.maxSelectNumber = 500;
+    // API 20 及以前系统一次最多选 500 个；API 21 起不再限制（系统建议一次别超过 1 万个），放到 2000。
+    options.maxSelectNumber = deviceInfo.sdkApiVersion >= 21 ? 2000 : 500;
     options.fileSuffixFilters = ['电子书|.txt,.epub,.mobi,.azw3,.azw,.fb2,.fbz,.pdf,.cbz,.zip'];
     const result = await selectDocuments(context, options);
     const paths: LocalBookFile[] = [];
