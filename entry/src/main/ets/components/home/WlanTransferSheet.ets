@@ -19,8 +19,8 @@ class WlanTransferRow {
 }
 
 /**
- * WLAN 传书面板（书架“⋯”›导入书籍›WLAN 传书）：上半是二维码、地址和配对码，下半是这次收到的书。
- * 面板只负责显示，服务的启停由书架页随面板开关做（WlanTransferServer）。
+ * WLAN 传书面板（书架“⋯”›导入书籍›WLAN 传书，或“我的›书籍导入”）：上半是二维码、地址和配对码，下半是这次收到的书。
+ * 面板只负责显示，服务的启停由打开它的页面随面板开关做（WlanTransferServer）。
  */
 @Component
 export struct WlanTransferSheet {

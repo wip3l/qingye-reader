@@ -7,6 +7,9 @@ import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { CloudAutoSync } from '../account/CloudAutoSync';
+import { WlanTransferSheet } from '../components/home/WlanTransferSheet';
+import { wlanTransferServer } from '../core/lan/WlanTransferServer';
+import { ImmersiveMaterialRuntime } from '../utils/ImmersiveMaterialRuntime';
 
 @Entry
 @Component
@@ -17,9 +20,19 @@ struct BookImportPage {
   @StorageLink('appDarkAccentColor') appDarkAccentColor: string = '#4E9BFF';
   @State isScanning: boolean = false;
   @State statusText: string = '';
+  @StorageProp('navBarHeight') navBarHeight: number = 0;
+  @StorageProp('immersiveLightLevel') immersiveLightLevel: string = 'adaptive';
+  /** WLAN 传书面板：与书架上的同一个面板和服务，开着面板服务才运行。 */
+  @State showWlanTransferSheet: boolean = false;
+  private wlanTransferReloadTimer: number = -1;
+  private wlanTransferPendingOpen: string = '';
 
   aboutToAppear(): void {
     this.syncBars();
+  }
+
+  aboutToDisappear(): void {
+    this.stopWlanTransfer();
   }
 
   onPageShow(): void {
@@ -54,6 +67,7 @@ struct BookImportPage {
     .height('100%')
     .backgroundColor(this.pageColor())
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .bindSheet(this.showWlanTransferSheet, this.wlanTransferSheet(), this.wlanTransferSheetOptions())
   }
 
   @Builder
@@ -71,6 +85,10 @@ struct BookImportPage {
       this.menuRow($r('sys.symbol.externaldrive'), 'WebDAV 服务',
         '浏览远程 TXT / EPUB / MOBI / AZW3 / FB2 / PDF 书库', true, () => {
           router.pushUrl({ url: 'pages/WebDav' });
+        })
+      this.menuRow($r('sys.symbol.wifi'), 'WLAN 传书',
+        '电脑或平板连同一个 WLAN，用浏览器把书传进书架', true, () => {
+          this.openWlanTransfer();
         })
       this.menuRow($r('sys.symbol.book'), '本地导入',
         '选择并导入 TXT / EPUB / MOBI / AZW3 / FB2 / PDF 文件或 ZIP 压缩包', false, () => {
@@ -106,6 +124,73 @@ struct BookImportPage {
     } finally {
       this.isScanning = false;
     }
+  }
+
+  openWlanTransfer(): void {
+    if (this.showWlanTransferSheet || this.isScanning) return;
+    this.wlanTransferPendingOpen = '';
+    wlanTransferServer.setImportListener((_result: LocalBookScanResult): void => {
+      // 连着传多本时攒半秒再通知书架刷新一次；从这里传入的书放在“全部”里。
+      if (this.wlanTransferReloadTimer >= 0) clearTimeout(this.wlanTransferReloadTimer);
+      this.wlanTransferReloadTimer = setTimeout(() => {
+        this.wlanTransferReloadTimer = -1;
+        this.notifyShelfAfterWlanTransfer();
+      }, 500);
+    });
+    wlanTransferServer.start(getContext(this)).catch((e: Error) => {
+      console.error('WLAN 传书启动失败:', e);
+      HdsFeedback.showToast('WLAN 传书开启失败');
+    });
+    this.showWlanTransferSheet = true;
+  }
+
+  /** 面板收起或页面退出时停服务；攒着没发的书架刷新马上发。 */
+  stopWlanTransfer(): void {
+    if (this.wlanTransferReloadTimer >= 0) {
+      clearTimeout(this.wlanTransferReloadTimer);
+      this.wlanTransferReloadTimer = -1;
+      this.notifyShelfAfterWlanTransfer();
+    }
+    wlanTransferServer.setImportListener(null);
+    wlanTransferServer.stop().catch((e: Error) => console.error('WLAN 传书停止失败:', e));
+  }
+
+  notifyShelfAfterWlanTransfer(): void {
+    AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    CloudAutoSync.schedule(getContext(this));
+  }
+
+  @Builder
+  wlanTransferSheet() {
+    WlanTransferSheet({
+      darkMode: this.appDarkMode,
+      bottomInset: this.navBarHeight,
+      onOpenBook: (bookUrl: string): void => {
+        this.wlanTransferPendingOpen = bookUrl;
+        this.showWlanTransferSheet = false;
+      },
+      onClose: (): void => {
+        this.showWlanTransferSheet = false;
+      }
+    })
+  }
+
+  wlanTransferSheetOptions(): SheetOptions {
+    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+      detents: ['80%', SheetSize.LARGE],
+      dragBar: true,
+      showClose: false,
+      onDisappear: (): void => {
+        this.showWlanTransferSheet = false;
+        this.stopWlanTransfer();
+        const url = this.wlanTransferPendingOpen;
+        this.wlanTransferPendingOpen = '';
+        if (url) {
+          this.getUIContext().getRouter().pushUrl({ url: 'pages/ReadBook', params: { bookUrl: url } })
+            .catch((e: Error) => console.error('打开传入的书失败:', e));
+        }
+      }
+    }, this.appDarkMode, this.accentColor());
   }
 
   finishImport(result: LocalBookScanResult): void {
