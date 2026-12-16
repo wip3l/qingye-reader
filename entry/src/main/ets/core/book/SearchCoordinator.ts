@@ -254,6 +254,10 @@ export class SearchCoordinator {
   private chineseScript: SearchChineseScript | null = null;
   private keywordVariants: SearchKeywordVariants | null = null;
   private siteQuery: SearchSiteQuery | null = null;
+  /** 兼容书源结果原始数据里写的分站，按 searchBookKey 记；只在“书名@源站”搜索时收集。 */
+  private recordSites: Map<string, string> = new Map<string, string>();
+  /** 书源脚本是否自己拆“@”，按书源地址缓存（脚本库可能几十 KB，不必每条结果都扫）。 */
+  private siteSplittingSources: Map<string, boolean> = new Map<string, boolean>();
 
   getLastFailureReason(): string {
     return this.lastFailureReason;
@@ -285,6 +289,8 @@ export class SearchCoordinator {
     this.chineseScript = options.validationOnly === true ? null : (options.chineseScript || null);
     this.keywordVariants = this.chineseScript ? this.chineseScript.variants(keyword) : null;
     this.siteQuery = options.validationOnly === true ? null : (options.siteQuery || null);
+    this.recordSites.clear();
+    this.siteSplittingSources.clear();
     VerificationSupport.clearVerification();
     const safeCallback = (progress: SearchProgress): void => {
       try {
@@ -515,27 +521,46 @@ export class SearchCoordinator {
     return result;
   }
 
-  /** “书名@源站”时兼容书源拿整串，由书源脚本自己拆；原生书源和名字带源站名的书源只拿书名。 */
+  /** “书名@源站”时，脚本自己拆“@”的兼容书源拿整串，其余书源只拿书名、由应用按分站筛。 */
   private requestKeywordFor(source: BookSource, keyword: string): string {
     const query = this.siteQuery;
-    if (!query || NativeSourceService.isNative(source) || query.matchesSourceName(source.bookSourceName || '')) {
+    if (!query || !this.sourceSplitsSite(source) || query.matchesSourceName(source.bookSourceName || '')) {
       return keyword;
     }
     return query.requestKeyword(keyword);
   }
 
+  private sourceSplitsSite(source: BookSource): boolean {
+    if (NativeSourceService.isNative(source)) return false;
+    const key = source.bookSourceUrl || '';
+    const cached = this.siteSplittingSources.get(key);
+    if (cached !== undefined) return cached;
+    const splits = SearchSiteQuery.scriptSplitsSite(`${source.searchUrl || ''}\n${source.jsLib || ''}`);
+    this.siteSplittingSources.set(key, splits);
+    return splits;
+  }
+
   /**
-   * “书名@源站”时只留这一站的结果：名字带源站名的书源全留；标了分站的按分站比；没标分站的原生书源拿的是书名，
-   * 结果来自别的站，不留；没标分站的兼容书源已由脚本按整串分站，照留。
+   * “书名@源站”时只留这一站的结果：名字带源站名的书源全留；看得出分站的（见 resultSite）按分站比；看不出分站的，只有脚本自己按整串分过站的兼容书源照留，其余当作别的站去掉。
    */
   private keepSiteResults(source: BookSource, books: SearchBook[]): SearchBook[] {
     const query = this.siteQuery;
     if (!query || books.length === 0 || query.matchesSourceName(source.bookSourceName || '')) return books;
-    const native = NativeSourceService.isNative(source);
+    const splits = this.sourceSplitsSite(source);
     return books.filter((book: SearchBook): boolean => {
-      const site = NativeSourceService.siteOf(book);
-      return site ? query.matchesSiteLabel(site) : !native;
+      const site = this.resultSite(book);
+      return site ? query.matchesSiteLabel(site) : splits;
     });
+  }
+
+  /**
+   * 结果来自聚合书源的哪个分站：原生书源的 site；兼容书源详情地址里带的 source（BookSourceMetadataSupport 记成
+   * subSource，来源行显示“书源 · 分站”）；再不行看原始结果里的 source、site 等字段。
+   */
+  private resultSite(book: SearchBook): string {
+    return NativeSourceService.siteOf(book) ||
+      (book.variable ? BookUrlResolver.getVariableJson(book.variable, 'subSource') : '') ||
+      this.recordSites.get(this.searchBookKey(book)) || '';
   }
 
   /** 超时、网络或规则出错时换写法也没用，只有“正常搜完但没有相关结果”才补搜。 */
@@ -973,6 +998,14 @@ export class SearchCoordinator {
       if (book.name && book.bookUrl) SourceFormProfile.note(source.bookSourceUrl || '', book.mediaCategory);
       if (!this.matchesMediaCategory(book, options)) continue;
       const bookKey = `${book.origin || ''}::${book.bookUrl || ''}`;
+      if (this.siteQuery) {
+        // 按源站筛要放在每源上限之前：聚合书源一次交回各站的书，别的站不能占掉这一站的名额。
+        if (sourceApiRecord && !this.resultSite(book)) {
+          const recordSite = SearchSiteQuery.siteFromRecord(sourceApiRecord);
+          if (recordSite) this.recordSites.set(this.searchBookKey(book), recordSite);
+        }
+        if (this.keepSiteResults(source, [book]).length === 0) continue;
+      }
       if (book.name && book.bookUrl && !seenBookKeys.has(bookKey)) {
         if (!budget.take(book)) continue;
         seenBookKeys.add(bookKey);
@@ -1020,6 +1053,7 @@ export class SearchCoordinator {
         // 聚合书源一次交回几百条、其中不少只是沾边：每源上限只数与关键词相关的，
         // 否则排在后面的子站（哪怕书名完全一致）会被前面不相关的结果挤掉。校验只看有没有结果，不筛。
         if (options.validationOnly !== true && this.filterSearchResults([book], keyword, options).length === 0) continue;
+        if (this.siteQuery && this.keepSiteResults(source, [book]).length === 0) continue;
         if (!budget.take(book)) continue;
         books.push(book);
         if (budget.full) break;

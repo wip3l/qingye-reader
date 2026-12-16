@@ -3,8 +3,10 @@
  *
  * 末尾一个“@”或“＠”（两边可以有空格），后面 1～10 个字、中间没有空白，前面还有书名时才算；带点、冒号、斜杠的后缀像邮箱或网址，不当源站。
  * 各书源收到的关键词：
- * - 兼容（阅读格式）书源拿“书名@源站”整串，由书源脚本自己拆，和安卓阅读一致；
- * - 原生书源和名字里带源站名的书源（如“番茄小说”）只拿书名；原生聚合书源再按结果标的分站（site）只留这一站。
+ * - 脚本自己拆“@”的兼容（阅读格式）书源拿“书名@源站”整串，由书源分站；
+ * - 其余书源只拿书名，应用按结果里的分站只留这一站：原生书源看 site，兼容书源看详情地址或原始结果里的 source 等字段
+ *   （书山聚合这类兼容聚合书源把分站写在 source 里，脚本却不认“@”，整串发给服务端只会搜出各站的书）；
+ *   看不出分站的结果当作别的站去掉。名字里带源站名的书源（如“番茄小说”）全留。
  * 相关度、精准搜索、排序都只比书名。
  */
 export class SearchSiteQuery {
@@ -53,6 +55,26 @@ export class SearchSiteQuery {
     const site = SearchSiteQuery.normalize(label);
     if (!site || !this.normalizedSite) return false;
     return site.includes(this.normalizedSite) || (site.length >= 2 && this.normalizedSite.includes(site));
+  }
+
+  /** 兼容聚合书源常把分站写在结果的这些字段里，按顺序取第一个像站名的短文本。 */
+  private static readonly RECORD_SITE_KEYS: string[] = ['site', 'siteName', 'site_name', 'source', 'sourceName',
+    'source_name', 'platform', 'platformName', 'platform_name', 'from', 'channel'];
+
+  /** 原始结果（JSON 对象）里的分站名；网址、纯数字编号不算。 */
+  static siteFromRecord(record: Record<string, Object>): string {
+    for (const key of SearchSiteQuery.RECORD_SITE_KEYS) {
+      const value = record[key];
+      if (typeof value !== 'string') continue;
+      const text = value.trim();
+      if (text && text.length <= 20 && !/[/:]/.test(text) && !/^\d+$/.test(text)) return text;
+    }
+    return '';
+  }
+
+  /** 书源脚本自己拆“@”（split('@')、indexOf('@') 之类）时，才把“书名@源站”整串交给它。 */
+  static scriptSplitsSite(script: string): boolean {
+    return /\b(?:split|indexOf|lastIndexOf|includes|startsWith|endsWith)\s*\(\s*(['"`])[@＠]\1/.test(script || '');
   }
 
   private static normalize(value: string): string {
