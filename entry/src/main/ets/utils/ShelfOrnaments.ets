@@ -108,12 +108,16 @@ export class ShelfOrnaments {
     return ShelfOrnaments.themeList;
   }
 
-  static themeKind(packageId: string, itemId: string): string {
-    return `p.${packageId}.${itemId}`;
+  /**
+   * 主题 ID 里的冒号换成点：主题包的主题 ID 是 pack:<包ID>，而位置串用冒号分隔字段，
+   * 带冒号的 kind 既通不过 isThemeId，也会把位置串拆坏（摆件被当成内置相框画、点不了也摆不了）。
+   */
+  static themeKind(themeId: string, itemId: string): string {
+    return `p.${(themeId || '').replace(/:/g, '.')}.${itemId}`;
   }
 
   static isThemeId(kind: string): boolean {
-    return /^p\.[A-Za-z0-9._-]{1,64}\.[a-z0-9][a-z0-9_-]{0,23}$/.test(kind || '');
+    return /^p\.[A-Za-z0-9._-]{1,80}\.[a-z0-9][a-z0-9_-]{0,23}$/.test(kind || '');
   }
 
   /** 主题摆件 kind 里的包 ID；不是主题摆件时为空。 */

@@ -35,6 +35,21 @@ try {
   assert.equal(ShelfOrnaments.isImageId('ubc123'), true);
   assert.equal(ShelfOrnaments.themePackageOf('p.a.b.c.jar'), 'a.b.c', 'package ids may contain dots');
 
+  // 主题包的主题 ID 是 pack:<包ID>：kind 里不能带冒号（位置串用冒号分字段），要能摆出、记位置。
+  const bike = ShelfOrnaments.themeKind('pack:pelican-bicycle', 'bike');
+  assert.equal(bike, 'p.pack.pelican-bicycle.bike');
+  assert.equal(ShelfOrnaments.isThemeId(bike), true);
+  assert.equal(ShelfOrnaments.isThemeId(ShelfOrnaments.themeKind(`pack:${'a'.repeat(64)}`, 'bike')), true,
+    'longest package id still fits');
+  ShelfOrnaments.setThemeOrnaments([ornament(bike, 1.7, 68)]);
+  const bikePieces = ShelfOrnaments.toggle('clock', bike, true);
+  assert.deepEqual(ShelfOrnaments.shown(bikePieces), ['clock', bike]);
+  const bikePlaces = ShelfOrnaments.withPlace('', bike, 3, 0.5);
+  assert.equal(ShelfOrnaments.normalizePlaces(bikePlaces), bikePlaces);
+  const bikePlace = ShelfOrnaments.places(bikePieces, bikePlaces).find((place) => place.kind === bike);
+  assert.equal(bikePlace.row, 3);
+  assert.equal(ShelfOrnaments.label(bike), bike);
+
   // 当前主题是 night-garden：串里的别的主题摆件留着但不摆。
   ShelfOrnaments.setCustoms([ornament('ubc123', 1, 66)]);
   ShelfOrnaments.setThemeOrnaments([ornament(jar, 0.7, 66), ornament(moon, 0.73, 74)]);
