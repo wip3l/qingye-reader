@@ -33,8 +33,8 @@ export class ThemeBookCoverSettings {
   }
 
   /**
-   * “固定”模式每本书只留一张：书架上的书按加入先后的序号轮流分（见 ShelfCoverSlots），其余取轮播首张。
-   * 起始序号只由书决定，浅深两套封面张数相同时同一本书在两种模式下落在同一序号上。
+   * “固定”模式每本书只留一张：书架上的书按加入先后尽量各分一张不同的（见 ShelfCoverSlots），其余取轮播首张。
+   * 浅深两套封面张数相同时同一本书在两种模式下落在同一序号上。
    */
   static coversForAsset(book: Book, assetId: string, darkMode: boolean,
     coverMode: string = ThemeBookCoverSettings.storedMode()): ResourceStr[] {
@@ -43,8 +43,8 @@ export class ThemeBookCoverSettings {
     const seed = ThemeBookCoverSettings.seed(book);
     const start = seed % covers.length;
     if (CoverGallerySettings.isFixedMode(coverMode)) {
-      const slot = ShelfCoverSlots.slotOf(book);
-      return [covers[slot >= 0 ? slot % covers.length : start]];
+      const index = ShelfCoverSlots.indexOf(book, covers.length);
+      return [covers[index >= 0 ? index : start]];
     }
     const result: ResourceStr[] = [];
     const direction = seed % 2 === 0 ? 1 : covers.length - 1;

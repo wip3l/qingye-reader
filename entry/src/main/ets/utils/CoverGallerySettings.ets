@@ -229,7 +229,7 @@ export class CoverGallerySettings {
     return CoverGallerySettings.targetBooksMemo;
   }
 
-  /** 封面模式：sequence 轮播全部、random 每小时换一张、fixed 每本书固定一张（书架上的书按加入先后的序号轮流分，见 ShelfCoverSlots；其余按书算哈希）。 */
+  /** 封面模式：sequence 轮播全部、random 每小时换一张、fixed 每本书固定一张（书架上的书按加入先后尽量各分一张不同的，见 ShelfCoverSlots；其余按书算哈希）。 */
   static isFixedMode(coverMode: string): boolean {
     return coverMode === 'fixed';
   }
@@ -240,9 +240,9 @@ export class CoverGallerySettings {
       return cleaned;
     }
     if (CoverGallerySettings.isFixedMode(coverMode)) {
-      const slot = ShelfCoverSlots.slotOf(book);
-      const index = slot >= 0 ? slot : Math.abs(CoverGallerySettings.hashText(seed));
-      return [cleaned[index % cleaned.length]];
+      const slot = ShelfCoverSlots.indexOf(book, cleaned.length);
+      const index = slot >= 0 ? slot : Math.abs(CoverGallerySettings.hashText(seed)) % cleaned.length;
+      return [cleaned[index]];
     }
     if (coverMode !== 'random') {
       return cleaned;
