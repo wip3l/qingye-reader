@@ -159,6 +159,26 @@ struct MimoSettingsPage {
       this.editing = this.entries.length === 0;
       this.syncSettings();
     } catch (error) { if (serial === this.serial) this.notice = (error as Error).message; }
+    this.recognizeSharedKey();
+  }
+  /**
+   * 旧版只存一个密钥，迁过来的“密钥 1”可能就是一键填充的共享密钥。终身会员第一次打开这页时取一次共享密钥比对，
+   * 是的话改标成共享密钥（之后“一键添加”显示已添加）。只在取到结果后记下已比对，取不到下次再试。
+   */
+  private async recognizeSharedKey(): Promise<void> {
+    if (MimoStore.load().sharedKeyChecked || MimoStore.hasSharedKey() || !this.lifetimeMember() ||
+      !AccountSessionStore.isLoggedIn() || !this.entries.some((item: MimoKeyEntry): boolean => item.id === 'legacy')) {
+      return;
+    }
+    try {
+      const key = await AccountCommerceApi.fetchMimoSharedKey(AccountSessionStore.token());
+      if (!key) return;
+      const existing = await MimoStore.findBySecret(key);
+      if (existing && existing.kind !== 'shared') MimoStore.markShared(existing.id);
+      MimoStore.load().sharedKeyChecked = true;
+      MimoStore.saveSettings();
+      this.reloadKeys();
+    } catch (_) {}
   }
   private lifetimeMember(): boolean {
     if (this.membershipSku !== 'LIFETIME' && this.membershipSku !== 'SUPER_LIFETIME') return false;
@@ -198,6 +218,16 @@ struct MimoSettingsPage {
       if (serial !== this.serial) return;
       // Distinct from the server's "no key stored" message, so a malformed stored key is told apart.
       if (!key || key.length > 4096 || /\s/.test(key)) throw new Error('服务端返回的共享密钥格式不正确，请联系开发者');
+      // 以前用一键填充保存的密钥迁过来时记成了普通密钥：认出来就改标成共享密钥，不再重复测试、添加。
+      const existing = await MimoStore.findBySecret(key);
+      if (serial !== this.serial) return;
+      if (existing) {
+        if (existing.kind !== 'shared') MimoStore.markShared(existing.id);
+        this.reloadKeys();
+        this.showAddSheet = false;
+        HdsFeedback.showToast('会员共享密钥已经在列表里了');
+        return;
+      }
       this.keyInput = '';
       this.sharedKey = key;
       this.usingShared = true;
@@ -659,7 +689,7 @@ struct MimoSettingsPage {
           Text(this.lifetimeMember() ? '终身会员可直接加入列表，与自己的密钥一起轮流用' : '终身会员可一键加入开发者提供的密钥')
             .fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark))
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (MimoStore.hasSharedKey()) {
+        if (this.entries.some((item: MimoKeyEntry): boolean => item.kind === 'shared')) {
           Text('已添加').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark))
         } else {
           Button(this.filling ? '添加中…' : this.usingShared && this.busy ? '测试中…' : '一键添加').height(32)
@@ -693,7 +723,7 @@ struct MimoSettingsPage {
             enabled: !this.busy && this.pendingKey().length > 0, action: () => this.test() })
         }
       }
-    }.width('100%').padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.XXL })
+    }.width('100%').padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XXL, bottom: AppSpacing.XXL })
   }
 
   @Builder
@@ -758,7 +788,7 @@ struct MimoSettingsPage {
           Text(this.notice).fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.subTextColor(this.dark)).width('100%')
         }
       }
-    }.width('100%').padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.SM, bottom: AppSpacing.XXL })
+    }.width('100%').padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XXL, bottom: AppSpacing.XXL })
   }
   private today(): string {
     const date = new Date();

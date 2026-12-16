@@ -26,6 +26,8 @@ export class MimoSettings {
   analysisAvailable: boolean = false;
   voice: string = '白桦';
   namespace: string = '';
+  /** 已经拿会员共享密钥和迁过来的旧密钥比对过（见 MimoSettings.recognizeSharedKey）。 */
+  sharedKeyChecked: boolean = false;
 }
 /**
  * 存在本机的一个 MiMo 密钥（不含密钥本身：密钥在安全存储里，别名见 MimoStore.aliasOf）。
@@ -345,6 +347,7 @@ export class MimoStore {
         MimoStore.settings.analysisAvailable = value.analysisAvailable === true;
         MimoStore.settings.voice = MIMO_VOICES.includes(value.voice) ? value.voice : '白桦';
         MimoStore.settings.namespace = typeof value.namespace === 'string' ? value.namespace : '';
+        MimoStore.settings.sharedKeyChecked = value.sharedKeyChecked === true;
       } catch (_) {}
       MimoStore.loaded = true;
       MimoStore.configured = MimoStore.settings.enabled;
@@ -531,6 +534,21 @@ export class MimoStore {
     const secret = await MimoStore.readSecret(id);
     if (secret) MimoStore.secrets.set(id, secret);
     return secret;
+  }
+  /** 已经存着这个密钥的那一项。 */
+  static async findBySecret(secret: string): Promise<MimoKeyEntry | undefined> {
+    const value = secret.trim();
+    for (const item of MimoStore.entries()) {
+      if (await MimoStore.secretOf(item.id) === value) return item;
+    }
+    return undefined;
+  }
+  /** 把一项改标成会员共享密钥：不显示名字和尾巴。 */
+  static markShared(id: string): void {
+    const item = MimoStore.entries().find((entry: MimoKeyEntry): boolean => entry.id === id);
+    if (!item || item.kind === 'shared') return;
+    item.kind = 'shared'; item.name = ''; item.tail = '';
+    MimoStore.saveKeys();
   }
   static hasSharedKey(): boolean { return MimoStore.entries().some((item: MimoKeyEntry): boolean => item.kind === 'shared'); }
 
