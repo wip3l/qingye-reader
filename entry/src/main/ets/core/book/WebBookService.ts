@@ -2,7 +2,7 @@ import { ReaderImageRecovery } from './ReaderImageRecovery';
 import { appDb } from '../../model/data/AppDatabase';
 import { ReaderImageCache } from './ReaderImageCache';
 import { ReaderImageReferences } from './ReaderImageReferences';
-import { SourceEngineHost, Book, BookChapter, BookSource, ContentRule, HttpClient, HttpResponse, AnalyzeUrl, AnalyzeRule, RuleContext, VerificationSupport, EncodedSourceUrl, BookUrlResolver, BookFieldSanitizer, AjaxRuleCompat, JavaRegexCompat, JsRuntime, ScriptEngine, ScriptEngineContext, BookSourceRuntimeRouter, SourceRuntimeStage, BookSourceStageWebRuntime, StageWebRuntimeRequest, ReaderActionMarker, ReaderActionHot, CookieStore, RuleExecutionService, RuleBatchExecutionRequest, RuleFieldRequest, CooperativeScheduler, RuleExecutionTarget, RuleValue, BookSourceDebugContext, LogText, NativeSourceService, NetworkErrorText } from '@legado/sourceengine';
+import { SourceEngineHost, Book, BookChapter, BookSource, ContentRule, HttpClient, HttpResponse, AnalyzeUrl, AnalyzeRule, RuleContext, VerificationSupport, EncodedSourceUrl, BookUrlResolver, BookFieldSanitizer, AjaxRuleCompat, JavaRegexCompat, JsRuntime, ScriptEngine, ScriptEngineContext, BookSourceRuntimeRouter, SourceRuntimeStage, BookSourceStageWebRuntime, StageWebRuntimeRequest, ReaderActionMarker, ReaderActionHot, CookieStore, RuleExecutionService, RuleBatchExecutionRequest, RuleFieldRequest, CooperativeScheduler, HtmlEntities, RuleExecutionTarget, RuleValue, BookSourceDebugContext, LogText, NativeSourceService, NetworkErrorText } from '@legado/sourceengine';
 import { util } from '@kit.ArkTS';
 import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
 import { ReaderImageMarker } from './ReaderImageMarker';
@@ -1244,16 +1244,7 @@ export class WebBookService {
   }
 
   private decodeHtmlEntities(value: string): string {
-    return (value || '')
-      .replace(/&#x([0-9a-fA-F]+);/g, (_: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/&#(\d+);/g, (_: string, num: string) => String.fromCharCode(parseInt(num, 10)))
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&amp;/g, '&')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'")
-      .replace(/&#39;/g, "'");
+    return HtmlEntities.decode(value);
   }
 
   private async normalizeReaderContent(source: BookSource, content: string, baseUrl: string,
@@ -1300,7 +1291,10 @@ export class WebBookService {
       .replace(/<[^>]+>/g, '')
       .replace(/&nbsp;/g, ' ')
       .replace(/[ \t]{2,}/g, ' ')
-      .replace(/&amp;/g, '&')
+      // 正文里的 &ldquo; &hellip; 等命名实体（有的站点整章都这么写）也要解；&lt; &gt; 保持原样，
+      // 免得解出的尖括号被后面按标签处理的环节当成标签。
+      .replace(/&[#A-Za-z0-9]+;/g, (entity: string): string =>
+        HtmlEntities.decode(entity, { keepAngleBrackets: true }))
       .replace(/\n{3,}/g, '\n\n')
       .trim();
     return await this.materializeReaderImageMarkers(source, ReaderActionMarker.limit(normalized), cancelled,

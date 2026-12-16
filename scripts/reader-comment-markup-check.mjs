@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { stripTypeScriptTypes } from 'node:module';
 import { projectRoot } from './lib/ets-module-staging.mjs';
+import { HtmlEntities } from '../harmony-book-source-engine/sourceengine/src/main/ets/utils/HtmlEntities.ts';
 
 const service = fs.readFileSync(`${projectRoot}/entry/src/main/ets/core/book/WebBookService.ts`, 'utf8');
 const markerSource = fs.readFileSync(
@@ -43,7 +44,7 @@ class AnalyzeUrl {
   buildRequest() { return { url: this.url, method: 'GET', headers: {} }; }
 }
 const WebBookService = { INLINE_ICON_VP: 24, REMOTE_SVG_CONTROL_LIMIT: 8, remoteSvgControls: new Map() };
-const context = vm.createContext({ util, BookUrlResolver, AnalyzeUrl, WebBookService });
+const context = vm.createContext({ util, BookUrlResolver, AnalyzeUrl, WebBookService, HtmlEntities });
 vm.runInContext(compile(markerSource.replace(/^export /gm, '') + `\n${chapterClass[0]}` +
   `\nclass Converter {\n${names.map(name => method(service, name)).join('\n')}\n}\n`) +
   'globalThis.Converter = Converter; globalThis.ReaderActionMarker = ReaderActionMarker;', context);

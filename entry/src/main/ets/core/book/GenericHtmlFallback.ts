@@ -1,4 +1,4 @@
-import { BookUrlResolver } from '@legado/sourceengine';
+import { BookUrlResolver, HtmlEntities } from '@legado/sourceengine';
 
 /**
  * 书源规则取不到目录或正文时，按常见网页结构猜目录链接、正文块的兜底。
@@ -185,16 +185,7 @@ export function escapeRegex(value: string): string {
 }
 
 export function decodeHtmlEntities(value: string): string {
-  return (value || '')
-    .replace(/&#x([0-9a-fA-F]+);/g, (_: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_: string, num: string) => String.fromCharCode(parseInt(num, 10)))
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'");
+  return HtmlEntities.decode(value);
 }
 
 export function cleanInlineText(value: string): string {
