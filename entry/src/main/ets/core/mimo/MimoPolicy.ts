@@ -818,6 +818,25 @@ export class MimoPolicy {
   }
 
   /** Token Plan keys (personal tp-, team ttp-) only work on their dedicated host; pay-as-you-go keys (sk-) use the public API. */
+  /** 最多存几个密钥。 */
+  static readonly MAX_KEYS: number = 5;
+  /**
+   * 这个状态码是不是密钥本身的问题（换个密钥就可能好）：返回列表里显示的简短原因，不是返回空串。
+   * 421 审核拦截、429 限流、5xx 与密钥无关。
+   */
+  static keyFailure(status: number): string {
+    if (status === 401) return '密钥无效';
+    if (status === 402) return '余额不足';
+    if (status === 403) return '拒绝访问';
+    if (status === 404) return '无模型权限';
+    return '';
+  }
+  /** 列表里显示的密钥尾巴：只露最后 4 位。 */
+  static keyTail(key: string): string {
+    const value = key.trim();
+    const prefix = value.startsWith('ttp-') ? 'ttp-' : value.startsWith('tp-') ? 'tp-' : value.startsWith('sk-') ? 'sk-' : '';
+    return prefix + '••••' + value.slice(-4);
+  }
   static isTokenPlan(key: string): boolean { return key.startsWith('tp-') || key.startsWith('ttp-'); }
 
   static endpoint(key: string): string {

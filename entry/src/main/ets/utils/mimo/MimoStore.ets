@@ -7,6 +7,8 @@ import { MimoPolicy, MimoRole, MIMO_VOICES } from '../../core/mimo/MimoPolicy';
 import { MimoVoiceLibrary, MimoVoiceScheme, MimoVoicePreset, MimoVoicePolicy, MimoVoiceChange, MimoVoiceChoice,
   MimoVoiceSample } from '../../core/mimo/MimoVoicePolicy';
 import { MimoVoiceSamples } from './MimoVoiceSamples';
+import { MimoKeyPool, MimoPoolKey, MimoKeyState } from '../../core/mimo/MimoKeyPool';
+import { HdsFeedback } from '../HdsFeedback';
 
 /** 写好的样本文件：格式与秒数（mp3 不解析，记 0）。 */
 export class MimoVoiceSampleFile { mime: string = 'audio/wav'; seconds: number = 0; }
@@ -24,6 +26,30 @@ export class MimoSettings {
   analysisAvailable: boolean = false;
   voice: string = '白桦';
   namespace: string = '';
+}
+/**
+ * 存在本机的一个 MiMo 密钥（不含密钥本身：密钥在安全存储里，别名见 MimoStore.aliasOf）。
+ * 列表存 mimo_private/keys.json，不进备份。
+ */
+export class MimoKeyEntry {
+  id: string = '';
+  name: string = '';
+  /** own：用户自己填的；shared：终身会员一键添加的共享密钥，界面不显示它的尾巴。 */
+  kind: string = 'own';
+  /** 列表里显示的尾巴，如 sk-••••a3f2。 */
+  tail: string = '';
+  enabled: boolean = true;
+  /** 测试时角色分析通过：人物识别只用这些密钥。 */
+  analysis: boolean = false;
+  /** 被小米拒绝而暂停的原因（余额不足、密钥无效…）；空串表示没暂停。重新测试通过或重新启用时清掉。 */
+  paused: string = '';
+  addedAt: number = 0;
+  /** 今天的用量（MimoKeyPool 记，择机存盘）。 */
+  statDay: string = '';
+  statRequests: number = 0;
+  statLimited: number = 0;
+  statOk: number = 0;
+  statMs: number = 0;
 }
 export class MimoCorrection {
   key: string = '';
@@ -69,6 +95,10 @@ export class MimoStore {
   /** A key is saved on this device, even while MiMo is switched off; lets the reader offer MiMo as a voice. */
   private static configured: boolean = false;
   static onCredentialsChanged: (() => void)[] = [];
+  private static keyList: MimoKeyEntry[] | null = null;
+  /** 读过的密钥，免得每次朗读都去安全存储取。 */
+  private static secrets: Map<string, string> = new Map<string, string>();
+  private static statsTimer: number = -1;
   static voiceRevision: number = 0;
   private static choicesCache: MimoVoiceChoice[] | null = null;
   private static choicesAnalysis: boolean = false;
@@ -319,8 +349,7 @@ export class MimoStore {
       MimoStore.loaded = true;
       MimoStore.configured = MimoStore.settings.enabled;
       MimoStore.publish();
-      MimoStore.key().then((key: string): void => { MimoStore.setConfigured(key.length > 0); })
-        .catch((): void => {});
+      MimoStore.refreshPool().catch((): void => {});
     }
     return MimoStore.settings;
   }
@@ -344,13 +373,6 @@ export class MimoStore {
   }
   /** MiMo choices and the “MiMo 朗读设置…” entry appear in voice lists: a key is saved and the switch is on. */
   static listed(): boolean { return MimoStore.isConfigured() && MimoStore.load().listed; }
-  /** Records a re-test of the saved key; multi-role reading cannot stay on without working analysis. */
-  static setAnalysisAvailable(available: boolean): void {
-    const settings = MimoStore.load();
-    settings.analysisAvailable = available;
-    if (!available) settings.multi = false;
-    MimoStore.saveSettings();
-  }
   static isConfigured(): boolean { MimoStore.load(); return MimoStore.configured; }
   private static setConfigured(configured: boolean): void {
     if (MimoStore.configured === configured) return;
@@ -366,13 +388,14 @@ export class MimoStore {
     AppStorage.setOrCreate('mimoVoice', MimoStore.settings.voice);
     AppStorage.setOrCreate('mimoVoicesRevision', MimoStore.voiceRevision);
   }
-  private static query(): asset.AssetMap {
+  private static aliasOf(id: string): string { return id === 'legacy' ? MimoStore.ALIAS : MimoStore.ALIAS + '.' + id; }
+  private static aliasQuery(id: string): asset.AssetMap {
     const query: asset.AssetMap = new Map();
-    query.set(asset.Tag.ALIAS, new util.TextEncoder().encodeInto(MimoStore.ALIAS));
+    query.set(asset.Tag.ALIAS, new util.TextEncoder().encodeInto(MimoStore.aliasOf(id)));
     return query;
   }
-  static async key(): Promise<string> {
-    const query = MimoStore.query();
+  private static async readSecret(id: string): Promise<string> {
+    const query = MimoStore.aliasQuery(id);
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL);
     try {
       const rows = await asset.query(query);
@@ -384,42 +407,251 @@ export class MimoStore {
       throw new Error('无法访问本机安全密钥，请解锁设备后重试');
     }
   }
-  static async saveKey(key: string, analysis: boolean, voice: string): Promise<void> {
-    const value = key.trim();
-    if (!value || value.length > 4096 || /\s/.test(value)) throw new Error('请输入完整的 MiMo API Key');
-    const attributes = MimoStore.query();
+  private static async writeSecret(id: string, value: string): Promise<void> {
+    const attributes = MimoStore.aliasQuery(id);
     attributes.set(asset.Tag.SECRET, new util.TextEncoder().encodeInto(value));
     attributes.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
     attributes.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER);
     attributes.set(asset.Tag.WRAP_TYPE, asset.WrapType.NEVER);
     attributes.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
-    try { await asset.add(attributes); } catch (_) { throw new Error('密钥安全保存失败，未启用 MiMo'); }
-    const settings = MimoStore.load();
-    settings.enabled = true;
-    settings.listed = true;
-    settings.multi = analysis;
-    settings.analysisAvailable = analysis;
-    settings.voice = MIMO_VOICES.includes(voice) ? voice : '白桦';
-    const library = MimoStore.library();
-    if (!MimoPolicy.cloneId(library.defaultPreset.voice) && library.defaultPreset.voice !== settings.voice) {
-      library.defaultPreset = MimoVoicePolicy.preset('', '原声 · ' + settings.voice, settings.voice);
-      MimoStore.saveLibrary(library);
-    }
-    settings.namespace = util.generateRandomUUID();
-    MimoStore.configured = true;
-    MimoStore.invalidateCredentials();
-    MimoStore.saveSettings();
+    try { await asset.add(attributes); } catch (_) { throw new Error('密钥安全保存失败'); }
   }
-  static async deleteKey(): Promise<void> {
-    try { await asset.remove(MimoStore.query()); } catch (error) {
+  private static async removeSecret(id: string): Promise<void> {
+    try { await asset.remove(MimoStore.aliasQuery(id)); } catch (error) {
       if ((error as BusinessError).code !== asset.ErrorCode.NOT_FOUND) throw new Error('删除安全密钥失败，请重试');
     }
-    MimoStore.load().enabled = false;
-    MimoStore.settings.multi = false;
-    MimoStore.settings.analysisAvailable = false;
-    MimoStore.configured = false;
-    MimoStore.invalidateCredentials();
+  }
+
+  /** 存着的全部密钥（含停用、暂停的），按添加顺序。返回的是内部列表，改动后要 saveKeys。 */
+  private static entries(): MimoKeyEntry[] {
+    if (MimoStore.keyList) return MimoStore.keyList;
+    let list: MimoKeyEntry[] = [];
+    try {
+      const parsed = JSON.parse(fs.readTextSync(MimoStore.root() + '/keys.json')) as MimoKeyEntry[];
+      if (Array.isArray(parsed)) list = parsed.filter((item: MimoKeyEntry): boolean => !!item && typeof item.id === 'string');
+    } catch (_) {
+      // 还没有列表：由 refreshPool 把旧版单个密钥迁进来。这里不缓存，免得迁移前读成空列表。
+      return [];
+    }
+    for (const item of list) {
+      item.name = typeof item.name === 'string' ? item.name : '';
+      item.kind = item.kind === 'shared' ? 'shared' : 'own';
+      item.enabled = item.enabled !== false;
+      item.analysis = item.analysis === true;
+      item.paused = typeof item.paused === 'string' ? item.paused : '';
+      MimoKeyPool.restoreStats(item.id, item.statDay || '', item.statRequests || 0, item.statLimited || 0,
+        item.statOk || 0, item.statMs || 0);
+    }
+    MimoStore.keyList = list;
+    return list;
+  }
+  private static saveKeys(): void {
+    const list = MimoStore.entries();
+    for (const item of list) {
+      const state = MimoKeyPool.state(item.id);
+      if (state.day) {
+        item.statDay = state.day; item.statRequests = state.requests; item.statLimited = state.limited;
+        item.statOk = state.okCount; item.statMs = state.okMs;
+      }
+    }
+    MimoStore.write(MimoStore.root() + '/keys.json', JSON.stringify(list));
+    AppStorage.setOrCreate('mimoKeysRevision', (AppStorage.get<number>('mimoKeysRevision') || 0) + 1);
+  }
+  /** 设置页用的副本。 */
+  static keyEntries(): MimoKeyEntry[] {
+    return MimoStore.entries().map((item: MimoKeyEntry): MimoKeyEntry => {
+      const copy = new MimoKeyEntry();
+      copy.id = item.id; copy.name = item.name; copy.kind = item.kind; copy.tail = item.tail;
+      copy.enabled = item.enabled; copy.analysis = item.analysis; copy.paused = item.paused; copy.addedAt = item.addedAt;
+      return copy;
+    });
+  }
+  /** 这个密钥此刻的运行状态（冷却、今天用量）。 */
+  static keyState(id: string): MimoKeyState { return MimoKeyPool.state(id); }
+  static keyDisplayName(item: MimoKeyEntry): string {
+    if (item.kind === 'shared') return '会员共享密钥';
+    return item.name || '我的密钥';
+  }
+
+  /**
+   * 读出启用且没暂停的密钥交给 MimoKeyPool，返回它们。第一次运行时把旧版的单个密钥迁成“密钥 1”。
+   * 安全存储里已经没有的密钥（如换了设备）从列表里去掉。
+   */
+  static async refreshPool(): Promise<MimoKeyEntry[]> {
+    MimoKeyPool.onPaused = (id: string, reason: string): void => MimoStore.onKeyPaused(id, reason);
+    MimoKeyPool.onStats = (): void => MimoStore.scheduleStatsSave();
+    let list = MimoStore.entries();
+    if (!MimoStore.keyList) {
+      const legacy = await MimoStore.readSecret('legacy');
+      if (MimoStore.keyList) {
+        list = MimoStore.keyList;
+      } else {
+        list = [];
+        if (legacy) {
+          const entry = new MimoKeyEntry();
+          entry.id = 'legacy'; entry.name = '密钥 1'; entry.tail = MimoPolicy.keyTail(legacy);
+          entry.analysis = MimoStore.load().analysisAvailable; entry.addedAt = Date.now();
+          list.push(entry);
+          MimoStore.secrets.set('legacy', legacy);
+        }
+        MimoStore.keyList = list;
+        MimoStore.saveKeys();
+      }
+    }
+    const usable: MimoKeyEntry[] = [];
+    const pool: MimoPoolKey[] = [];
+    let dropped = false;
+    for (const item of list.slice()) {
+      if (!item.enabled || item.paused) continue;
+      let secret = MimoStore.secrets.get(item.id) || '';
+      if (!secret) {
+        secret = await MimoStore.readSecret(item.id);
+        if (!secret) { list.splice(list.indexOf(item), 1); dropped = true; continue; }
+        MimoStore.secrets.set(item.id, secret);
+      }
+      const key = new MimoPoolKey();
+      key.id = item.id; key.secret = secret; key.analysis = item.analysis;
+      pool.push(key);
+      usable.push(item);
+    }
+    if (dropped) { MimoStore.saveKeys(); MimoStore.recomputeAnalysis(); }
+    MimoKeyPool.set(pool);
+    MimoStore.setConfigured(list.length > 0);
+    return usable;
+  }
+  /** 朗读、试听用的“密钥”：有能用的密钥时返回密钥池的占位串（MimoKeyPool.REF），由 MimoClient 发请求时挑具体的。 */
+  static async key(): Promise<string> {
+    const usable = await MimoStore.refreshPool();
+    return usable.length > 0 ? MimoKeyPool.REF : '';
+  }
+  /** 单个密钥本身（设置页测试用）。 */
+  static async secretOf(id: string): Promise<string> {
+    const cached = MimoStore.secrets.get(id);
+    if (cached) return cached;
+    const secret = await MimoStore.readSecret(id);
+    if (secret) MimoStore.secrets.set(id, secret);
+    return secret;
+  }
+  static hasSharedKey(): boolean { return MimoStore.entries().some((item: MimoKeyEntry): boolean => item.kind === 'shared'); }
+
+  /** 添加一个测试通过的密钥。第一个密钥同时开启 MiMo 朗读，按测试结果决定多角色。 */
+  static async addKey(secret: string, name: string, shared: boolean, analysis: boolean, voice: string): Promise<MimoKeyEntry> {
+    const value = secret.trim();
+    if (!value || value.length > 4096 || /\s/.test(value)) throw new Error('请输入完整的 MiMo API Key');
+    await MimoStore.refreshPool();
+    const list = MimoStore.entries();
+    if (list.length >= MimoPolicy.MAX_KEYS) throw new Error(`最多保存 ${MimoPolicy.MAX_KEYS} 个密钥`);
+    if (shared && MimoStore.hasSharedKey()) throw new Error('会员共享密钥已经添加过了');
+    for (const item of list) {
+      if (await MimoStore.secretOf(item.id) === value) throw new Error('这个密钥已经添加过了');
+    }
+    const first = list.length === 0;
+    const entry = new MimoKeyEntry();
+    entry.id = util.generateRandomUUID().replace(/-/g, '').slice(0, 12);
+    entry.kind = shared ? 'shared' : 'own';
+    entry.name = shared ? '' : (name.trim().slice(0, 20) || (first ? '我的密钥' : `密钥 ${list.length + 1}`));
+    entry.tail = shared ? '' : MimoPolicy.keyTail(value);
+    entry.analysis = analysis;
+    entry.addedAt = Date.now();
+    await MimoStore.writeSecret(entry.id, value);
+    MimoStore.secrets.set(entry.id, value);
+    list.push(entry);
+    MimoStore.saveKeys();
+    const settings = MimoStore.load();
+    if (first) {
+      settings.enabled = true;
+      settings.listed = true;
+      settings.multi = analysis;
+      settings.voice = MIMO_VOICES.includes(voice) ? voice : '白桦';
+      const library = MimoStore.library();
+      if (!MimoPolicy.cloneId(library.defaultPreset.voice) && library.defaultPreset.voice !== settings.voice) {
+        library.defaultPreset = MimoVoicePolicy.preset('', '原声 · ' + settings.voice, settings.voice);
+        MimoStore.saveLibrary(library);
+      }
+      if (!settings.namespace) settings.namespace = util.generateRandomUUID();
+    }
+    MimoStore.recomputeAnalysis(false);
+    if (first) MimoStore.saveSettings();
+    await MimoStore.refreshPool();
+    if (first) MimoStore.invalidateCredentials();
+    return entry;
+  }
+  /** 删除一个密钥；删到一个不剩时关闭 MiMo 朗读（人物档案保留）。 */
+  static async removeKey(id: string): Promise<void> {
+    await MimoStore.removeSecret(id);
+    MimoStore.secrets.delete(id);
+    const list = MimoStore.entries();
+    const at = list.findIndex((item: MimoKeyEntry): boolean => item.id === id);
+    if (at >= 0) list.splice(at, 1);
+    MimoStore.saveKeys();
+    if (list.length === 0) {
+      MimoStore.load().enabled = false;
+      MimoStore.settings.multi = false;
+      MimoStore.settings.analysisAvailable = false;
+      MimoStore.configured = false;
+      MimoKeyPool.set([]);
+      MimoStore.invalidateCredentials();
+      MimoStore.saveSettings();
+      return;
+    }
+    MimoStore.recomputeAnalysis();
+    await MimoStore.refreshPool();
+  }
+  static renameKey(id: string, name: string): void {
+    const item = MimoStore.entries().find((entry: MimoKeyEntry): boolean => entry.id === id);
+    if (!item || item.kind === 'shared') return;
+    item.name = name.trim().slice(0, 20) || item.name;
+    MimoStore.saveKeys();
+  }
+  /** 启用或停用；重新启用时清掉暂停原因（用户可能已经充值或换了套餐）。 */
+  static async setKeyEnabled(id: string, enabled: boolean): Promise<void> {
+    const item = MimoStore.entries().find((entry: MimoKeyEntry): boolean => entry.id === id);
+    if (!item) return;
+    item.enabled = enabled;
+    if (enabled) item.paused = '';
+    MimoStore.saveKeys();
+    MimoStore.recomputeAnalysis();
+    await MimoStore.refreshPool();
+  }
+  /** 记下一次测试的结果：语音能用就清掉暂停，不能用且是密钥本身的问题就暂停；角色分析结果决定能不能做人物识别。 */
+  static async markKeyTested(id: string, speechOk: boolean, failure: string, analysis: boolean): Promise<void> {
+    const item = MimoStore.entries().find((entry: MimoKeyEntry): boolean => entry.id === id);
+    if (!item) return;
+    if (speechOk) { item.paused = ''; item.analysis = analysis; }
+    else if (failure) item.paused = failure;
+    MimoStore.saveKeys();
+    MimoStore.recomputeAnalysis();
+    await MimoStore.refreshPool();
+  }
+  /** 朗读中密钥被拒：记下原因（不再用它），提示一句，改由别的密钥接着读。 */
+  private static onKeyPaused(id: string, reason: string): void {
+    const item = MimoStore.entries().find((entry: MimoKeyEntry): boolean => entry.id === id);
+    if (!item) return;
+    item.paused = reason;
+    MimoStore.saveKeys();
+    MimoStore.recomputeAnalysis();
+    try { HdsFeedback.showToast(`MiMo 密钥“${MimoStore.keyDisplayName(item)}”${reason}，已暂停，改用其他密钥`); } catch (_) {}
+  }
+  /**
+   * 有没有能做人物识别的密钥（启用、没暂停、角色分析通过）。没有了就关掉多角色（turnOffMulti 为假时只更新可用性）。
+   */
+  private static recomputeAnalysis(turnOffMulti: boolean = true): void {
+    const settings = MimoStore.load();
+    const available = MimoStore.entries().some((item: MimoKeyEntry): boolean =>
+      item.enabled && !item.paused && item.analysis);
+    const multi = settings.multi && (available || !turnOffMulti);
+    // 没变就不存：saveSettings 会让正在读的段落按“声音配置已更新”重新合成。
+    if (available === settings.analysisAvailable && multi === settings.multi) return;
+    settings.analysisAvailable = available;
+    settings.multi = multi;
     MimoStore.saveSettings();
+  }
+  private static scheduleStatsSave(): void {
+    if (MimoStore.statsTimer >= 0) return;
+    MimoStore.statsTimer = setTimeout((): void => {
+      MimoStore.statsTimer = -1;
+      try { MimoStore.saveKeys(); } catch (_) {}
+    }, 10000);
   }
   private static invalidateCredentials(): void {
     MimoStore.credentialRevision++;

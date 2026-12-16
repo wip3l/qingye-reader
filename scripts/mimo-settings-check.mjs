@@ -6,18 +6,21 @@ import { stripTypeScriptTypes } from 'node:module';
 // Run the production orchestration with controlled network and audio completion.
 // No credentials, devices or external requests are used.
 const source = fs.readFileSync(new URL('../entry/src/main/ets/pages/MimoSettings.ets', import.meta.url), 'utf8');
-const methods = source.slice(source.indexOf('  private async test('), source.indexOf('  private startReplacing('));
+const methods = source.slice(source.indexOf('  private async test('), source.indexOf('  private openAdd('));
 const stopAndReset = source.slice(source.indexOf('  private stopTest('), source.indexOf('  private syncSettings('));
 const logs = [];
 let storedAnalysis;
 let savedKey;
-const Page = vm.runInNewContext(stripTypeScriptTypes(`class Page { ${methods} ${stopAndReset} }; Page`), {
+const Page = vm.runInNewContext(stripTypeScriptTypes(`class KeyProbe { speech = false; failure = ''; analysis = false; }
+  class Page { ${methods} ${stopAndReset} }; Page`), {
   ReaderTtsFloatingSession: { stop() {} },
   MimoStore: {
-    key: async () => 'test-key',
-    setAnalysisAvailable: value => { storedAnalysis = value; },
-    saveKey: async (key, analysis) => { savedKey = { key, analysis }; },
+    secretOf: async () => 'test-key',
+    markKeyTested: async (id, speech, failure, analysis) => { storedAnalysis = analysis; },
+    addKey: async (key, name, shared, analysis) => { savedKey = { key, analysis }; },
+    keyDisplayName: item => item.name,
   },
+  MimoClient: { keyFailureOf: () => '' },
   MimoPolicy: { split: text => [{ text }] },
   HdsFeedback: { showToast() {} },
   console: { info: message => logs.push(message) },
@@ -34,7 +37,8 @@ function setup() {
   const calls = [];
   const page = new Page();
   Object.assign(page, {
-    serial: 0, busy: false, consent: true, voice: '白桦', multi: true,
+    serial: 0, busy: false, consent: true, voice: '白桦', multi: true, entries: [], nameInput: '', usingShared: false,
+    reloadKeys() {},
     tested: false, testedKey: '', ttsCheck: 'idle', analysisCheck: 'idle',
     pendingKey: () => 'test-key', syncSettings() {}, clearPendingKey() {},
     client: {
@@ -94,7 +98,7 @@ function setup() {
   await task;
   assert.equal(s.page.analysisCheck, 'fail');
   assert.equal(s.page.tested, true, 'speech success permits the single-voice fallback');
-  assert.match(s.page.notice, /单音色/);
+  assert.match(s.page.notice, /只用于朗读/);
   await s.page.save();
   assert.equal(savedKey.analysis, false);
 }
@@ -111,12 +115,12 @@ function setup() {
 {
   storedAnalysis = undefined;
   const s = setup();
-  const task = s.page.test(true);
+  const task = s.page.testSaved('k1');
   await tick();
   s.analysis.reject(new Error('analysis unavailable'));
   s.speech.resolve(); s.drained.resolve(); await task;
   assert.equal(storedAnalysis, false, 'retesting a saved key updates its available modes');
-  assert.match(s.page.notice, /已改为单音色/);
+  assert.match(s.page.notice, /不参与人物识别/);
 }
 {
   const s = setup();

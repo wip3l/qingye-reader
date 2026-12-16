@@ -84,6 +84,9 @@ for(let size=1;size<=wire.length;size++) {
 
 // Execute production streaming client against a fake transport, including packet splits,
 // cancellation and incomplete streams. Never sends a real request or reads a credential.
+const poolSource=fs.readFileSync(new URL('../entry/src/main/ets/core/mimo/MimoKeyPool.ts',import.meta.url),'utf8')
+  .replace(/^import .*;\r?\n/gm,'').replaceAll('export ','');
+const {MimoKeyPool,MimoPoolKey}=vm.runInNewContext(stripTypeScriptTypes(poolSource+'\n({MimoKeyPool,MimoPoolKey})'),{MimoPolicy,Date});
 const clientSource=fs.readFileSync(new URL('../entry/src/main/ets/utils/mimo/MimoClient.ets',import.meta.url),'utf8')
   .replace(/^import .*;\r?\n/gm,'').replaceAll('export ','');
 let transport;
@@ -93,7 +96,7 @@ const fakeHttp={RequestMethod:{POST:'POST',GET:'GET'},HttpDataType:{STRING:1},cr
 const clock={offset:0,base:Date.now()};
 class FakeDate extends Date{static now(){return clock.base+clock.offset;}}
 const {MimoClient:FakeClient,MimoCancel:MimoCancelClass}=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\n({MimoClient,MimoCancel})'),{
-  http:fakeHttp, MimoPolicy, MimoSseParser, MimoAnalysis:policy.MimoAnalysis, setTimeout, clearTimeout, console, Date:FakeDate,
+  http:fakeHttp, MimoPolicy, MimoSseParser, MimoKeyPool, MimoPoolKey, MimoAnalysis:policy.MimoAnalysis, setTimeout, clearTimeout, console, Date:FakeDate,
   get CastVoicePolicy(){return castPolicyLate;},
   MimoVoiceSamples:{dataUri:id=>'data:audio/wav;base64,'+id},
   util:{TextDecoder:{create:()=>{const d=new TextDecoder();return {decodeWithStream:(b,o)=>d.decode(b,o)}}},
@@ -246,6 +249,49 @@ assert.equal(MimoPolicy.prefetchPatience(10),15000);assert.equal(MimoPolicy.pref
 assert.equal(MimoPolicy.waitingStatus(2500,30000),'MiMo 请求过快，3 秒后自动继续…');
 assert.equal(MimoPolicy.waitingStatus(0,MimoPolicy.SLOW_NOTICE_MS-1),'');
 assert.equal(MimoPolicy.waitingStatus(0,64200),'MiMo 响应较慢，已等 64 秒…');
+// 多个密钥：轮流用；一个被限流只冷却它、马上换另一个；被拒（余额不足等）的暂停并换别的；只剩一个时照常报错。
+{
+  const keyOf=(id,secret,analysis=true)=>Object.assign(new MimoPoolKey(),{id,secret,analysis});
+  const used=[];let plan=[];const paused=[];
+  MimoKeyPool.onPaused=(id,reason)=>paused.push([id,reason]);
+  transport=()=>{const status=plan.shift()??200;const inner=fakeStream({status});return {on:inner.on,destroy:inner.destroy,
+    requestInStream:async(u,o)=>{used.push(o.header.Authorization.slice(7));return inner.requestInStream(u,o);}};};
+  const pooled=new FakeClient();const waited=[];pooled.backoff=async d=>{waited.push(d);clock.offset+=d;};
+  clock.offset+=MimoPolicy.RATE_LIMIT_FORGET*4;
+  MimoKeyPool.set([keyOf('a','sk-aaaa'),keyOf('b','sk-bbbb')]);
+  await pooled.synthesize(MimoKeyPool.REF,'一','白桦','',async()=>{});
+  await pooled.synthesize(MimoKeyPool.REF,'二','白桦','',async()=>{});
+  assert.deepEqual(used,['sk-aaaa','sk-bbbb'],'keys take turns');
+  used.length=0;waited.length=0;plan=[429];
+  await pooled.synthesize(MimoKeyPool.REF,'三','白桦','',async()=>{});
+  assert.equal(used.length,2);assert.notEqual(used[0],used[1],'a rate-limited key hands the request to the other key');
+  assert.ok(waited.every(d=>d<2000),`no full cooldown is waited while another key is free: ${waited}`);
+  assert.ok(MimoKeyPool.state(used[0]==='sk-aaaa'?'a':'b').coolUntil>Date.now()+clock.offset-1,'only the limited key cools');
+  clock.offset+=60000;
+  used.length=0;plan=[402];
+  await pooled.synthesize(MimoKeyPool.REF,'四','白桦','',async()=>{});
+  assert.equal(used.length,2);assert.equal(paused.length,1);assert.equal(paused[0][1],'余额不足');
+  const pausedSecret=used[0];used.length=0;
+  await pooled.synthesize(MimoKeyPool.REF,'五','白桦','',async()=>{});
+  await pooled.synthesize(MimoKeyPool.REF,'六','白桦','',async()=>{});
+  assert.ok(used.every(k=>k!==pausedSecret),'a paused key is not used again');
+  // 只剩一个能用的密钥：被拒照常报错，不暂停。
+  plan=[401];paused.length=0;
+  await assert.rejects(pooled.synthesize(MimoKeyPool.REF,'七','白桦','',async()=>{}),/无效/);
+  assert.equal(paused.length,0);
+  // 都不能用：说清楚去设置里看。
+  MimoKeyPool.set([]);
+  await assert.rejects(pooled.synthesize(MimoKeyPool.REF,'八','白桦','',async()=>{}),/没有可用的 MiMo 密钥/);
+  // 人物识别只用角色分析通过的密钥。
+  MimoKeyPool.set([keyOf('c','sk-cccc',false),keyOf('d','sk-dddd',true)]);
+  const auth=[];
+  transport=()=>({destroy(){},request:async(url,options)=>{auth.push(options.header.Authorization.slice(7));
+    return {responseCode:200,header:{},result:JSON.stringify({choices:[{message:{content:JSON.stringify({roles:[],assignments:[]})}}]})};}});
+  await pooled.analyze(MimoKeyPool.REF,MimoPolicy.split('小明说：“走。”'),[],'');
+  await pooled.analyze(MimoKeyPool.REF,MimoPolicy.split('小明说：“走。”'),[],'');
+  assert.deepEqual(auth,['sk-dddd','sk-dddd'],'analysis only uses keys that passed the analysis check');
+  MimoKeyPool.reset();MimoKeyPool.onPaused=()=>{};
+}
 let analysisRequests=0;
 const analysisNotices=[];
 transport=()=>({
