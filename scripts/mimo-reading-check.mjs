@@ -92,7 +92,7 @@ const fakeHttp={RequestMethod:{POST:'POST',GET:'GET'},HttpDataType:{STRING:1},cr
 // 客户端的时钟停住、只由重试等待拨快：限流冷却、重试间隔不用真的等，算出的等待也是整数。
 const clock={offset:0,base:Date.now()};
 class FakeDate extends Date{static now(){return clock.base+clock.offset;}}
-const FakeClient=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\nMimoClient'),{
+const {MimoClient:FakeClient,MimoCancel:MimoCancelClass}=vm.runInNewContext(stripTypeScriptTypes(clientSource+'\n({MimoClient,MimoCancel})'),{
   http:fakeHttp, MimoPolicy, MimoSseParser, MimoAnalysis:policy.MimoAnalysis, setTimeout, clearTimeout, console, Date:FakeDate,
   get CastVoicePolicy(){return castPolicyLate;},
   MimoVoiceSamples:{dataUri:id=>'data:audio/wav;base64,'+id},
@@ -196,12 +196,14 @@ retryRequests=0;transport=()=>fakeStream({status:++retryRequests<2?503:200});
 await client.synthesize('test','x','白桦','',async()=>{});assert.equal(retryRequests,2);
 retryRequests=0;transport=()=>{retryRequests++;return fakeStream({status:502});};
 await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/暂时不可用/);assert.equal(retryRequests,2);
-// 合成一次只发一个，正在播的那段排在提前合成前面。
+// 提前合成一次只发一个；正在播的那段排在提前合成前面，并且不用等正在路上的提前合成回来（另有一条道）。
 {
   const order=[];const gates=[];
-  transport=()=>{const inner=fakeStream();return {on:inner.on,destroy:inner.destroy,requestInStream:async(u,o)=>{
+  // 像真的 http 客户端一样：destroy 让还没回来的请求失败。
+  transport=()=>{const inner=fakeStream();let fail=null;return {on:inner.on,destroy:()=>{fail?.(new Error('destroyed'));inner.destroy();},
+    requestInStream:async(u,o)=>{
     order.push(JSON.parse(o.extraData).messages[1].content);
-    await new Promise(r=>gates.push(r));return inner.requestInStream(u,o);}};};
+    await new Promise((r,j)=>{gates.push(r);fail=j;});return inner.requestInStream(u,o);}};};
   const a=new FakeClient(),b=new FakeClient();a.backoff=client.backoff;b.backoff=client.backoff;
   const tick=()=>new Promise(r=>setTimeout(r,5));
   const first=a.synthesize('test','bg1','白桦','',async()=>{},undefined,true);
@@ -209,13 +211,41 @@ await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/暂�
   const second=a.synthesize('test','bg2','白桦','',async()=>{},undefined,true);
   const third=b.synthesize('test','fg','白桦','',async()=>{});
   await tick();
-  assert.deepEqual(order,['bg1'],'only one synthesis request is in flight');
-  gates.shift()();await first;await tick();
-  assert.deepEqual(order,['bg1','fg'],'the segment being played jumps ahead of prefetches');
-  gates.shift()();await third;await tick();
-  gates.shift()();await second;
+  assert.deepEqual(order,['bg1','fg'],'the segment being played does not wait behind a prefetch in flight');
+  gates[1]();await third;await tick();
+  assert.deepEqual(order,['bg1','fg'],'prefetches still go one at a time');
+  gates[0]();await first;await tick();
   assert.deepEqual(order,['bg1','fg','bg2']);
+  gates[2]();await second;
+  // 两条道都占着时，正在播的那段排在提前合成前面。
+  order.length=0;gates.length=0;
+  const p1=a.synthesize('test','bg3','白桦','',async()=>{},undefined,true);await tick();
+  const p2=b.synthesize('test','fg2','白桦','',async()=>{});await tick();
+  const p3=a.synthesize('test','bg4','白桦','',async()=>{},undefined,true);
+  const p4=b.synthesize('test','fg3','白桦','',async()=>{});await tick();
+  assert.deepEqual(order,['bg3','fg2'],'at most two requests are in flight');
+  gates[1]();await p2;await tick();
+  assert.deepEqual(order,['bg3','fg2','fg3']);
+  gates[2]();await p4;gates[0]();await p1;await tick();
+  assert.deepEqual(order,['bg3','fg2','fg3','bg4']);
+  gates[3]();await p3;
+  // 单独取消一次：只停这一个请求，名额还回去，同一客户端上的其他请求不受影响。
+  order.length=0;gates.length=0;
+  const cancel=new MimoCancelClass();
+  const cancelled=b.synthesize('test','gone','白桦','',async()=>{},undefined,false,cancel);await tick();
+  const kept=a.synthesize('test','kept','白桦','',async()=>{});await tick();
+  assert.deepEqual(order,['gone','kept']);
+  cancel.cancel();await assert.rejects(cancelled,/已停止/);
+  gates[1]();await kept;
+  const after=b.synthesize('test','after','白桦','',async()=>{});await tick();
+  assert.deepEqual(order,['gone','kept','after'],'a cancelled request gives its lane back');
+  gates[2]();await after;
 }
+// 正在播的那段等提前合成：至少 15 秒，长段按字数放宽；等久了状态行说明在等服务器。
+assert.equal(MimoPolicy.prefetchPatience(10),15000);assert.equal(MimoPolicy.prefetchPatience(220),26400);
+assert.equal(MimoPolicy.waitingStatus(2500,30000),'MiMo 请求过快，3 秒后自动继续…');
+assert.equal(MimoPolicy.waitingStatus(0,MimoPolicy.SLOW_NOTICE_MS-1),'');
+assert.equal(MimoPolicy.waitingStatus(0,64200),'MiMo 响应较慢，已等 64 秒…');
 let analysisRequests=0;
 const analysisNotices=[];
 transport=()=>({
@@ -561,12 +591,12 @@ const { ReaderDialogueMatcher, ReaderDialogueOptions } = vm.runInNewContext(stri
   dialogueSource.replaceAll('export ', '') + '\n({ReaderDialogueMatcher,ReaderDialogueOptions})'));
 const Session=vm.runInNewContext(stripTypeScriptTypes(readingSource+'\nMimoReadingSession'),{
   ReaderDialogueMatcher,ReaderDialogueOptions,
-  fs:fakeFiles,MimoStore:fakeStore,MimoClient:Client,TtsPcmAudioPlayer:Player,MimoPolicy,MimoUnit,MimoRole,MimoAssignment:policy.MimoAssignment,MimoAnalysis:policy.MimoAnalysis,
+  fs:fakeFiles,MimoStore:fakeStore,MimoClient:Client,MimoCancel:MimoCancelClass,TtsPcmAudioPlayer:Player,MimoPolicy,MimoUnit,MimoRole,MimoAssignment:policy.MimoAssignment,MimoAnalysis:policy.MimoAnalysis,
   MimoVoicePolicy:voicePolicy.MimoVoicePolicy,MIMO_AGES:voicePolicy.MIMO_AGES,MIMO_GENDERS:voicePolicy.MIMO_GENDERS,MIMO_VOICES:['白桦','苏打','茉莉','冰糖'],
   CastVoiceRef:policy.CastVoiceRef,CastVoicePolicy:castPolicy,CastVoiceStore:castStore,HttpTtsReader:FakeHttpReader,
   LocalTtsEngine:localEngine,PcmTimeStretch:stretch,TtsAudioDecodeTask:decodeTask,MimoAnalysisTarget:class{url='';model='';},
   AppStorage:{get:k=>storage.get(k),setOrCreate:(k,v)=>storage.set(k,v)},
-  HdsFeedback:{showToast:t=>toasts.push(t)},setInterval,clearInterval,setTimeout});
+  HdsFeedback:{showToast:t=>toasts.push(t)},setInterval,clearInterval,setTimeout,clearTimeout});
 const toasts=[];
 const session=new Session();const focus=[];
 const options={book:'book',chapter:'one',sourceOffset:0,speed:1,onAudio:()=>{},onFocus:u=>focus.push(u.text)};
@@ -1079,5 +1109,21 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   // 对白里的“她”不给人物投性别票，跨段对白中间那段没有引号也一样。
   assert.equal(MimoPolicy.genderHints(['　　林晚，她不会来了。'], roles).get('lin')?.[1], 1);
   assert.equal(MimoPolicy.genderHints(['　　林晚，她不会来了。'], roles, [true]).get('lin'), undefined);
+}
+// 正在播的那段等它的提前合成太久（服务器忙时一个请求要一分钟）：另发一次，先回来的先放，不再干等。
+{
+  const savedPatience=MimoPolicy.prefetchPatience;MimoPolicy.prefetchPatience=()=>30;
+  files.clear();focus.length=0;settings.multi=false;events.length=0;
+  const first='这是抢先合成测试的第一句话。';const second='这是抢先合成测试的第二句话。';
+  holdText=second;const text=first+String.fromCharCode(10)+second;
+  const reading=session.read(text,{...options,chapter:'race'});
+  let finished=false;reading.then(()=>{finished=true;});
+  await Promise.race([reading,new Promise(r=>setTimeout(r,500))]);
+  assert.ok(heldText,'the prefetch of the second sentence is still stuck');
+  assert.ok(finished,'the reader does not wait for a stuck prefetch');
+  assert.equal(focus.join(''),text);
+  assert.equal(events.filter(e=>e==='synth:'+second).length,2,'the stuck sentence is requested once more directly');
+  heldText();heldText=null;await new Promise(r=>setTimeout(r,5));
+  MimoPolicy.prefetchPatience=savedPatience;
 }
 console.log('MiMo session checks passed: source focus, cached replay, failed segment retention, short-unit merging, synthesis and analysis prefetch, stale chapter cancellation, next chapter preparation, continuous chapter handoff, narrator fallback on truncation, pause after repeated thinking cuts.');

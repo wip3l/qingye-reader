@@ -674,6 +674,26 @@ export class MimoPolicy {
   }
   static readonly REQUEST_SPACING_FLOOR: number = 1000;
   /**
+   * 正在播的那段等它自己的提前合成最多等多久，过了就另发一次、谁先回来用谁。非流式合成约 3.5 倍实时，
+   * 220 字的旁白正常十二三秒，短句两三秒；服务器忙时一个请求可能要一分钟，而提前合成那一路可能还排在
+   * 下一章的准备后面。按每字 0.12 秒放宽，至少 15 秒。
+   */
+  static prefetchPatience(chars: number): number {
+    return Math.max(MimoPolicy.PREFETCH_PATIENCE_MIN, Math.round(Math.max(0, chars) * 120));
+  }
+  static readonly PREFETCH_PATIENCE_MIN: number = 15000;
+  /** 等这段语音超过这么久，状态行说明在等服务器，不让人以为卡住了。 */
+  static readonly SLOW_NOTICE_MS: number = 8000;
+  /**
+   * 正在播的那段还没合成好时状态行写什么：在限流冷却就说还要等几秒，等得久了就说已经等了几秒，
+   * 都不是返回空串（显示当前人物）。
+   */
+  static waitingStatus(coolingMs: number, waitedMs: number): string {
+    if (coolingMs > 0) return `MiMo 请求过快，${Math.ceil(coolingMs / 1000)} 秒后自动继续…`;
+    if (waitedMs >= MimoPolicy.SLOW_NOTICE_MS) return `MiMo 响应较慢，已等 ${Math.floor(waitedMs / 1000)} 秒…`;
+    return '';
+  }
+  /**
    * 限流的“记忆”逐步消退：每过 RATE_LIMIT_FORGET 没再被限流，连续次数减半，而不是一下子清零——
    * 清零后请求马上又挤到一起，几分钟后再被限流，周而复始。返回消退后的次数。
    */

@@ -1,6 +1,6 @@
 import fs from '@ohos.file.fs';
 import { MimoAnalysis, MimoAssignment, MimoRole, MimoUnit, MimoPolicy, MIMO_VOICES } from '../../core/mimo/MimoPolicy';
-import { AnalysisTruncatedError, MimoAnalysisTarget, MimoClient } from './MimoClient';
+import { AnalysisTruncatedError, MimoAnalysisTarget, MimoCancel, MimoClient } from './MimoClient';
 import { TtsAudioDecodeTask } from '../../core/concurrency/TtsAudioDecodeTask';
 import { MimoBookCast, MimoStore } from './MimoStore';
 import { MimoVoiceLibrary, MimoVoicePolicy, MIMO_AGES, MIMO_GENDERS } from '../../core/mimo/MimoVoicePolicy';
@@ -884,18 +884,59 @@ export class MimoReadingSession {
     }
   }
 
+  /** task 在 ms 毫秒内结束（成功或失败）返回真，否则返回假（task 照常继续）。 */
+  private static async settlesWithin(task: Promise<void>, ms: number): Promise<boolean> {
+    let timer: number = -1;
+    const done = await Promise.race([
+      task.then((): boolean => true, (): boolean => true),
+      new Promise<boolean>((resolve: (value: boolean) => void): void => {
+        timer = setTimeout((): void => resolve(false), ms);
+      })]);
+    clearTimeout(timer);
+    return done;
+  }
+
   /**
-   * 正在播的那段还在等合成、而合成请求正因限流冷却时，每秒把“还要等几秒”写到朗读面板的状态行。
+   * 正在播的那段等它的提前合成太久：用正在播的那条道另发一次，和提前合成比谁先拿到音频，另一路取消
+   * （提前合成那路不取消：它本来就要写进缓存）。两路都没拿到返回 null，由调用方照常现合成并报错。
+   */
+  private async outrunPrefetch(key: string, segment: MimoSegment, pending: Promise<void>, audioDir: string,
+    generation: number, revision: number): Promise<ArrayBuffer | null> {
+    const startedAt = Date.now();
+    console.warn(`[TTS] mimo prefetch slow, requesting directly: chars=${segment.speech.length}`);
+    const cancel = new MimoCancel();
+    const direct = this.client.synthesize(key, segment.speech, segment.voice, segment.style,
+      async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, false, cancel)
+      .then((pcm: ArrayBuffer): ArrayBuffer | null => pcm, (): ArrayBuffer | null => null);
+    const prefetched = pending.then((): ArrayBuffer | null => this.readAudio(segment.cachePath));
+    let pcm = await Promise.race([prefetched, direct]);
+    if (!pcm) {
+      const both = await Promise.all([prefetched, direct]);
+      pcm = both[0] || both[1];
+    }
+    cancel.cancel();
+    console.info(`[TTS] mimo prefetch race: ms=${Date.now() - startedAt},ok=${!!pcm}`);
+    if (pcm && generation === this.generation && revision === MimoStore.voiceRevision &&
+      !this.hasAudio(segment.cachePath) && this.audioPlausible(segment, pcm)) {
+      await this.writeAudio(segment.cachePath, pcm, audioDir).catch((): void => {});
+    }
+    return pcm;
+  }
+
+  /**
+   * 正在播的那段还在等合成时，每秒更新朗读面板的状态行（MimoPolicy.waitingStatus）：在限流冷却就写还要等几秒，
+   * 等得久了（服务器忙，一个请求可能要一分钟）就写已经等了几秒。waiting 返回假（已经出声）后不再写。
    * 返回停止函数：停的时候把自己写上去的提示清掉。
    */
-  private watchCooling(generation: number): () => void {
+  private watchWaiting(generation: number, waiting: () => boolean): () => void {
     let shown = false;
+    const startedAt = Date.now();
     const tick = (): void => {
-      const wait = MimoClient.coolingRemaining();
-      if (generation !== this.generation) return;
-      if (wait > 0) {
+      if (generation !== this.generation || !waiting()) return;
+      const status = MimoPolicy.waitingStatus(MimoClient.coolingRemaining(), Date.now() - startedAt);
+      if (status) {
         shown = true;
-        AppStorage.setOrCreate('mimoReadingStatus', `MiMo 请求过快，${Math.ceil(wait / 1000)} 秒后自动继续…`);
+        AppStorage.setOrCreate('mimoReadingStatus', status);
       } else if (shown) {
         shown = false;
         AppStorage.setOrCreate('mimoReadingStatus', '正在生成语音…');
@@ -1215,17 +1256,24 @@ export class MimoReadingSession {
         }
         // A request already under way for this segment beats starting a second one.
         const pending = prefetches.get(segment.cachePath);
-        // 等这段合成期间若在被限流冷却，面板上说明在等什么，不让人以为卡住了；出声时 focus 会清掉。
-        const stopWatch = this.watchCooling(generation);
         // 这段还没合成好、输出里已经有上一段（或上一章结尾）：放完后垫静音到这段出声。
         let waitingAudio = true;
+        // 等这段合成期间（被限流冷却、服务器慢），面板上说明在等什么，不让人以为卡住了；出声时 focus 会清掉。
+        const stopWatch = this.watchWaiting(generation, (): boolean => waitingAudio && !focused);
         if ((!firstAudio || continuing) && (pending !== undefined || !this.hasAudio(segment.cachePath))) {
           this.fillSilenceWhenDrained(generation, (): boolean => waitingAudio && !focused, 'synthesis');
         }
         try {
-          if (pending) { await pending; await this.ready(generation); }
+          let raced: ArrayBuffer | null = null;
+          if (pending) {
+            // 提前合成迟迟没回来（服务器忙，或还排在下一章的准备后面）：另发一次，谁先回来用谁。
+            const settled = await MimoReadingSession.settlesWithin(pending,
+              MimoPolicy.prefetchPatience(segment.speech.length));
+            if (!settled) raced = await this.outrunPrefetch(key, segment, pending, audioDir, generation, revision);
+            await this.ready(generation);
+          }
           if (revision !== MimoStore.voiceRevision) continue;
-          const cached = this.readAudio(segment.cachePath);
+          const cached = raced || this.readAudio(segment.cachePath);
           if (cached) await receive(cached);
           else {
             try {
