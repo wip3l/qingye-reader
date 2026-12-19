@@ -5465,8 +5465,18 @@ struct ThemeColorSettingsPage {
     const other = this.shownFill(key, !dark);
     if (!on) {
       const rest = dark ? backdropFillPairOf(other, null) : backdropFillPairOf(null, other);
-      await this.runAssetUpload((): Promise<SchemeAssetResult> =>
+      const pack = this.ownPack();
+      const base = SchemeAssetService.baseThemeOf(this.ownPackageId);
+      const lightBefore = pack?.homeBackdropFallback(false) || base;
+      const darkBefore = pack?.homeBackdropFallback(true) || base;
+      const previous = this.ownThemeId();
+      const done = await this.runAssetUpload((): Promise<SchemeAssetResult> =>
         SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, rest, '', ''), '', false, false, '');
+      // 方案里没有这个模式的背景了（素材包可能也跟着卸掉）：来源退回设颜色以前的那套主题，否则背景会空着。
+      if (done) {
+        this.restoreBackdropSource(previous, lightBefore, false);
+        this.restoreBackdropSource(previous, darkBefore, true);
+      }
       return;
     }
     if (!(await this.ensureAdvanced())) return;
@@ -5474,6 +5484,12 @@ struct ThemeColorSettingsPage {
     const fill = this.fillOrDefault(key, dark);
     const pair = dark ? backdropFillPairOf(other, fill) : backdropFillPairOf(fill, other);
     if (pair) await this.saveFill(key, pair, dark);
+  }
+
+  restoreBackdropSource(previous: string, themeId: string, dark: boolean): void {
+    const source = this.sourceValueFor(dark ? this.darkSources : this.lightSources, 'homeBackdrop');
+    if (!previous || source !== previous || this.packPartRemains('homeBackdrop', dark)) return;
+    this.applyPackSource('homeBackdrop', themeId, !dark, dark);
   }
 
   async changeFill(key: string, change: (fill: ThemePackageBackdropFill) => void): Promise<void> {
