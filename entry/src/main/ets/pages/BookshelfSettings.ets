@@ -26,7 +26,7 @@ import { BookshelfSortHelper } from '../utils/BookshelfSortHelper';
 import { NewBookGroup } from '../utils/NewBookGroup';
 import { NewBookGroupStore } from '../utils/NewBookGroupStore';
 import { PlatformInfo } from '../platform/PlatformInfo';
-import { ShelfBackdropStore } from '../utils/ShelfBackdropStore';
+import { ShelfBackdropConfig, ShelfBackdropStore } from '../utils/ShelfBackdropStore';
 import { DialogStyle } from '../theme/DialogStyle';
 import { ThemedDialog } from '../utils/ThemedDialog';
 import { ShelfParchment } from '../utils/ShelfParchment';
@@ -176,7 +176,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingNavRow({
       title: '书架背景',
-      description: '默认跟随主题，也可自选图片或纯色纹理',
+      description: '默认跟随主题，也可自选图片或纯色纹理，浅色、深色分开选',
       value: this.shelfBackdropSummary(),
       showDivider: false,
       onTap: () => {
@@ -1325,9 +1325,18 @@ struct BookshelfSettingsPage {
   shelfBackdropSummary(): string {
     if (this.shelfBackdropRevision < 0) return '';
     const config = ShelfBackdropStore.current();
-    if (config.source === ShelfBackdropStore.SOURCE_COLOR) return '纯色纹理';
-    if (config.source !== ShelfBackdropStore.SOURCE_CUSTOM || !config.lightImage) return '跟随主题';
+    const light = this.shelfBackdropKind(config, false);
+    const dark = this.shelfBackdropKind(config, true);
+    if (light !== dark) return `浅色${light} · 深色${dark}`;
+    if (light !== '图片') return light === '纯色' ? '纯色纹理' : light;
     return config.display === ShelfBackdropStore.DISPLAY_FULL ? '自定义 · 全屏' : '自定义 · 顶部';
+  }
+
+  /** 这个模式实际用的背景；选了自定义但没有图时书架仍是主题背景。 */
+  shelfBackdropKind(config: ShelfBackdropConfig, dark: boolean): string {
+    const look = ShelfBackdropStore.lookOf(config, dark);
+    if (!look) return '跟随主题';
+    return look.image ? '图片' : '纯色';
   }
 
   pageColor(): string {

@@ -877,6 +877,35 @@ test('v2 theme: progress bar decodes colors, thumb and track images, falls back 
   assert.equal(shapeOnly.thumbLift, true);
 });
 
+test('v2 theme: a color backdrop can belong to one mode while the other keeps its picture', () => {
+  const manifest = withAssets(manifestV2(), PARTS_FILES);
+  const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;
+  const dark = { color: '#212820', texture: 'twill', strength: 50 };
+  const light = { color: '#F3EEE4' };
+
+  // 只写 light / dark 之一：两种模式都用它，和以前一样。
+  const shared = decode({ ...partsJson(), shelfBackdropFill: { dark } });
+  assert.equal(format.backdropFillFor(shared.shelfBackdropFill, false).color, '#212820');
+  assert.deepEqual(format.encodeParts(shared).shelfBackdropFill, { dark });
+
+  // darkOnly：浅色返回 null，由调用方用图片；导出不写 light / dark，旧版本应用读不到颜色就都用图片。
+  const parts = decode({ ...partsJson(), shelfBackdropFill: { darkOnly: dark }, homeBackdropFill: { lightOnly: light } });
+  assert.equal(format.backdropFillFor(parts.shelfBackdropFill, false), null);
+  assert.equal(format.backdropFillFor(parts.shelfBackdropFill, true).texture, 'twill');
+  assert.equal(format.backdropFillFor(parts.homeBackdropFill, true), null);
+  assert.deepEqual(format.encodeParts(parts).shelfBackdropFill, { darkOnly: dark });
+  assert.deepEqual(format.encodeParts(parts).homeBackdropFill, { lightOnly: light });
+  assert.equal(format.describeParts(parts).includes('书架背景纯色（仅深色）'), true);
+
+  // 应用里存的记录再读回来不变；两种都写了 Only 等于两种模式各铺各的。
+  const again = format.normalizeBackdropFillPair(JSON.parse(JSON.stringify(parts.shelfBackdropFill)));
+  assert.deepEqual(again, parts.shelfBackdropFill);
+  const both = format.normalizeBackdropFillPair({ lightOnly: light, darkOnly: dark });
+  assert.equal(both.only, '');
+  assert.equal(format.backdropFillFor(both, false).color, '#F3EEE4');
+  assert.equal(format.backdropFillPairOf(null, null), null);
+});
+
 test('v2 theme: shelfBackdrop.all is the shelf-wide backdrop between each layout entry and the shared one', () => {
   const manifest = withAssets(manifestV2(), PARTS_FILES);
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;

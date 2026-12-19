@@ -58,6 +58,8 @@ import {
   ThemePackageVariantParts,
   tidyImageCrops,
   normalizeShelfBackdropDisplay,
+  backdropFillFor,
+  backdropFillPairOf,
   normalizeBackdropFillPair,
   ThemePackageBackdropFillPair,
   ThemePackageShelfBackdropDisplay
@@ -1069,7 +1071,8 @@ export class SchemeAssetService {
   }
 
   /**
-   * 书架（key 为 shelf）或页签顶部（home）只铺颜色的背景，null 改回用图片（图片留着）。
+   * 书架（key 为 shelf）或页签顶部（home）只铺颜色的背景，null 改回用图片（图片留着）；
+   * 只有一种模式铺颜色时传 only 的那种（见 backdropFillPairOf）。
    * 来源还是内置主题时两种模式都记下（见 rememberHomeBackdropFallback），设了颜色后来源会改指方案自己的素材包。
    */
   static async setBackdropFill(context: Context, schemeId: string, key: string,
@@ -1138,37 +1141,49 @@ export class SchemeAssetService {
 
   /**
    * 把书架设置 › 书架背景里的自定义图和显示方式拷进方案，作为书架背景（all）。
+   * 浅色、深色按各自选的来源拷：图片放进背景图，纯色放进 shelfBackdropFill，跟随主题的那种模式保持方案原样。
    * 深色没单独传时书架设置用浅色那张，这里也照样给深色一份，免得进了主题深色就没了。
-   * 主题的取景、模糊只有一份，取浅色的；淡化按模式分开拷。顶部淡出时清掉全屏设置。
+   * 主题的取景、模糊只有一份，取浅色的（浅色不用图时取深色的）；淡化按模式分开拷。顶部淡出时清掉全屏设置。
    */
   static async importShelfSettingsBackdrop(context: Context, schemeId: string, lightSource: string,
     darkSource: string, config: ShelfBackdropConfig): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, lightSource, async (record: ThemePackRecord): Promise<void> => {
-      if (!config.lightImage) throw new Error('书架设置里还没有上传背景');
-      const toPath = (uri: string): string => uri.startsWith('file://') ? new fileUri.FileUri(uri).path : uri;
-      const light = await ThemePackStore.importAsset(context, record.packageId, toPath(config.lightImage),
-        SchemeAssetService.IMAGE, '书架背景');
-      const dark = config.darkImage && config.darkImage !== config.lightImage ?
-        await ThemePackStore.importAsset(context, record.packageId, toPath(config.darkImage), SchemeAssetService.IMAGE,
-          '书架背景') : light;
+      const lightLook = ShelfBackdropStore.lookOf(config, false);
+      const darkLook = ShelfBackdropStore.lookOf(config, true);
+      const lightImage = lightLook ? lightLook.image : '';
+      const darkImage = darkLook ? darkLook.image : '';
+      if (!lightImage && !darkImage) throw new Error('书架设置里还没有上传背景');
+      const load = (uri: string): Promise<string> => ThemePackStore.importAsset(context, record.packageId,
+        uri.startsWith('file://') ? new fileUri.FileUri(uri).path : uri, SchemeAssetService.IMAGE, '书架背景');
+      const light = lightImage ? await load(lightImage) : '';
+      const dark = darkImage && darkImage === lightImage ? light : (darkImage ? await load(darkImage) : '');
       SchemeAssetService.rememberHomeBackdropFallback(record, lightSource, false);
       SchemeAssetService.rememberHomeBackdropFallback(record, darkSource, true);
       const item = SchemeAssetService.shelfBackdropEntry(record, SHELF_BACKDROP_ALL);
-      item.light = light;
-      item.lightCrop = null;
-      item.dark = dark;
-      item.darkCrop = null;
+      if (light) {
+        item.light = light;
+        item.lightCrop = null;
+      }
+      if (dark) {
+        item.dark = dark;
+        item.darkCrop = null;
+      }
+      const fill = record.parts.shelfBackdropFill;
+      record.parts.shelfBackdropFill = backdropFillPairOf(
+        lightLook ? (light ? null : ShelfBackdropStore.fillOf(config, false)) : backdropFillFor(fill, false),
+        darkLook ? (dark ? null : ShelfBackdropStore.fillOf(config, true)) : backdropFillFor(fill, true));
       if (config.display === ShelfBackdropStore.DISPLAY_TOP) {
         record.parts.shelfBackdropDisplay = null;
         return;
       }
       const display = new ThemePackageShelfBackdropDisplay();
       display.fit = config.fit;
-      display.position = config.lightPosition;
+      const look = light ? lightLook : darkLook;
+      display.position = look ? look.position : 50;
       display.gap = config.gap;
       display.lightWash = config.lightWash;
       display.darkWash = config.darkWash;
-      display.blur = config.lightBlur;
+      display.blur = look ? look.blur : 0;
       record.parts.shelfBackdropDisplay = normalizeShelfBackdropDisplay(display);
     });
   }

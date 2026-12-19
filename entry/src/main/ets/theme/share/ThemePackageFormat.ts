@@ -1319,8 +1319,10 @@ function encodeShelfBackdropDisplay(display: ThemePackageShelfBackdropDisplay): 
  * - color：#RRGGBB 或带透明度的 #AARRGGBB。
  * - texture：BACKDROP_FILL_TEXTURES 之一，空串表示纯色；纹理是应用自带的可平铺小图（白色提亮、黑色压暗），
  *   strength 0~100 是这层的不透明度。
- * 只写了一种模式时两种模式都用它。设了它就不用那一处的背景图。旧版本应用不认这一节，照旧用图片或页面底色，
- * 所以不用声明 requires。
+ * light / dark 只写了一种时两种模式都用它。设了它就不用那一处的背景图。只想让一种模式铺颜色、另一种照旧用图片时，
+ * 包里改写 lightOnly 或 darkOnly（读进来是 only 加那一种模式的颜色）：只认 light / dark 的旧版本应用会当作没设，
+ * 两种模式都用图片，不会把这个颜色用到另一种模式上。更旧的版本不认整个这一节，同样用图片或页面底色，
+ * 所以都不用声明 requires。
  */
 export class ThemePackageBackdropFill {
   color: string = '';
@@ -1331,6 +1333,8 @@ export class ThemePackageBackdropFill {
 export class ThemePackageBackdropFillPair {
   light: ThemePackageBackdropFill | null = null;
   dark: ThemePackageBackdropFill | null = null;
+  /** light / dark：只有这种模式铺颜色，另一种用图片；空串时两种模式都铺。 */
+  only: string = '';
 }
 
 export const BACKDROP_FILL_TEXTURES: string[] = ['xuan', 'kraft', 'linen', 'water', 'crumple', 'grain', 'twill'];
@@ -1365,7 +1369,7 @@ export function normalizeBackdropFill(value: ThemePackageBackdropFill | Record<s
   return fill;
 }
 
-/** 两种模式都没有颜色时返回 null。 */
+/** 没有哪种模式会铺颜色时返回 null。应用里存的（light / dark / only）和包里写的（lightOnly / darkOnly）都认。 */
 export function normalizeBackdropFillPair(value: ThemePackageBackdropFillPair | Record<string, Object> | null |
   undefined): ThemePackageBackdropFillPair | null {
   if (!value || typeof value !== 'object') return null;
@@ -1373,14 +1377,32 @@ export function normalizeBackdropFillPair(value: ThemePackageBackdropFillPair | 
   const pair = new ThemePackageBackdropFillPair();
   pair.light = normalizeBackdropFill(record['light'] as Record<string, Object> | undefined);
   pair.dark = normalizeBackdropFill(record['dark'] as Record<string, Object> | undefined);
-  return pair.light || pair.dark ? pair : null;
+  if (!pair.light && !pair.dark) {
+    return backdropFillPairOf(normalizeBackdropFill(record['lightOnly'] as Record<string, Object> | undefined),
+      normalizeBackdropFill(record['darkOnly'] as Record<string, Object> | undefined));
+  }
+  if (record['only'] === 'light') return backdropFillPairOf(pair.light, null);
+  if (record['only'] === 'dark') return backdropFillPairOf(null, pair.dark);
+  return pair;
 }
 
-/** 某个模式实际用的颜色背景：这个模式没写就用另一种模式的。 */
+/** 按每种模式各自要铺的颜色拼成一对，null 是那种模式用图片；两种都是 null 时返回 null。 */
+export function backdropFillPairOf(light: ThemePackageBackdropFill | null,
+  dark: ThemePackageBackdropFill | null): ThemePackageBackdropFillPair | null {
+  if (!light && !dark) return null;
+  const pair = new ThemePackageBackdropFillPair();
+  pair.light = light;
+  pair.dark = dark;
+  pair.only = light && dark ? '' : (light ? 'light' : 'dark');
+  return pair;
+}
+
+/** 某个模式实际用的颜色背景：这个模式没写就用另一种模式的；另一种模式写明只给自己用时返回 null（用图片）。 */
 export function backdropFillFor(pair: ThemePackageBackdropFillPair | null | undefined,
   dark: boolean): ThemePackageBackdropFill | null {
   const normalized = normalizeBackdropFillPair(pair);
   if (!normalized) return null;
+  if (normalized.only && normalized.only !== (dark ? 'dark' : 'light')) return null;
   return (dark ? normalized.dark : normalized.light) || (dark ? normalized.light : normalized.dark);
 }
 
@@ -1394,11 +1416,17 @@ function encodeBackdropFill(fill: ThemePackageBackdropFill): Record<string, Obje
   return record;
 }
 
-function encodeBackdropFillPair(pair: ThemePackageBackdropFillPair): Record<string, Object> {
+/** 写进包里的样子，传入整理过的一对（normalizeBackdropFillPair）。 */
+export function encodeBackdropFillPair(pair: ThemePackageBackdropFillPair): Record<string, Object> {
   const record: Record<string, Object> = {};
-  if (pair.light) record['light'] = encodeBackdropFill(pair.light);
-  if (pair.dark) record['dark'] = encodeBackdropFill(pair.dark);
+  if (pair.light) record[pair.only ? 'lightOnly' : 'light'] = encodeBackdropFill(pair.light);
+  if (pair.dark) record[pair.only ? 'darkOnly' : 'dark'] = encodeBackdropFill(pair.dark);
   return record;
+}
+
+/** 导入预览里的说明：只有一种模式铺颜色时注明是哪种。 */
+function backdropFillLabel(name: string, pair: ThemePackageBackdropFillPair): string {
+  return pair.only ? `${name}（仅${pair.only === 'dark' ? '深色' : '浅色'}）` : name;
 }
 
 export class ThemePackageStartup {
@@ -3507,8 +3535,10 @@ export function describeParts(parts: ThemePackageParts): string[] {
   if (parts.shelfBackdropDisplay && (parts.homeBackdropLight || parts.homeBackdropDark || shelfLayouts.length > 0)) {
     items.push('书架背景全屏');
   }
-  if (normalizeBackdropFillPair(parts.shelfBackdropFill)) items.push('书架背景纯色');
-  if (normalizeBackdropFillPair(parts.homeBackdropFill)) items.push('页签顶部纯色');
+  const shelfFill = normalizeBackdropFillPair(parts.shelfBackdropFill);
+  if (shelfFill) items.push(backdropFillLabel('书架背景纯色', shelfFill));
+  const homeFill = normalizeBackdropFillPair(parts.homeBackdropFill);
+  if (homeFill) items.push(backdropFillLabel('页签顶部纯色', homeFill));
   const ornamentCount = (parts.shelfOrnaments || []).length;
   if (ornamentCount > 0) items.push(`书柜摆件 ${ornamentCount} 件`);
   const bar = parts.progressBar;

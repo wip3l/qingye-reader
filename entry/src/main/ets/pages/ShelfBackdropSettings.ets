@@ -19,11 +19,12 @@ import { HdsFeedback } from '../utils/HdsFeedback';
 import { SHELF_BACKDROP_LAYOUTS, SHELF_BACKDROP_LAYOUT_NAMES } from '../theme/share/ThemePackageFormat';
 import { ThemedDialog } from '../utils/ThemedDialog';
 import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
+import { OtherModeSourceRow } from '../components/theme/OtherModeSourceRow';
 
 /**
  * 书架设置 › 书架背景：跟随主题，或单独上传一张铺在顶部 / 全屏，或只铺一种颜色（可叠内置纹理）。
  * 顶部是书架实景预览（主题详情那套 ThemeDetailScene，按两倍画布排好再缩小），全屏裁切时可在预览上拖动取景；
- * 上方的浅色 / 深色切换同时决定预览哪种模式、下面编辑的是哪张图和哪一档淡化、模糊。
+ * 上方的浅色 / 深色切换同时决定预览哪种模式、下面编辑的是哪种模式的来源、图片、颜色和淡化、模糊。
  * 拖动途中只 preview（书架跟着变、不写盘），松手 save。
  */
 @Entry
@@ -108,7 +109,10 @@ struct ShelfBackdropSettingsPage {
 
     Column() {
       Column({ space: AppSpacing.SM }) {
-        this.rowTitle('背景来源')
+        // 不走 rowTitle：按值传参的 @Builder 不会跟着模式切换刷新。
+        Text(`背景来源 · ${this.editDark ? '深色' : '浅色'}`)
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.primaryTextColor())
         ReaderSettingTabStrip({
           labels: ['跟随主题', '自定义图片', '纯色纹理'],
           selected: this.isColor() ? 2 : this.isCustom() ? 1 : 0,
@@ -127,6 +131,18 @@ struct ShelfBackdropSettingsPage {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.LG, bottom: AppSpacing.LG })
+      if (this.editSource() !== this.otherSource()) {
+        this.divider()
+        OtherModeSourceRow({
+          editDark: this.editDark,
+          otherLabel: this.sourceName(this.otherSource()),
+          currentLabel: this.sourceName(this.editSource()),
+          subTextColor: this.subTextColor(),
+          accentColor: this.accentColor(),
+          onApply: (): void => this.applySourceToOther()
+        })
+          .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
+      }
       if (this.isColor()) {
         this.divider()
         BackdropFillEditor({
@@ -388,12 +404,25 @@ struct ShelfBackdropSettingsPage {
 
   // ---------- 状态 ----------
 
+  editSource(): string {
+    return ShelfBackdropStore.sourceOf(this.config, this.editDark);
+  }
+
+  otherSource(): string {
+    return ShelfBackdropStore.sourceOf(this.config, !this.editDark);
+  }
+
+  sourceName(source: string): string {
+    if (source === ShelfBackdropStore.SOURCE_COLOR) return '纯色纹理';
+    return source === ShelfBackdropStore.SOURCE_CUSTOM ? '自定义图片' : '跟随主题';
+  }
+
   isCustom(): boolean {
-    return this.config.source === ShelfBackdropStore.SOURCE_CUSTOM;
+    return this.editSource() === ShelfBackdropStore.SOURCE_CUSTOM;
   }
 
   isColor(): boolean {
-    return this.config.source === ShelfBackdropStore.SOURCE_COLOR;
+    return this.editSource() === ShelfBackdropStore.SOURCE_COLOR;
   }
 
   isFull(): boolean {
@@ -402,7 +431,7 @@ struct ShelfBackdropSettingsPage {
 
   /** 当前编辑模式实际显示的那张图：深色没单独传时是浅色那张。 */
   editImage(): string {
-    return this.editDark && this.config.darkImage ? this.config.darkImage : this.config.lightImage;
+    return ShelfBackdropStore.imageOf(this.config, this.editDark);
   }
 
   editPosition(): number {
@@ -423,16 +452,16 @@ struct ShelfBackdropSettingsPage {
 
   imageDescription(): string {
     if (this.editDark) {
-      if (this.config.darkImage) return '点按更换，或改回和浅色用同一张';
-      return this.config.lightImage ? '没单独上传，用浅色那张；点按上传深色专用的' : '点按上传；也可以只传浅色那张';
+      if (this.config.darkImage) return this.config.lightImage ? '点按更换，或改回和浅色用同一张' : '点按更换';
+      return this.config.lightImage ? '没单独上传，用浅色那张；点按上传深色专用的' : '点按从相册选一张，竖图效果最好';
     }
     return this.config.lightImage ? '点按更换' : '点按从相册选一张，竖图效果最好';
   }
 
   sourceDescription(): string {
-    if (this.isColor()) return '铺满整屏，主题换了也不变；浅色、深色各设一种';
+    if (this.isColor()) return '铺满整屏，主题换了也不变';
     if (this.isCustom()) {
-      return this.config.lightImage ? '用这里上传的图，主题换了也不变' : '还没上传图片，书架暂时仍用主题背景';
+      return this.editImage() ? '用这里上传的图，主题换了也不变' : '还没上传图片，书架暂时仍用主题背景';
     }
     const themeId = ThemeRuntime.homeBackdropThemeId(this.editDark);
     if (this.homeBackdropEnabled && ThemeAssetRegistry.shelfBackdropFill(themeId, this.editDark)) {
@@ -550,34 +579,61 @@ struct ShelfBackdropSettingsPage {
     this.config = ShelfBackdropStore.current();
   }
 
-  /** 0 跟随主题，1 自定义图片，2 纯色纹理。 */
+  /** 给正在编辑的模式选来源：0 跟随主题，1 自定义图片，2 纯色纹理。 */
   async selectSource(index: number): Promise<void> {
     const source = index === 2 ? ShelfBackdropStore.SOURCE_COLOR :
       index === 1 ? ShelfBackdropStore.SOURCE_CUSTOM : ShelfBackdropStore.SOURCE_THEME;
-    if (source === this.config.source) return;
-    const custom = source === ShelfBackdropStore.SOURCE_CUSTOM;
-    if (custom && !this.config.lightImage) {
-      // 第一次选自定义就直接去选图；取消了就还是跟随主题。
-      const uri = await this.pick(false);
+    if (source === this.editSource()) return;
+    const dark = this.editDark;
+    if (source === ShelfBackdropStore.SOURCE_CUSTOM && !this.editImage()) {
+      // 这个模式还没有图可用就直接去选；取消了来源不变。
+      const uri = await this.pick(dark);
       if (!uri) return;
       this.commit((config: ShelfBackdropConfig): void => {
-        config.source = ShelfBackdropStore.SOURCE_CUSTOM;
-        config.lightImage = uri;
-        config.lightPosition = 50;
+        ShelfBackdropStore.setSource(config, dark, source);
+        this.setImage(config, dark, uri);
       });
       return;
     }
+    this.commit((config: ShelfBackdropConfig): void => ShelfBackdropStore.setSource(config, dark, source));
+  }
+
+  /** 另一种模式也改成和正在编辑的一样的来源；颜色、淡化等仍各用各的。 */
+  applySourceToOther(): void {
+    const source = this.editSource();
+    const toLight = this.editDark;
     this.commit((config: ShelfBackdropConfig): void => {
-      config.source = source;
+      ShelfBackdropStore.setSource(config, !this.editDark, source);
+      // 浅色没传过图时不会借深色那张，这里直接给它一份。
+      if (source === ShelfBackdropStore.SOURCE_CUSTOM && toLight && !config.lightImage) {
+        config.lightImage = config.darkImage;
+        config.lightPosition = config.darkPosition;
+      }
     });
+  }
+
+  setImage(config: ShelfBackdropConfig, dark: boolean, uri: string): void {
+    if (dark) {
+      config.darkImage = uri;
+      config.darkPosition = 50;
+    } else {
+      config.lightImage = uri;
+      config.lightPosition = 50;
+    }
   }
 
   async tapImage(): Promise<void> {
     const dark = this.editDark;
     if (dark && this.config.darkImage) {
-      const choice = await this.menu('深色图片', '更换', '改回和浅色用同一张');
+      const mirror = !!this.config.lightImage;
+      const choice = await this.menu('深色图片', '更换', mirror ? '改回和浅色用同一张' : '移除，改回跟随主题');
       if (choice === 0) await this.replace(true);
-      else if (choice === 1) this.commit((config: ShelfBackdropConfig): void => { config.darkImage = ''; });
+      else if (choice === 1) {
+        this.commit((config: ShelfBackdropConfig): void => {
+          config.darkImage = '';
+          if (!mirror) config.darkSource = ShelfBackdropStore.SOURCE_THEME;
+        });
+      }
       return;
     }
     if (dark || !this.config.lightImage) {
@@ -588,9 +644,12 @@ struct ShelfBackdropSettingsPage {
     if (choice === 0) await this.replace(false);
     else if (choice === 1) {
       this.commit((config: ShelfBackdropConfig): void => {
-        config.source = ShelfBackdropStore.SOURCE_THEME;
+        config.lightSource = ShelfBackdropStore.SOURCE_THEME;
         config.lightImage = '';
-        config.darkImage = '';
+        // 深色没单独传、一直借着这张图的，跟着改回主题；有自己的图或选了纯色的不受影响。
+        if (config.darkSource === ShelfBackdropStore.SOURCE_CUSTOM && !config.darkImage) {
+          config.darkSource = ShelfBackdropStore.SOURCE_THEME;
+        }
       });
     }
   }
@@ -598,15 +657,7 @@ struct ShelfBackdropSettingsPage {
   async replace(dark: boolean): Promise<void> {
     const uri = await this.pick(dark);
     if (!uri) return;
-    this.commit((config: ShelfBackdropConfig): void => {
-      if (dark) {
-        config.darkImage = uri;
-        config.darkPosition = 50;
-      } else {
-        config.lightImage = uri;
-        config.lightPosition = 50;
-      }
-    });
+    this.commit((config: ShelfBackdropConfig): void => this.setImage(config, dark, uri));
   }
 
   async pick(dark: boolean): Promise<string> {

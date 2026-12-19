@@ -16,13 +16,15 @@ import { HexColor } from './HexColor';
 
 /**
  * 书架自己的背景设置（书架设置 › 书架背景）。
- * - source：theme 跟随主题（首页背景的原有逻辑），custom 用这里上传的图，color 只铺颜色（可叠内置纹理，铺满整屏）。
+ * - lightSource / darkSource：浅色、深色各选各的来源。theme 跟随主题（首页背景的原有逻辑），custom 用这里上传的图，
+ *   color 只铺颜色（可叠内置纹理，铺满整屏）。旧设置只有一个共用的 source，读到时两种模式都用它（见 parse）。
  * - display：top 和主题背景一样按 4 : 5 铺在顶部往下淡出；full 铺满整屏，图片显示方式同阅读背景。
  * - 浅色、深色各一张；深色没传时用浅色那张（连取景一起）。淡化、模糊按模式分开记，图片显示方式两种模式共用。
  * 所有书架布局共用一份，只影响书架和书架分组页，不跟主题走。只存本机，不进云同步和数据备份。
  */
 export class ShelfBackdropConfig {
-  source: string = 'theme';
+  lightSource: string = 'theme';
+  darkSource: string = 'theme';
   display: string = 'full';
   fit: string = 'cover';
   gap: string = 'blur';
@@ -109,6 +111,20 @@ export class ShelfBackdropStore {
     return look;
   }
 
+  /** 这个模式选的来源（SOURCE_*）。 */
+  static sourceOf(config: ShelfBackdropConfig, dark: boolean): string {
+    return dark ? config.darkSource : config.lightSource;
+  }
+
+  static setSource(config: ShelfBackdropConfig, dark: boolean, source: string): void {
+    if (dark) config.darkSource = source; else config.lightSource = source;
+  }
+
+  /** 这个模式用图片时的那张：深色没单独传就用浅色那张；都没传是空串。 */
+  static imageOf(config: ShelfBackdropConfig, dark: boolean): string {
+    return dark && config.darkImage ? config.darkImage : config.lightImage;
+  }
+
   /** 这个模式要不要画自定义背景（选了自定义且有图，或选了纯色）。 */
   static customActive(dark: boolean): boolean {
     return ShelfBackdropStore.lookOf(ShelfBackdropStore.config, dark) !== null;
@@ -119,16 +135,11 @@ export class ShelfBackdropStore {
   }
 
   static lookOf(config: ShelfBackdropConfig, dark: boolean): ShelfBackdropLook | null {
-    if (config.source === ShelfBackdropStore.SOURCE_COLOR) {
-      const fill = new ThemePackageBackdropFill();
-      fill.color = dark ? config.darkColor : config.lightColor;
-      fill.texture = dark ? config.darkTexture : config.lightTexture;
-      fill.strength = dark ? config.darkTextureStrength : config.lightTextureStrength;
-      return ShelfBackdropStore.fillLook(fill);
-    }
-    if (config.source !== ShelfBackdropStore.SOURCE_CUSTOM) return null;
+    const source = ShelfBackdropStore.sourceOf(config, dark);
+    if (source === ShelfBackdropStore.SOURCE_COLOR) return ShelfBackdropStore.fillLook(ShelfBackdropStore.fillOf(config, dark));
+    if (source !== ShelfBackdropStore.SOURCE_CUSTOM) return null;
     const own = dark && !!config.darkImage;
-    const image = own ? config.darkImage : config.lightImage;
+    const image = ShelfBackdropStore.imageOf(config, dark);
     if (!image) return null;
     const look = new ShelfBackdropLook();
     look.image = image;
@@ -139,6 +150,15 @@ export class ShelfBackdropStore {
     look.wash = dark ? config.darkWash : config.lightWash;
     look.blur = dark ? config.darkBlur : config.lightBlur;
     return look;
+  }
+
+  /** 这个模式设的颜色和纹理（不管来源选的是不是纯色）。 */
+  static fillOf(config: ShelfBackdropConfig, dark: boolean): ThemePackageBackdropFill {
+    const fill = new ThemePackageBackdropFill();
+    fill.color = dark ? config.darkColor : config.lightColor;
+    fill.texture = dark ? config.darkTexture : config.lightTexture;
+    fill.strength = dark ? config.darkTextureStrength : config.lightTextureStrength;
+    return fill;
   }
 
   /**
@@ -239,6 +259,12 @@ export class ShelfBackdropStore {
     try {
       const parsed = JSON.parse(raw) as ShelfBackdropConfig;
       if (!parsed || typeof parsed !== 'object') return new ShelfBackdropConfig();
+      // 来源分浅深色之前只存了一个 source，两种模式都照它来。
+      const shared = (JSON.parse(raw) as Record<string, Object>)['source'];
+      if (typeof shared === 'string') {
+        if (!parsed.lightSource) parsed.lightSource = shared;
+        if (!parsed.darkSource) parsed.darkSource = shared;
+      }
       return ShelfBackdropStore.normalize(parsed);
     } catch (error) {
       console.warn('读取书架背景设置失败:', error);
@@ -248,8 +274,8 @@ export class ShelfBackdropStore {
 
   private static normalize(value: ShelfBackdropConfig): ShelfBackdropConfig {
     const config = new ShelfBackdropConfig();
-    config.source = value.source === ShelfBackdropStore.SOURCE_CUSTOM || value.source === ShelfBackdropStore.SOURCE_COLOR ?
-      value.source : ShelfBackdropStore.SOURCE_THEME;
+    config.lightSource = ShelfBackdropStore.source(value.lightSource);
+    config.darkSource = ShelfBackdropStore.source(value.darkSource);
     config.display = value.display === ShelfBackdropStore.DISPLAY_TOP ? value.display : ShelfBackdropStore.DISPLAY_FULL;
     config.fit = ReaderBackgroundDisplay.normalizeFit(value.fit);
     config.gap = value.gap === ReaderBackgroundDisplay.GAP_COLOR ? value.gap : ReaderBackgroundDisplay.GAP_BLUR;
@@ -270,6 +296,11 @@ export class ShelfBackdropStore {
     config.lightTextureStrength = ShelfBackdropStore.clamp(value.lightTextureStrength, 100, BACKDROP_FILL_DEFAULT_STRENGTH);
     config.darkTextureStrength = ShelfBackdropStore.clamp(value.darkTextureStrength, 100, 50);
     return config;
+  }
+
+  private static source(value: string): string {
+    return value === ShelfBackdropStore.SOURCE_CUSTOM || value === ShelfBackdropStore.SOURCE_COLOR ? value :
+      ShelfBackdropStore.SOURCE_THEME;
   }
 
   /** 空串是纯色；不认得的值（含旧设置里没有这一项）用默认。 */

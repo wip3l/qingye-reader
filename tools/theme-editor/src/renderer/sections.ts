@@ -70,15 +70,19 @@ const shelfFull = (): boolean => getPath('shelfBackdropDisplay.mode') === 'full'
 const TEXTURE_OPTIONS: [string, string][] = [['', '无（纯色）'],
   ...BACKDROP_FILL_TEXTURES.map((key: string): [string, string] => [key, backdropFillTextureName(key)])];
 
-/** 纯色背景（shelfBackdropFill / homeBackdropFill）：颜色、纹理、纹理强度，浅色深色各一套。 */
+/** 纯色背景（shelfBackdropFill / homeBackdropFill）：颜色、纹理、纹理强度，浅色深色各一套；可以只给一种模式用，另一种用图片。 */
 function backdropFillFields(key: string, hint: string): Field[] {
+  const used = (m: Mode): boolean => !getPath(`${key}.only`) || getPath(`${key}.only`) === m;
   return [
     { g: '纯色纹理（可选）' },
-    { k: `${key}.{m}.color`, label: '底色', type: 'color', alpha: true, hint },
+    { k: `${key}.only`, label: '用在', type: 'select',
+      options: [['', '浅色、深色都用'], ['light', '只有浅色，深色用图片'], ['dark', '只有深色，浅色用图片']],
+      hint: '设了底色才生效。只给一种模式用时，旧版本应用两种模式都用图片' },
+    { k: `${key}.{m}.color`, label: '底色', type: 'color', alpha: true, hint, when: used },
     { k: `${key}.{m}.texture`, label: '纹理', type: 'select', options: TEXTURE_OPTIONS,
-      when: (m: Mode) => !!getPath(`${key}.${m}.color`) },
+      when: (m: Mode) => used(m) && !!getPath(`${key}.${m}.color`) },
     { k: `${key}.{m}.strength`, label: '纹理强度', type: 'range', min: 0, max: 100, fallback: 60, resetLabel: '默认',
-      when: (m: Mode) => !!getPath(`${key}.${m}.color`) && !!getPath(`${key}.${m}.texture`) }
+      when: (m: Mode) => used(m) && !!getPath(`${key}.${m}.color`) && !!getPath(`${key}.${m}.texture`) }
   ];
 }
 // 浅色或深色任一套有端饰或边框，强调就用包内气泡（同应用 bubbleFor）。
@@ -431,7 +435,7 @@ export const SECTIONS: Section[] = [
           key === 'compact' ? '只在书架用这种布局时显示' : undefined
       })),
       ...backdropFillFields('shelfBackdropFill',
-        '设了底色就不用上面的图，铺满整个书架页；只设一种模式时另一种也用它。旧版本应用照旧用图片')
+        '设了底色就不用上面的图，铺满整个书架页；两种模式都用时，只设一种颜色另一种也用它。旧版本应用照旧用图片')
     ]
   },
   {
@@ -441,7 +445,7 @@ export const SECTIONS: Section[] = [
       { k: 'homeBackdrop.{m}', label: '背景图', type: 'asset', kinds: ['image'], target: [1080, 1350],
         spec: '1080 × 1350（4:5），画面放在上半部分；比例不同时居中裁成 4:5' },
       ...backdropFillFields('homeBackdropFill',
-        '设了底色就不用上面的图，铺在顶部往下淡成页面底色；只设一种模式时另一种也用它。旧版本应用照旧用图片')
+        '设了底色就不用上面的图，铺在顶部往下淡成页面底色；两种模式都用时，只设一种颜色另一种也用它。旧版本应用照旧用图片')
     ]
   },
   {

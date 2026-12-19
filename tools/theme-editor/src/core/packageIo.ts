@@ -15,7 +15,7 @@ import {
   ThemePackageManifest, ThemePackageTheme, IMAGE_SETTING_KEYS, assetPathExtension, checkSvgSource, decodeManifest,
   bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, assetFeaturesFor, maxBytesForKind,
   packThemeId, partsUseBitmapCapOrShelfFrame, partsUseNavigationPartial, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
-  normalizeShelfBackdropDisplay, normalizeBackdropFillPair, normalizeShelfOrnamentHeight
+  normalizeShelfBackdropDisplay, normalizeBackdropFillPair, encodeBackdropFillPair, normalizeShelfOrnamentHeight
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { ZipEntryInfo, ZipEntryInspector, ZipInspectLimits } from '../../../../entry/src/main/ets/theme/share/ZipEntryInspector.ts';
 
@@ -532,6 +532,16 @@ function mergeParts(source: Json): Json {
     const head = parts[mode] && parts[mode].chapterHead;
     if (head && typeof head.dropCapLines === 'number') head.dropCapLines = head.dropCapLines > 0 ? String(head.dropCapLines) : '';
   }
+  // 只给一种模式用的纯色背景：包里是 lightOnly / darkOnly，界面上是“用在”（only）加那种模式的颜色。
+  for (const key of ['shelfBackdropFill', 'homeBackdropFill']) {
+    const fill = parts[key];
+    if (!fill || typeof fill !== 'object' || (!fill.lightOnly && !fill.darkOnly)) continue;
+    const pair = normalizeBackdropFillPair(fill);
+    if (!pair) continue;
+    parts[key] = { only: pair.only };
+    if (pair.light) parts[key].light = { ...pair.light };
+    if (pair.dark) parts[key].dark = { ...pair.dark };
+  }
   return parts;
 }
 
@@ -714,18 +724,11 @@ export function normalizedParts(parts: Json): Json {
   const shelfDisplay = normalizeShelfBackdropDisplay(copy.shelfBackdropDisplay);
   if (shelfDisplay) copy.shelfBackdropDisplay = { ...shelfDisplay };
   else delete copy.shelfBackdropDisplay;
-  // 纯色背景：没有颜色的模式不写，纯色（没选纹理）时不写强度。
+  // 纯色背景：没有颜色的模式不写，纯色（没选纹理）时不写强度；只给一种模式用的写成 lightOnly / darkOnly。
   for (const key of ['shelfBackdropFill', 'homeBackdropFill']) {
     const pair = normalizeBackdropFillPair(copy[key]);
-    if (!pair) {
-      delete copy[key];
-      continue;
-    }
-    const out: Json = {};
-    for (const [mode, fill] of [['light', pair.light], ['dark', pair.dark]] as [string, Json][]) {
-      if (fill) out[mode] = fill.texture ? { color: fill.color, texture: fill.texture, strength: fill.strength } : { color: fill.color };
-    }
-    copy[key] = out;
+    if (pair) copy[key] = encodeBackdropFillPair(pair);
+    else delete copy[key];
   }
   const backdrop = copy.homeBackdrop;
   if (backdrop && typeof backdrop === 'object') {

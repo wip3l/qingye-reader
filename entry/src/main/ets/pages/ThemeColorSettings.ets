@@ -62,6 +62,7 @@ import {
   SHELF_BACKDROP_MAX_WASH,
   ThemePackageShelfBackdropDisplay,
   backdropFillFor,
+  backdropFillPairOf,
   normalizeBackdropFill,
   normalizeBackdropFillPair,
   ThemePackageBackdropFill,
@@ -73,6 +74,7 @@ import {
 } from '../theme/share/ThemePackageFormat';
 import { ReaderSettingTabStrip } from '../components/reader/ReaderSettingGroups';
 import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
+import { OtherModeSourceRow } from '../components/theme/OtherModeSourceRow';
 import { ProgressBarSchemeEditor } from '../components/theme/ProgressBarSchemeEditor';
 import { ReaderBackgroundDisplayControl } from '../components/reader/ReaderBackgroundDisplayControl';
 import { ReaderBackgroundDisplay } from '../utils/ReaderBackgroundDisplay';
@@ -5364,10 +5366,20 @@ struct ThemeColorSettingsPage {
     return SchemeAssetService.backdropFill(this.ownPackageId, key);
   }
 
-  /** 方案设了纯色背景，且“首页背景”来源指着方案自己的素材包（不然颜色不会显示）。 */
+  /** 方案给正在编辑的模式设了纯色背景，且这个模式的“首页背景”来源指着方案自己的素材包（不然颜色不会显示）。 */
   fillActive(key: string): boolean {
+    return !!this.shownFill(key, this.selectedMode === 'dark');
+  }
+
+  /** 这个模式实际铺着的颜色；用图片时为 null。 */
+  shownFill(key: string, dark: boolean): ThemePackageBackdropFill | null {
     const own = this.ownThemeId();
-    return !!own && this.currentSources().homeBackdropThemeId === own && !!this.fillPair(key);
+    const source = this.sourceValueFor(dark ? this.darkSources : this.lightSources, 'homeBackdrop');
+    return own && source === own ? backdropFillFor(this.fillPair(key), dark) : null;
+  }
+
+  fillSourceName(key: string, dark: boolean): string {
+    return this.shownFill(key, dark) ? '纯色纹理' : '图片';
   }
 
   defaultFill(dark: boolean): ThemePackageBackdropFill {
@@ -5380,7 +5392,11 @@ struct ThemeColorSettingsPage {
 
   /** 当前模式在编辑的那份（没写过的模式先按另一种模式的显示）。 */
   fillEntry(key: string): ThemePackageBackdropFill {
-    return backdropFillFor(this.fillPair(key), this.selectedMode === 'dark') ?? this.defaultFill(this.selectedMode === 'dark');
+    return this.fillOrDefault(key, this.selectedMode === 'dark');
+  }
+
+  fillOrDefault(key: string, dark: boolean): ThemePackageBackdropFill {
+    return backdropFillFor(this.fillPair(key), dark) ?? this.defaultFill(dark);
   }
 
   @Builder
@@ -5394,9 +5410,21 @@ struct ThemeColorSettingsPage {
         textColor: this.primaryTextColor(),
         subTextColor: this.subTextColor(),
         onSelect: (index: number): void => {
-          this.selectFillMode(key, index === 1);
+          this.selectFillMode(key, index === 1, this.selectedMode === 'dark');
         }
       })
+      if (this.fillSourceName(key, true) !== this.fillSourceName(key, false)) {
+        OtherModeSourceRow({
+          editDark: this.selectedMode === 'dark',
+          otherLabel: this.fillSourceName(key, this.selectedMode !== 'dark'),
+          currentLabel: this.fillSourceName(key, this.selectedMode === 'dark'),
+          subTextColor: this.subTextColor(),
+          accentColor: ThemeRuntime.accentColor(this.appDarkMode),
+          onApply: (): void => {
+            this.selectFillMode(key, this.fillActive(key), this.selectedMode !== 'dark');
+          }
+        })
+      }
       if (this.fillActive(key)) {
         Text(key === 'shelf' ? '铺满整个书架页，所有布局和分组页共用。上传过的图片留着，切回“图片”就恢复' :
           '铺在发现、我的页顶部，往下淡成页面底色；书架没设背景时也用它。上传过的图片留着')
@@ -5431,35 +5459,39 @@ struct ThemeColorSettingsPage {
     })
   }
 
-  async selectFillMode(key: string, on: boolean): Promise<void> {
-    if (on === this.fillActive(key)) return;
+  /** 给一种模式选图片或纯色纹理，另一种模式保持原样。 */
+  async selectFillMode(key: string, on: boolean, dark: boolean): Promise<void> {
+    if (on === !!this.shownFill(key, dark)) return;
+    const other = this.shownFill(key, !dark);
     if (!on) {
+      const rest = dark ? backdropFillPairOf(other, null) : backdropFillPairOf(null, other);
       await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-        SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, null, '', ''), '', false, false, '');
+        SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, rest, '', ''), '', false, false, '');
       return;
     }
     if (!(await this.ensureAdvanced())) return;
-    // 以前设过（来源后来换走了）就接着用那份，没设过两种模式各给一个默认色。
-    const pair = normalizeBackdropFillPair(this.fillPair(key)) ?? new ThemePackageBackdropFillPair();
-    if (!pair.light) pair.light = this.defaultFill(false);
-    if (!pair.dark) pair.dark = this.defaultFill(true);
-    await this.saveFill(key, pair);
+    // 以前设过（来源后来换走了）就接着用那份，没设过给一个默认色。
+    const fill = this.fillOrDefault(key, dark);
+    const pair = dark ? backdropFillPairOf(other, fill) : backdropFillPairOf(fill, other);
+    if (pair) await this.saveFill(key, pair, dark);
   }
 
   async changeFill(key: string, change: (fill: ThemePackageBackdropFill) => void): Promise<void> {
     const pair = normalizeBackdropFillPair(this.fillPair(key)) ?? new ThemePackageBackdropFillPair();
     const entry = normalizeBackdropFill(this.fillEntry(key)) ?? this.defaultFill(this.selectedMode === 'dark');
     change(entry);
-    if (this.selectedMode === 'dark') pair.dark = entry; else pair.light = entry;
-    await this.saveFill(key, pair);
+    const dark = this.selectedMode === 'dark';
+    if (dark) pair.dark = entry; else pair.light = entry;
+    await this.saveFill(key, pair, dark);
     this.fillStrengthDraft = -1;
   }
 
-  async saveFill(key: string, pair: ThemePackageBackdropFillPair): Promise<void> {
+  /** dark 是刚改的那种模式：只把它的“首页背景”来源指到方案自己的素材包。 */
+  async saveFill(key: string, pair: ThemePackageBackdropFillPair, dark: boolean): Promise<void> {
     await this.runAssetUpload((): Promise<SchemeAssetResult> =>
       SchemeAssetService.setBackdropFill(getContext(this), this.schemeId, key, pair,
         this.sourceValueFor(this.lightSources, 'homeBackdrop'), this.sourceValueFor(this.darkSources, 'homeBackdrop')),
-      'homeBackdrop', true, true, '');
+      'homeBackdrop', !dark, dark, '');
   }
 
   // ---- 书架背景（parts.shelfBackdrop.all，所有布局共用）----
@@ -5480,22 +5512,25 @@ struct ThemeColorSettingsPage {
   }
 
   shelfBackdropSummary(): string {
+    if (this.fillActive('shelf')) return '纯色纹理';
     const display = this.ownPack() && this.shelfDisplay() ? '全屏' : '顶部淡出';
     if (this.ownShelfBackdrop(SHELF_BACKDROP_ALL)) return `${display} · 已上传`;
     if (this.ownLayoutBackdropCount() > 0) return `${display} · 按布局`;
     return '沿用页签顶部背景';
   }
 
-  /** 书架设置里选了自定义背景且传了图：给“放进方案”。放进过一次后本次编辑不再提示。 */
+  /** 书架设置里有一种模式选了自定义背景且有图：给“放进方案”。放进过一次后本次编辑不再提示。 */
   shelfSettingsImportable(): boolean {
     if (this.shelfSettingsImported || this.shelfBackdropRevision < 0) return false;
-    const config = ShelfBackdropStore.current();
-    return config.source === ShelfBackdropStore.SOURCE_CUSTOM && !!config.lightImage;
+    return !!this.shelfSettingsThumb();
   }
 
   shelfSettingsThumb(): string {
-    const config = ShelfBackdropStore.current();
-    return this.selectedMode === 'dark' && config.darkImage ? config.darkImage : config.lightImage;
+    const dark = this.selectedMode === 'dark';
+    const own = ShelfBackdropStore.look(dark);
+    if (own && own.image) return own.image;
+    const other = ShelfBackdropStore.look(!dark);
+    return other ? other.image : '';
   }
 
   @Builder
@@ -5597,7 +5632,8 @@ struct ThemeColorSettingsPage {
       SchemeAssetService.importShelfSettingsBackdrop(getContext(this), this.schemeId,
         this.sourceValueFor(this.lightSources, 'homeBackdrop'), this.sourceValueFor(this.darkSources, 'homeBackdrop'),
         config),
-      'homeBackdrop', true, true, '');
+      'homeBackdrop', config.lightSource !== ShelfBackdropStore.SOURCE_THEME,
+      config.darkSource !== ShelfBackdropStore.SOURCE_THEME, '');
     if (!done) return;
     this.shelfSettingsImported = true;
     // 书架设置里的自定义背景盖过主题，不改回去就看不出放进方案后的样子。
@@ -5611,7 +5647,8 @@ struct ThemeColorSettingsPage {
     });
     if (result.index !== 1) return;
     const next = ShelfBackdropStore.current();
-    next.source = ShelfBackdropStore.SOURCE_THEME;
+    next.lightSource = ShelfBackdropStore.SOURCE_THEME;
+    next.darkSource = ShelfBackdropStore.SOURCE_THEME;
     try {
       await ShelfBackdropStore.save(getContext(this), next);
       HdsFeedback.showToast('书架已改用主题里的背景');
@@ -6361,8 +6398,9 @@ struct ThemeColorSettingsPage {
         const name = shelfBackdropKeyName(item.layout);
         await check(item.light, `浅色${name}书架背景`, 1080, 1350, 'shelf', 'shelfBackdrop');
         await check(item.dark, `深色${name}书架背景`, 1080, 1350, 'shelf', 'shelfBackdrop');
-        // 书架背景只传了一种模式：另一种模式书架会退回页签顶部背景，多半不是想要的。
-        if (item.layout === SHELF_BACKDROP_ALL && (!item.light || !item.dark)) {
+        // 书架背景只传了一种模式：另一种模式书架会退回页签顶部背景，多半不是想要的；那种模式铺纯色的不用图。
+        if (item.layout === SHELF_BACKDROP_ALL && (!item.light || !item.dark) &&
+          !backdropFillFor(parts.shelfBackdropFill, !item.dark)) {
           const missingDark = !item.dark;
           const issue = new ThemeEditorIssue();
           issue.text = `${missingDark ? '深色' : '浅色'}书架背景没传`;
@@ -6689,7 +6727,10 @@ struct ThemeColorSettingsPage {
     const parts = pack.record.parts;
     if (category === 'navigation') return !!parts.navigation;
     if (category === 'book') return !!parts.book || (parts.shelfOrnaments || []).length > 0 || !!parts.progressBar;
-    if (category === 'homeBackdrop') return !!(dark ? parts.homeBackdropDark : parts.homeBackdropLight) || pack.hasShelfBackdrop(dark);
+    if (category === 'homeBackdrop') {
+      return !!(dark ? parts.homeBackdropDark : parts.homeBackdropLight) || pack.hasShelfBackdrop(dark) ||
+        !!backdropFillFor(parts.shelfBackdropFill, dark) || !!backdropFillFor(parts.homeBackdropFill, dark);
+    }
     return false;
   }
 

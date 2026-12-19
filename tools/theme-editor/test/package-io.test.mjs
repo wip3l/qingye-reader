@@ -394,6 +394,29 @@ test('a shelf-wide backdrop (shelfBackdrop.all) round-trips beside the per-layou
   assert.equal(files.has('assets/tall.jpg'), true);
 });
 
+test('a color backdrop for one mode only is edited as "only" and exported as darkOnly', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  const dark = { color: '#212820', texture: 'twill', strength: 50 };
+  theme.parts.shelfBackdropFill = { darkOnly: dark };
+  entries['night-garden/theme.json'] = json(theme);
+  const { project, problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.deepEqual(problems, []);
+  assert.deepEqual(project.parts.shelfBackdropFill, { only: 'dark', dark });
+
+  // 另一种模式留着的颜色不写进包；改回都用时两种都写。
+  project.parts.shelfBackdropFill.light = { color: '#F3EEE4', texture: '' };
+  let parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.deepEqual(parts.shelfBackdropFill, { darkOnly: dark });
+  project.parts.shelfBackdropFill.only = '';
+  parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.deepEqual(parts.shelfBackdropFill, { light: { color: '#F3EEE4' }, dark });
+  // 选了“用在”但没设颜色：什么都不写。
+  project.parts.shelfBackdropFill = { only: 'dark' };
+  parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.equal('shelfBackdropFill' in parts, false);
+});
+
 test('a full-screen shelf backdrop setting round-trips and is dropped when set back to the top', async () => {
   const entries = handWritten();
   const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
