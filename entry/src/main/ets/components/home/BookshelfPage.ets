@@ -629,6 +629,10 @@ export struct BookshelfPage {
   @State pendingBookGroup: BookGroup | null = null;
   @State showDeleteBookGroupDialog: boolean = false;
   @State pendingDeleteBookGroup: BookGroup | null = null;
+  private privateBookGroupDialogSession: SystemDialogSession = new SystemDialogSession();
+  /** 等确认整组移入隐私书架的分组与要移的书（弹窗打开时取好，确认时只移这些）。 */
+  @State pendingPrivateBookGroup: BookGroup | null = null;
+  @State pendingPrivateGroupBooks: Book[] = [];
   @State showBatchDeleteDialog: boolean = false;
   /** 第一次读出书架之前为 true：这时还不知道有没有书，不能显示“暂无书籍”。 */
   @State isLoading: boolean = true;
@@ -4006,11 +4010,22 @@ export struct BookshelfPage {
     }))
   }
 
-  /** 分组下拉菜单里置顶分组排在前面，其余保持原有顺序。 */
+  /**
+   * 分组下拉菜单里置顶分组排在前面，其余保持原有顺序。书全在另一侧书架（普通/隐私）的分组不列出，
+   * 免得整组移入隐私书架后普通书架的菜单里还露着组名；空分组和当前所在的分组照常列出。
+   */
   shelfGroupsPinnedFirst(): BookGroup[] {
-    const pinned = this.shelfGroups.filter((group: BookGroup): boolean => group.pinned === true);
-    if (pinned.length === 0) return this.shelfGroups;
-    return pinned.concat(this.shelfGroups.filter((group: BookGroup): boolean => group.pinned !== true));
+    const privateScope = this.shelfScope === 'private';
+    const here = new Set<number>();
+    const there = new Set<number>();
+    for (const book of this.allBooks) {
+      if (book.group > 0) (book.isPrivate === privateScope ? here : there).add(book.group);
+    }
+    const groups = this.shelfGroups.filter((group: BookGroup): boolean => here.has(group.groupId) ||
+      !there.has(group.groupId) || group.groupId === this.activeShelfGroupId);
+    const pinned = groups.filter((group: BookGroup): boolean => group.pinned === true);
+    if (pinned.length === 0) return groups;
+    return pinned.concat(groups.filter((group: BookGroup): boolean => group.pinned !== true));
   }
 
   /** 书架标题栏上的分组名（书架底层那一层所在的分组）。 */
@@ -5210,6 +5225,17 @@ export struct BookshelfPage {
           this.showBookGroupActionMenu = false;
           this.openRenameBookGroupDialog();
         })
+        if (this.privateShelfEnabled) {
+          // 整组移入先确认（一次动很多本、文件夹会从普通书架消失）；已在隐私书架里验证过身份，移出直接做。
+          this.contextActionItem(this.shelfScope === 'private' ? $r('sys.symbol.lock_open') : $r('sys.symbol.lock'),
+            this.shelfScope === 'private' ? '移出隐私书架' : '移入隐私书架', this.primaryTextColor(), () => {
+              const group = this.pendingBookGroup;
+              this.showBookGroupActionMenu = false;
+              if (!group) return;
+              if (this.shelfScope === 'private') this.setBookGroupPrivate(group, this.bookGroupScopeBooks(group.groupId, true), false);
+              else this.openPrivateBookGroupDialog(group);
+            })
+        }
         this.contextActionItem($r('sys.symbol.trash'), '删除', ThemeRuntime.dangerColor(this.appDarkMode), () => {
           this.pendingDeleteBookGroup = this.pendingBookGroup;
           this.showBookGroupActionMenu = false;
@@ -5282,6 +5308,117 @@ export struct BookshelfPage {
       maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
       warnTag: '显示删除分组弹窗失败:'
     });
+  }
+
+  /** 这个分组里普通书架（privateScope=false）或隐私书架（true）上的书。 */
+  bookGroupScopeBooks(groupId: number, privateScope: boolean): Book[] {
+    return this.allBooks.filter((book: Book): boolean => book.group === groupId && book.isPrivate === privateScope);
+  }
+
+  @Builder
+  privateBookGroupDialogContent() {
+    Column({ space: AppSpacing.LG }) {
+      Text(`把“${this.pendingPrivateBookGroup?.groupName || ''}”移入隐私书架？`)
+        .fontSize(AppFontSize.SUBTITLE).fontWeight(FontWeight.Bold).fontColor(this.primaryTextColor())
+        .textAlign(TextAlign.Center)
+      Text(`分组里 ${this.pendingPrivateGroupBooks.length} 本书会一起藏进隐私书架，普通书架不再显示这个文件夹。双击书架顶部可进入隐私书架查看。`)
+        .fontSize(AppFontSize.BODY).fontColor(this.secondaryTextColor()).textAlign(TextAlign.Center)
+      Row({ space: 6 }) {
+        ForEach(this.pendingPrivateGroupBooks.slice(0, 5), (book: Book) => {
+          Stack() {
+            this.coverView(book, 34, 46, ImageFit.Cover, false, false, '', 3, -1, false, false, false, false)
+          }
+          .width(34)
+          .height(46)
+          .borderRadius(3)
+          .clip(true)
+          .shadow({ radius: 4, color: '#26000000', offsetY: 1 })
+        }, (book: Book) => book.bookUrl)
+        if (this.pendingPrivateGroupBooks.length > 5) {
+          Text(`+${this.pendingPrivateGroupBooks.length - 5}`)
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.secondaryTextColor())
+            .textAlign(TextAlign.Center)
+            .width(34)
+            .height(46)
+            .borderRadius(6)
+            .backgroundColor(DialogStyle.rowFill(this.appDarkMode))
+        }
+      }
+      Row({ space: AppSpacing.LG }) {
+        Button('取消', { type: ButtonType.Normal }).layoutWeight(1).height(42).borderRadius(ThemeRuntime.buttonRadius())
+          .backgroundColor(DialogStyle.fill('cancel', this.appDarkMode)).fontColor(this.primaryTextColor())
+          .onClick(() => this.closePrivateBookGroupDialog())
+        Button('移入', { type: ButtonType.Normal }).layoutWeight(1).height(42).borderRadius(ThemeRuntime.buttonRadius())
+          .backgroundColor(DialogStyle.fill('primary', this.appDarkMode))
+          .fontColor(DialogStyle.text('primary', this.appDarkMode))
+          .onClick(() => {
+            const group = this.pendingPrivateBookGroup;
+            const books = this.pendingPrivateGroupBooks;
+            this.closePrivateBookGroupDialog();
+            if (group) this.setBookGroupPrivate(group, books, true);
+          })
+      }.width('100%')
+    }
+    .padding(22)
+  }
+
+  openPrivateBookGroupDialog(group: BookGroup): void {
+    const books = this.sortBooks(this.bookGroupScopeBooks(group.groupId, false));
+    if (books.length === 0) {
+      HdsFeedback.showToast('这个分组在普通书架上没有书');
+      return;
+    }
+    this.pendingPrivateBookGroup = group;
+    this.pendingPrivateGroupBooks = books;
+    this.privateBookGroupDialogSession.open(this.getUIContext(), (): void => {
+      this.privateBookGroupDialogContent();
+    }, {
+      autoCancel: true,
+      maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+      warnTag: '显示移入隐私书架弹窗失败:',
+      onDismiss: () => this.closePrivateBookGroupDialog()
+    });
+  }
+
+  closePrivateBookGroupDialog(): void {
+    this.privateBookGroupDialogSession.close(this.getUIContext());
+    this.pendingPrivateBookGroup = null;
+    this.pendingPrivateGroupBooks = [];
+  }
+
+  /**
+   * 整组移入/移出隐私书架：只改当前这一侧书架上这组的书（同“标记为隐私”）。移走后这一侧的文件夹没书了，
+   * 先散掉再重读；分组本身、名字和置顶不变，两侧书架共用。
+   */
+  async setBookGroupPrivate(group: BookGroup, books: Book[], nextPrivate: boolean): Promise<void> {
+    const targets = books.filter((book: Book): boolean => book.isPrivate !== nextPrivate);
+    if (targets.length === 0) return;
+    const dissolve = this.dissolveShelfGroupFolder(group.groupId);
+    const db = AppDatabase.getInstance();
+    let changed = 0;
+    for (const book of targets) {
+      try {
+        await db.setBookPrivate(book.bookUrl, nextPrivate);
+        book.isPrivate = nextPrivate;
+        changed++;
+      } catch (e) {
+        console.error('整组更新书籍隐私状态失败:', book.name, e);
+      }
+    }
+    await dissolve;
+    await this.loadBooks();
+    // 同删除分组：文件夹格子被拿掉时还会播系统默认的消失转场，消散状态等它结束再清。
+    setTimeout(() => {
+      this.shelfDissolvingGroupIds = this.shelfDissolvingGroupIds.filter((id: number) => id !== group.groupId);
+    }, 600);
+    // 桌面“最近阅读”卡片跟着隐私状态变。
+    RecentReadCardUpdater.reload(getContext(this) as common.UIAbilityContext).catch((e: Error) => {
+      console.warn('刷新最近阅读卡片失败:', e);
+    });
+    const failed = targets.length - changed;
+    const summary = nextPrivate ? `已将 ${changed} 本书移入隐私书架` : `已将 ${changed} 本书移出隐私书架`;
+    HdsFeedback.showToast(failed > 0 ? `${summary}，${failed} 本失败` : summary);
   }
 
 
