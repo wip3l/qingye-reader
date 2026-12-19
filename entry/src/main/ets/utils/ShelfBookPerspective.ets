@@ -1,4 +1,5 @@
 import { matrix4 } from '@kit.ArkUI';
+import { ShelfBook3dStage } from './ShelfBook3dStage';
 
 /** 一本侧转的立体书投到屏幕上之后各个面的位置。长度单位 vp，矩阵里的坐标是 px。 */
 export class ShelfBookShape {
@@ -25,25 +26,26 @@ export class ShelfBookShape {
   sideMatrix: matrix4.Matrix4Transit = matrix4.identity();
 }
 
-/** 书柜里抽出来的一本立着的书：书脊、封面、书顶三个面投影后的矩阵（坐标 px，各以自己那块的左上角为原点）。 */
+/** 书柜里抽出来的一本立着的书：书脊、封面两个面投影后的矩阵（坐标 px，各以自己那块的左上角为原点）。 */
 export class ShelfPulledShape {
   spineMatrix: matrix4.Matrix4Transit = matrix4.identity();
   coverMatrix: matrix4.Matrix4Transit = matrix4.identity();
-  topMatrix: matrix4.Matrix4Transit = matrix4.identity();
+  /** 书脊那块变换前左下角要斜着裁掉多高（vp）：书脊的矩阵不带透视，远的那条边画出来偏长，多出来的裁掉。 */
+  spineCut: number = 0;
   /** 封面转出来还不到一线宽时不画（四边形退化，矩阵求不出来）。 */
   coverShown: boolean = false;
-  /** 视点升到书顶以上、书顶露出来够一线高时才画书顶。 */
-  topShown: boolean = false;
-  /** 投影后封面右边离书脊右棱多远（vp），调用方据此判断会不会伸出这一层的右端。 */
-  coverReach: number = 0;
   /** 投影后封面的四个角（左上起顺时针，整本书舞台的坐标 vp，书脊左上角为原点）；封面没转出来时为空。 */
   coverQuad: number[] = [];
 }
 
-/** 书柜里展开的一本平放的书：朝上的封面那个面的矩阵（坐标 px，以封面那块的左上角为原点）。 */
+/** 书柜里展开的一本平放的书：整本抬起多高、书脊压扁多少，和朝上的封面那个面的矩阵（坐标 px，以封面那块的左上角为原点）。 */
 export class ShelfPulledFlatShape {
   coverMatrix: matrix4.Matrix4Transit = matrix4.identity();
   shown: boolean = false;
+  /** 书脊中心往上挪的距离（vp，往上为负）；封面的矩阵是相对挪过以后的位置算的。 */
+  offsetY: number = 0;
+  spineScaleX: number = 1;
+  spineScaleY: number = 1;
 }
 
 /**
@@ -152,74 +154,106 @@ export class ShelfBookPerspective {
   }
 
   /**
-   * 书柜里把一本立着的书抽出来：书绕书脊右棱转 turn 度，书脊往左后退成窄窄一条，封面从右棱后面转到正面来；
-   * 同时视点从书的半高升到书顶以上（progress 0→1），露出书顶的书页，这样看到的是一本有厚度的书，而不是对折的卡片。
-   * 书脊排在 [0, spineWidth]、封面排在 [spineWidth, spineWidth + coverWidth]、书顶那块排在 (0, 0) 起的
-   * coverWidth×spineWidth；右棱不缩放，其余都比它远。turn 逐帧变化，不进缓存。
+   * 书柜里把一本立着的书抽出来（平面画法）。点一下抽出的书是 3D 的（见 ShelfBook3dStage），这里按它的相机、转角、低头、
+   * 拉近和抬起算同样的投影，所以预先抽出、固定展开的书和点开抽出的停在同一个位置、占一样宽。书底落在搁板上；
+   * 这个角度看不到书顶，不画。改 ShelfBook3dStage.pose 时这里要跟着改。
+   * 书脊排在 [0, spineWidth]、封面排在 [spineWidth, spineWidth + coverWidth]。progress 0 时书脊与架上重合，1 时抽出到头。
    */
-  static pulled(spineWidth: number, coverWidth: number, height: number, turn: number, progress: number,
+  static pulled(spineWidth: number, coverWidth: number, height: number, progress: number,
     density: number): ShelfPulledShape {
-    const radians = Math.max(0, turn) * Math.PI / 180;
-    const sin = Math.sin(radians);
-    const cos = Math.cos(radians);
-    const camera = coverWidth * 8;
-    // 视平线：还没抽出时在书的半高（上下对称收），抽出后升到书顶上方 0.9 个书高，书顶露出几 vp 的书页。
-    const horizon = height / 2 - height * 1.4 * Math.max(0, Math.min(1, progress));
-    const scaleAt = (depth: number): number => camera / (camera + depth);
-    const yAt = (y: number, scale: number): number => horizon + (y - horizon) * scale;
-    const spineScale = scaleAt(spineWidth * sin);
-    const coverScale = scaleAt(coverWidth * cos);
-    const backScale = scaleAt(spineWidth * sin + coverWidth * cos);
-    const spineX = spineWidth - spineWidth * cos * spineScale;
-    const coverX = coverWidth * sin * coverScale;
-    const backX = spineWidth + (coverWidth * sin - spineWidth * cos) * backScale;
+    const t = Math.max(0, Math.min(1, progress));
+    const viewUnits = Math.round(height * ShelfBook3dStage.STAND_VIEW) / height;
+    const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
+    const lift = ShelfBook3dStage.standingLift(height, viewUnits) * t;
+    const yaw = (90 - (90 - ShelfBook3dStage.TURN_TO) * t) * Math.PI / 180;
+    const pitch = ShelfBook3dStage.PITCH * t * Math.PI / 180;
+    // 书的坐标（书高为 1，书脊中线在原点）→ 舞台坐标（vp，书脊左上角为原点）。
+    const project = (x: number, y: number, z: number): number[] => {
+      const turnedX = x * Math.cos(yaw) + z * Math.sin(yaw);
+      const turnedZ = -x * Math.sin(yaw) + z * Math.cos(yaw);
+      const upY = y * Math.cos(pitch) - turnedZ * Math.sin(pitch) + lift;
+      const nearZ = y * Math.sin(pitch) + turnedZ * Math.cos(pitch) + ShelfBook3dStage.FORWARD * t;
+      const scale = distance / (distance - nearZ);
+      return [spineWidth / 2 + turnedX * scale * height, height / 2 - upY * scale * height];
+    };
+    const half = spineWidth / height / 2;
+    const aspect = coverWidth / height;
+    const backTop = project(0, 0.5, -half);
+    const backBottom = project(0, -0.5, -half);
+    const edgeTop = project(0, 0.5, half);
+    const edgeBottom = project(0, -0.5, half);
+    const farTop = project(aspect, 0.5, half);
+    const farBottom = project(aspect, -0.5, half);
+    // 低头很小，三条竖边上下只差一两 vp：取中间当竖直的，矩阵里只有横向的透视。
+    // 圆脊鼓出去，转开以后左边的轮廓是鼓得最高的那条线，比书脊的后棱还靠左一点。
+    const backX = Math.min((backTop[0] + backBottom[0]) / 2,
+      project(-ShelfBook3dStage.spineBulge(spineWidth / height), 0, 0)[0]);
+    const edgeX = (edgeTop[0] + edgeBottom[0]) / 2;
+    const farX = (farTop[0] + farBottom[0]) / 2;
     const shape = new ShelfPulledShape();
-    // 书脊压成窄窄一条，透视项很大，系统按带透视的矩阵画出来右棱会比封面长出一截（真机实测）。
-    // 这一面只有几 vp 宽，改用不带透视的斜切：右棱两个角和左上角对准，左下角差的那一点看不出来。
+    // 书脊压成窄窄一条，透视项很大，系统按带透视的矩阵画出来右棱会比封面长出一截（真机实测）：改用不带透视的斜切，
+    // 左上、右上、右下三个角对准，左下角多出来的一块按 spineCut 裁掉。
     shape.spineMatrix = ShelfBookPerspective.affine(spineWidth, height, [
-      spineX, yAt(0, spineScale), spineWidth, 0, spineWidth, height
+      backX, backTop[1], edgeX, edgeTop[1], edgeX, edgeBottom[1]
     ], density);
-    shape.coverReach = coverX;
-    shape.coverShown = coverX >= 2;
+    const edgeLength = edgeBottom[1] - edgeTop[1];
+    shape.spineCut = Math.max(0, (backTop[1] + edgeLength - backBottom[1]) * height / edgeLength);
+    shape.coverShown = farX - edgeX >= 2;
     if (shape.coverShown) {
+      shape.coverQuad = [edgeX, edgeTop[1], farX, farTop[1], farX, farBottom[1], edgeX, edgeBottom[1]];
       shape.coverMatrix = ShelfBookPerspective.poly(coverWidth, height, [
-        0, 0, coverX, yAt(0, coverScale), coverX, yAt(height, coverScale), 0, height
-      ], density);
-      shape.coverQuad = [spineWidth, 0, spineWidth + coverX, yAt(0, coverScale), spineWidth + coverX,
-        yAt(height, coverScale), spineWidth, height];
-    }
-    shape.topShown = shape.coverShown && yAt(0, backScale) < -1;
-    if (shape.topShown) {
-      // 书顶：左上是书脊远端，右上是书的后角，右下是封面远端，左下是右棱。
-      shape.topMatrix = ShelfBookPerspective.poly(coverWidth, spineWidth, [
-        spineX, yAt(0, spineScale), backX, yAt(0, backScale), spineWidth + coverX, yAt(0, coverScale), spineWidth, 0
+        edgeX - spineWidth, edgeTop[1], farX - spineWidth, farTop[1], farX - spineWidth, farBottom[1],
+        edgeX - spineWidth, edgeBottom[1]
       ], density);
     }
     return shape;
   }
 
-  /** 平放的书展开到头时，朝上的封面在屏幕上往上露出多高（vp）：上面压着的书按它抬起。 */
+  /** 平放的书展开到头时，朝上的封面在屏幕上往上露出多高（vp）：上面压着的书按它抬起。3D 与平面画法一样。 */
   static pulledFlatRise(coverWidth: number): number {
-    return coverWidth * 0.4;
+    return coverWidth * Math.sin(ShelfBook3dStage.TILT * Math.PI / 180) + 4;
   }
 
   /**
-   * 书柜里把一本平放的书展开：书脊仍朝外，朝上的封面从书脊上沿往后露出来，正对着看，远的那条边两头各收进一点，
-   * 所以封面不会比书脊长。封面那块已经在一块横放的 length×coverWidth 框里转成书头在左、书脊一边在下
-   * （框的左上角在 (0, boxY)），矩阵只把这块框压扁、远边收窄，贴到书脊上沿。
+   * 书柜里把一本平放的书展开（平面画法），和 pulled 一样按 3D 书的投影算：书脊仍朝外、抬起来压扁一点，朝上的封面从书脊
+   * 上沿往后露出来，正对着看，远的那条边两头各收进一点。封面那块已经在一块横放的 length×coverWidth 框里转成书头在左、
+   * 书脊一边在下（框的左上角在 (0, boxY)），矩阵只把这块框压扁、远边收窄，贴到书脊上沿。
    * 矩阵里不能带转角：transform 会把矩阵拆成平移、缩放、旋转、透视分别套，转 90° 加透视时拆出来的不对，
    * 真机上封面比书脊大一圈、往右下偏。
    */
-  static pulledFlat(length: number, coverWidth: number, boxY: number, progress: number,
+  static pulledFlat(length: number, thick: number, coverWidth: number, boxY: number, progress: number,
     density: number): ShelfPulledFlatShape {
     const t = Math.max(0, Math.min(1, progress));
+    const viewUnits = Math.round(length * ShelfBook3dStage.LIE_VIEW) / length;
+    const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
+    const lift = ShelfBook3dStage.LIE_LIFT / length * t;
+    const tilt = ShelfBook3dStage.TILT * t * Math.PI / 180;
+    // 一条横边（离书脊 depth、比书的中线高 up，书长为 1）→ [离书脊中心多高（vp，往上为正），放大倍数]。
+    const project = (depth: number, up: number): number[] => {
+      const y = up * Math.cos(tilt) + depth * Math.sin(tilt) + lift;
+      const z = up * Math.sin(tilt) - depth * Math.cos(tilt) + ShelfBook3dStage.LIE_FORWARD * t;
+      const scale = distance / (distance - z);
+      return [y * scale * length, scale];
+    };
+    const half = thick / length / 2;
+    const bottom = project(0, -half);
+    const edge = project(0, half);
+    const far = project(coverWidth / length, half);
+    const center = (bottom[0] + edge[0]) / 2;
     const shape = new ShelfPulledFlatShape();
-    const rise = ShelfBookPerspective.pulledFlatRise(coverWidth) * t;
-    shape.shown = rise >= 2;
+    shape.offsetY = -center;
+    // 横向按靠封面的那条棱放大，和封面近边一样长。
+    shape.spineScaleX = edge[1];
+    shape.spineScaleY = (edge[0] - bottom[0]) / thick;
+    shape.shown = far[0] - edge[0] >= 2;
     if (!shape.shown) return shape;
-    const inset = length * 0.05 * t;
+    const nearY = thick / 2 - (edge[0] - center) - boxY;
+    const farY = thick / 2 - (far[0] - center) - boxY;
+    const nearHalf = length * edge[1] / 2;
+    const farHalf = length * far[1] / 2;
+    const middle = length / 2;
     shape.coverMatrix = ShelfBookPerspective.poly(length, coverWidth, [
-      inset, -rise - boxY, length - inset, -rise - boxY, length, 0 - boxY, 0, 0 - boxY
+      middle - farHalf, farY, middle + farHalf, farY, middle + nearHalf, nearY, middle - nearHalf, nearY
     ], density);
     return shape;
   }

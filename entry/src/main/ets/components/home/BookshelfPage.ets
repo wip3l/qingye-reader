@@ -984,9 +984,9 @@ export struct BookshelfPage {
   private shelfCase3dCoverInUse: string = '';
   /** 相机这次打开的时刻：刚打开要等一会儿才出第一帧。 */
   private shelfCase3dWokeAt: number = 0;
-  /** 固定展开的书封面转出来占多宽，按书脊宽高记（见 shelfCaseOpenReach）。 */
-  private shelfCaseOpenReaches: Map<string, number> = new Map<string, number>();
-  /** 平面画法抽出的书的投影，按尺寸、角度、进度记（见 shelfCasePulledShape）。 */
+  /** 封面图的宽高比，按封面文件（或资源）记（见 shelfCaseCoverAspect）。 */
+  private shelfCaseCoverAspects: Map<string, number> = new Map<string, number>();
+  /** 平面画法抽出的书的投影，按尺寸、进度记（见 shelfCasePulledShape）。 */
   private shelfCasePulledShapes: Map<string, ShelfPulledShape> = new Map<string, ShelfPulledShape>();
   private static readonly SHELF_CASE_FRAMED_KEEP: number = 8;
   /**
@@ -1094,7 +1094,7 @@ export struct BookshelfPage {
   /**
    * 书架设置“预先抽出最近阅读”：书柜里最近读的几本（0–2）一直抽出一半露出封面，点一下就打开。点别的书抽出时
    * 先推回去（shelfCasePrePullShown 为 false），读完回到书架、换页、改设置时再抽出来。几本共用一个抽出角度，
-   * 用平面画法：3D 场景只有一个，留给点开抽出的那本。
+   * 用平面画法（投影按 3D 书算，停的位置一样）：3D 场景只有一个，留给点开抽出的那本。
    */
   @StorageLink('bookshelfBookcasePrePull') @Watch('onShelfCasePrePullSettingChanged') bookshelfBookcasePrePull: number = 0;
   /** 封面标识“未读样式”：dot 时书柜书脊顶上的未读数也换成红点。 */
@@ -7882,7 +7882,7 @@ export struct BookshelfPage {
           this.shelfCasePulled(item.book, pageKey, ShelfBookcaseLayout.spineWidth(item.book), item.height, item.x, false)
         }
       }
-      .width(ShelfBookcaseLayout.spineWidth(item.book) + this.shelfCasePullCoverWidth(item.height))
+      .width(ShelfBookcaseLayout.spineWidth(item.book) + this.shelfCasePullCoverWidth(item.height, item.book))
       .height(item.height)
       .position({ x: ShelfBookcaseLayout.PAD + item.x, y: ShelfBookcaseLayout.WALL_HEIGHT - item.height })
       .zIndex(10)
@@ -7891,7 +7891,7 @@ export struct BookshelfPage {
       Stack({ alignContent: Alignment.TopStart }) {
         this.shelfCasePulled(item.book, pageKey, ShelfBookcaseLayout.spineWidth(item.book), item.height, item.x, true)
       }
-      .width(ShelfBookcaseLayout.spineWidth(item.book) + this.shelfCasePullCoverWidth(item.height))
+      .width(ShelfBookcaseLayout.spineWidth(item.book) + this.shelfCasePullCoverWidth(item.height, item.book))
       .height(item.height)
       .position({ x: ShelfBookcaseLayout.PAD + item.x, y: ShelfBookcaseLayout.WALL_HEIGHT - item.height })
       // 自己不带变换，开书、关书按它的位置加上抽出的投影算封面落在哪（见 shelfCasePrePulledLanding）。
@@ -7934,14 +7934,14 @@ export struct BookshelfPage {
             }
             Column()
               .width('100%')
-              .height(this.shelfCaseLieCoverRise(item.lengths[layer]) + 10)
+              .height(this.shelfCaseLieCoverRise(item.lengths[layer], book) + 10)
               .position({ x: 0, y: 0 })
               .onClick((): void => this.openPulledShelfCaseBook(book, -1, -1))
           }
           .width(item.lengths[layer])
-          .height(item.thicks[layer] + this.shelfCaseLieCoverRise(item.lengths[layer]) + 10)
+          .height(item.thicks[layer] + this.shelfCaseLieCoverRise(item.lengths[layer], book) + 10)
           .position({ x: ShelfBookcaseLayout.PAD + item.x + item.shifts[layer],
-            y: this.shelfCaseLieTop(item, layer) - this.shelfCaseLieCoverRise(item.lengths[layer]) - 10 })
+            y: this.shelfCaseLieTop(item, layer) - this.shelfCaseLieCoverRise(item.lengths[layer], book) - 10 })
           .zIndex(10)
         } else if (this.shelfCasePrePulled(book, pageKey)) {
           // 预先抽出的平放的书：和点开展开的一样，只是用平面画法、点露出来的封面直接打开。
@@ -7949,14 +7949,14 @@ export struct BookshelfPage {
             this.shelfCasePulledFlat(book, pageKey, item.lengths[layer], item.thicks[layer], true)
             Column()
               .width('100%')
-              .height(this.shelfCaseLieCoverRise(item.lengths[layer], true) + 10)
+              .height(this.shelfCaseLieCoverRise(item.lengths[layer], book) + 10)
               .position({ x: 0, y: 0 })
               .onClick((): void => this.openPrePulledShelfCaseBook(book, -1, -1))
           }
           .width(item.lengths[layer])
-          .height(item.thicks[layer] + this.shelfCaseLieCoverRise(item.lengths[layer], true) + 10)
+          .height(item.thicks[layer] + this.shelfCaseLieCoverRise(item.lengths[layer], book) + 10)
           .position({ x: ShelfBookcaseLayout.PAD + item.x + item.shifts[layer],
-            y: this.shelfCaseLieTop(item, layer) - this.shelfCaseLieCoverRise(item.lengths[layer], true) - 10 })
+            y: this.shelfCaseLieTop(item, layer) - this.shelfCaseLieCoverRise(item.lengths[layer], book) - 10 })
           .translate({ y: this.shelfCaseLieLift(item, layer, pageKey) })
           .zIndex(9)
         } else {
@@ -8134,7 +8134,7 @@ export struct BookshelfPage {
     if (lying) {
       // 平放的书：封面在这一条书脊上方斜着露出来。
       this.shelfBookBubble = this.shelfBubbleSpot(spot.x + spot.width / 2,
-        spot.y - this.shelfCaseLieCoverRise(spot.width) - 14, spot.y + spot.height + 12, pageKey);
+        spot.y - this.shelfCaseLieCoverRise(spot.width, book) - 14, spot.y + spot.height + 12, pageKey);
     } else {
       // 立着的书：封面往右转出来，气泡往封面那边偏一点；书被拉近后比原来的书顶高出一截。
       this.shelfBookBubble = this.shelfBubbleSpot(spot.x + spot.width / 2 + spot.height * 0.22,
@@ -8346,7 +8346,8 @@ export struct BookshelfPage {
     options.rows = this.shelfCaseManualRows(pageKey);
     options.spacing = BookshelfDisplaySettingsStore.normalizeBookcaseSpacing(this.bookshelfBookcaseSpacing);
     options.gaps = options.rows ? ShelfCaseArrangeStore.gapsOf(pageKey) : null;
-    options.openReach = (book: Book, height: number): number => this.shelfCaseOpenReach(ShelfBookcaseLayout.spineWidth(book), height);
+    options.openReach = (book: Book, height: number): number => this.shelfCaseOpenSpan(book, height)[1] -
+      ShelfBookcaseLayout.spineWidth(book);
     if (this.shelfCaseFolderStyle() === 'band') {
       options.boxWidth = (group: BookGroup): number =>
         this.shelfCaseBandSlot(this.shelfCaseFolderPreview(group, pageKey).length);
@@ -8390,13 +8391,13 @@ export struct BookshelfPage {
   }
 
   /** 预先抽出的那本书自己挪多少（到头时，vp）：被挤到层端时往左让，左边还有别的抽出的书时被它推着往右。 */
-  shelfCasePrePulledShift(book: Book, width: number, height: number, itemX: number, pageKey: string): number {
+  shelfCasePrePulledShift(book: Book, height: number, itemX: number, pageKey: string): number {
     const plan = this.shelfCasePrePushPlan(pageKey);
     const shift = plan.shifts.get(`b:${book.bookUrl}`);
     if (shift !== undefined) return shift;
     // 参与挤开却没记挪动：挤开两侧就放得下，不用挪。固定展开的书层里已经留了位置，只在伸出层右端时往左让。
     if (this.shelfCasePoseOf(book) !== 'open' && this.shelfCasePrePullUrls(pageKey).includes(book.bookUrl)) return 0;
-    return this.shelfCasePullShift(width, height, itemX);
+    return this.shelfCasePullShift(book, height, itemX);
   }
 
   shelfCasePrePushPlan(pageKey: string): ShelfCaseMultiPushPlan {
@@ -8409,7 +8410,8 @@ export struct BookshelfPage {
     if (!source) return empty;
     const rows = source.allRows();
     const width = ShelfBookcaseLayout.contentWidth(this.shelfTileViewportWidth);
-    const key = `${urls.join('|')}:${width}`;
+    // 换羊皮纸、书框时封面宽高比会变，占的宽度跟着变。
+    const key = `${urls.join('|')}:${width}:${this.shelfCaseParchment()}:${!!this.activeThemeShelfFrame()}`;
     const kept = this.shelfCasePrePushPlans.get(pageKey);
     if (kept && this.shelfCasePrePushRows.get(pageKey) === rows && this.shelfCasePrePushKeys.get(pageKey) === key) {
       return kept;
@@ -8419,6 +8421,7 @@ export struct BookshelfPage {
       if (row.header) continue;
       const spans: ShelfCaseSpan[] = [];
       const pulled: number[] = [];
+      const leads: number[] = [];
       const reaches: number[] = [];
       row.items.forEach((item: ShelfCaseItem): void => {
         const span = new ShelfCaseSpan();
@@ -8428,11 +8431,12 @@ export struct BookshelfPage {
         if (span.keys.length === 0) return;
         const book = item.kind === 'book' ? item.book : undefined;
         if (book && urls.includes(book.bookUrl) && !item.open && this.shelfCasePoseOf(book) !== 'open') {
-          const spine = ShelfBookcaseLayout.spineWidth(book);
+          const reach = this.shelfCaseOpenSpan(book, item.height);
           span.left = item.x;
-          span.right = item.x + spine;
+          span.right = item.x + ShelfBookcaseLayout.spineWidth(book);
           pulled.push(spans.length);
-          reaches.push(spine + this.shelfCaseOpenReach(spine, item.height));
+          leads.push(reach[0]);
+          reaches.push(reach[1]);
         } else {
           span.left = item.kind === 'book' ? this.shelfCaseLeanX(item) : item.x;
           span.right = span.left + item.width;
@@ -8441,7 +8445,7 @@ export struct BookshelfPage {
         spans.push(span);
       });
       if (pulled.length === 0) continue;
-      const one = ShelfCasePushPlanner.planMany(spans, pulled, reaches, width);
+      const one = ShelfCasePushPlanner.planMany(spans, pulled, leads, reaches, width);
       one.pushes.forEach((push: ShelfCasePush, k: string): void => {
         plan.pushes.set(k, push);
       });
@@ -9508,6 +9512,8 @@ export struct BookshelfPage {
   }
 
   onShelfCasePrePullSettingChanged(): void {
+    // 点开的书还在外面：预先抽出的先不算抽着，不然两侧会被挤开两次；那本放回去时再抽出来。
+    if (this.shelfCasePulledUrl) this.pushBackShelfCasePrePull(false);
     this.restoreShelfCasePrePull(true);
   }
 
@@ -9627,8 +9633,47 @@ export struct BookshelfPage {
       finger ? finger.globalY : this.contextViewportHeight / 2);
   }
 
-  shelfCasePullCoverWidth(height: number): number {
-    return Math.round(height * BookshelfPage.SHELF_CASE_PULL_COVER_RATIO);
+  /** 抽出来的书的封面多宽；给了 book 时按它封面图的宽高比算（和 3D 书一样），不给按通常的比例。 */
+  shelfCasePullCoverWidth(height: number, book?: Book): number {
+    return Math.round(height * (book ? this.shelfCaseCoverAspect(book) : BookshelfPage.SHELF_CASE_PULL_COVER_RATIO));
+  }
+
+  /**
+   * 这本书抽出来后封面的宽高比（宽/高），和 3D 书贴的那张一致：羊皮纸封面、套书框的封面是固定比例，其余按封面图自己的。
+   * 只读一次图片头，按封面文件（或资源）记着；封面还没存到本地时按固定比例。
+   */
+  shelfCaseCoverAspect(book: Book): number {
+    const usual = BookshelfPage.SHELF_CASE_PULL_COVER_RATIO;
+    if (this.shelfCaseParchment() || this.activeThemeShelfFrame()) return usual;
+    const resource = this.shelfCase3dResourceCover(book);
+    const path = resource ? '' : this.shelfCase3dCoverPath(book);
+    if (!resource && !path) return usual;
+    const key = resource ? `resource:${resource.id}:${JSON.stringify(resource.params || [])}` : path;
+    const kept = this.shelfCaseCoverAspects.get(key);
+    if (kept !== undefined) return kept;
+    let aspect = usual;
+    let source: image.ImageSource | undefined = undefined;
+    try {
+      if (resource) {
+        const manager = getContext(this).resourceManager;
+        const params: Object[] = resource.params ? resource.params as Object[] : [];
+        // 30000 是 $rawfile，其余按媒体资源读（同 shelfCaseResourceTexture）。
+        const bytes: Uint8Array = resource.type === 30000 && typeof params[0] === 'string' ?
+          manager.getRawFileContentSync(params[0] as string) : manager.getMediaContentSync(resource.id);
+        source = image.createImageSource(bytes.slice().buffer as ArrayBuffer);
+      } else {
+        // 地址里的中文、空格是百分号转义的，文件接口要还原后的路径。
+        source = image.createImageSource(decodeURIComponent(path));
+      }
+      const size = source.getImageInfoSync().size;
+      if (size.width > 0 && size.height > 0) aspect = ShelfBook3dStage.clampAspect(size.width / size.height);
+    } catch (error) {
+      // 读不出来：按固定比例。
+    }
+    source?.release().catch((): void => {});
+    if (this.shelfCaseCoverAspects.size > 256) this.shelfCaseCoverAspects.clear();
+    this.shelfCaseCoverAspects.set(key, aspect);
+    return aspect;
   }
 
   /** 抽出与转正合成一个量：0 在架上，1 抽出（展开）到头，2 转正。 */
@@ -10086,7 +10131,7 @@ export struct BookshelfPage {
 
   shelfCase3dBoxHeight(width: number, height: number, lying: boolean): number {
     // 平放的书开书前要立起来（书底落在原来书脊的中线上），画面往上、往下各留一个多书长。
-    return Math.round(lying ? width * 2.3 : height * 1.44);
+    return Math.round(lying ? width * ShelfBook3dStage.LIE_VIEW : height * ShelfBook3dStage.STAND_VIEW);
   }
 
   /**
@@ -10112,10 +10157,9 @@ export struct BookshelfPage {
     const start = (use3d: boolean): void => {
       if (serial !== this.shelfCasePullSerial) return;
       if (!use3d && !lying && width > 0 && height > 0) {
-        // 平面画法：书脊加转出来的封面那么宽，同样挤开两侧。
-        const reach = ShelfBookPerspective.pulled(width, this.shelfCasePullCoverWidth(height), height,
-          BookshelfPage.SHELF_CASE_PULL_TURN, 1, 1).coverReach * 1.08;
-        this.shelfCasePullPlanShift = this.planShelfCasePush(book, itemX, itemX + width + reach + 4);
+        // 平面画法：和 3D 书占一样宽，同样挤开两侧。
+        const span = this.shelfCaseOpenSpan(book, height);
+        this.shelfCasePullPlanShift = this.planShelfCasePush(book, itemX + span[0], itemX + span[1]);
       }
       this.placeShelfBookBubble(book, lying);
       // 换一本：原来那本直接回位，不等它慢慢转回去。
@@ -10149,7 +10193,7 @@ export struct BookshelfPage {
       this.shelfCase3dShiftVp = 0;
       if (lying) {
         this.shelfCase3dShift = 0;
-        this.shelfCase3dLift = 10 / unit;
+        this.shelfCase3dLift = ShelfBook3dStage.LIE_LIFT / unit;
       } else {
         // 书转出封面后在屏幕上占的那一段：两侧的东西让出来；右边让到这一层右端还不够时整本往左挪。
         const span = this.shelfCase3d.pulledSpan();
@@ -10159,7 +10203,7 @@ export struct BookshelfPage {
         this.shelfCase3dShift = shiftVp / (unit * ShelfBook3dStage.forwardScale(boxHeight / unit));
         this.shelfCase3dShiftVp = shiftVp;
         // 书被拉近后整体放大了一圈，底边会往下多出一截：抬起同样的高度，书底仍然落在搁板上。
-        this.shelfCase3dLift = (ShelfBook3dStage.forwardScale(boxHeight / unit) - 1) * 0.5 + 1 / unit;
+        this.shelfCase3dLift = ShelfBook3dStage.standingLift(unit, boxHeight / unit);
       }
       // 按下以后书架挪过（准备期间位置变了）：按现在的位置摆，当作刚摆好。
       const boxX = spot.x + spot.width / 2 - this.shelfCase3dBoxW / 2;
@@ -10480,7 +10524,7 @@ export struct BookshelfPage {
 
   /**
    * 预先抽出（含固定展开）的书：量到的是封面那块变换前的矩形，比转出来的封面宽、位置也偏。立着的书按外层的位置加上
-   * shelfCasePulled 的投影、抬起与放大，算出封面四角再取最贴近的矩形；平放的书沿用量到的那块。两种都按侧转的书
+   * shelfCasePulled 的投影，算出封面四角再取最贴近的矩形；平放的书沿用量到的那块。两种都按侧转的书
    * 淡入淡出，落地前露出垫在后面的书架上的那本。
    */
   private shelfCasePrePulledLanding(book: Book, opening: ShelfOpeningCover): void {
@@ -10498,19 +10542,17 @@ export struct BookshelfPage {
       return;
     }
     if (!anchor || anchor.size.width <= 0 || anchor.size.height <= 0) return;
-    const width = ShelfBookcaseLayout.spineWidth(book);
     const height = item.height;
-    const shape = this.shelfCasePulledShape(width, height, true);
+    const shape = this.shelfCasePulledShape(book, height, true);
     if (shape.coverQuad.length !== 8) return;
     const progress = this.shelfCasePullProgress(true);
-    const scale = 1 + 0.08 * progress;
     const originX = ui.px2vp(anchor.windowOffset.x) +
-      this.shelfCasePrePulledShift(book, width, height, item.x, pageKey) * progress;
-    const originY = ui.px2vp(anchor.windowOffset.y) - 8 * progress;
+      this.shelfCasePrePulledShift(book, height, item.x, pageKey) * progress;
+    const originY = ui.px2vp(anchor.windowOffset.y);
     const quad: number[] = [];
     for (let index = 0; index < 8; index += 2) {
-      quad.push(originX + width + (shape.coverQuad[index] - width) * scale);
-      quad.push(originY + height + (shape.coverQuad[index + 1] - height) * scale);
+      quad.push(originX + shape.coverQuad[index]);
+      quad.push(originY + shape.coverQuad[index + 1]);
     }
     const landing = ShelfBookPerspective.coverLanding(quad, 0);
     if (landing[2] <= 0 || landing[3] <= 0) return;
@@ -10518,7 +10560,7 @@ export struct BookshelfPage {
     opening.boundsY = landing[1];
     opening.boundsWidth = landing[2];
     opening.boundsHeight = landing[3];
-    opening.coverAspect = this.shelfCasePullCoverWidth(height) / height;
+    opening.coverAspect = this.shelfCasePullCoverWidth(height, book) / height;
   }
 
   private clearShelfCaseReturn(): void {
@@ -10638,34 +10680,43 @@ export struct BookshelfPage {
     }, BookshelfPage.SHELF_CASE_RETURN_HOLD);
   }
 
-  /** pre 为 true 时按预先抽出的那几本的角度算（见 shelfCasePrePullTurn）。 */
-  shelfCasePulledShape(width: number, height: number, pre: boolean = false): ShelfPulledShape {
-    // 抽出来的书一次重画要取五次（三个面的矩阵与是否画），展开的书一直在架上：同一尺寸、同一角度只算一次。
-    const turn = pre ? this.shelfCasePrePullTurn : this.shelfCasePullTurn;
+  /** pre 为 true 时按预先抽出的那几本的进度算（见 shelfCasePrePullTurn）。 */
+  shelfCasePulledShape(book: Book, height: number, pre: boolean = false): ShelfPulledShape {
+    // 抽出来的书一次重画要取好几次（两个面的矩阵与是否画），展开的书一直在架上：同一尺寸、同一进度只算一次。
+    const width = ShelfBookcaseLayout.spineWidth(book);
+    const coverWidth = this.shelfCasePullCoverWidth(height, book);
     const progress = this.shelfCasePullProgress(pre);
     const density = this.getUIContext().vp2px(1);
-    const key = `${width}|${height}|${turn}|${progress}|${density}`;
+    const key = `${width}|${coverWidth}|${height}|${progress}|${density}`;
     const kept = this.shelfCasePulledShapes.get(key);
     if (kept) return kept;
-    const shape = ShelfBookPerspective.pulled(width, this.shelfCasePullCoverWidth(height), height, turn, progress, density);
+    const shape = ShelfBookPerspective.pulled(width, coverWidth, height, progress, density);
     if (this.shelfCasePulledShapes.size > 64) this.shelfCasePulledShapes.clear();
     this.shelfCasePulledShapes.set(key, shape);
     return shape;
   }
 
-  /** 平放的书展开时朝上的封面：按书长当封面的高来算宽。 */
-  shelfCaseFlatCoverWidth(length: number): number {
-    return Math.round(length * BookshelfPage.SHELF_CASE_PULL_COVER_RATIO);
+  /** 书脊那一块变换前的外形：左下角按 spineCut 斜着裁掉（见 ShelfPulledShape）。 */
+  shelfCasePulledSpinePath(book: Book, width: number, height: number, pre: boolean): string {
+    const ui = this.getUIContext();
+    const right = ui.vp2px(width);
+    const cut = this.shelfCasePulledShape(book, height, pre).spineCut;
+    return `M0 0 L${right} 0 L${right} ${ui.vp2px(height)} L0 ${ui.vp2px(height - cut)} Z`;
   }
 
-  shelfCasePulledFlatShape(length: number, thick: number, pre: boolean = false): ShelfPulledFlatShape {
-    return ShelfBookPerspective.pulledFlat(length, this.shelfCaseFlatCoverWidth(length),
-      this.shelfCaseFlatCoverBoxY(length, thick), this.shelfCasePullProgress(pre), this.getUIContext().vp2px(1));
+  /** 平放的书展开时朝上的封面：按书长当封面的高来算宽；给了 book 时按它封面图的宽高比。 */
+  shelfCaseFlatCoverWidth(length: number, book?: Book): number {
+    return this.shelfCasePullCoverWidth(length, book);
+  }
+
+  shelfCasePulledFlatShape(book: Book, length: number, thick: number, pre: boolean = false): ShelfPulledFlatShape {
+    return ShelfBookPerspective.pulledFlat(length, thick, this.shelfCaseFlatCoverWidth(length, book),
+      this.shelfCaseFlatCoverBoxY(book, length, thick), this.shelfCasePullProgress(pre), this.getUIContext().vp2px(1));
   }
 
   /** 平放的书展开时横放封面那块框的上沿：框里转过来的竖封面仍落在书脊正中（开书量位置用的就是它）。 */
-  shelfCaseFlatCoverBoxY(length: number, thick: number): number {
-    return (thick - this.shelfCaseFlatCoverWidth(length)) / 2;
+  shelfCaseFlatCoverBoxY(book: Book, length: number, thick: number): number {
+    return (thick - this.shelfCaseFlatCoverWidth(length, book)) / 2;
   }
 
   /** 平放的一摞里展开了下面某一本时，压在它上面的书跟着抬起的高度（负数往上），给露出来的封面让位。 */
@@ -10677,19 +10728,17 @@ export struct BookshelfPage {
       // 预先抽出的（平面画法）展开在这一摞里时同样让位。
       const pre = item.books.findIndex((book: Book): boolean => this.shelfCasePrePulled(book, pageKey));
       if (pre < 0 || layer <= pre) return 0;
-      return -(this.shelfCaseLieCoverRise(item.lengths[pre], true) + 10) * this.shelfCasePullProgress(true);
+      return -(this.shelfCaseLieCoverRise(item.lengths[pre], item.books[pre]) + 10) * this.shelfCasePullProgress(true);
     }
     if (layer <= pulled) return 0;
     // 转正（立起来）时上面的书落回原位，被立着的封面挡在后面：关书时垫在阅读页后面的书架图里它们就在原位，
     // 回到书架那一下才不会跳；随后书躺回去的过程中再抬起来让位。
-    return -(this.shelfCaseLieCoverRise(item.lengths[pulled]) + 10) * this.shelfCasePullProgress() * (1 - this.shelfCaseFace);
+    return -(this.shelfCaseLieCoverRise(item.lengths[pulled], item.books[pulled]) + 10) * this.shelfCasePullProgress() * (1 - this.shelfCaseFace);
   }
 
-  /** 平放的书展开后，朝上的封面比书脊高出多少。3D 的封面抬得更高（书长 × 封面宽高比 × sin 抬起角）。 */
-  shelfCaseLieCoverRise(length: number, flat: boolean = false): number {
-    return this.shelfCase3dUrl && !flat ?
-      length * this.shelfCase3d.coverAspect * Math.sin(ShelfBook3dStage.TILT * Math.PI / 180) + 4 :
-      ShelfBookPerspective.pulledFlatRise(this.shelfCaseFlatCoverWidth(length));
+  /** 平放的书展开后，朝上的封面比书脊高出多少。 */
+  shelfCaseLieCoverRise(length: number, book: Book): number {
+    return ShelfBookPerspective.pulledFlatRise(this.shelfCaseFlatCoverWidth(length, book));
   }
 
   /** 抽出的进度 0–1；pre 为 true 时是预先抽出的那几本的。 */
@@ -10698,40 +10747,30 @@ export struct BookshelfPage {
       BookshelfPage.SHELF_CASE_PULL_TURN));
   }
 
-  /** 平面画法抽出到头时封面伸到书脊右边多远（含放大一圈），固定展开的书在层里按它留位置。 */
-  shelfCaseOpenReach(width: number, height: number): number {
-    // 排一页书时每本展开的书每一遍都要问（一层最多排 8 遍），pulled 还会算三个透视矩阵：按宽高记住。
-    const key = `${width}x${height}`;
-    const kept = this.shelfCaseOpenReaches.get(key);
-    if (kept !== undefined) return kept;
-    const reach = ShelfBookPerspective.pulled(width, this.shelfCasePullCoverWidth(height), height,
-      BookshelfPage.SHELF_CASE_PULL_TURN, 1, 1).coverReach * 1.08 + 4;
-    if (this.shelfCaseOpenReaches.size > 256) this.shelfCaseOpenReaches.clear();
-    this.shelfCaseOpenReaches.set(key, reach);
-    return reach;
+  /**
+   * 立着的书抽出到头时占的那一段，从书脊左边算起 [左, 右]（vp，两头各留 3vp），和 3D 书挤开两侧用的一样：
+   * 预先抽出的按它挤开两侧，固定展开的在层里按它留位置。
+   */
+  shelfCaseOpenSpan(book: Book, height: number): number[] {
+    const width = ShelfBookcaseLayout.spineWidth(book);
+    const span = ShelfBook3dStage.standingSpan(width / height, this.shelfCaseCoverAspect(book),
+      this.shelfCase3dBoxHeight(width, height, false) / height);
+    return [width / 2 + span[0] * height - 3, width / 2 + span[1] * height + 3];
   }
 
   /** 封面转出来会伸出这一层右端时，整本往左让。 */
-  shelfCasePullShift(width: number, height: number, itemX: number): number {
-    const reach = this.shelfCaseOpenReach(width, height) - 4;
-    const over = itemX + width + reach - ShelfBookcaseLayout.contentWidth(this.shelfTileViewportWidth);
+  shelfCasePullShift(book: Book, height: number, itemX: number): number {
+    const over = itemX + this.shelfCaseOpenSpan(book, height)[1] - 3 -
+      ShelfBookcaseLayout.contentWidth(this.shelfTileViewportWidth);
     return over > 0 ? -(over + 6) : 0;
   }
 
-  /** 书顶、书口露出来的书页：米白底上一道道细纹。along 为 true 时细纹横着（书顶，纹路顺着封面），否则竖着（书口）。 */
+  /**
+   * 抽出来的书（平面画法）的书脊底子：羊皮纸纸面，或包着的原封面加圆脊明暗。立着的书转出来时圆脊明暗跟着淡掉，
+   * 和 3D 书的书脊一样（见 ShelfBook3dStage 的 SHADE_FADE）。
+   */
   @Builder
-  shelfCasePages(along: boolean) {
-    Column()
-      .width('100%')
-      .height('100%')
-      .backgroundColor('#F4EEDF')
-      .linearGradient({ angle: along ? 180 : 90, repeating: true,
-        colors: [['#00000000', 0], ['#1F6B5A3C', 0.07], ['#00000000', 0.14]] })
-  }
-
-  /** 抽出来的书（平面画法）的书脊底子：羊皮纸纸面，或包着的原封面加圆脊明暗。 */
-  @Builder
-  shelfCaseSpineBase(book: Book, width: number, height: number, lying: boolean) {
+  shelfCaseSpineBase(book: Book, width: number, height: number, lying: boolean, pre: boolean) {
     if (this.shelfCaseParchment()) {
       this.shelfCasePaperSpine(book, width, height, lying)
     } else {
@@ -10741,76 +10780,61 @@ export struct BookshelfPage {
         .height(height)
         .linearGradient({ angle: lying ? 180 : 90, colors: [['#8F000000', 0], ['#29000000', 0.08], ['#57FFFFFF', 0.21],
           ['#14FFFFFF', 0.36], ['#00000000', 0.56], ['#33000000', 0.84], ['#94000000', 1]] })
+        .opacity(lying ? 1 : 1 - ShelfBook3dStage.SHADE_FADE(this.shelfCasePullProgress(pre)))
         .hitTestBehavior(HitTestMode.None)
     }
   }
 
   /**
-   * 抽出来的立着的书：书顶、封面、书脊三个面，各套上 ShelfBookPerspective.pulled 算的矩阵（矩阵以各自左上角为原点，
-   * 先用 scale 把变换中心挪过去）。书脊转成窄窄一条并随进度压暗，书顶露出书页，看起来是一本有厚度的书。
-   * 封面这块带量位置的 id，再点一下开书就从它放大。整本随进度抬起、放大一点。
+   * 抽出来的立着的书：封面、书脊两个面，各套上 ShelfBookPerspective.pulled 算的矩阵（矩阵以各自左上角为原点，
+   * 先用 scale 把变换中心挪过去）。书脊转成窄窄一条并随进度压暗。抬起、放大都在投影里，和 3D 书停在同一个位置。
+   * 封面这块带量位置的 id，再点一下开书就从它放大。
    */
   @Builder
   shelfCasePulled(book: Book, pageKey: string, width: number, height: number, itemX: number, pre: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.shelfCasePulledShape(width, height, pre).topShown) {
-        Stack() {
-          this.shelfCasePages(true)
-        }
-        .width(this.shelfCasePullCoverWidth(height))
-        .height(width)
-        .position({ x: 0, y: 0 })
-        .opacity(this.shelfCasePullProgress(pre))
-        .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
-        .transform(this.shelfCasePulledShape(width, height, pre).topMatrix)
-        .hitTestBehavior(HitTestMode.None)
-      }
-      if (this.shelfCasePulledShape(width, height, pre).coverShown) {
+      if (this.shelfCasePulledShape(book, height, pre).coverShown) {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.shelfCaseCoverFace(book, this.shelfCasePullCoverWidth(height), height, this.shelfCoverScope(pageKey, false))
+          this.shelfCaseCoverFace(book, this.shelfCasePullCoverWidth(height, book), height, this.shelfCoverScope(pageKey, false))
           Column()
-            .width(this.shelfCasePullCoverWidth(height))
+            .width(this.shelfCasePullCoverWidth(height, book))
             .height(height)
             .linearGradient({ angle: 90, colors: [['#52000000', 0], ['#3DFFFFFF', 0.035], ['#00FFFFFF', 0.09],
               ['#00000000', 0.6], ['#2E000000', 1]] })
             .hitTestBehavior(HitTestMode.None)
         }
-        .width(this.shelfCasePullCoverWidth(height))
+        .width(this.shelfCasePullCoverWidth(height, book))
         .height(height)
         .position({ x: width, y: 0 })
         .borderRadius({ topRight: 3, bottomRight: 3 })
         .clip(true)
         .shadow({ radius: 14, color: this.shelfCaseCastColor(), offsetX: 7, offsetY: 5 })
         .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
-        .transform(this.shelfCasePulledShape(width, height, pre).coverMatrix)
+        .transform(this.shelfCasePulledShape(book, height, pre).coverMatrix)
       }
       Stack({ alignContent: Alignment.TopStart }) {
-        this.shelfCaseSpineBase(book, width, height, false)
+        this.shelfCaseSpineBase(book, width, height, false, pre)
         this.shelfCaseTitleArt(book, width, height, false)
         // 书脊转到侧面背光，压暗。
         Column()
           .width(width)
           .height(height)
           .backgroundColor('#000000')
-          .opacity(0.34 * this.shelfCasePullProgress(pre))
+          .opacity(0.14 * this.shelfCasePullProgress(pre))
           .hitTestBehavior(HitTestMode.None)
       }
       .width(width)
       .height(height)
       .position({ x: 0, y: 0 })
       // 抽出来的书脊不裁书顶的弧：弧在右上角收进去的那一块会在书脊和封面相接处留一个缺口。
-      .borderRadius({ topLeft: 2, bottomLeft: 2 })
-      .clip(true)
+      .clipShape(new PathShape({ commands: this.shelfCasePulledSpinePath(book, width, height, pre) }))
       .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
-      .transform(this.shelfCasePulledShape(width, height, pre).spineMatrix)
+      .transform(this.shelfCasePulledShape(book, height, pre).spineMatrix)
     }
-    .width(width + this.shelfCasePullCoverWidth(height))
+    .width(width + this.shelfCasePullCoverWidth(height, book))
     .height(height)
-    .translate({ x: (pre ? this.shelfCasePrePulledShift(book, width, height, itemX, pageKey) : this.shelfCasePullPlanShift) *
-      this.shelfCasePullProgress(pre),
-      y: -8 * this.shelfCasePullProgress(pre) })
-    .scale({ x: 1 + 0.08 * this.shelfCasePullProgress(pre), y: 1 + 0.08 * this.shelfCasePullProgress(pre),
-      centerX: width, centerY: height })
+    .translate({ x: (pre ? this.shelfCasePrePulledShift(book, height, itemX, pageKey) : this.shelfCasePullPlanShift) *
+      this.shelfCasePullProgress(pre) })
     .accessibilityText(pre ? `${book.name}，点一下打开` : `${book.name}，再点一下打开`)
     .priorityGesture(
       GestureGroup(GestureMode.Exclusive,
@@ -10832,34 +10856,34 @@ export struct BookshelfPage {
   @Builder
   shelfCasePulledFlat(book: Book, pageKey: string, length: number, thick: number, pre: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.shelfCasePulledFlatShape(length, thick, pre).shown) {
+      if (this.shelfCasePulledFlatShape(book, length, thick, pre).shown) {
         // 竖着排的封面先在横放的框里转成书头在左、书脊一边在下，外层矩阵只压扁、收远边（见 ShelfBookPerspective.pulledFlat）。
         Stack({ alignContent: Alignment.TopStart }) {
           Stack({ alignContent: Alignment.TopStart }) {
-            this.shelfCaseCoverFace(book, this.shelfCaseFlatCoverWidth(length), length, this.shelfCoverScope(pageKey, false))
+            this.shelfCaseCoverFace(book, this.shelfCaseFlatCoverWidth(length, book), length, this.shelfCoverScope(pageKey, false))
             Column()
-              .width(this.shelfCaseFlatCoverWidth(length))
+              .width(this.shelfCaseFlatCoverWidth(length, book))
               .height(length)
               .linearGradient({ angle: 90, colors: [['#47000000', 0], ['#33FFFFFF', 0.04], ['#00FFFFFF', 0.1],
                 ['#00000000', 0.6], ['#33000000', 1]] })
               .hitTestBehavior(HitTestMode.None)
           }
-          .width(this.shelfCaseFlatCoverWidth(length))
+          .width(this.shelfCaseFlatCoverWidth(length, book))
           .height(length)
-          .position({ x: (length - this.shelfCaseFlatCoverWidth(length)) / 2,
-            y: (this.shelfCaseFlatCoverWidth(length) - length) / 2 })
+          .position({ x: (length - this.shelfCaseFlatCoverWidth(length, book)) / 2,
+            y: (this.shelfCaseFlatCoverWidth(length, book) - length) / 2 })
           .rotate({ angle: -90, centerX: '50%', centerY: '50%' })
         }
         .width(length)
-        .height(this.shelfCaseFlatCoverWidth(length))
-        .position({ x: 0, y: this.shelfCaseFlatCoverBoxY(length, thick) })
+        .height(this.shelfCaseFlatCoverWidth(length, book))
+        .position({ x: 0, y: this.shelfCaseFlatCoverBoxY(book, length, thick) })
         .clip(true)
         .shadow({ radius: 12, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: 4 })
         .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
-        .transform(this.shelfCasePulledFlatShape(length, thick, pre).coverMatrix)
+        .transform(this.shelfCasePulledFlatShape(book, length, thick, pre).coverMatrix)
       }
       Stack({ alignContent: Alignment.TopStart }) {
-        this.shelfCaseSpineBase(book, length, thick, true)
+        this.shelfCaseSpineBase(book, length, thick, true, pre)
         this.shelfCaseTitleArt(book, length, thick, true)
       }
       .width(length)
@@ -10868,10 +10892,13 @@ export struct BookshelfPage {
       .borderRadius(2)
       .clip(true)
       .shadow({ radius: 8, color: this.shelfCaseCastColor(), offsetX: 3, offsetY: 4 })
+      // 抬起来以后书脊斜对着眼睛，压扁一点；横向和封面近边一样长。
+      .scale({ x: this.shelfCasePulledFlatShape(book, length, thick, pre).spineScaleX,
+        y: this.shelfCasePulledFlatShape(book, length, thick, pre).spineScaleY })
     }
     .width(length)
     .height(thick)
-    .translate({ y: -10 * this.shelfCasePullProgress(pre) })
+    .translate({ y: this.shelfCasePulledFlatShape(book, length, thick, pre).offsetY })
     .accessibilityText(pre ? `${book.name}，点一下打开` : `${book.name}，再点一下打开`)
     .priorityGesture(
       GestureGroup(GestureMode.Exclusive,

@@ -299,6 +299,75 @@ assert.ok(Math.abs(leanBlock[0] - ((leaning[0] + leaning[6]) / 2 + Math.sin(rad)
   Math.abs(leanBlock[1] - ((leaning[1] + leaning[7]) / 2 - Math.cos(rad) * block[3] / 2)) < 1e-6,
   'the corner sits half a height up the leaning left edge');
 
+// Bookcase: books pulled out in advance (or kept open) are drawn flat, the tapped one is the 3D book. Both must stop at the
+// same place, so the flat projection is compared with the corners of the 3D book as its own pose() puts them.
+const stageSource = read('utils/ShelfBook3dStage.ets').replace(/^import [\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+const Stage = vm.runInContext(stripTypeScriptTypes(stageSource) + '\nShelfBook3dStage', context);
+const rotate = (q, [x, y, z]) => {
+  const tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z), tz = 2 * (q.x * y - q.y * x);
+  return [x + q.w * tx + q.y * tz - q.z * ty, y + q.w * ty + q.z * tx - q.x * tz, z + q.w * tz + q.x * ty - q.y * tx];
+};
+// Corners of the 3D book on screen (vp, from the top left corner of its spine on the shelf).
+const stageCorner = (lying, unit, thick, progress, point) => {
+  const view = Math.round(unit * (lying ? Stage.LIE_VIEW : Stage.STAND_VIEW)) / unit;
+  const stage = new Stage();
+  Object.assign(stage, { lying, thick: thick / unit, pivot: {} });
+  stage.pose(progress, 0, lying ? Stage.LIE_LIFT / unit : Stage.standingLift(unit, view));
+  const turned3d = rotate(stage.pivot.rotation, point);
+  const { x, y, z } = stage.pivot.position;
+  const distance = view / (2 * Math.tan(Stage.FOV * Math.PI / 360));
+  const scale = distance / (distance - turned3d[2] - z);
+  return [(lying ? unit : thick) / 2 + (turned3d[0] + x) * scale * unit,
+    (lying ? thick : unit) / 2 - (turned3d[1] + y) * scale * unit];
+};
+const close = (actual, expected, slack, message) => assert.ok(Math.abs(actual - expected) <= slack,
+  `${message}: ${actual.toFixed(2)} vs ${expected.toFixed(2)}`);
+for (const [spine, height, aspect] of [[20, 108, 0.69], [27, 122, 0.75], [38, 138, 0.6]]) {
+  for (const progress of [0, 0.4, 1]) {
+    mapped.length = 0;
+    const cover = Math.round(height * aspect), half = spine / height / 2;
+    const flatBook = Perspective.pulled(spine, cover, height, progress, 1);
+    const corner = point => stageCorner(false, height, spine, progress, point);
+    const spineCorners = mapped[0];
+    // The left outline of a round spine is its ridge once the book has turned.
+    const ridge = corner([-Stage.spineBulge(spine / height), 0, 0])[0];
+    [[[0, 0.5, -half], 0], [[0, 0.5, half], 1], [[0, -0.5, half], 2]].forEach(([point, index]) => {
+      close(spineCorners[index].x, index === 0 ? Math.min(corner(point)[0], ridge) : corner(point)[0], 1, 'standing spine x');
+      close(spineCorners[index].y, corner(point)[1], 0.01, 'standing spine y');
+    });
+    // The fourth corner of the sheared spine is clipped to where the 3D book has it.
+    close(spineCorners[0].y + (height - flatBook.spineCut) * (spineCorners[2].y - spineCorners[1].y) / height,
+      corner([0, -0.5, -half])[1], 0.01, 'standing spine clip');
+    assert.equal(flatBook.coverShown, progress > 0);
+    if (!flatBook.coverShown) continue;
+    [[0, 0.5], [cover / height, 0.5], [cover / height, -0.5], [0, -0.5]].forEach(([x, y], index) => {
+      const expected = corner([x, y, half]);
+      close(flatBook.coverQuad[index * 2], expected[0], 2.5, 'standing cover x');
+      close(flatBook.coverQuad[index * 2 + 1], expected[1], 0.01, 'standing cover y');
+    });
+    if (progress === 1) close(Math.max(flatBook.coverQuad[5], flatBook.coverQuad[7]), height, 2, 'the book rests on the board');
+  }
+}
+for (const [length, thick, aspect] of [[106, 18, 0.69], [123, 28, 0.75]]) {
+  for (const progress of [0, 0.4, 1]) {
+    mapped.length = 0;
+    const cover = Math.round(length * aspect), boxY = (thick - cover) / 2, half = thick / length / 2;
+    const lain = Perspective.pulledFlat(length, thick, cover, boxY, progress, 1);
+    const corner = point => stageCorner(true, length, thick, progress, point);
+    const spineTop = thick / 2 + lain.offsetY - thick * lain.spineScaleY / 2;
+    close(spineTop, corner([0, 0.5, half])[1], 0.01, 'lying spine top');
+    close(spineTop + thick * lain.spineScaleY, corner([0, 0.5, -half])[1], 0.01, 'lying spine bottom');
+    close(length / 2 - length * lain.spineScaleX / 2, corner([0, 0.5, half])[0], 0.01, 'lying spine left end');
+    assert.equal(lain.shown, progress > 0);
+    if (!lain.shown) continue;
+    [[cover / length, 0.5], [cover / length, -0.5], [0, -0.5], [0, 0.5]].forEach(([x, y], index) => {
+      const expected = corner([x, y, half]);
+      close(mapped[0][index].x, expected[0], 0.01, 'lying cover x');
+      close(mapped[0][index].y + boxY + lain.offsetY, expected[1], 0.01, 'lying cover y');
+    });
+  }
+}
+
 // Opening a book with an update badge must not rebuild the shelf inside the tap: the in-memory acknowledgement waits
 // for the open motion, and a reload that already cleared the badge makes it a no-op.
 const shelfSource = read('components/home/BookshelfPage.ets');

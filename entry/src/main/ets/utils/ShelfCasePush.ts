@@ -105,17 +105,18 @@ export class ShelfCasePushPlanner {
   /**
    * 同一层同时抽出好几本（预先抽出的最近阅读）：从左到右一本本抽，每本按 plan 挤开当时的其他东西（已抽出的书按
    * 抽出后的宽度算），挪动累加。spans 含抽出的书本身，按 left 从小到大；pulled 是抽出的书在 spans 里的下标，
-   * reaches 是各自抽出到头时从 left 起占多宽。返回其他东西的挪动（rank 取最先被推到的那次），以及每本抽出的书
+   * leads、reaches 是各自抽出到头时占的那一段从 left 起的两头（leads 往右收进一点为正）。返回其他东西的挪动（rank 取最先被推到的那次），以及每本抽出的书
    * 自己挪多少（按它的第一个 key）。
    */
-  static planMany(spans: ShelfCaseSpan[], pulled: number[], reaches: number[], width: number): ShelfCaseMultiPushPlan {
+  static planMany(spans: ShelfCaseSpan[], pulled: number[], leads: number[], reaches: number[],
+    width: number): ShelfCaseMultiPushPlan {
     const result = new ShelfCaseMultiPushPlan();
     if (pulled.length === 0) return result;
     const left = spans.map((span: ShelfCaseSpan): number => span.left);
     const right = spans.map((span: ShelfCaseSpan): number => span.right);
     const offsets = spans.map((): number => 0);
     const ranks = spans.map((): number => -1);
-    const order = pulled.map((at: number, i: number): number[] => [at, reaches[i]])
+    const order = pulled.map((at: number, i: number): number[] => [at, reaches[i], leads[i]])
       .sort((a: number[], b: number[]): number => spans[a[0]].left - spans[b[0]].left);
     for (const entry of order) {
       const at = entry[0];
@@ -136,7 +137,7 @@ export class ShelfCasePushPlanner {
         others.push(moved);
         owners.push(j);
       });
-      const plan = ShelfCasePushPlanner.plan(others, index, left[at], left[at] + reach, width);
+      const plan = ShelfCasePushPlanner.plan(others, index, left[at] + entry[2], left[at] + reach, width);
       others.forEach((moved: ShelfCaseSpan, k: number): void => {
         const push = plan.pushes.get(moved.keys[0]);
         if (!push) return;

@@ -132,9 +132,24 @@ export class ShelfBook3dStage {
   static readonly FORWARD: number = 0.2;
   /** 平放的书展开后往相机方向挪的距离。 */
   static readonly LIE_FORWARD: number = 0.12;
+  /** 3D 画面的高度是书高（平放的书是书长）的几倍。 */
+  static readonly STAND_VIEW: number = 1.44;
+  static readonly LIE_VIEW: number = 2.3;
+  /** 平放的书展开到头时整本抬起多高（vp）。 */
+  static readonly LIE_LIFT: number = 10;
 
   /** 书脊宽 / 书高到这个比例算厚书，按精装搭；架上的书脊也按同一个比例画精装或平装的样子。 */
   static readonly HARDCOVER_RATIO: number = 0.24;
+
+  /** 封面图的宽高比（宽/高）太窄、太宽时收到书的样子。 */
+  static clampAspect(aspect: number): number {
+    return Math.max(0.58, Math.min(0.82, aspect));
+  }
+
+  /** 书脊往外鼓出去多少（书高为 1）；平面画法按它算书脊左边看得到的轮廓。 */
+  static spineBulge(thick: number): number {
+    return BookForm.of(thick).bulge;
+  }
 
   static isHardcover(thick: number): boolean {
     return thick >= ShelfBook3dStage.HARDCOVER_RATIO;
@@ -144,6 +159,11 @@ export class ShelfBook3dStage {
   static forwardScale(viewUnits: number): number {
     const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
     return distance / (distance - ShelfBook3dStage.FORWARD);
+  }
+
+  /** 立着的书拉近后整体放大了一圈，底边会往下多出一截：抬起同样的高度（书高为 1），书底仍然落在搁板上。 */
+  static standingLift(height: number, viewUnits: number): number {
+    return (ShelfBook3dStage.forwardScale(viewUnits) - 1) * 0.5 + 1 / height;
   }
 
   /**
@@ -235,7 +255,7 @@ export class ShelfBook3dStage {
         }
       }
       const aspect = this.image.width / this.image.height;
-      this.coverAspect = Math.max(0.58, Math.min(0.82, aspect));
+      this.coverAspect = ShelfBook3dStage.clampAspect(aspect);
       this.lying = lying;
       this.thick = thick;
       this.viewUnits = viewUnits;
@@ -347,11 +367,16 @@ export class ShelfBook3dStage {
    * 书架页按它让两侧的东西挤开。
    */
   pulledSpan(): number[] {
-    const distance = this.viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
+    return ShelfBook3dStage.standingSpan(this.thick, this.coverAspect, this.viewUnits);
+  }
+
+  /** 同 pulledSpan，不用先把书摆进场景：平面画法的书（预先抽出、固定展开）按它占一样宽的位置。 */
+  static standingSpan(thick: number, coverAspect: number, viewUnits: number): number[] {
+    const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
     const yaw = ShelfBook3dStage.TURN_TO * Math.PI / 180;
-    const form = BookForm.of(this.thick);
-    const half = this.thick / 2;
-    const points: number[][] = [[-form.bulge, 0], [0, half], [0, -half], [this.coverAspect, half], [this.coverAspect, -half]];
+    const form = BookForm.of(thick);
+    const half = thick / 2;
+    const points: number[][] = [[-form.bulge, 0], [0, half], [0, -half], [coverAspect, half], [coverAspect, -half]];
     let left = 0;
     let right = 0;
     points.forEach((point: number[]): void => {
