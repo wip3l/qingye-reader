@@ -176,7 +176,7 @@ struct BookshelfSettingsPage {
     this.itemDivider()
     SettingNavRow({
       title: '书架背景',
-      description: '默认跟随主题，也可自选图片或纯色纹理，浅色、深色分开选',
+      description: '默认跟随主题，也可自选图片或纯色纹理',
       value: this.shelfBackdropSummary(),
       showDivider: false,
       onTap: () => {
