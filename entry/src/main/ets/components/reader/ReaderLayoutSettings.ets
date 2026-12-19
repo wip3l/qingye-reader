@@ -610,7 +610,7 @@ export struct ReaderHeaderFooterEditor {
 
   @Builder
   progressBarItems() {
-    this.selectItem('进度条', '显示在页眉下方或页脚上方', ReaderInfoProgressBar.LABELS,
+    this.selectItem('进度条', '显示在页眉上方、下方或页脚上方', ReaderInfoProgressBar.LABELS,
       Math.max(0, ReaderInfoProgressBar.VALUES.indexOf(this.config().progressBar)),
       (index: number) => {
         const config = this.config();

@@ -68,15 +68,19 @@ export class ReaderInfoItem {
   }
 }
 
-/** 进度条位置。 */
+/** 进度条位置。值会写入设置并参与云同步，不能改名；旧版本不认识的值按不显示处理。 */
 export class ReaderInfoProgressBar {
   static readonly NONE: string = 'none';
+  /** 页眉文字上方。 */
+  static readonly HEADER_TOP: string = 'header_top';
+  /** 页眉文字下方。 */
   static readonly HEADER: string = 'header';
   static readonly FOOTER: string = 'footer';
   static readonly VALUES: string[] = [
-    ReaderInfoProgressBar.NONE, ReaderInfoProgressBar.HEADER, ReaderInfoProgressBar.FOOTER
+    ReaderInfoProgressBar.NONE, ReaderInfoProgressBar.HEADER_TOP, ReaderInfoProgressBar.HEADER,
+    ReaderInfoProgressBar.FOOTER
   ];
-  static readonly LABELS: string[] = ['不显示', '页眉下方', '页脚上方'];
+  static readonly LABELS: string[] = ['不显示', '页眉上方', '页眉下方', '页脚上方'];
 
   static readonly SCOPE_CHAPTER: string = 'chapter';
   static readonly SCOPE_BOOK: string = 'book';
@@ -324,9 +328,15 @@ export class ReaderInfoBarConfig {
       this.headerRight !== ReaderInfoItem.NONE;
   }
 
-  /** 页眉需要占位：有任一槽位内容，或进度条放在页眉。 */
+  /** 页眉需要占位：有任一槽位内容，或进度条放在页眉上方、下方。 */
   headerVisible(): boolean {
-    return this.headerHasContent() || this.progressBar === ReaderInfoProgressBar.HEADER;
+    return this.headerHasContent() || this.progressBar === ReaderInfoProgressBar.HEADER ||
+      this.progressBar === ReaderInfoProgressBar.HEADER_TOP;
+  }
+
+  /** 页眉分隔线：进度条在页眉下方时占着同一个位置，只画进度条；进度条在上方时两条都画。 */
+  headerDividerVisible(): boolean {
+    return this.headerDivider && this.progressBar !== ReaderInfoProgressBar.HEADER;
   }
 
   private slots(headerEnabled: boolean, footerEnabled: boolean): string[] {
@@ -351,10 +361,11 @@ export class ReaderInfoBarConfig {
     return Math.round(this.headerFontSize * 1.5);
   }
 
-  /** 页眉文字行以外的附加高度：进度条或分隔线。 */
+  /** 页眉文字行以外的附加高度：进度条与分隔线。 */
   headerExtraHeight(): number {
-    if (this.progressBar === ReaderInfoProgressBar.HEADER) return 5;
-    return this.headerDivider ? 4 : 0;
+    const progress = this.progressBar === ReaderInfoProgressBar.HEADER ||
+      this.progressBar === ReaderInfoProgressBar.HEADER_TOP;
+    return (progress ? 5 : 0) + (this.headerDividerVisible() ? 4 : 0);
   }
 
   /** 页脚文字行以外的附加高度：进度条或分隔线。 */

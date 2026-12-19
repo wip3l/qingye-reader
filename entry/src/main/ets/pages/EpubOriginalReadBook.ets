@@ -3062,6 +3062,9 @@ struct EpubOriginalReadBookPage {
   @Builder
   headerBar() {
     Column({ space: 3 }) {
+      if (this.infoBarConfig().progressBar === ReaderInfoProgressBar.HEADER_TOP) {
+        this.infoBarAccentLine(true)
+      }
       Row() {
         ReaderInfoBarRow({
           leftText: this.infoText(this.infoBarConfig().headerLeft),
@@ -3081,7 +3084,7 @@ struct EpubOriginalReadBookPage {
 
       if (this.infoBarConfig().progressBar === ReaderInfoProgressBar.HEADER) {
         this.infoBarAccentLine(true)
-      } else if (this.infoBarConfig().headerDivider) {
+      } else if (this.infoBarConfig().headerDividerVisible()) {
         this.infoBarAccentLine(false)
       }
     }

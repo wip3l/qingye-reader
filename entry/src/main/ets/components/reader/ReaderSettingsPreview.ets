@@ -293,15 +293,20 @@ export struct ReaderSettingsPreview {
   }
 
   @Builder
+  infoProgress() {
+    Stack({ alignContent: Alignment.Start }) {
+      Row().width('100%').height(2).backgroundColor(this.readerTheme.subTextColor).opacity(0.15)
+      Row().width('8.3%').height(2).backgroundColor(ThemeRuntime.accentColor(this.darkMode))
+    }
+    .width('100%')
+    .height(2)
+  }
+
+  @Builder
   infoRule(header: boolean) {
     if (this.info().progressBar === (header ? ReaderInfoProgressBar.HEADER : ReaderInfoProgressBar.FOOTER)) {
-      Stack({ alignContent: Alignment.Start }) {
-        Row().width('100%').height(2).backgroundColor(this.readerTheme.subTextColor).opacity(0.15)
-        Row().width('8.3%').height(2).backgroundColor(ThemeRuntime.accentColor(this.darkMode))
-      }
-      .width('100%')
-      .height(2)
-    } else if (header ? this.info().headerDivider : this.info().footerDivider) {
+      this.infoProgress()
+    } else if (header ? this.info().headerDividerVisible() : this.info().footerDivider) {
       Row().width('100%').height(0.5).backgroundColor(this.readerTheme.subTextColor).opacity(0.3)
     }
   }
@@ -322,6 +327,9 @@ export struct ReaderSettingsPreview {
       }
       if (this.headerVisible()) {
         Column({ space: 3 }) {
+          if (this.info().progressBar === ReaderInfoProgressBar.HEADER_TOP) {
+            this.infoProgress()
+          }
           this.infoLine(true, pageIndex)
           this.infoRule(true)
         }

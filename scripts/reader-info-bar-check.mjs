@@ -147,6 +147,27 @@ equal(base.headerLineHeight(), 18, '默认字号下页眉行高保持 18');
 equal(base.footerExtraHeight(), 0, '默认配置页脚没有附加高度');
 equal(withBar.footerExtraHeight(), 5, '页脚进度条附加高度保持 5');
 
+// 页眉上方：占高与页眉下方相同，两者切换不重新分页；分隔线只与页眉下方互斥。
+equal(Bar.LABELS.length, Bar.VALUES.length, '进度条位置的值与文字一一对应');
+equal(Bar.LABELS[Bar.VALUES.indexOf(Bar.HEADER_TOP)], '页眉上方', '页眉上方的文字');
+equal(Bar.LABELS[Bar.VALUES.indexOf(Bar.HEADER)], '页眉下方', '原有的值仍表示页眉下方');
+equal(Bar.LABELS[Bar.VALUES.indexOf(Bar.FOOTER)], '页脚上方', '原有的值仍表示页脚上方');
+const below = base.copy();
+below.progressBar = Bar.HEADER;
+const above = base.copy();
+above.progressBar = Bar.HEADER_TOP;
+equal(above.copy().progressBar, Bar.HEADER_TOP, '页眉上方保存后保留');
+equal(above.headerExtraHeight(), 5, '页眉上方附加高度 5');
+equal(above.footerExtraHeight(), 0, '页眉上方不占页脚');
+equal(above.layoutIdentity(), below.layoutIdentity(), '页眉上方与下方切换不重新分页');
+above.headerDivider = true;
+below.headerDivider = true;
+check(above.headerDividerVisible() && !below.headerDividerVisible(), '分隔线只在进度条不占下方时显示');
+equal(above.headerExtraHeight(), 9, '进度条在上方时与分隔线各占一份');
+equal(below.headerExtraHeight(), 5, '进度条在下方时分隔线不另占');
+above.headerLeft = above.headerCenter = above.headerRight = Item.NONE;
+check(above.headerVisible(), '页眉没有文字时，上方进度条仍占位');
+
 // 执行阅读页和预览的真实几何方法，覆盖安全区、负位置与正文不重叠的边界。
 function layoutMethods(file, names) {
   const source = readFileSync(new URL(`../entry/src/main/ets/pages/${file}`, import.meta.url), 'utf8');

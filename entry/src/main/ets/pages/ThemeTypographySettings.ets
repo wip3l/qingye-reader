@@ -395,6 +395,9 @@ struct ThemeTypographySettingsPage {
 
     if (this.headerVisible()) {
       Column({ space: 3 }) {
+        if (this.infoConfig().progressBar === ReaderInfoProgressBar.HEADER_TOP) {
+          this.infoAccentLine(true)
+        }
         Row() {
           ReaderInfoBarRow({
             leftText: this.infoSlotText(this.infoConfig().headerLeft, page),
@@ -414,7 +417,7 @@ struct ThemeTypographySettingsPage {
 
         if (this.infoConfig().progressBar === ReaderInfoProgressBar.HEADER) {
           this.infoAccentLine(true)
-        } else if (this.infoConfig().headerDivider) {
+        } else if (this.infoConfig().headerDividerVisible()) {
           this.infoAccentLine(false)
         }
       }

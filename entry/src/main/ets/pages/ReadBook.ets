@@ -16076,7 +16076,7 @@ struct ReadBookPage {
   }
 
   /**
-   * 页眉页脚的进度条或分隔线。idPrefix 非空时节点 id 为 `<前缀>_accent`，翻页纹理按它取位置；
+   * 页眉页脚的进度条或分隔线。idPrefix 非空时节点 id 为 `<前缀>_progress`、`<前缀>_divider`，翻页纹理按它们取位置；
    * incoming 为垫在卷页下面的目标页那份，进度按目标页算。
    */
   @Builder
@@ -16087,14 +16087,14 @@ struct ReadBookPage {
         .height(2)
         .color(this.accentColor())
         .backgroundColor(this.readerChapterTrackColor())
-        .id(idPrefix ? `${idPrefix}_accent` : '')
+        .id(idPrefix ? `${idPrefix}_progress` : '')
     } else {
       Row()
         .width('100%')
         .height(0.5)
         .backgroundColor(this.getSubTextColor())
         .opacity(0.35)
-        .id(idPrefix ? `${idPrefix}_accent` : '')
+        .id(idPrefix ? `${idPrefix}_divider` : '')
     }
   }
 
@@ -16149,6 +16149,9 @@ struct ReadBookPage {
   @Builder
   readerHeaderInfoBar(idPrefix: string, incoming: boolean) {
     Column({ space: 3 }) {
+      if (this.getReaderInfoBarConfig().progressBar === ReaderInfoProgressBar.HEADER_TOP) {
+        this.readerInfoBarAccentLine(true, idPrefix, incoming)
+      }
       Row() {
         ReaderInfoBarRow({
           leftText: this.getReaderInfoSlotText(this.getReaderInfoBarConfig().headerLeft, incoming),
@@ -16170,7 +16173,7 @@ struct ReadBookPage {
 
       if (this.getReaderInfoBarConfig().progressBar === ReaderInfoProgressBar.HEADER) {
         this.readerInfoBarAccentLine(true, idPrefix, incoming)
-      } else if (this.getReaderInfoBarConfig().headerDivider) {
+      } else if (this.getReaderInfoBarConfig().headerDividerVisible()) {
         this.readerInfoBarAccentLine(false, idPrefix, incoming)
       }
     }
@@ -30819,26 +30822,30 @@ ${leading}` : leading;
           fontSizePx, color, opacity, families));
       }
     }
-    const progress = config.progressBar === (header ? ReaderInfoProgressBar.HEADER : ReaderInfoProgressBar.FOOTER);
-    if (progress || (header ? config.headerDivider : config.footerDivider)) {
-      const rect = this.readerNodeWindowRect(`${prefix}_accent`);
+    const progress = header ? config.progressBar === ReaderInfoProgressBar.HEADER ||
+      config.progressBar === ReaderInfoProgressBar.HEADER_TOP : config.progressBar === ReaderInfoProgressBar.FOOTER;
+    if (progress) {
+      const rect = this.readerNodeWindowRect(`${prefix}_progress`);
       if (!rect) return false;
       const left = rect[0] + dx;
       const top = rect[1] + dy;
-      if (progress) {
-        // 线性 Progress：圆头轨道，按进度从左填充。
-        const radius = rect[3] / 2;
-        spec.infoRects.push(new ReaderRasterRect(left, top, left + rect[2], top + rect[3], radius,
-          this.readerChapterTrackColor(), 1));
-        const fill = rect[2] * Math.max(0, Math.min(100, this.readerInfoProgressValueOf(context))) / 100;
-        if (fill > 0.5) {
-          spec.infoRects.push(new ReaderRasterRect(left, top, left + fill, top + rect[3], radius,
-            this.accentColor(), 1));
-        }
-      } else {
-        spec.infoRects.push(new ReaderRasterRect(left, top, left + rect[2], top + rect[3], 0,
-          this.getSubTextColor(), 0.35));
+      // 线性 Progress：圆头轨道，按进度从左填充。
+      const radius = rect[3] / 2;
+      spec.infoRects.push(new ReaderRasterRect(left, top, left + rect[2], top + rect[3], radius,
+        this.readerChapterTrackColor(), 1));
+      const fill = rect[2] * Math.max(0, Math.min(100, this.readerInfoProgressValueOf(context))) / 100;
+      if (fill > 0.5) {
+        spec.infoRects.push(new ReaderRasterRect(left, top, left + fill, top + rect[3], radius,
+          this.accentColor(), 1));
       }
+    }
+    if (header ? config.headerDividerVisible() : (config.footerDivider && !progress)) {
+      const rect = this.readerNodeWindowRect(`${prefix}_divider`);
+      if (!rect) return false;
+      const left = rect[0] + dx;
+      const top = rect[1] + dy;
+      spec.infoRects.push(new ReaderRasterRect(left, top, left + rect[2], top + rect[3], 0,
+        this.getSubTextColor(), 0.35));
     }
     return true;
   }
