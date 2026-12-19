@@ -186,4 +186,32 @@ const usingCast=store.cast('voice-book');usingCast.roles[0].voice='clone:'+added
 assert.throws(()=>store.deleteSample(added.id),/人物使用/,'a voice a character speaks with cannot be deleted');
 store.deleteCast('voice-book');
 store.deleteSample(added.id);assert.equal(store.library().samples.length,0);assert.ok(removedSamples.includes(added.id),'deleting removes the sample file');
+// 换源：人物档案跟着书籍地址走，不重新识别；目标地址上已有一份时并成一份。
+const person=(id,name,extra={})=>Object.assign(new Role(),{id,name},extra);
+const castFiles=()=>store.castSummaries().map(s=>s.book).filter(b=>b.startsWith('src-')).sort().join();
+const before0=store.cast('src-a');before0.roles.push(person('lin','林晚',{gender:'female',manual:true,voice:'冰糖'}),person('shen','沈砚'));
+before0.corrections.push({key:'k1',roleId:'shen'});store.saveCast('src-a',before0,'书');
+const epoch=store.cast('src-a').epoch;
+assert.equal(store.moveCast('src-a','src-b','书'),true);
+assert.equal(castFiles(),'src-b','the old address keeps no second cast');
+assert.equal(store.cast('src-b').epoch,epoch,'saved analysis stays valid when switching back');
+assert.equal(store.cast('src-b').roles.length,3);
+// 旧地址上还在路上的识别结果写回来时，落进挪走的那份。
+const late=store.cast('src-a');late.roles.push(person('zhou','周伯'));store.saveCast('src-a',late);
+assert.equal(castFiles(),'src-b');assert.equal(store.cast('src-b').roles.length,4);
+store.moveCast('src-b','src-a');assert.equal(castFiles(),'src-a','switching back moves it back');
+assert.equal(store.cast('src-b').roles.length,4,'the reverse redirect has no loop');
+// 早先换源留下的旧档案：人物多的为底，同名并掉，撞 id 的另起 id，纠正跟着改指。
+const fresh=store.cast('src-c');fresh.roles.push(person('lin','沈砚',{castManual:true,castVoice:{kind:'local',id:'m1'}}),person('shen','赵六'));
+fresh.corrections.push({key:'k2',roleId:'lin'},{key:'k3',roleId:'shen'});store.saveCast('src-c',fresh,'书');
+assert.equal(store.adoptMovedCasts(store.castSummaries(),[['src-a','src-x']],['src-c']),false,'no switch record, no merge');
+assert.equal(store.adoptMovedCasts(store.castSummaries(),[['src-a','src-c','src-d']],['src-c','src-d']),false,'ambiguous owners are left alone');
+assert.equal(castFiles(),'src-a,src-c');
+assert.equal(store.adoptMovedCasts(store.castSummaries(),[['src-a','src-c']],['src-c']),true);
+assert.equal(castFiles(),'src-c');
+const merged=store.cast('src-c');
+assert.equal(merged.roles.map(r=>r.id+':'+r.name).join(),'narrator:旁白,lin:林晚,shen:沈砚,zhou:周伯,shen-2:赵六');
+assert.equal(merged.roles[1].voice,'冰糖');assert.equal(merged.roles[2].castVoice.id,'m1','a manual pick survives the merge');
+assert.equal(merged.corrections.map(c=>c.key+':'+c.roleId).join(),'k1:shen,k2:shen,k3:shen-2');
+store.deleteCast('src-c');assert.equal(castFiles(),'');
 console.log('MiMo voice checks passed: age-aware bounded matching, missing/unknown fallback, library CRUD, immutable role versions, reference guards, locked/manual reallocation and corrupted-file preservation.');

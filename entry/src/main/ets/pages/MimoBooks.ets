@@ -8,6 +8,7 @@ import { MimoCastSummary, MimoStore } from '../utils/mimo/MimoStore';
 import { CastVoiceStore } from '../utils/mimo/CastVoiceStore';
 import { syncSystemBars } from '../utils/SystemBars';
 import { appDb } from '../model/data/AppDatabase';
+import { ChangeSourceResultCache } from '../utils/ChangeSourceResultCache';
 
 class MimoBookItem {
   book: string = '';
@@ -39,8 +40,13 @@ struct MimoBooksPage {
     try {
       for (const book of await appDb.getAllBooks()) { urls.push(book.bookUrl); names.push(book.name); }
     } catch (_) {}
+    let works: string[][] = [];
+    try { works = await ChangeSourceResultCache.workUrls(getContext(this)); } catch (_) {}
     if (serial !== this.serial) return;
-    try { MimoStore.linkLegacyCasts(summaries, urls, names); } catch (_) {}
+    try {
+      MimoStore.linkLegacyCasts(summaries, urls, names);
+      if (MimoStore.adoptMovedCasts(summaries, works, urls)) summaries = MimoStore.castSummaries();
+    } catch (_) {}
     this.items = summaries.filter((summary: MimoCastSummary): boolean => summary.book.length > 0)
       .map((summary: MimoCastSummary): MimoBookItem => {
         const item = new MimoBookItem();

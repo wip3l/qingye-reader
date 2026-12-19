@@ -536,6 +536,40 @@ export class MimoPolicy {
     return roles.filter((role: MimoRole): boolean => !removed.has(role.id));
   }
 
+  /**
+   * 同一本书的两份人物档案并成一份（换源前后各识别过一套）：others 里同名的并进 roles 已有的人，其余的补进来。
+   * roles 里的人 id 不变；用户在 others 里手动选过的音色、声音，roles 里没手动选过时沿用。
+   * 返回 others 的旧 id → 合并后的 id，纠正等引用按它改指。
+   */
+  static mergeRoles(roles: MimoRole[], others: MimoRole[], limit: number = 200): Map<string, string> {
+    const ids: Map<string, string> = new Map<string, string>([['narrator', 'narrator']]);
+    for (const other of others) {
+      const narrator = other.id === 'narrator';
+      const same = narrator ? roles.find((role: MimoRole): boolean => role.id === 'narrator') :
+        MimoPolicy.sameNamed(roles, other.name, other.aliases);
+      if (same) {
+        if ((other.manual || other.locked) && !same.manual && !same.locked) {
+          same.voice = other.voice; same.preset = other.preset; same.manual = other.manual; same.locked = other.locked;
+        }
+        if (other.castManual && !same.castManual) { same.castVoice = other.castVoice; same.castManual = true; }
+        if (narrator) continue;
+        MimoPolicy.mergeRole(same, other);
+        ids.set(other.id, same.id);
+        continue;
+      }
+      if (narrator || roles.length >= limit) continue;
+      // 两份档案的 id 各由模型起，同一个 id 可能是两个人：撞上时换一个，免得认错。
+      const from = other.id;
+      let id = from;
+      for (let serial = 2; MimoPolicy.resolveRoleId(roles, id) !== id ||
+        roles.some((role: MimoRole): boolean => role.id === id); serial++) id = `${from}-${serial}`;
+      other.id = id;
+      ids.set(from, id);
+      roles.push(other);
+    }
+    return ids;
+  }
+
   private static readonly MALE_CUE: RegExp = /他|男|先生|少爷|公子|王子|国王|丈夫|父|爸|哥|弟|兄|叔|伯|爷|老头|小伙/;
   private static readonly FEMALE_CUE: RegExp = /她|女|姑娘|小姐|公主|夫人|太太|妻|母|妈|姐|妹|娘|婆|奶|阿姨/;
 

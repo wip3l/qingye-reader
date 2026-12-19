@@ -687,9 +687,85 @@ export class MimoStore {
     md.updateSync({ data: new util.TextEncoder().encodeInto(value) });
     return Array.from(md.digestSync().data).map((b: number): string => b.toString(16).padStart(2, '0')).join('');
   }
-  static cast(book: string): MimoBookCast {
+  /** 换源后的书籍地址：旧地址 → 新地址，只在本次运行内有效。 */
+  private static movedCasts: Map<string, string> = new Map<string, string>();
+  /** 换源时旧地址的朗读可能还有识别请求在路上，它回来后要写进挪走的那份，不能在旧地址上又建一份。 */
+  private static castBook(book: string): string {
+    return MimoStore.movedCasts.get(book) || book;
+  }
+  private static castPath(book: string): string {
+    return MimoStore.root() + '/cast_' + MimoStore.hash(book) + '.json';
+  }
+  /**
+   * 换源后调用：人物档案按书籍地址存，把它挪到新地址。新地址上已有一份时（以前在那个书源识别过）并成一份，
+   * 以人物多的为底，读得久、用户听惯的音色不变。返回是否挪了。
+   */
+  static moveCast(previous: string, to: string, bookName: string = ''): boolean {
+    if (!previous || !to || previous === to) return false;
+    MimoStore.movedCasts.delete(to);
+    const from = MimoStore.castBook(previous);
+    if (from === to) return false;
+    // 之前挪到 from 的地址一并改指 to，不留两跳。
+    MimoStore.movedCasts.forEach((target: string, source: string): void => {
+      if (target === from) MimoStore.movedCasts.set(source, to);
+    });
+    const source = MimoStore.castPath(from);
+    const moved = fs.accessSync(source);
+    if (moved) {
+      let cast = MimoStore.cast(from);
+      if (fs.accessSync(MimoStore.castPath(to))) {
+        const existing = MimoStore.cast(to);
+        const larger = existing.roles.length > cast.roles.length;
+        cast = larger ? MimoStore.mergeCast(existing, cast) : MimoStore.mergeCast(cast, existing);
+      }
+      MimoStore.saveCast(to, cast, bookName);
+      try { fs.unlinkSync(source); } catch (_) {}
+    }
+    MimoStore.movedCasts.set(from, to);
+    if (AppStorage.get<string>('mimoReadingBook') === from) AppStorage.setOrCreate('mimoReadingBook', to);
+    return moved;
+  }
+  private static mergeCast(base: MimoBookCast, other: MimoBookCast): MimoBookCast {
+    const ids = MimoPolicy.mergeRoles(base.roles, other.roles);
+    for (const correction of other.corrections) {
+      const roleId = ids.get(correction.roleId);
+      if (!roleId || base.corrections.some((item: MimoCorrection): boolean => item.key === correction.key)) continue;
+      correction.roleId = roleId;
+      base.corrections.push(correction);
+    }
+    if (!base.schemeId) base.schemeId = other.schemeId;
+    if (base.assignmentEnabled === undefined) base.assignmentEnabled = other.assignmentEnabled;
+    if (!base.castSchemeId) base.castSchemeId = other.castSchemeId;
+    if (base.nameStyleOn === undefined) base.nameStyleOn = other.nameStyleOn;
+    if (!base.nameRule) base.nameRule = other.nameRule;
+    if (!base.nameColorMode) base.nameColorMode = other.nameColorMode;
+    return base;
+  }
+  /**
+   * 已不在书架的档案，若换源记录表明它和书架上某一本是同一本书，并到那本上。
+   * works 每项是同一作品用过的书籍地址；对得上书架上不止一本时不动。返回是否并过。
+   */
+  static adoptMovedCasts(summaries: MimoCastSummary[], works: string[][], shelf: string[]): boolean {
+    const onShelf = new Set<string>(shelf);
+    let adopted = false;
+    for (const summary of summaries) {
+      if (!summary.book || onShelf.has(summary.book)) continue;
+      const owners = new Set<string>();
+      for (const urls of works) {
+        if (!urls.includes(summary.book)) continue;
+        for (const url of urls) if (onShelf.has(url)) owners.add(url);
+      }
+      if (owners.size !== 1) continue;
+      try {
+        if (MimoStore.moveCast(summary.book, Array.from(owners)[0])) adopted = true;
+      } catch (_) { /* 这份没并成，原档案还在，下次打开列表再试。 */ }
+    }
+    return adopted;
+  }
+  static cast(bookUrl: string): MimoBookCast {
+    const book = MimoStore.castBook(bookUrl);
     try {
-      const path = MimoStore.root() + '/cast_' + MimoStore.hash(book) + '.json';
+      const path = MimoStore.castPath(book);
       const cast = JSON.parse(fs.readTextSync(path)) as MimoBookCast;
       if (Array.isArray(cast.roles) && cast.roles.length > 0 && Array.isArray(cast.corrections)) {
         cast.schemeId = typeof cast.schemeId === 'string' ? cast.schemeId : '';
@@ -708,18 +784,19 @@ export class MimoStore {
     MimoVoicePolicy.bind(cast.roles[0], MimoStore.library().defaultPreset);
     return cast;
   }
-  static saveCast(book: string, cast: MimoBookCast, bookName: string = ''): void {
+  static saveCast(bookUrl: string, cast: MimoBookCast, bookName: string = ''): void {
+    const book = MimoStore.castBook(bookUrl);
     cast.revision++;
     cast.book = book;
     if (bookName) cast.bookName = bookName;
     cast.updatedAt = Date.now();
     if (!cast.epoch) cast.epoch = cast.updatedAt;
-    MimoStore.write(MimoStore.root() + '/cast_' + MimoStore.hash(book) + '.json', JSON.stringify(cast));
+    MimoStore.write(MimoStore.castPath(book), JSON.stringify(cast));
     MimoStore.voiceRevision++;
     MimoStore.publish();
   }
   static deleteCast(book: string): void {
-    try { fs.unlinkSync(MimoStore.root() + '/cast_' + MimoStore.hash(book) + '.json'); } catch (_) {}
+    try { fs.unlinkSync(MimoStore.castPath(MimoStore.castBook(book))); } catch (_) {}
     MimoStore.voiceRevision++; MimoStore.publish();
   }
   /** Every saved cast, newest first. */

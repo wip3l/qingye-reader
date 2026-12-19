@@ -88,6 +88,7 @@ function harness(disk = new Map()) {
     BookIdentity: { keyOfUrl: (url, origin) => origin + '|' + url, keyOfSearchBook: b => b.origin + '|' + b.bookUrl },
     SearchChineseScriptRuntime: { forSearch: async () => null, saveHints: async () => {}, ready: () => null, enabled: () => true },
     HdsFeedback: { showToast: text => events.push(text) },
+    MimoStore: { moveCast: (from, to) => { events.push('cast-move'); return from !== to; } },
     BookMarkService: { carryOverOnSourceSwitch: async (from, to) => { events.push('mark-carry'); return from !== to; } }
   });
   function load(path, name, component = false) {

@@ -125,6 +125,14 @@ export class ChangeSourceResultCache {
     ChangeSourceResultCache.merge(context, key, [ChangeSourceResultCache.fromBook(book)], false);
   }
 
+  /** 换源记录里每部作品用过的书籍地址，一部一组。 */
+  static async workUrls(context: Context): Promise<string[][]> {
+    await ChangeSourceResultCache.initialize(context);
+    return ChangeSourceResultCache.entries.map((entry: ChangeSourceCacheEntry): string[] =>
+      entry.aliases.map((alias: string): string => alias.split('\n').slice(2).join('\n'))
+        .filter((url: string): boolean => url.length > 0));
+  }
+
   private static bind(entry: ChangeSourceCacheEntry, book: Book): void {
     const alias = ChangeSourceResultCache.bookAlias(book);
     entry.aliases = [alias].concat(entry.aliases.filter((value: string): boolean => value !== alias)).slice(0, 100);
