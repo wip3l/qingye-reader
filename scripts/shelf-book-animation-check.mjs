@@ -452,4 +452,47 @@ assert.equal(paginations, 2, 'outside the animation the repagination runs on the
 safeArea.shelfOpenAnimating = true; safeArea.shelfOpenEndsAt = now + 500;
 safeArea.applyReaderStatusBarSafeHeight(36); safeArea.readerEntryAlive = false; advance(600);
 assert.equal(paginations, 2, 'a page that is already gone does not repaginate');
+// 书柜里预先抽出的书靠近层端时整本往里挪，量到的是挪之前的位置，伸出屏幕也不能当成看不见：真正的位置另算，算完再判断。
+const bookcaseSource = read('components/home/BookshelfPage.ets');
+vm.runInContext(`var window = { findWindow: () => ({ getWindowProperties: () => ({ windowRect: { width: 1140, height: 2442 } }) }) };`, context);
+const openingBoundsOf = (prePulled, landingX) => {
+  const shelf = hostFor(bookcaseSource, ['measureShelfOpeningBounds', 'applyShelfCaseOpeningBounds']);
+  Object.assign(shelf, {
+    bookshelfLayoutMode: 'bookcase', bookshelfTileCoverFrame: true, shelfCase3dUrl: '', shelfCasePulledUrl: '', shelfCaseFace: 0,
+    getUIContext: () => ({ getWindowName: () => '', px2vp: n => n, vp2px: n => n }),
+    shelfPageKey: () => 'all', shelfCoverScope: (_key, latest) => (latest ? 'latest' : 'page'),
+    shelfCoverRect: (_ui, _book, scope) => (scope === 'page' ?
+      { windowOffset: { x: 978, y: 1159 }, size: { width: 212, height: 353 } } : undefined),
+    shelfCasePrePulled: () => prePulled, isBookcaseLayout: () => true, shelfCoverCropsImage: () => true,
+    applyShelfOpeningCoverLanding() {},
+    shelfCasePrePulledLanding(_book, opening) { opening.turned = true; opening.boundsX = landingX; }
+  });
+  const opening = { boundsX: 0, boundsY: 0, boundsWidth: 0, boundsHeight: 0, windowWidth: 0, windowHeight: 0 };
+  shelf.measureShelfOpeningBounds({ bookUrl: 'a' }, opening, 880, 1330);
+  shelf.applyShelfCaseOpeningBounds({ bookUrl: 'a' }, opening);
+  return opening;
+};
+const landed = openingBoundsOf(true, 798);
+assert.equal(landed.boundsX, 798, 'a pulled book that moved away from the shelf edge opens from where it is drawn');
+assert.equal(landed.boundsWidth, 212);
+assert.equal(openingBoundsOf(true, 978).boundsWidth, 0, 'a landing that is still off screen falls back');
+assert.equal(openingBoundsOf(false, 798).boundsWidth, 0, 'an ordinary cover off screen still falls back');
+
+// 没有放大动画时“直接转场”的标记要留到转场取过之后：一进来就撤，整页会按默认转场滑进来。
+for (const page of ['EpubOriginalReadBook', 'PdfReadBook']) {
+  const source = read(`pages/${page}.ets`);
+  assert.match(source, /if \(!this\.shelfOpenAnimating\) this\.clearDirectTransitionLater\(\);/, `${page}: flag outlives the entrance`);
+  const host = hostFor(source, ['clearDirectTransitionLater']);
+  host.closing = false;
+  storage.set('shelfReaderDirectTransition', true);
+  host.clearDirectTransitionLater();
+  advance(500);
+  assert.equal(storage.get('shelfReaderDirectTransition'), true, `${page}: kept while the transition runs`);
+  advance(100);
+  assert.equal(storage.get('shelfReaderDirectTransition'), false, `${page}: cleared afterwards`);
+  storage.set('shelfReaderDirectTransition', true);
+  host.clearDirectTransitionLater(); host.closing = true; advance(600);
+  assert.equal(storage.get('shelfReaderDirectTransition'), true, `${page}: a page already closing keeps its own flag`);
+}
+
 console.log('PASS shelf animation: real finish callback, high-refresh request, stable return target and deferred/coalesced refresh');

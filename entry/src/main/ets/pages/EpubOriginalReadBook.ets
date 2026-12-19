@@ -613,6 +613,7 @@ struct EpubOriginalReadBookPage {
   private shelfOpenAnimating: boolean = false;
   private shelfOpenStarted: boolean = false;
   private shelfOpenStartTimer: number = -1;
+  private directTransitionTimer: number = -1;
   /**
    * 上次关书那一页的图（归 ReaderOpenSnapshotStore 所有，这里不释放）：第一帧盖在正文位置、立刻开始翻开，
    * 正文就绪时比对渲染身份，相同就在下一帧撤掉（像素一致，看不出换），不同立即撤掉；最多盖 4 秒。
@@ -684,7 +685,7 @@ struct EpubOriginalReadBookPage {
     this.prepareShelfOpening();
     this.takeShelfOpeningBackdrop();
     this.takeShelfOpeningPageSnapshot();
-    if (!this.shelfOpenAnimating) AppStorage.setOrCreate('shelfReaderDirectTransition', false);
+    if (!this.shelfOpenAnimating) this.clearDirectTransitionLater();
     // 先认领后台朗读再挂进度：后台看到有页面打开同一本书时，认领过的不会自己停下。
     this.adoptReadAloud = EpubOriginalReadAloud.detachedFor(this.bookUrl);
     this.adoptReadAloud?.claim();
@@ -742,6 +743,10 @@ struct EpubOriginalReadBookPage {
     if (this.preloadTimer >= 0) clearTimeout(this.preloadTimer);
     if (this.spinnerTimer >= 0) clearTimeout(this.spinnerTimer);
     if (this.prewarmTimer >= 0) clearTimeout(this.prewarmTimer);
+    if (this.directTransitionTimer >= 0) {
+      clearTimeout(this.directTransitionTimer);
+      AppStorage.setOrCreate<boolean>('shelfReaderDirectTransition', false);
+    }
     if (this.bookOrbitCapsuleTimer >= 0) clearTimeout(this.bookOrbitCapsuleTimer);
     this.infoBarClock?.stop();
     // 还在朗读就交给后台接着念（换读应用排版正文），否则停掉释放。要在作废换章等待之前交接，
@@ -4138,6 +4143,17 @@ struct EpubOriginalReadBookPage {
       PageTransitionEnter({ type: RouteType.Push, duration: 0 })
       PageTransitionExit({ type: RouteType.Pop, duration: 0 })
     }
+  }
+
+  /**
+   * 没有放大动画时（量不到封面位置、关了开书动画）撤掉“直接转场”的标记。首页和这一页的转场要到首帧画出时才取它，
+   * 一进来就撤会按默认转场整页滑进来；等转场取过再撤。
+   */
+  private clearDirectTransitionLater(): void {
+    this.directTransitionTimer = setTimeout((): void => {
+      this.directTransitionTimer = -1;
+      if (!this.closing) AppStorage.setOrCreate<boolean>('shelfReaderDirectTransition', false);
+    }, SHELF_COVER_OPEN_DURATION + 100);
   }
 
   private prepareShelfOpening(): void {

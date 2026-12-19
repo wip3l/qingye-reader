@@ -10510,6 +10510,10 @@ export struct BookshelfPage {
     if (opening.boundsWidth > 0 && opening.boundsHeight > 0 && this.shelfCasePulledUrl !== book.bookUrl &&
       this.shelfCasePrePulled(book, this.shelfPageKey())) {
       this.shelfCasePrePulledLanding(book, opening);
+      if (opening.boundsX < 0 || opening.boundsX + opening.boundsWidth > opening.windowWidth + 1) {
+        opening.boundsWidth = 0;
+        opening.boundsHeight = 0;
+      }
       return;
     }
     if (opening.boundsWidth <= 0 || opening.boundsHeight <= 0 || this.shelfCasePulledUrl === book.bookUrl) {
@@ -13757,8 +13761,11 @@ export struct BookshelfPage {
         const y = rect.windowOffset.y;
         const width = rect.size.width;
         const height = rect.size.height;
-        if (width <= 0 || height <= 0 || x < 0 || y < 0 || width >= windowRect.width || height >= windowRect.height ||
-          x + width > windowRect.width + 1 || y + height > windowRect.height + 1) {
+        // 预先抽出的书靠近层端时整本往里挪，量到的是挪之前的位置，可能伸出屏幕；真正的位置由
+        // shelfCasePrePulledLanding 另算，算完再看在不在屏幕内（见 applyShelfCaseOpeningBounds）。
+        const shifted = !latest && this.isBookcaseLayout() && this.shelfCasePrePulled(book, pageKey);
+        if (width <= 0 || height <= 0 || y < 0 || width >= windowRect.width || height >= windowRect.height ||
+          y + height > windowRect.height + 1 || (!shifted && (x < 0 || x + width > windowRect.width + 1))) {
           continue;
         }
         const touched = touchPxX >= x && touchPxX <= x + width && touchPxY >= y && touchPxY <= y + height;

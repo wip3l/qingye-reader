@@ -230,6 +230,7 @@ struct PdfReadBookPage {
   private shelfOpenAnimating: boolean = false;
   private shelfOpenStarted: boolean = false;
   private shelfOpenStartTimer: number = -1;
+  private directTransitionTimer: number = -1;
   /**
    * 上次关书那一页的图（归 ReaderOpenSnapshotStore 所有，这里不释放）：第一帧盖在正文位置、立刻开始翻开，
    * 正文就绪时比对渲染身份，相同就在下一帧撤掉（像素一致，看不出换），不同立即撤掉；最多盖 4 秒。
@@ -264,7 +265,7 @@ struct PdfReadBookPage {
     this.prepareShelfOpening();
     this.takeShelfOpeningBackdrop();
     this.takeShelfOpeningPageSnapshot();
-    if (!this.shelfOpenAnimating) AppStorage.setOrCreate('shelfReaderDirectTransition', false);
+    if (!this.shelfOpenAnimating) this.clearDirectTransitionLater();
     ReaderProgressCheckpoint.attach(this.owner, (): Promise<void> => this.saveProgress(), (): string => this.bookUrl);
     // 按键翻页、翻页震感按阅读类型存；直接从书架打开时普通阅读页还没读过。
     ReaderInputScopes.load(this.getUIContext().getHostContext() as Context);
@@ -315,6 +316,10 @@ struct PdfReadBookPage {
     if (this.watchRemoteHost) WatchRemoteBridge.detach(this.watchRemoteHost);
     this.infoClock?.stop();
     if (this.prewarmTimer >= 0) clearTimeout(this.prewarmTimer);
+    if (this.directTransitionTimer >= 0) {
+      clearTimeout(this.directTransitionTimer);
+      AppStorage.setOrCreate<boolean>('shelfReaderDirectTransition', false);
+    }
     this.screenTimeout.release(this.getUIContext().getHostContext());
     this.dropShelfOpeningPageSnapshot();
     const closeBackdrop = this.shelfMotionBackdrop;
@@ -782,6 +787,17 @@ struct PdfReadBookPage {
   }
 
   /** First frame: the whole page scaled onto the shelf cover, the cover drawn on top, no shared id yet. */
+  /**
+   * 没有放大动画时（量不到封面位置、关了开书动画）撤掉“直接转场”的标记。首页和这一页的转场要到首帧画出时才取它，
+   * 一进来就撤会按默认转场整页滑进来；等转场取过再撤。
+   */
+  private clearDirectTransitionLater(): void {
+    this.directTransitionTimer = setTimeout((): void => {
+      this.directTransitionTimer = -1;
+      if (!this.closing) AppStorage.setOrCreate<boolean>('shelfReaderDirectTransition', false);
+    }, SHELF_COVER_OPEN_DURATION + 100);
+  }
+
   private prepareShelfOpening(): void {
     const cover = this.shelfOpeningCover;
     if (!this.openedWithShelfAnimation || !cover || cover.boundsWidth <= 0 || cover.boundsHeight <= 0 ||
