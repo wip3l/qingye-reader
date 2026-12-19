@@ -1979,15 +1979,26 @@ struct ThemeSettingsPage {
     .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
   }
 
+  /** 一段方案的小标题；没有置顶时，其他段按当前搜索、筛选起名。 */
+  schemeSectionText(pinned: boolean): string {
+    const pins = this.schemeOrganizing ? this.schemeOrderPinned.length : this.schemeListCount(true);
+    if (pinned) return `置顶 · ${pins}`;
+    const rest = this.schemeOrganizing ? this.schemeOrderRest.length : this.schemeListCount(false);
+    if (pins > 0) return `其他方案 · ${rest}`;
+    if (this.schemeQuery.trim()) return `搜索结果 · ${rest}`;
+    return `${this.schemeFilterLabel(this.schemeFilter)}方案 · ${rest}`;
+  }
+
+  /** 文字在里面现算：按值传进来的标题和套数不会跟着删除、筛选刷新。 */
   @Builder
-  schemeSectionLabel(label: string, count: number, pinned: boolean) {
+  schemeSectionLabel(pinned: boolean) {
     Row({ space: AppSpacing.XS }) {
       if (pinned) {
         SymbolGlyph($r('sys.symbol.pin'))
           .fontSize(12)
           .fontColor([SCHEME_PIN_COLOR])
       }
-      Text(`${label} · ${count}`)
+      Text(this.schemeSectionText(pinned))
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor())
     }
@@ -2013,7 +2024,7 @@ struct ThemeSettingsPage {
           this.schemeEmptyHint()
         }
         if (this.schemeListCount(true) > 0) {
-          this.schemeSectionLabel('置顶', this.schemeListCount(true), true)
+          this.schemeSectionLabel(true)
           List() {
             ForEach(this.schemeListEntries(true), (entry: ThemeListEntry, index: number) => {
               this.swipeThemeItem(entry, 'scheme-list', '我的方案', index > 0)
@@ -2022,8 +2033,7 @@ struct ThemeSettingsPage {
           .themeCardList(this.cardColor())
         }
         if (this.schemeListCount(false) > 0) {
-          this.schemeSectionLabel(this.schemeListCount(true) > 0 ? '其他方案' : '全部方案',
-            this.schemeListCount(false), false)
+          this.schemeSectionLabel(false)
           List() {
             ForEach(this.schemeListEntries(false), (entry: ThemeListEntry, index: number) => {
               this.swipeThemeItem(entry, 'scheme-list', '我的方案', index > 0)
@@ -2074,7 +2084,7 @@ struct ThemeSettingsPage {
       }
       if (this.schemeOrderPinned.length > 0) {
         ListItem() {
-          this.schemeSectionLabel('置顶', this.schemeOrderPinned.length, true)
+          this.schemeSectionLabel(true)
         }
         ForEach(this.schemeOrderPinned, (schemeId: string) => {
           ListItem() {
@@ -2090,8 +2100,7 @@ struct ThemeSettingsPage {
       }
       if (this.schemeOrderRest.length > 0) {
         ListItem() {
-          this.schemeSectionLabel(this.schemeOrderPinned.length > 0 ? '其他方案' : '全部方案',
-            this.schemeOrderRest.length, false)
+          this.schemeSectionLabel(false)
         }
         ForEach(this.schemeOrderRest, (schemeId: string) => {
           ListItem() {
