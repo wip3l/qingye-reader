@@ -365,7 +365,8 @@ const READER_IDLE_PAGINATION_GAP_MS = 16;
 // 开书排到存档位置时同步排版的每批上限，批与批之间让出一次。
 const READER_RESTORE_SYNC_BURST_MS = 96;
 // 恢复期两批之间的间隔不能是 0：同步排版一路没有原生回调，0ms 定时器在同一轮定时器处理里就会再次到期，
-// 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。至少 1ms 才真正交还主线程。
+// 整个恢复连成一个任务出不了事件循环（深位置排几百页时主线程卡死被系统杀掉）。一批排得比间隔久时几毫秒
+// 同样会连起来，所以每批开头另用 ReaderV2Paginator.yieldToEventLoop 真正交还主线程。
 const READER_RESTORE_BATCH_GAP_MS = 4;
 // 快速跳转排目标章时同步排版的每批上限：菜单还开着，比开书恢复短一些，转圈动画最多掉两三帧。
 const READER_QUICK_JUMP_SYNC_BURST_MS = 48;
@@ -15719,6 +15720,8 @@ struct ReadBookPage {
         if (!valid()) return false;
         if (Date.now() > deadline) throw new Error('章节排版超时');
         // 同步排版连排一批再让出：异步排版每段要等一次原生回调，再加每页歇一帧，几百页的长章要等好几秒。
+        await ReaderV2Paginator.yieldToEventLoop();
+        if (!valid()) return false;
         const burstStartedAt = Date.now();
         let progressed = false;
         do {
@@ -28483,6 +28486,11 @@ ${leading}` : leading;
         return;
       }
       try {
+        // 恢复期同步排版没有原生回调，每批先真正交还一次主线程（见 yieldToEventLoop）。
+        if (!this.readerInitialPageReady && result.v2Session && !this.shelfOpenAnimating) {
+          await ReaderV2Paginator.yieldToEventLoop();
+          if (!isCurrent()) { releaseOwner(); return; }
+        }
         const batchStartedAt = Date.now();
         if (!this.readerInitialPageReady) {
           // A saved page/offset is still waiting: measure in bursts instead of the idle cadence, so deep

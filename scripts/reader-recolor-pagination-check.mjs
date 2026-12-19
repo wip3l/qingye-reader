@@ -175,7 +175,34 @@ try {
   const otherText = Paginator.start(Parser.parse(`${source}\n　　多一段。`, 0, '标题'), snapshotOf(0xFFE6E6E6));
   assert.equal(Paginator.adoptPages(otherText, paginateAll(snapshotOf(0xFF202124))), false, '正文不同不沿用');
 
-  console.log('PASS: page cursors, recolor in any order matches a full re-pagination, title pages, ' +
+  // 开书恢复、快速跳转用同步排版：一页只排一遍（页底对齐最多再试两遍），不能每排好一段就从页首重来。
+  // 重来的写法在段评多又要描边的页上一页占主线程三秒，连着几批就被系统判为卡死。
+  const synced = Paginator.start(Parser.parse(source, 0, '标题'), snapshotOf(0xFF202124));
+  const layoutPage = Paginator.layoutPage;
+  let passes = 0, mostPasses = 0;
+  Paginator.layoutPage = function (...args) { passes++; return layoutPage.apply(this, args); };
+  try {
+    while (!synced.pageSet.complete) {
+      passes = 0;
+      assert.equal(await Paginator.appendPageAsync(synced, () => true, null, true), 1);
+      mostPasses = Math.max(mostPasses, passes);
+    }
+    const recolored = Paginator.start(Parser.parse(source, 0, '标题'), snapshotOf(0xFFE6E6E6));
+    assert.equal(Paginator.adoptPages(recolored, synced), true);
+    for (let index = 0; index < recolored.pageSet.pages.length; index++) {
+      passes = 0;
+      assert.equal(await Paginator.recolorPageAsync(recolored, index, () => true, true), true);
+      mostPasses = Math.max(mostPasses, passes);
+    }
+  } finally {
+    Paginator.layoutPage = layoutPage;
+  }
+  assert.ok(mostPasses <= 3, `同步排版一页最多排三遍，实际 ${mostPasses} 遍`);
+  const expected = paginateAll(snapshotOf(0xFF202124));
+  assert.deepEqual(bounds(synced.pageSet.pages), bounds(expected.pageSet.pages), '同步排版断页一致');
+  assert.deepEqual(synced.pageSet.pages.map(geometry), expected.pageSet.pages.map(geometry), '同步排版位置一致');
+
+  console.log('PASS: synchronous pages are laid out without replays, page cursors, recolor in any order matches a full re-pagination, title pages, ' +
     'geometry change detected, incomplete or different text rejected');
 } finally {
   modules.cleanup();

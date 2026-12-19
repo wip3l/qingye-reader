@@ -18,7 +18,7 @@ import { ReaderCommentBubbleSize } from './ReaderCommentBubbleSize';
 import { ReaderCommentBubblePainter } from './ReaderCommentBubble';
 import { ReaderMixedPageLayout } from './ReaderMixedPageLayout';
 import { ReaderFontWeight } from './ReaderFontWeight';
-import { ReaderFontStroke } from './ReaderFontStroke';
+import { ReaderFontStroke, ReaderFontStrokeRun } from './ReaderFontStroke';
 import { ReaderPunctuationSqueeze } from './ReaderPunctuationSqueeze';
 import { ReaderPunctuationMetrics } from './ReaderPunctuationMetrics';
 import { ReaderFrontPage } from './ReaderFrontPage';
@@ -233,6 +233,26 @@ class ReaderV2ParagraphCache {
   ready: Map<string, graphicsText.Paragraph> = new Map<string, graphicsText.Paragraph>();
   measurements: Map<graphicsText.Paragraph, ReaderV2MeasuredBlock> =
     new Map<graphicsText.Paragraph, ReaderV2MeasuredBlock>();
+  /** 描边字形和整段行度量只取决于段落本身；异步排版每等到一段就从页首重来一遍，已算过的直接沿用。 */
+  strokes: Map<graphicsText.Paragraph, ReaderFontStrokeRun[]> = new Map<graphicsText.Paragraph, ReaderFontStrokeRun[]>();
+  lineMetrics: Map<graphicsText.Paragraph, graphicsText.LineMetrics[]> =
+    new Map<graphicsText.Paragraph, graphicsText.LineMetrics[]>();
+  /**
+   * 段落当场 layoutSync，一页一遍排完。不能用“抛出待排段落、排好再从页首重来”那一套：一页有几十个段落
+   * （正文、描边、页底对齐重排各一份）时重来几十遍，段评多又要描边的页一页就占主线程三秒。
+   */
+  sync: boolean;
+
+  constructor(sync: boolean = false) {
+    this.sync = sync;
+  }
+
+  clear(): void {
+    this.ready.clear();
+    this.measurements.clear();
+    this.strokes.clear();
+    this.lineMetrics.clear();
+  }
 }
 
 /** Retains the page cursor and native paragraphs across asynchronous layout transactions. */
@@ -391,7 +411,7 @@ export class ReaderV2Paginator {
     const pageIndex = session.pageIndex;
     const measuredBlock = session.measuredBlock;
     const dropPart = session.dropPart;
-    const cache = new ReaderV2ParagraphCache();
+    const cache = new ReaderV2ParagraphCache(syncLayout);
     session.paragraphCache = cache;
     const restore = (): void => {
       session.blockIndex = blockIndex;
@@ -417,8 +437,7 @@ export class ReaderV2Paginator {
           restore();
           if (!(error instanceof ReaderV2PendingLayout)) throw error as Error;
           const pending = error as ReaderV2PendingLayout;
-          if (syncLayout) pending.paragraph.layoutSync(pending.width);
-          else await pending.paragraph.layout(pending.width);
+          await pending.paragraph.layout(pending.width);
           if (!session.cancelled && isCurrent()) cache.ready.set(pending.key, pending.paragraph);
         }
       }
@@ -426,8 +445,25 @@ export class ReaderV2Paginator {
       return 0;
     } finally {
       session.paragraphCache = null;
-      cache.ready.clear();
-      cache.measurements.clear();
+      cache.clear();
+    }
+  }
+
+  /**
+   * 真正交还一次主线程：等一个极小段落的异步排版回调。它由系统事件队列派发，当前这个定时器任务必须先结束；
+   * 只靠 setTimeout 不行，一批排得比间隔久时，下一批会在同一轮定时器处理里接着到期，连成一个任务被系统判为卡死。
+   */
+  static async yieldToEventLoop(): Promise<void> {
+    try {
+      const style: graphicsText.TextStyle = { fontSize: 12 };
+      const builder = new graphicsText.ParagraphBuilder({ textStyle: style },
+        graphicsText.FontCollection.getGlobalInstance());
+      builder.pushStyle(style);
+      builder.addText('国');
+      builder.popStyle();
+      await builder.build().layout(100);
+    } catch (_) {
+      // 让出失败不影响排版，照常接着排。
     }
   }
 
@@ -485,7 +521,7 @@ export class ReaderV2Paginator {
     const saved = ReaderV2PageCursor.capture(session.blockIndex, session.lineIndex, session.dropPart,
       session.pageIndex, session.frontDone);
     const savedMeasured = session.measuredBlock;
-    const cache = new ReaderV2ParagraphCache();
+    const cache = new ReaderV2ParagraphCache(syncLayout);
     try {
       while (!session.cancelled && isCurrent()) {
         session.blockIndex = cursor.blockIndex;
@@ -503,8 +539,7 @@ export class ReaderV2Paginator {
           if (!(error instanceof ReaderV2PendingLayout)) throw error as Error;
           const pending = error as ReaderV2PendingLayout;
           session.paragraphCache = null;
-          if (syncLayout) pending.paragraph.layoutSync(pending.width);
-          else await pending.paragraph.layout(pending.width);
+          await pending.paragraph.layout(pending.width);
           if (!session.cancelled && isCurrent()) cache.ready.set(pending.key, pending.paragraph);
           continue;
         }
@@ -528,8 +563,7 @@ export class ReaderV2Paginator {
       session.pageIndex = saved.pageIndex;
       session.frontDone = saved.frontDone;
       session.measuredBlock = savedMeasured;
-      cache.ready.clear();
-      cache.measurements.clear();
+      cache.clear();
     }
   }
 
@@ -1038,7 +1072,8 @@ export class ReaderV2Paginator {
         }
         fragmentActionStarts.push(page.actions.length);
         page.fragments.push(fragment);
-        ReaderV2Paginator.appendActionAreas(page, fragment, session.document.actions, session.snapshot);
+        ReaderV2Paginator.appendActionAreas(page, fragment, session.document.actions, session.snapshot,
+          session.paragraphCache);
         if (!hasContent) page.displayStart = fragment.displayStart;
         page.displayEnd = fragment.displayEnd;
         hasContent = true;
@@ -1408,8 +1443,9 @@ export class ReaderV2Paginator {
     ReaderV2Paginator.onWorkMeasured?.('paragraph-build', Date.now() - startedAt);
     const layoutWidth = Math.max(1, width - ReaderV2Paginator.titleLeadReserve(document, block, snapshot, width) -
       ReaderV2Paginator.titleDecorationInset(block, regexStyles, width) * 2);
-    if (paragraphCache) throw new ReaderV2PendingLayout(cacheKey, paragraph, layoutWidth);
+    if (paragraphCache && !paragraphCache.sync) throw new ReaderV2PendingLayout(cacheKey, paragraph, layoutWidth);
     paragraph.layoutSync(layoutWidth);
+    paragraphCache?.ready.set(cacheKey, paragraph);
     return paragraph;
   }
 
@@ -2062,11 +2098,13 @@ export class ReaderV2Paginator {
     if (needsOutline) {
       const outline = ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
         sliceStart, sliceEnd, true, paragraphCache, stretchPx, tail);
-      fragment.fontStrokes = ReaderFontStroke.build(outline, snapshot.fontWeight,
+      const strokes = paragraphCache?.strokes.get(outline) ?? ReaderFontStroke.build(outline, snapshot.fontWeight,
         (offset: number): graphicsText.TextStyle => ReaderV2Paginator.styleAt(document, current.block,
           current.block.displayStart + sliceStart + offset, snapshot, regexStyles),
         (offset: number): number => ReaderV2Paginator.requestedWeightAt(document, current.block,
           current.block.displayStart + sliceStart + offset, snapshot, regexStyles));
+      paragraphCache?.strokes.set(outline, strokes);
+      fragment.fontStrokes = strokes;
     }
     fragment.titleContinuation = current.block.title && current.block.titleSegment > 0;
     fragment.leadReservePx = current.leadPx > 0 ? current.leadPx :
@@ -2372,8 +2410,11 @@ export class ReaderV2Paginator {
   }
 
   private static appendActionAreas(page: ReaderV2PageLayout, fragment: ReaderV2PageFragment,
-    actions: ReaderV2InlineAction[], snapshot: ReaderV2LayoutSnapshot): void {
+    actions: ReaderV2InlineAction[], snapshot: ReaderV2LayoutSnapshot,
+    paragraphCache: ReaderV2ParagraphCache | null = null): void {
     if (!fragment.paragraph) return;
+    // 一段里每个气泡都要按行找位置，整段行度量只取一次。
+    let lines: graphicsText.LineMetrics[] | undefined = paragraphCache?.lineMetrics.get(fragment.paragraph);
     const firstAction = ReaderV2Paginator.firstActionWhoseEndExceeds(actions, fragment.displayStart);
     for (let index = firstAction; index < actions.length; index++) {
       const action = actions[index];
@@ -2396,7 +2437,13 @@ export class ReaderV2Paginator {
         hit.rect = new ReaderV2Rect(left, top, right, bottom);
         page.actions.push(hit);
       }
-      if (!action.note && !action.link) ReaderV2Paginator.appendCommentBubble(fragment, action, snapshot);
+      if (!action.note && !action.link) {
+        if (!lines) {
+          lines = fragment.paragraph.getLineMetrics();
+          paragraphCache?.lineMetrics.set(fragment.paragraph, lines);
+        }
+        ReaderV2Paginator.appendCommentBubble(fragment, action, snapshot, lines);
+      }
     }
   }
 
@@ -2418,7 +2465,7 @@ export class ReaderV2Paginator {
   }
 
   private static appendCommentBubble(fragment: ReaderV2PageFragment, action: ReaderV2InlineAction,
-    snapshot: ReaderV2LayoutSnapshot): void {
+    snapshot: ReaderV2LayoutSnapshot, lines: graphicsText.LineMetrics[]): void {
     if (!fragment.paragraph) return;
     const localStart = Math.max(0, action.bubbleStart - fragment.displayStart);
     const localEnd = Math.min(fragment.localEnd - fragment.localStart, action.displayEnd - fragment.displayStart);
@@ -2427,7 +2474,7 @@ export class ReaderV2Paginator {
     const height = ReaderCommentBubblePainter.heightFor(snapshot.commentFontSizePx) * scale;
     const inflateX = snapshot.commentFontSizePx * 0.18 * scale;
     const pieces: ReaderV2CommentBubbleSegment[] = [];
-    for (const line of fragment.paragraph.getLineMetrics()) {
+    for (const line of lines) {
       const segmentStart = Math.max(localStart, line.startIndex);
       const segmentEnd = Math.min(localEnd, line.endIndex);
       if (segmentEnd <= segmentStart) continue;

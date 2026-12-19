@@ -59,6 +59,7 @@ function harness(options={}) {
     ReaderFrontPageText:{contentPageIndex:(page,front)=>Math.max(0,page-front)},
     HdsFeedback:{showToast:t=>toasts.push(t)},console:{warn(...a){if(process.env.QJ_DEBUG)console.error(...a)}},setTimeout,clearTimeout,
     sleepMs:async()=>{if(options.onYield) options.onYield(h)},
+    ReaderV2Paginator:{yieldToEventLoop:async()=>{if(options.onYield) options.onYield(h)}},
     READER_QUICK_JUMP_SYNC_BURST_MS:48,READER_RESTORE_BATCH_GAP_MS:4
   });
   vm.runInContext(strip(`class ReaderHarness { ${method} }\nglobalThis.ReaderHarness=ReaderHarness;`),context);
