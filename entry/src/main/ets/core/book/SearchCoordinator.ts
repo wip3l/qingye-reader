@@ -541,16 +541,26 @@ export class SearchCoordinator {
   }
 
   /**
-   * “书名@源站”时只留这一站的结果：名字带源站名的书源全留；看得出分站的（见 resultSite）按分站比；看不出分站的，只有脚本自己按整串分过站的兼容书源照留，其余当作别的站去掉。
+   * “书名@源站”时只留这一站的结果（书名里就有整串的除外）：名字带源站名的书源全留；看得出分站的（见 resultSite）按分站比；看不出分站的，只有脚本自己按整串分过站的兼容书源照留，其余当作别的站去掉。
    */
   private keepSiteResults(source: BookSource, books: SearchBook[]): SearchBook[] {
     const query = this.siteQuery;
     if (!query || books.length === 0 || query.matchesSourceName(source.bookSourceName || '')) return books;
     const splits = this.sourceSplitsSite(source);
     return books.filter((book: SearchBook): boolean => {
+      if (this.namedAsTyped(book.name, false)) return true;
       const site = this.resultSite(book);
       return site ? query.matchesSiteLabel(site) : splits;
     });
+  }
+
+  /** 搜“X@Y”时，书名本身就是（whole）或含有“X@Y”这一整串。 */
+  private namedAsTyped(name: string, whole: boolean): boolean {
+    const query = this.siteQuery;
+    if (!query) return false;
+    const typed = this.normalizeSearchText(query.requestKeyword(query.bookKeyword)).replace(/＠/g, '@');
+    const own = this.normalizeSearchText(name).replace(/＠/g, '@');
+    return whole ? own === typed : own.includes(typed);
   }
 
   /**
@@ -1548,7 +1558,7 @@ export class SearchCoordinator {
       });
     }
     return results.filter((book: SearchBook) => {
-      if (this.normalizeSearchText(book.name) === normalizedKeyword) {
+      if (this.normalizeSearchText(book.name) === normalizedKeyword || this.namedAsTyped(book.name, true)) {
         return true;
       }
       return options.exactMatchAuthor === true &&
@@ -1565,7 +1575,7 @@ export class SearchCoordinator {
 
   private matchesExactSearch(normalizedName: string, normalizedAuthor: string, normalizedKeyword: string,
     options: SearchOptions): boolean {
-    if (normalizedName === normalizedKeyword) {
+    if (normalizedName === normalizedKeyword || this.namedAsTyped(normalizedName, true)) {
       return true;
     }
     return options.exactMatchAuthor === true && normalizedAuthor === normalizedKeyword;
