@@ -8,6 +8,7 @@ import { READER_QUICK_JUMP_CAPSULE_HEIGHT, ReaderQuickJumpCapsule } from './Read
 import { ReaderBrightnessControl } from './ReaderBrightnessControl';
 import { ReaderChromeMotion } from './ReaderChromeMotion';
 import { ReaderNavIndicatorSwitchRow, ReaderSettingActionRow, ReaderSettingSelectRow, ReaderSettingSwitchRow } from './ReaderSettingRows';
+import { ReaderAirSwipeGuideRow, ReaderAirSwipeSupport } from './ReaderAirSwipeGuide';
 import {
   ReaderSettingChipRow, ReaderSettingGroup, ReaderSettingSegmentRow, ReaderSettingStepperItem, ReaderSettingTabStrip
 } from './ReaderSettingGroups';
@@ -796,6 +797,11 @@ export struct EpubOriginalControls {
         ReaderSettingSwitchRow({ title: '智控键翻页', description: '智控键上滑/下滑翻到上一页/下一页，只改小说',
           checked: this.smartKeyTurnPage, textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), onChange: this.onSmartKeyTurnChange })
+      }
+      if (ReaderAirSwipeSupport.available()) {
+        ReaderAirSwipeGuideRow({ textColor: ThemeRuntime.primaryTextColor(this.darkMode),
+          subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
+          buttonTextColor: ThemeRuntime.onAccentColor() })
       }
       ReaderSettingSwitchRow({ title: '翻页震感', description: '翻页时轻震一下，只改小说',
         checked: ReaderInputScopes.includes(this.pageTurnHapticsScope, ReaderInputKind.NOVEL),

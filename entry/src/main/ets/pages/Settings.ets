@@ -34,6 +34,7 @@ import fs from '@ohos.file.fs';
 import { HdsFeedback } from '../utils/HdsFeedback';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { TapZoneSettingsDialogContent } from '../components/TapZoneSettingsDialog';
+import { ReaderAirSwipeGuideContent, ReaderAirSwipeSupport } from '../components/reader/ReaderAirSwipeGuide';
 import { HexColor } from '../utils/HexColor';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
@@ -192,6 +193,7 @@ struct SettingsPage {
   @State customFonts: ReaderCustomFontItem[] = [];
   @State previewFontRenderVersion: number = 0;
   private tapZoneDialogSession: SystemDialogSession = new SystemDialogSession();
+  private airSwipeGuideSession: SystemDialogSession = new SystemDialogSession();
   @State @Watch('onSystemDialogFlagChanged') showTapZoneSettings: boolean = false;
   @State customThemeNameDraft: string = '';
   private readerEyePermissionRequestSerial: number = 0;
@@ -675,6 +677,9 @@ struct SettingsPage {
             this.toggleReaderInputScope(ReaderInputScopes.KEY_SMART_KEY_TURN, kind, on);
           }
         })
+      }
+      if (ReaderAirSwipeSupport.available()) {
+        this.airSwipeGuideItem()
       }
       if (WATCH_TURN_AVAILABLE) {
         SettingScopeRow({
@@ -3032,6 +3037,39 @@ struct SettingsPage {
       onTap: () => {
         router.pushUrl({ url: 'pages/TxtTocRules' });
       }
+    })
+  }
+
+  /** 隔空滑动翻页没有开关（原因见 ReaderAirSwipeGuideRow），这里和阅读页的设置面板一样只说明怎么用。 */
+  @Builder
+  airSwipeGuideItem() {
+    SettingRow({ title: '隔空滑动翻页', description: '看小说、漫画时不碰屏幕也能翻页，要先在系统里打开“隔空滑动屏幕”' }) {
+      Button('怎么用')
+        .height(36)
+        .fontSize(AppFontSize.BODY)
+        .backgroundColor(this.buttonColor())
+        .fontColor(ThemeRuntime.onAccentColor())
+        .margin({ left: AppSpacing.LG })
+        .onClick(() => {
+          this.presentAirSwipeGuide();
+        })
+    }
+  }
+
+  presentAirSwipeGuide(): void {
+    this.airSwipeGuideSession.open(this.getUIContext(), (): void => {
+      this.airSwipeGuideContent();
+    }, {
+      autoCancel: true,
+      maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+      warnTag: '显示隔空滑动翻页说明失败:'
+    });
+  }
+
+  @Builder
+  airSwipeGuideContent() {
+    ReaderAirSwipeGuideContent({
+      onDone: (): void => this.airSwipeGuideSession.close(this.getUIContext())
     })
   }
 

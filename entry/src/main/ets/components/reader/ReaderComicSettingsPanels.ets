@@ -13,6 +13,7 @@ import {
 } from '../../core/reader/ReaderComicSettings';
 import { ReaderComicSuperResolutionAccess } from '@legado/aiengine';
 import { ReaderNavIndicatorSwitchRow, ReaderSettingActionRow, ReaderSettingSelectRow, ReaderSettingSwitchRow } from './ReaderSettingRows';
+import { ReaderAirSwipeGuideRow, ReaderAirSwipeSupport } from './ReaderAirSwipeGuide';
 import { ReaderHaptics } from '../../utils/ReaderHaptics';
 import { ReaderInputKind, ReaderInputScopes } from '../../utils/ReaderInputScopes';
 
@@ -318,6 +319,15 @@ export struct ReaderComicModeSettingsPanel {
           textColor: this.colors.textColor,
           subTextColor: this.colors.subTextColor,
           onChange: (checked: boolean): void => this.onSmartKeyTurnChange(checked)
+        })
+      }
+
+      if (ReaderAirSwipeSupport.available()) {
+        ReaderAirSwipeGuideRow({
+          textColor: this.colors.textColor,
+          subTextColor: this.colors.subTextColor,
+          buttonColor: this.colors.buttonColor,
+          buttonTextColor: this.colors.buttonTextColor
         })
       }
 
