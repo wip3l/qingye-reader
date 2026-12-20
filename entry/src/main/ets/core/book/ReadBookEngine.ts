@@ -439,6 +439,8 @@ export class ReadBookEngine {
             if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
           }
           await this.saveRefreshedBook(targetBook, baseVariable);
+          // 变量已和库里的合并过，后面再存一次要以这份为准：还拿旧的比，期间改掉或清掉的变量会被写回来。
+          const savedVariable = targetBook.variable || '';
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
           await appDb.deleteBookChapters(targetBook.bookUrl);
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
@@ -464,7 +466,7 @@ export class ReadBookEngine {
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
           await this.syncChapterCacheDates(expectedGeneration, sessionBookUrl);
           if (!this.isCurrentBookSession(expectedGeneration, sessionBookUrl)) return;
-          await this.saveRefreshedBook(targetBook, baseVariable);
+          await this.saveRefreshedBook(targetBook, savedVariable);
         }
       } else {
         this.book.latestChapterTitle = this.book.latestChapterTitle || oldLatestChapter;

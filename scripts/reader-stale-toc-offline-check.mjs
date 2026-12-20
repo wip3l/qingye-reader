@@ -16,7 +16,7 @@ class FakeBook {
   get variable() { return this.vars; }
 }
 
-function harness({ cachedUrls, network }) {
+function harness({ cachedUrls, network, database = {} }) {
   const db = {
     chapters: cachedUrls.map((url, index) => ({ bookUrl: BOOK_URL, index, url, title: `旧第${index + 1}章`, cacheDate: 0 })),
     contents: new Map(cachedUrls.map((_, index) => [index, `缓存正文 ${index}`])),
@@ -41,7 +41,8 @@ function harness({ cachedUrls, network }) {
       async recordBookChapterUpdate() {},
       async realignCachedChapterContents() {},
       async realignChapterMarks() { return false; },
-      async deleteBookCachedContent() {}
+      async deleteBookCachedContent() {},
+      ...database
     },
     SourceEngineHost: { getError: () => '' },
     fs: { statSync: () => ({ isFile: () => true, size: 1 }) },
@@ -109,6 +110,33 @@ for (const network of ['offline', 'empty']) {
   await h.engine.openBook(h.book);
   assert.equal(h.engine.chapters.length, 2);
   assert.equal(await h.engine.loadContent(0), '缓存正文 0');
+}
+
+// 书架检查更新时这本书正被读着：目录有变化会存两次书，期间存进库里的阅读进度不能被检查前的旧值盖回去。
+{
+  class ShelfBook extends FakeBook {
+    constructor(fields, variable) { super(fields); this.vars = variable; }
+    getVariable(key) { return JSON.parse(this.vars || '{}')[key] || ''; }
+    putVariable(key, value) { this.vars = JSON.stringify({ ...JSON.parse(this.vars || '{}'), [key]: value }); }
+    replaceVariable(value) { this.vars = value; }
+    get variable() { return this.vars; }
+  }
+  const progress = value => JSON.stringify({ lastReadTime: value });
+  let stored = progress('100');
+  const saved = [];
+  const h = harness({ cachedUrls: ['https://book.test/1/c0'], network: 'online', database: {
+    async getBook() { return new ShelfBook({ bookUrl: BOOK_URL }, stored); },
+    async updateBook(book) { saved.push(book.getVariable('lastReadTime')); stored = book.variable; },
+    async deleteBookChapters() { stored = progress('300'); }
+  } });
+  h.engine.keepStoredReadingState = true;
+  h.engine.webBook.getBookInfo = async (_source, book) => book;
+  h.engine.source = { bookSourceUrl: SOURCE_URL };
+  h.engine.book = new ShelfBook({ bookUrl: BOOK_URL, origin: SOURCE_URL, name: '测试书', tocUrl: `${BOOK_URL}/toc` }, stored);
+  h.engine.chapters = h.db.chapters.slice();
+  stored = progress('200');
+  await h.engine.refreshToc();
+  assert.deepEqual(saved, ['200', '300'], 'progress saved between the two writes survives the second one');
 }
 
 console.log('reader stale toc offline check passed');

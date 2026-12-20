@@ -10852,8 +10852,16 @@ export struct BookshelfPage {
       if (this.shelfCaseReturnUrl === bookUrl) this.shelfCaseReturnUrl = '';
       refresh();
     };
-    AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY,
-      Date.now() + BookshelfPage.SHELF_CASE_RETURN_HOLD + turnBack + SHELF_BOOK_MOTION_SETTLE);
+    const motionUntil = Date.now() + BookshelfPage.SHELF_CASE_RETURN_HOLD + turnBack + SHELF_BOOK_MOTION_SETTLE;
+    AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY, motionUntil);
+    // 转完了就不用再等到预估的时刻：停在抽出样子的这条路比预估短，不提前放开，接着的刷新会被推迟，书架先按旧顺序
+    // 露一下再挪位。期间有别的动作改过这个时刻时不动它。
+    const landed = (): void => {
+      if (AppStorage.get<number>(SHELF_BOOK_MOTION_UNTIL_KEY) === motionUntil) {
+        AppStorage.setOrCreate<number>(SHELF_BOOK_MOTION_UNTIL_KEY, Date.now());
+      }
+      finish();
+    };
     // 阅读页留给首页的盖图是书还在架上时截的（被盖住的书架页不重画，截不到转正的书），盖上去封面会消失一下；
     // 书架此刻的样子（垫着的平面封面）和阅读页落地的那一帧一样，不用盖。它在这一轮里紧接着才交到首页，所以先说好
     // 不要盖（见 Index.onShelfReturnBackdropChanged），下一轮再释放。只在下一轮撤不够：中间画了一帧就闪一下。
@@ -10879,7 +10887,7 @@ export struct BookshelfPage {
           if (serial !== this.shelfCasePullSerial || !this.shelfCaseLanding) return;
           this.animateShelfCaseStage(1, lying ? 420 : 340, 'cubic-bezier(0.4, 0, 0.2, 1)', (): void => {
             this.settleShelfCaseLanding();
-            this.waitShelfFrames(2).then(finish);
+            this.waitShelfFrames(2).then(landed);
           }, true);
         });
         return;
@@ -10889,7 +10897,7 @@ export struct BookshelfPage {
         this.putBackShelfCaseBook(false);
         // 等架上那条书脊重新画出来再刷新：挪位（playShelfReorder）先要量这本书现在在哪，刚放回去的这一帧量到的还是
         // 抽出状态下那块量位置用的封面，会当成书挪了位置，再飞一次封面（真机实测：翻过页再关书，书回到架上后又飞一次）。
-        this.waitShelfFrames(2).then(finish);
+        this.waitShelfFrames(2).then(landed);
       });
     };
     let started = false;

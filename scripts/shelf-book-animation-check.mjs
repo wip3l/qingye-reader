@@ -632,8 +632,10 @@ for (const readBefore of [100, 0]) {
   assert.equal(left(), 82, 'stops where a book pulled out in advance stands');
   assert.equal(host.shelfCaseLanding, false); assert.equal(host.shelfCasePulledUrl, '');
   assert.equal(host.shelfCaseDrawFace(book, true), 0); assert.equal(host.shelfCasePrePullTurn, TURN);
+  const booked = storage.get('shelfBookMotionUntil');
   await run.flush();
   assert.equal(run.refreshed(), 1);
+  assert.ok(storage.get('shelfBookMotionUntil') < booked, 'the landing is over: the shelf may reorder at once');
   advance(2000); assert.equal(run.refreshed(), 1, 'the fallback does not refresh twice');
   assert.equal(run.staleReleases(), 1, 'the refused picture is released');
 }
