@@ -58,7 +58,7 @@ import { CloudSyncSettingsStore } from '../account/CloudSyncSettingsStore';
 import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
 import { StartupCoverTextStore } from '../utils/StartupCoverTextStore';
-import { Book, BookSourceRuntimeStore, NativeSourceInteraction, SourceScriptNotice,
+import { Book, BookSourceRuntimeStore, HtmlTable, NativeSourceInteraction, NativeTableShadowReport, SourceScriptNotice,
   TlsTrustStore } from '@legado/sourceengine';
 import { AppSourceInteraction } from '../utils/AppSourceInteraction';
 import { HdsFeedback } from '../utils/HdsFeedback';
@@ -77,6 +77,7 @@ import { ReaderCacheBudget } from '../core/book/ReaderCacheBudget';
 import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
 import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
+import { ListFastParseStore } from '../utils/ListFastParseStore';
 import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
@@ -137,6 +138,9 @@ export default class EntryAbility extends UIAbility {
     CarScreenState.loadPreview(this.context).catch((error: Error) => {
       console.warn('恢复车机布局预览设置失败:', error);
     });
+    ListFastParseStore.load(this.context).catch((error: Error) => {
+      console.warn('恢复列表快速解析设置失败:', error);
+    });
     AudioOfflineSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复离线音频设置失败:', error);
     });
@@ -192,6 +196,21 @@ export default class EntryAbility extends UIAbility {
     });
     // 原生书源脚本的提示、刷新发现页、打开网页。
     NativeSourceInteraction.setHandler(new AppSourceInteraction(this.context));
+    // 调试版：实验室里“列表快速解析”没开时，列表取字段的原生通道做影子对比（结果仍用原路径的），不一致的规则记进日志，
+    // 用 hdc hilog | grep HtmlTableShadow 看。
+    if (this.context.applicationInfo.debug) {
+      HtmlTable.shadow = true;
+      HtmlTable.onShadowReport = (report: NativeTableShadowReport): void => {
+        if (report.different === 0 && report.originalRows === report.tableRows) {
+          hilog.info(0x0000, 'HtmlTableShadow', 'same %{public}s %{public}s rows=%{public}d cells=%{public}d',
+            report.source, report.stage, report.tableRows, report.compared);
+          return;
+        }
+        hilog.warn(0x0000, 'HtmlTableShadow', 'diff %{public}s %{public}s list=%{public}s rows=%{public}d/%{public}d ' +
+          'cells=%{public}d/%{public}d %{public}s', report.source, report.stage, report.list, report.originalRows,
+          report.tableRows, report.different, report.compared, JSON.stringify(report.fields).substring(0, 1500));
+      };
+    }
     TlsTrustStore.load(this.context).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Load TLS trust settings failed: %{public}s', JSON.stringify(e));
     });

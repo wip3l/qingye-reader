@@ -12,6 +12,7 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
 import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
+import { ListFastParseStore } from '../utils/ListFastParseStore';
 
 /**
  * 我的 › 实验室：显示（墨水屏灰阶、车机布局预览）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
@@ -30,6 +31,8 @@ struct LabSettingsPage {
   @State savingGrayscale: boolean = false;
   @StorageProp('labCarLayoutPreview') carLayoutPreview: boolean = false;
   @State savingCarPreview: boolean = false;
+  @StorageProp('labListFastParse') listFastParse: boolean = false;
+  @State savingListFastParse: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('lanReaderEnabled') lanReaderEnabled: boolean = false;
@@ -83,6 +86,22 @@ struct LabSettingsPage {
         isOn: this.carLayoutPreview,
         showDivider: false,
         onChange: (value: boolean) => { this.saveCarPreview(value); }
+      })
+    }
+    .width('calc(100% - 24vp)')
+    .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+    .borderRadius(ThemeRuntime.cardRadius())
+    .clip(true)
+    .backgroundColor(this.cardColor())
+
+    this.sectionTitle('书源解析')
+    Column() {
+      SettingSwitchRow({
+        title: '列表快速解析',
+        description: '原生书源的网页目录、搜索和发现列表改用更快的解析方式，章节多的目录提升明显。结果和原来不一样时，关闭即可恢复',
+        isOn: this.listFastParse,
+        showDivider: false,
+        onChange: (value: boolean) => { this.saveListFastParse(value); }
       })
     }
     .width('calc(100% - 24vp)')
@@ -197,6 +216,18 @@ struct LabSettingsPage {
         '当前设备不支持灰阶显示' : '灰阶设置失败，请重试');
     } finally {
       this.savingGrayscale = false;
+    }
+  }
+
+  private async saveListFastParse(value: boolean): Promise<void> {
+    if (this.savingListFastParse || value === this.listFastParse) return;
+    this.savingListFastParse = true;
+    try {
+      await ListFastParseStore.save(this.getUIContext().getHostContext()!, value);
+    } catch (_) {
+      HdsFeedback.showToast('列表快速解析设置保存失败，请重试');
+    } finally {
+      this.savingListFastParse = false;
     }
   }
 

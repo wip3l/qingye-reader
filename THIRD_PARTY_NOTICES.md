@@ -35,6 +35,15 @@
 
 用于在分阶段运行时里解析兼容书源脚本，使脚本返回值与 Android 端 Rhino 一致。
 
+## Lexbor
+
+- 组件：Lexbor HTML 解析与 CSS 选择器库 2.4.0（源码位于 `harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/`，未修改，只编译 core、dom、ns、tag、css、selectors、html、ports/posix 几个模块）
+- 上游项目：https://github.com/lexbor/lexbor
+- 许可证：Apache License 2.0
+- 版权所有：Copyright 2018-2020 Alexander Borisov
+
+用于书源列表页（目录、搜索、发现）的原生解析。原始许可与声明见 [harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/LICENSE](harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/LICENSE) 和同目录的 NOTICE。
+
 ## OpenCC 繁简字典
 
 - 上游：https://github.com/BYVoid/OpenCC/tree/ver.1.1.9

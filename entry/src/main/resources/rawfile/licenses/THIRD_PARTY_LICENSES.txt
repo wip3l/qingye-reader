@@ -525,3 +525,15 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+==========================================================================
+13. Lexbor
+==========================================================================
+
+Project: https://github.com/lexbor/lexbor (version 2.4.0)
+License: Apache License 2.0 (full text in section 3)
+Copyright 2018-2020 Alexander Borisov
+
+Used by the book-source engine to parse HTML list pages natively. The
+sources are included unmodified; only the core, dom, ns, tag, css,
+selectors, html and ports/posix modules are built.
