@@ -56,6 +56,8 @@ import { ScreenCornerInset } from '../utils/ScreenCornerInset';
 import { ReaderPageTurnAnimation } from '../core/reader/ReaderPageTurnAnimation';
 import { ReaderKeyboard, ReaderKeyboardSettings } from '../core/reader/ReaderKeyboard';
 import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStore';
+import { ReaderKeyboardFocus } from '../utils/ReaderKeyboardFocus';
+import { ReaderKeyboardFocusAnchor } from '../components/reader/ReaderKeyboardFocusAnchor';
 import { SmartControlKey } from '../utils/SmartControlKey';
 import { ReaderTurnKeys } from '../utils/ReaderTurnKeys';
 import { ReaderScreenTimeout } from '../utils/ReaderScreenTimeout';
@@ -72,6 +74,7 @@ import {
 const DEFAULT_TAP_ZONES: number[] = [3, 3, 2, 3, 1, 2, 2, 2, 2];
 /** 截图翻页层截的是这一层：PDF 页面加角标与书签角。 */
 const PDF_PAGE_SURFACE_ID = 'pdf_page_surface';
+const PDF_KEYBOARD_FOCUS_ID = 'pdf_keyboard_focus';
 /** 翻页时跳到目标页后，等页码回报的上限与再给渲染留的时间。 */
 const PAGE_SETTLE_TIMEOUT_MS = 600;
 const PAGE_RENDER_WAIT_MS = 140;
@@ -122,6 +125,7 @@ struct PdfReadBookPage {
   private screenTimeout: ReaderScreenTimeout = new ReaderScreenTimeout('PDF');
   private keyboardSettings: ReaderKeyboardSettings = new ReaderKeyboardSettings();
   private keyboard: ReaderKeyboard = new ReaderKeyboard();
+  private keyboardFocus: ReaderKeyboardFocus = new ReaderKeyboardFocus('PDF');
   private tapZoneDialog: SystemDialogSession = new SystemDialogSession();
   private infoClock: ReaderInfoBarClock | null = null;
   private turnController: ReaderSnapshotTurnController = new ReaderSnapshotTurnController();
@@ -281,6 +285,7 @@ struct PdfReadBookPage {
     AiAccessPolicy.refresh(); this.refreshAiAccess();
     this.applySystemBars();
     this.updateTurnKeys();
+    this.restoreKeyboardFocus();
     this.syncInfoClock();
     this.screenTimeout.apply(this.getUIContext().getHostContext(), true);
     if (this.ready) readStatsTracker.setReadingActive(this.bookUrl);
@@ -296,6 +301,7 @@ struct PdfReadBookPage {
     this.brightnessSession.deactivate();
     this.turnKeys.release();
     if (this.watchRemoteHost) WatchRemoteBridge.detach(this.watchRemoteHost);
+    this.keyboardFocus.cancel();
     this.keyboard.reset();
     this.syncInfoClock();
     this.screenTimeout.release(this.getUIContext().getHostContext());
@@ -308,6 +314,7 @@ struct PdfReadBookPage {
     KnockShare.detach(this.owner);
     this.flushAndSyncProgress();
     this.alive = false; this.generation++; this.searchGeneration++;
+    this.keyboardFocus.cancel();
     this.holdingHand.stop();
     this.showLayoutElements = false;
     this.showTapZones = false;
@@ -405,6 +412,7 @@ struct PdfReadBookPage {
       AppStorage.setOrCreate(ReaderSettingsStore.KEY_USE_BRIGHTNESS_QUICK_ACTION, settings.useBrightnessQuickAction);
       this.applyReaderSettings(settings);
       this.keyboardSettings = await ReaderKeyboardSettingsStore.load(context);
+      this.restoreKeyboardFocus();
     } catch (error) {
       console.warn('[PDF] reader settings failed:', error);
     }
@@ -469,6 +477,7 @@ struct PdfReadBookPage {
     this.jumpInput = `${this.pageIndex + 1}`;
     this.navigationIndex = this.navigation.indexForPage(this.pageIndex);
     this.ready = true; this.statusText = '';
+    this.restoreKeyboardFocus();
     this.settleShelfOpeningPageSnapshot();
     ReaderOpenTrace.finish(this.bookUrl, 'pdf-document-ready');
     this.applyViewSettings();
@@ -482,6 +491,7 @@ struct PdfReadBookPage {
    */
   onMenuVisibleChange(): void {
     if (!this.menuVisible) this.quickJumpUndoIndex = -1;
+    this.restoreKeyboardFocus();
     this.applySystemBars();
   }
 
@@ -1113,14 +1123,21 @@ struct PdfReadBookPage {
   /** 键盘翻页：按键映射与开关在普通阅读页的阅读设置里配置。 */
   private handleKeyboardEvent(event: KeyEvent): boolean {
     const settings = this.keyboardSettings;
-    const direction = event.keyCode === settings.previous ? -1 : (event.keyCode === settings.next ? 1 : 0);
+    const direction = ReaderKeyboard.turnDirection(event.keyCode, settings, false);
     if (event.type === KeyType.Up) return this.keyboard.release(event.keyCode, event.deviceId);
     if (event.type !== KeyType.Down) return false;
     const first = this.keyboard.press(event.keyCode, event.deviceId);
-    if (!settings.enabled || direction === 0 || ReaderKeyboard.hasModifiers(event)) return false;
+    // 菜单、面板开着时放行：搜索框、跳页框里还要用方向键和空格。
+    if (!settings.enabled || direction === 0 || !this.canTurnByKey() || ReaderKeyboard.hasModifiers(event)) return false;
     this.keyboard.consume(event.keyCode, event.deviceId);
-    if (first && this.canTurnByKey()) this.turn(direction);
+    if (first) this.turn(direction);
     return true;
+  }
+
+  /** 没开键盘翻页时不动焦点。 */
+  private restoreKeyboardFocus(): void {
+    this.keyboardFocus.restore(this.getUIContext(), PDF_KEYBOARD_FOCUS_ID,
+      (): boolean => this.alive && this.keyboardSettings.enabled && this.canTurnByKey());
   }
 
   private volumeTurnOn(): boolean {
@@ -1742,6 +1759,7 @@ struct PdfReadBookPage {
           .visibility(this.shelfCoverVisible ? Visibility.Visible : Visibility.Hidden)
           .hitTestBehavior(HitTestMode.None)
       }
+      ReaderKeyboardFocusAnchor({ anchorId: PDF_KEYBOARD_FOCUS_ID })
       // 护眼滤层在最上面，页面、菜单、面板一起变暖。
       ReaderEyeCareFilter({ dark: this.darkMode,
         suppressed: this.shelfOpeningPageSnapshot !== null && this.shelfOpeningPageSnapshotTinted })
@@ -1758,7 +1776,8 @@ struct PdfReadBookPage {
         duration: SHELF_COVER_OPEN_DURATION, curve: Curve.EaseInOut, type: SharedTransitionEffectType.Exchange
       })
       .onAppear((): void => { this.startShelfOpening(); })
-      .onKeyEvent((event: KeyEvent): boolean => this.handleKeyboardEvent(event))
+      // 在 PDF 组件之前收按键，免得它先拿方向键去滚动。
+      .onKeyPreIme((event: KeyEvent): boolean => this.handleKeyboardEvent(event))
       .onSizeChange((_before: SizeOptions, after: SizeOptions): void => {
         if (!this.closing) {
           this.viewWidth = Number(after.width) || this.viewWidth;

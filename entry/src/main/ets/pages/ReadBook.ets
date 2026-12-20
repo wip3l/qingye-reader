@@ -49,6 +49,7 @@ import { SmartControlKey } from '../utils/SmartControlKey';
 import { ReaderKeyboard, ReaderKeyboardSettings } from '../core/reader/ReaderKeyboard';
 import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStore';
 import { ReaderKeyboardCaptureDialog } from '../components/reader/ReaderKeyboardCaptureDialog';
+import { ReaderKeyboardFocusAnchor } from '../components/reader/ReaderKeyboardFocusAnchor';
 import lazy { avSession } from '../platform/MediaSession';
 import lazy { motion } from '@kit.MultimodalAwarenessKit';
 import image from '@ohos.multimedia.image';
@@ -467,6 +468,7 @@ const READER_CURL_REGION_UNSET = -1;
 // 页眉页脚的节点 id 前缀：盖在页面上的那份，以及单页仿真翻页时垫在卷页下面的目标页那份。
 const READER_INFO_HEADER_ID = 'reader_info_header';
 const READER_INFO_FOOTER_ID = 'reader_info_footer';
+const READER_KEYBOARD_FOCUS_ID = 'reader_keyboard_focus';
 const READER_INFO_HEADER_INCOMING_ID = 'reader_info_header_incoming';
 const READER_INFO_FOOTER_INCOMING_ID = 'reader_info_footer_incoming';
 // 自绘翻页纹理里要不要画页眉页脚：不画、画当前页的、画目标页的。
@@ -786,7 +788,7 @@ struct ReadBookPage {
   /** 百叶窗画布对应的正文渲染版本；与 pageRenderVersion 不一致（刚翻页、重排）时先露出普通正文。 */
   @State readerBlindsRenderVersion: number = -1;
   // 正文查找：半模态里的关键字与结果、跳到结果后页底的胶囊，以及当前那一处的高亮（章内源文本位置）。
-  @State showReaderContentSearch: boolean = false;
+  @State @Watch('restoreReaderKeyboardFocus') showReaderContentSearch: boolean = false;
   @State readerSearchQuery: string = '';
   @State readerSearchStatus: string = '在全书正文里查找文字，点结果跳到原文';
   @State readerSearchRunning: boolean = false;
@@ -5565,6 +5567,8 @@ struct ReadBookPage {
           .height('100%')
           .visibility(this.shelfCoverVisible ? Visibility.Visible : Visibility.Hidden)
       }
+      // 要一直挂着：点击层、菜单等移除时焦点才有地方落，键盘翻页不会中断。
+      ReaderKeyboardFocusAnchor({ anchorId: READER_KEYBOARD_FOCUS_ID, initialFocus: true })
       // 护眼滤层在最上面，正文、菜单、面板一起变暖；随开书放大、关书缩回一起动。
       ReaderEyeCareFilter({ dark: this.isReaderThemeDark(),
         suppressed: this.shelfOpeningPageSnapshot !== null && this.shelfOpeningPageSnapshotTinted })
@@ -5582,8 +5586,6 @@ struct ReadBookPage {
       duration: SHELF_COVER_OPEN_DURATION, curve: Curve.EaseInOut, type: SharedTransitionEffectType.Exchange
     })
     .id('reader_keyboard_surface')
-    .focusable(true)
-    .defaultFocus(true)
     .onAppear((): void => {
       this.startShelfOpening();
       this.restoreReaderKeyboardFocus();
@@ -15009,7 +15011,8 @@ struct ReadBookPage {
   readerKeyboardHasOverlay(): boolean {
     return this.showMenu || this.shouldPauseReaderAutoScrollForPanel() || this.showReaderActionMenu ||
       this.showBookmarkActionMenu || this.showTtsVoiceDropdown || this.eyeTurnState.showCalibration ||
-      this.keyboardDialogSession.isOpen() || this.hasReaderTextSelection() || !!this.readerAnnotationMode;
+      this.showReaderContentSearch || !!this.readerImageViewer || this.keyboardDialogSession.isOpen() ||
+      this.hasReaderTextSelection() || !!this.readerAnnotationMode;
   }
 
   onReaderShowMenuChange(): void {
@@ -15043,7 +15046,7 @@ struct ReadBookPage {
       this.readerKeyboardFocusTimer = -1;
       if (!this.readerPageVisible || this.readerKeyboardHasOverlay()) return;
       try {
-        this.getUIContext().getFocusController().requestFocus('reader_keyboard_surface');
+        this.getUIContext().getFocusController().requestFocus(READER_KEYBOARD_FOCUS_ID);
       } catch (error) {
         console.warn('恢复正文键盘焦点失败:', error);
       }
@@ -15059,7 +15062,8 @@ struct ReadBookPage {
 
   handleReaderKeyboardEvent(event: KeyEvent): boolean {
     const settings = this.readerKeyboardSettings;
-    const direction = event.keyCode === settings.previous ? -1 : (event.keyCode === settings.next ? 1 : 0);
+    const direction = ReaderKeyboard.turnDirection(event.keyCode, settings,
+      this.isReaderComicPagedMode() && this.isReaderComicRightToLeft());
     if (event.type === KeyType.Up) {
       return this.readerKeyboard.release(event.keyCode, event.deviceId);
     }
@@ -18004,7 +18008,7 @@ struct ReadBookPage {
           })
       }
 
-      this.readerSwitchSettingItem('键盘翻页', '外接键盘或翻页器，仅在正文阅读时生效',
+      this.readerSwitchSettingItem('键盘翻页', '外接键盘或翻页器，方向键、PageUp/PageDown 和空格可直接翻页',
         this.readerKeyboardSettings.enabled, (checked: boolean): void => {
           const settings = ReaderKeyboard.normalize(this.readerKeyboardSettings);
           settings.enabled = checked;

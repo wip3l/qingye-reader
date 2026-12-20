@@ -41,6 +41,28 @@ assert.equal(corrupt.enabled, false);
 assert.equal(corrupt.previous, 2068);
 assert.equal(corrupt.next, 2069, 'collision falls back to a usable pair');
 
+// 没有 PageUp/PageDown 的蓝牙键盘：方向键和空格不用映射就能翻，映射过的按键优先。
+const direction = (code, settings = new Settings(), rtl = false) => Keyboard.turnDirection(code, settings, rtl);
+assert.deepEqual([2068, 2012, 2014].map(code => direction(code)), [-1, -1, -1]);
+assert.deepEqual([2069, 2013, 2015, 2050].map(code => direction(code)), [1, 1, 1, 1]);
+assert.equal(direction(2017), 0);
+assert.deepEqual([2014, 2015, 2012, 2013].map(code => direction(code, new Settings(), true)), [1, -1, -1, 1],
+  'left and right follow the screen in right-to-left books');
+const swapped = Object.assign(new Settings(), { previous: 2015, next: 2017 });
+assert.deepEqual([2015, 2017, 2069].map(code => direction(code, swapped, true)), [-1, 1, 1], 'mapped keys win');
+
+// 抬起事件丢了（蓝牙断连、休眠）之后，这个键不能一直算“还按着”。
+const held = new Keyboard();
+assert.equal(held.press(2069, 1, 0), true);
+assert.equal(held.press(2069, 1, 1000), false, 'longest auto-repeat delay');
+assert.equal(held.press(2069, 1, 1050), false);
+held.consume(2069, 1);
+assert.equal(held.press(2069, 1, 4000), true, 'a lost release must not disable the key');
+assert.equal(held.release(2069, 1), false, 'the new press starts unconsumed');
+assert.equal(Keyboard.hasModifiers({ metaKey: 0, getModifierKeyState() { throw new Error('unsupported'); } }), false,
+  'an unreadable modifier state must not block every key');
+assert.equal(Keyboard.hasModifiers({ metaKey: 1 }), true);
+
 const source = readEtsModule('pages/ReadBook.ets');
 const handler = source.slice(source.indexOf('  handleReaderKeyboardEvent('), source.indexOf('  presentReaderKeyboardCapture('));
 // 按键翻页经 readerTapTurn 走，阅读尺开着时先移尺（7befda92）。
@@ -49,6 +71,7 @@ vm.runInContext(compile(`class ReaderKeyboardHarness { ${handler}\n${tapTurn} } 
 const page = new context.Handler();
 Object.assign(page, { readerKeyboardSettings: new Settings(), readerKeyboard: new Keyboard(),
   readerPageVisible: true, readerKeyboardSettingsReady: true, chapters: [{}], overlay: false, loading: false,
+  rtlComic: false, isReaderComicPagedMode() { return this.rtlComic; }, isReaderComicRightToLeft() { return this.rtlComic; },
   readerKeyboardHasOverlay() { return this.overlay; }, shouldBlockReaderInteraction() { return this.loading; },
   rulerSteps: [], isReadingRulerActive() { return false; },
   readingRulerStep(direction) { if (this.rulerStepConsumes) this.rulerSteps.push(direction); return !!this.rulerStepConsumes; },
@@ -81,10 +104,13 @@ assert.equal(page.turns.length, 2, 'no stale loading-time key replay');
 page.readerKeyboardSettings.enabled = false;
 assert.equal(send(2069), false); send(2069, 1);
 page.readerKeyboardSettings.enabled = true;
-page.readerKeyboardSettings.next = 2050;
-assert.equal(send(2069), false); send(2069, 1);
-send(2050); send(2050, 1);
+page.readerKeyboardSettings.next = 2017;
+assert.equal(send(2018), false, 'unmapped letters do nothing'); send(2018, 1);
+send(2017); send(2017, 1);
 assert.deepEqual(page.turns, [1, -1, 1]);
+page.rtlComic = true; send(2014); send(2014, 1); page.rtlComic = false;
+send(2014); send(2014, 1);
+assert.deepEqual(page.turns.splice(3), [1, -1], 'arrow keys turn pages without mapping');
 send(2050, 0, [], 2); send(2050, 0, [], 3);
 assert.equal(page.turns.length, 5, 'devices have independent held state');
 page.readerKeyboard.reset(); send(2050, 0, [], 2); send(2050, 1, [], 2);
@@ -93,6 +119,17 @@ page.rulerStepConsumes = true; send(2050); send(2050, 1);
 assert.deepEqual(page.rulerSteps, [1], 'reading ruler moves first');
 assert.equal(page.turns.length, 6, 'a key consumed by the reading ruler does not also turn the page');
 page.rulerStepConsumes = false;
+
+// 焦点要给常驻的落脚点：整页容器自己不能获焦，点击层、菜单移除时焦点会退回页面根，键盘翻页就没反应了。
+for (const [file, id] of [['ReadBook', 'READER_KEYBOARD_FOCUS_ID'], ['PdfReadBook', 'PDF_KEYBOARD_FOCUS_ID'],
+  ['EpubOriginalReadBook', 'EPUB_KEYBOARD_FOCUS_ID']]) {
+  const text = readEtsModule(`pages/${file}.ets`);
+  // 与护眼滤层同级（阅读页根 Stack 的直接子节点、不在任何 if 里）。
+  assert.match(text, new RegExp(`\\n      ReaderKeyboardFocusAnchor\\(\\{ anchorId: ${id}[^\\n]*\\n\\s*//[^\\n]*\\n      ReaderEyeCareFilter`),
+    `${file} keeps a permanent focus anchor`);
+  assert.ok(text.includes(`requestFocus(${id})`) || text.includes(`restore(this.getUIContext(), ${id},`),
+    `${file} focuses the anchor, not the page container`);
+}
 
 // Execute the real dialog event handling, without an ArkUI renderer.
 const dialogSource = readEtsModule('components/reader/ReaderKeyboardCaptureDialog.ets');

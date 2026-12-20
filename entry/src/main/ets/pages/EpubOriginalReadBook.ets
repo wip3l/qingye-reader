@@ -9,6 +9,8 @@ import { inputConsumer, KeyEvent as InputKeyEvent } from '../platform/KeyConsume
 import { KeyCode, Action } from '../platform/InputKeys';
 import { ReaderKeyboard, ReaderKeyboardSettings } from '../core/reader/ReaderKeyboard';
 import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStore';
+import { ReaderKeyboardFocus } from '../utils/ReaderKeyboardFocus';
+import { ReaderKeyboardFocusAnchor } from '../components/reader/ReaderKeyboardFocusAnchor';
 import { SmartControlKey } from '../utils/SmartControlKey';
 import { appDb } from '../model/data/AppDatabase';
 import { LocalBookService } from '../core/book/LocalBookService';
@@ -144,6 +146,7 @@ const TURN_CHAPTER_TIMEOUT_MS = 2500;
 const INFO_BAR_CONTENT_GAP = 8;
 /** 截图翻页层与关书截图都截这一层：网页加页眉页脚。 */
 const PAGE_SURFACE_ID = 'epub_original_surface';
+const EPUB_KEYBOARD_FOCUS_ID = 'epub_original_keyboard_focus';
 /** 朗读换章时等新章显示出来的上限。 */
 const TTS_CHAPTER_TIMEOUT_MS = 15000;
 /** 朗读要翻到的页还被别的翻页、换章占着时，隔这么久再看一次。 */
@@ -442,7 +445,7 @@ struct EpubOriginalReadBookPage {
   private annotations: BookAnnotation[] = [];
   private annotationSettings: ReaderAnnotationSettings = new ReaderAnnotationSettings();
   private annotationActive: BookAnnotation | null = null;
-  @State annotationMode: string = '';
+  @State @Watch('restoreKeyboardFocus') annotationMode: string = '';
   @State annotationColor: string = BookAnnotationStyles.DEFAULT_COLOR;
   @State annotationStyle: string = BookAnnotationStyles.SOLID;
   @State annotationQuote: string = '';
@@ -543,6 +546,7 @@ struct EpubOriginalReadBookPage {
   // 翻页按键与普通阅读页共用设置：音量键、智控键（API 26）、键盘按键映射。
   private keyboardSettings: ReaderKeyboardSettings = new ReaderKeyboardSettings();
   private keyboard: ReaderKeyboard = new ReaderKeyboard();
+  private keyboardFocus: ReaderKeyboardFocus = new ReaderKeyboardFocus('EpubOriginal');
   private volumeUpCallback?: (event: InputKeyEvent) => void;
   private volumeDownCallback?: (event: InputKeyEvent) => void;
   private smartUpCallback?: (event: InputKeyEvent) => void;
@@ -626,7 +630,7 @@ struct EpubOriginalReadBookPage {
   // ---- 朗读（EpubOriginalReadAloud）：文字取自网页正文，面板与系统媒体控件和普通阅读页共用 ----
   @State ttsActive: boolean = false;
   @State ttsPaused: boolean = false;
-  @State showTtsPanel: boolean = false;
+  @State @Watch('restoreKeyboardFocus') showTtsPanel: boolean = false;
   @State showTtsCatalog: boolean = false;
   @State ttsCatalogReverse: boolean = false;
   private readAloud: EpubOriginalReadAloud | null = null;
@@ -701,6 +705,7 @@ struct EpubOriginalReadBookPage {
     this.activateBrightness();
     this.applyScreenTimeout();
     this.updateKeySubscription();
+    this.restoreKeyboardFocus();
     this.applySystemBars();
     this.syncInfoBarClock();
     if (this.ready) readStatsTracker.setReadingActive(this.bookUrl);
@@ -716,6 +721,7 @@ struct EpubOriginalReadBookPage {
     EpubAudioPlayer.pause(this.owner);
     this.unregisterHardwareKeys();
     if (this.watchRemoteHost) WatchRemoteBridge.detach(this.watchRemoteHost);
+    this.keyboardFocus.cancel();
     this.keyboard.reset();
     this.showLayoutElements = false;
     this.showTapZones = false;
@@ -756,6 +762,7 @@ struct EpubOriginalReadBookPage {
     this.resolveCut(false);
     for (const waiter of Array.from(this.stepWaiters.values())) waiter(new EpubStepResult());
     this.stepWaiters.clear();
+    this.keyboardFocus.cancel();
     this.unregisterHardwareKeys();
     this.showLayoutElements = false;
     this.showTapZones = false;
@@ -996,6 +1003,7 @@ struct EpubOriginalReadBookPage {
         AppStorage.setOrCreate(ReaderSettingsStore.KEY_CUSTOM_FONTS_RAW, settings.customFontsRaw);
       }
       this.keyboardSettings = await ReaderKeyboardSettingsStore.load(context);
+      this.restoreKeyboardFocus();
     } catch (error) {
       console.warn('[EpubOriginal] reader settings failed:', error);
     }
@@ -1054,9 +1062,12 @@ struct EpubOriginalReadBookPage {
 
   /** 菜单、面板、弹窗开着或正在切换章节时按键不翻页，与普通阅读页一致。 */
   private canTurnByKey(): boolean {
-    return this.ready && this.visible && !this.menuVisible && !this.activePanel && !this.showNotePopup &&
-      !this.showNoteSheet && !this.showLayoutElements && !this.showTapZones && !this.transitioning && !this.jumpBusy &&
-      !this.showTtsPanel;
+    return this.ready && this.visible && !this.keyTurnCovered() && !this.transitioning && !this.jumpBusy;
+  }
+
+  private keyTurnCovered(): boolean {
+    return this.menuVisible || !!this.activePanel || this.showNotePopup || this.showNoteSheet ||
+      this.showLayoutElements || this.showTapZones || this.showTtsPanel;
   }
 
   private hardwareTurn(direction: number): void {
@@ -1111,17 +1122,27 @@ struct EpubOriginalReadBookPage {
   }
 
   /** 键盘翻页：按键映射与开关在普通阅读页的阅读设置里配置。 */
-  private handleKeyboardEvent(event: KeyEvent): boolean {
+  private handleKeyboardEvent(event: KeyEvent, fromWeb: boolean): boolean {
     const settings = this.keyboardSettings;
-    const direction = event.keyCode === settings.previous ? -1 : (event.keyCode === settings.next ? 1 : 0);
+    const direction = ReaderKeyboard.turnDirection(event.keyCode, settings, this.paged && this.fixedRtl());
     if (event.type === KeyType.Up) return this.keyboard.release(event.keyCode, event.deviceId);
     if (event.type !== KeyType.Down) return false;
     const first = this.keyboard.press(event.keyCode, event.deviceId);
     if (!settings.enabled || direction === 0 || ReaderKeyboard.hasModifiers(event)) return false;
-    // 连按与面板打开时的按键也吃掉，免得网页自己再滚一次。
+    // 面板或输入框里的按键放行（写想法、搜目录还要用方向键和空格）；
+    // 焦点在网页上时，连按与面板打开时的按键也吃掉，免得网页自己再滚一次。
+    const covered = this.keyTurnCovered() || !!this.annotationMode || !!this.imageViewer;
+    if (covered && !fromWeb) return false;
     this.keyboard.consume(event.keyCode, event.deviceId);
-    if (first && this.canTurnByKey()) this.turnByKey(direction);
+    if (first && !covered && this.canTurnByKey()) this.turnByKey(direction);
     return true;
+  }
+
+  /** 没开键盘翻页时不动焦点。 */
+  restoreKeyboardFocus(): void {
+    this.keyboardFocus.restore(this.getUIContext(), EPUB_KEYBOARD_FOCUS_ID,
+      (): boolean => this.alive && this.ready && this.visible && this.keyboardSettings.enabled &&
+        !this.keyTurnCovered() && !this.annotationMode && !this.imageViewer);
   }
 
   // ---- 划线：与应用排版同一张表、同一份数据。位置记在应用排版的正文里（nativeText），
@@ -2538,6 +2559,7 @@ struct EpubOriginalReadBookPage {
     if (!this.ready) {
       this.ready = true;
       this.statusText = '';
+      this.restoreKeyboardFocus();
       this.settleShelfOpeningPageSnapshot();
       ReaderOpenTrace.finish(this.bookUrl, 'epub-original-ready');
       this.takeOverReadAloud();
@@ -4002,6 +4024,7 @@ struct EpubOriginalReadBookPage {
   /** 与 PDF 阅读页一样：正文时隐藏状态栏，菜单出现时一起出来；布局始终全屏，安全区高度不随显隐变化。 */
   onMenuVisibleChange(): void {
     if (!this.menuVisible) this.quickJumpUndoChapter = -1;
+    this.restoreKeyboardFocus();
     // 菜单开着时朗读胶囊收起，“停留 3 秒后”也不计时；关上菜单后重新计时。
     if (this.menuVisible) {
       this.cancelTtsDetachCountdown();
@@ -4952,7 +4975,7 @@ struct EpubOriginalReadBookPage {
         methodList: EpubOriginalScript.HOST_METHODS,
         controller: this.slots[slotId].controller
       })
-      .onKeyPreIme((event: KeyEvent): boolean => this.handleKeyboardEvent(event))
+      .onKeyPreIme((event: KeyEvent): boolean => this.handleKeyboardEvent(event, true))
       .onPermissionRequest((event: OnPermissionRequestEvent): void => event.request.deny())
       .onAlert((event: OnAlertEvent): boolean => { event.result.handleCancel(); return true; })
       .onConfirm((event: OnConfirmEvent): boolean => { event.result.handleCancel(); return true; })
@@ -5213,6 +5236,7 @@ struct EpubOriginalReadBookPage {
           .visibility(this.shelfCoverVisible ? Visibility.Visible : Visibility.Hidden)
           .hitTestBehavior(HitTestMode.None)
       }
+      ReaderKeyboardFocusAnchor({ anchorId: EPUB_KEYBOARD_FOCUS_ID })
       // 护眼滤层在最上面，正文、菜单、面板一起变暖。
       ReaderEyeCareFilter({ dark: this.darkMode,
         suppressed: this.shelfOpeningPageSnapshot !== null && this.shelfOpeningPageSnapshotTinted })
@@ -5231,6 +5255,9 @@ struct EpubOriginalReadBookPage {
       duration: SHELF_COVER_OPEN_DURATION, curve: Curve.EaseInOut, type: SharedTransitionEffectType.Exchange
     })
     .onAppear((): void => { this.startShelfOpening(); })
+    // 网页没有焦点时（刚打开、收起菜单之后）由整页接住按键。网页有焦点时两处都会收到同一次按下，
+    // 网页在前，ReaderKeyboard.press 只认第一次，不会翻两页。
+    .onKeyPreIme((event: KeyEvent): boolean => this.handleKeyboardEvent(event, false))
     .onSizeChange((_before: SizeOptions, after: SizeOptions): void => {
       // 关书缩回期间不更新：缩放不改布局尺寸，但别让收尾的尺寸回调触发重排。
       if (this.closing) return;
