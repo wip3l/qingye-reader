@@ -11,6 +11,7 @@ import { ReaderComicColorSession, ComicColorCandidate } from '@legado/aiengine';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ReaderImageMarker } from '../../core/book/ReaderImageMarker';
+import { ReaderAirSwipe } from '../../core/reader/ReaderAirSwipe';
 import { ReaderComicProcessing } from '../../core/reader/ReaderComicProcessing';
 import { ReaderComicProcessingBadge } from './ReaderComicProcessingBadge';
 import { ReaderSpreadSpine } from './ReaderSpreadSpine';
@@ -135,6 +136,7 @@ export struct ReaderComicPagedView {
   private retryRegistry: ReaderComicRetryRegistry = new ReaderComicRetryRegistry();
   private animating: boolean = false;
   private touchDragged: boolean = false;
+  private airSwipe: ReaderAirSwipe = new ReaderAirSwipe();
   private pinching: boolean = false;
   private pinchBaseScale: number = 1;
   private pinchBaseX: number = 0;
@@ -648,6 +650,13 @@ export struct ReaderComicPagedView {
     if (event.type === TouchType.Down) this.colorSession?.touch(true);
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.colorSession?.touch(false);
     if (event.type === TouchType.Down && event.touches.length <= 1) this.touchDragged = false;
+    // 隔空滑动：上滑下一页，下滑上一页；放大后竖滑是挪画面，不翻页。
+    const airTurn = this.airSwipe.observe(event, !this.zoomed() && !this.pinching);
+    if (airTurn !== 0) {
+      this.touchDragged = true;
+      this.emulationPainter.clearCorner();
+      this.turn(airTurn);
+    }
   }
 
   private handleDoubleTap(event: GestureEvent): void {
@@ -774,6 +783,8 @@ export struct ReaderComicPagedView {
 
   private handlePanUpdate(event: GestureEvent): void {
     if (this.animating) return;
+    // 还可能是隔空滑动：抬手时由 handleTouch 翻页，先不跟手。
+    if (!this.zoomPanActive && this.dragOffset === 0 && this.airSwipe.pending(event.offsetX)) return;
     if (!this.zoomPanActive) {
       // 本章首尾外没有章节可去时加阻尼，提示卡只露出一部分。
       const direction = this.dragDirection(event.offsetX);

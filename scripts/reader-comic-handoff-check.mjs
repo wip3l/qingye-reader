@@ -42,6 +42,7 @@ const scope = vm.createContext({ console, setTimeout, clearTimeout, ViewPU, Stac
 });
 vm.runInContext(strip(readEtsModule('core/reader/ReaderPageTurnAnimation.ts')), scope);
 vm.runInContext(strip(readEtsModule('core/reader/ReaderComicProcessing.ts')), scope);
+vm.runInContext(strip(readEtsModule('core/reader/ReaderAirSwipe.ets')), scope);
 vm.runInContext(strip(fs.readFileSync(compiledPath, 'utf8')) + '\nglobalThis.View = ReaderComicPagedView;', scope);
 const A = vm.runInContext('ReaderPageTurnAnimation', scope);
 const markerPages = (chapter, count) => Array.from({ length: count }, (_, i) => `${chapter}:${i}`);

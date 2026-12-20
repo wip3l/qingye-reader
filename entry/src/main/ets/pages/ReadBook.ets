@@ -47,6 +47,7 @@ import { inputConsumer, KeyEvent as InputKeyEvent } from '../platform/KeyConsume
 import { KeyCode, Action } from '../platform/InputKeys';
 import { SmartControlKey } from '../utils/SmartControlKey';
 import { ReaderKeyboard, ReaderKeyboardSettings } from '../core/reader/ReaderKeyboard';
+import { ReaderAirSwipe } from '../core/reader/ReaderAirSwipe';
 import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStore';
 import { ReaderKeyboardCaptureDialog } from '../components/reader/ReaderKeyboardCaptureDialog';
 import { ReaderKeyboardFocusAnchor } from '../components/reader/ReaderKeyboardFocusAnchor';
@@ -1419,6 +1420,7 @@ struct ReadBookPage {
   private readerBookmarkPullDirectionRatio: number = 1.5;
   private readerPanActive: boolean = false;
   private readerPanIntent: number = READER_PAN_INTENT_NONE;
+  private readerAirSwipe: ReaderAirSwipe = new ReaderAirSwipe();
   private readerPageTurnGestureCommitted: boolean = false;
   private readerGestureTurnGuardUntil: number = 0;
   private readerGestureTurnAllowance: number = 0;
@@ -16659,6 +16661,8 @@ struct ReadBookPage {
     }
     const offsetX = event.offsetX;
     const offsetY = event.offsetY;
+    // 还可能是隔空滑动：先不下拉书签、不跟手翻页，等抬手或偏出去再定。
+    if (this.readerPanIntent === READER_PAN_INTENT_NONE && this.readerAirSwipe.pending(offsetX)) return;
     if (this.isPageTurning) {
       if (this.isReaderTouchMoved(offsetX, offsetY)) {
         this.readerTouchMoved = true;
@@ -16712,6 +16716,12 @@ struct ReadBookPage {
     this.readerPanActive = false;
     this.releaseReaderCurlCorner();
     this.deferReaderPaginationForInteraction();
+    // 隔空滑动由触摸抬起翻页（见 handleReaderAirSwipe）；这一段里页面没有动过，不用回弹。
+    if (this.readerPanIntent === READER_PAN_INTENT_NONE && this.readerAirSwipe.pending(event.offsetX)) {
+      this.readerTouchMoved = true;
+      this.suppressReaderTapClick = true;
+      return;
+    }
     if (this.readerPanIntent === READER_PAN_INTENT_BLINDS) {
       this.readerTouchMoved = true;
       this.suppressReaderTapClick = true;
@@ -16773,7 +16783,39 @@ struct ReadBookPage {
     this.resetSlidePageEffect();
   }
 
+  /**
+   * 隔空滑动翻页：上滑下一页，下滑上一页。“上下滑动”翻页本来就认竖滑，自动阅读的百叶窗竖滑是拖阅读线，都不接管。
+   * 选着文字时也不翻。
+   */
+  private handleReaderAirSwipe(event: TouchEvent): boolean {
+    const direction = this.readerAirSwipe.observe(event, this.canHandleReaderAirSwipe());
+    if (direction === 0) return false;
+    this.readerTouchActive = false;
+    this.readerPanActive = false;
+    this.readerPanIntent = READER_PAN_INTENT_NONE;
+    // 滑动手势的结束回调可能晚到：按已经翻过页处理，下一次按下时复位。
+    this.readerPageTurnGestureCommitted = true;
+    this.readerTouchActionMarker = '';
+    this.readerInlineTouchActionMarker = '';
+    this.readerInteractiveActionUntil = 0;
+    this.readerTouchMoved = true;
+    this.suppressReaderTapClick = true;
+    this.releaseReaderCurlCorner();
+    this.deferReaderPaginationForInteraction();
+    this.refreshReaderScreenTimeout();
+    const turning = direction > 0 ? this.turnNext() : this.turnPrev();
+    turning.catch((error: Error): void => { console.warn('隔空滑动翻页失败:', error); });
+    return true;
+  }
+
+  private canHandleReaderAirSwipe(): boolean {
+    return !this.showMenu && !this.showToc && !this.showSettings && this.chapters.length > 0 &&
+      !this.isVerticalPageTurnAnimation() && !this.canDragReaderBlinds() && !this.hasReaderTextSelection() &&
+      !this.readerAnnotationMode;
+  }
+
   handleReaderTouch(event: TouchEvent): void {
+    if (this.handleReaderAirSwipe(event)) return;
     if (this.showMenu || this.showToc || this.showSettings || this.chapters.length === 0) {
       return;
     }

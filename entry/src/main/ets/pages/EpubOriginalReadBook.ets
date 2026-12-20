@@ -8,6 +8,7 @@ import { Book, BookChapter, Bookmark } from '@legado/sourceengine';
 import { inputConsumer, KeyEvent as InputKeyEvent } from '../platform/KeyConsumer';
 import { KeyCode, Action } from '../platform/InputKeys';
 import { ReaderKeyboard, ReaderKeyboardSettings } from '../core/reader/ReaderKeyboard';
+import { ReaderAirSwipe } from '../core/reader/ReaderAirSwipe';
 import { ReaderKeyboardSettingsStore } from '../utils/ReaderKeyboardSettingsStore';
 import { ReaderKeyboardFocus } from '../utils/ReaderKeyboardFocus';
 import { ReaderKeyboardFocusAnchor } from '../components/reader/ReaderKeyboardFocusAnchor';
@@ -547,6 +548,7 @@ struct EpubOriginalReadBookPage {
   private keyboardSettings: ReaderKeyboardSettings = new ReaderKeyboardSettings();
   private keyboard: ReaderKeyboard = new ReaderKeyboard();
   private keyboardFocus: ReaderKeyboardFocus = new ReaderKeyboardFocus('EpubOriginal');
+  private airSwipe: ReaderAirSwipe = new ReaderAirSwipe();
   private volumeUpCallback?: (event: InputKeyEvent) => void;
   private volumeDownCallback?: (event: InputKeyEvent) => void;
   private smartUpCallback?: (event: InputKeyEvent) => void;
@@ -1119,6 +1121,18 @@ struct EpubOriginalReadBookPage {
       this.run(`__legado.screen(${direction > 0 ? 1 : -1})`);
       this.ttsUserMoved();
     }
+  }
+
+  /** 隔空滑动：上滑下一页，下滑上一页。滚动模式由网页自己滚；放大的固定版式页面和正在放的视频上竖滑归网页。 */
+  private handleAirSwipe(event: TouchEvent): void {
+    const enabled = this.paged && this.canTurnByKey() && !this.annotationMode && !this.imageViewer;
+    const direction = this.airSwipe.observe(event, enabled);
+    if (direction === 0) return;
+    const point = event.changedTouches[0];
+    const y = point.y - this.webInsetTop();
+    if (this.front().galleryZones.some((zone: EpubGalleryZone): boolean => zone.v === 1 &&
+      point.x >= zone.l && point.x <= zone.r && y >= zone.t && y <= zone.b)) return;
+    this.turnByKey(direction);
   }
 
   /** 键盘翻页：按键映射与开关在普通阅读页的阅读设置里配置。 */
@@ -5054,6 +5068,7 @@ struct EpubOriginalReadBookPage {
       .onTouch((event: TouchEvent): void => {
         if (event.type === TouchType.Down && this.ready) this.navigatedSinceOpen = true;
         if (this.paged && this.ready && !this.menuVisible) this.turnController.touch(event);
+        this.handleAirSwipe(event);
       })
 
       ReaderSnapshotPageTurn({

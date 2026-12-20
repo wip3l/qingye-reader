@@ -9,6 +9,7 @@ const compile = source => stripTypeScriptTypes(source.replace(/^import .*;\r?\n/
 const draws = [];
 const stationaryDraws = [];
 const sandbox = vm.createContext({ console, setTimeout, clearTimeout, setInterval, clearInterval,
+  TouchType: { Down: 0, Up: 1, Move: 2, Cancel: 3 },
   ReaderHaptics: { pageTurned() {} }, ReaderInputKind: { NOVEL: 1, COMIC: 2, PDF: 4 }, applyReaderTurnFrameRate() {},
   CanvasRenderingContext2D: class {
     clearRect() {} fillRect() {} save() {} restore() {}
@@ -28,6 +29,7 @@ vm.runInContext(compile(readEtsModule('core/reader/ReaderPageTurnAnimation.ts'))
   '\nglobalThis.Animation = ReaderPageTurnAnimation;', sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderComicProcessing.ts')), sandbox);
 vm.runInContext(compile(readEtsModule('utils/GestureFingers.ets')), sandbox);
+vm.runInContext(compile(readEtsModule('core/reader/ReaderAirSwipe.ets')), sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderComicSettings.ets')) +
   '\nglobalThis.Settings = ReaderComicSettings;', sandbox);
 const src = readEtsModule('components/reader/ReaderComicPagedView.ets');
@@ -226,6 +228,34 @@ zv.handlePanUpdate({offsetX:-80,offsetY:10,fingerList:[{localX:240,localY:710}]}
 zv.handlePanEnd({velocityX:0});
 assert.equal(zv.emulationPainter.fingers.length, 0, 'Zoomed-image panning must not pull a paper corner');
 assert.equal(zv.dragOffset, 0); assert.equal(zoom.snapshots.length, 0); zv.aboutToDisappear();
+
+// 系统“隔空滑动屏幕”模拟的竖滑：上滑下一页、下滑上一页，滑动手势的结束先到还是后到都只翻一页；放大后不翻。
+for (const type of A.types()) for (const rtl of [false, true]) for (const panFirst of [false, true]) {
+  for (const direction of [-1, 1]) for (const zoomed of [false, true]) {
+    const h = make(type, rtl), v = h.view;
+    if (zoomed) v.applyZoom(2, 0, 0);
+    const event = (kind, y, ms) => {
+      const point = { id: 0, windowX: 340, windowY: y };
+      return { type: kind, timestamp: ms * 1e6, touches: kind === 1 ? [] : [point], changedTouches: [point] };
+    };
+    const from = 400, to = from - direction * 280;
+    const finger = y => ({ offsetX: 0, offsetY: y - from, velocityX: 0, fingerList: [{ localX: 340, localY: y }] });
+    v.handleTouch(event(0, from, 0));
+    for (let i = 1; i <= 20; i++) {
+      const y = from + (to - from) * i / 20;
+      v.handleTouch(event(2, y, i * 15));
+      if (i === 1) v.handlePanStart(finger(y));
+      v.handlePanUpdate(finger(y));
+      if (!zoomed) assert.equal(v.dragOffset, 0, '竖滑过程中页面不动');
+    }
+    if (panFirst) v.handlePanEnd(finger(to));
+    v.handleTouch(event(1, to, 310));
+    if (!panFirst) v.handlePanEnd(finger(to));
+    await launched(v); complete(h);
+    assert.deepEqual(h.changes, zoomed ? [] : [1 + direction], `type ${type} rtl ${rtl} panFirst ${panFirst}`);
+    v.aboutToDisappear();
+  }
+}
 
 // Fade and stack must keep the target above/below the current page as appropriate.
 for (const rtl of [false, true]) {

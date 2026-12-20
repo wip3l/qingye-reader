@@ -40,6 +40,7 @@ jobs:
       - run: node --experimental-strip-types scripts/shelf-book-animation-check.mjs
       - run: node --experimental-strip-types scripts/video-playback-fallback-check.mjs
       - run: node --experimental-strip-types scripts/reader-blinds-motion-check.mjs
+      - run: node --experimental-strip-types scripts/reader-air-swipe-check.mjs
       - run: node --experimental-strip-types scripts/reader-auto-scroll-check.mjs
       - run: node --experimental-strip-types scripts/reader-regex-sample-check.mjs
       - run: node --experimental-strip-types scripts/reader-dialogue-match-check.mjs
