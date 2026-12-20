@@ -18691,13 +18691,29 @@ struct ReadBookPage {
     .constraintSize({ minHeight: 56 })
   }
 
+  /** 换翻页方式前读到的字符位置；连着换时上一次重排可能还没落地，沿用它正要恢复到的位置。 */
+  readerPageTurnSwitchOffset(): number {
+    if (this.readerTypographyRestoreOffset >= 0) return this.readerTypographyRestoreOffset;
+    if (this.readerContinuousRestoreAnchor?.chapterIndex === this.currentChapterIndex) {
+      return this.readerContinuousRestoreAnchor.offset;
+    }
+    return this.readerAutoScrollSessionOffset();
+  }
+
   switchPageTurnMode(mode: number) {
-    this.stopReaderAutoScroll();
     if (this.readerPageTurnMode === mode) {
+      this.stopReaderAutoScroll();
       return;
     }
     this.setReaderTextSelectionActive(false);
     this.stopTtsReading();
+    // 滚动阅读按正文块排、翻页按屏排，两边页码对不上：先记下读到的字符位置，重排后按它恢复。
+    // 停在书封扉页上，或滚动阅读停在本章开头（第一章的扉页就在那里）时从头开始。
+    const onFrontPage = this.readerTypographyRestoreOffset < 0 && this.isReaderFrontPageShown();
+    const readingOffset = this.readerPageTurnSwitchOffset();
+    const fromStart = onFrontPage || (this.isReaderNovelContinuousScrollModeActive() && readingOffset <= 0);
+    // 位置已经取好，下面按新方式统一重排，停自动滚动时不用先换回原来的排版。
+    this.stopReaderAutoScroll(false);
     this.readerPageTurnMode = mode;
     if (mode === 0 && Math.round(this.readerPageTurnAnimationType) === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       this.readerPageTurnAnimationType = ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK;
@@ -18719,10 +18735,17 @@ struct ReadBookPage {
     ReaderSettingsStore.savePageTurnMode(getContext(this), mode).catch((e: Error) => {
       console.error('保存翻页方式失败:', e);
     });
-    this.currentPageIndex = 0;
-    this.pendingRestorePageIndex = 0;
+    if (fromStart) {
+      this.currentPageIndex = 0;
+      this.pendingRestorePageIndex = 0;
+      this.readerTypographyRestoreOffset = -1;
+    } else {
+      this.pendingRestorePageIndex = -1;
+      this.readerTypographyRestoreOffset = readingOffset;
+    }
     this.paginateContent(this.content);
-    this.saveReadingProgress();
+    // 还没排到读到的那一页时，页码对应的仍是旧排版，这时保存会记成别处；存着的位置没变，落地后的保存会更新页码。
+    if (this.readerTypographyRestoreOffset < 0) this.saveReadingProgress();
     this.saveReadConfig();
   }
 
