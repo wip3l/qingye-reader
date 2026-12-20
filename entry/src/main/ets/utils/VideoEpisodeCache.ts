@@ -195,6 +195,7 @@ export class VideoEpisodeCache {
     let text = initialText || await AudioOfflineStore.fetchText(playlistUrl, task);
     let playlist: HlsPlaylist = AudioOfflinePolicy.parsePlaylist(text, playlistUrl);
     if (playlist.variants.length > 0) {
+      if (VideoEpisodeCache.separateAudio(text)) throw new Error('声音和画面分开存放，不整集缓存');
       const variant = VideoEpisodeCache.pickVariant(playlist.variants);
       if (!variant) throw new Error('播放列表里没有可用的视频');
       playlistUrl = variant.url;
@@ -202,6 +203,8 @@ export class VideoEpisodeCache {
       playlist = AudioOfflinePolicy.parsePlaylist(text, playlistUrl);
     }
     if (playlist.unsupported) throw new Error(playlist.unsupported);
+    // 有声书那边的分片读取总是整个文件地取：按字节范围切的分片这样取，每片都会拿到整份文件。
+    if (/^#EXT-X-BYTERANGE:|^#EXT-X-MAP:.*\bBYTERANGE=/mi.test(text)) throw new Error('分片按字节范围切分，不整集缓存');
     if (playlist.segments.length === 0) throw new Error('播放列表里没有可用的视频');
     const output = await fs.open(partPath, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
     const keys = new Map<string, Uint8Array>();
@@ -233,6 +236,19 @@ export class VideoEpisodeCache {
     }
     if (playlist.mapUrl) return 'mp4';
     return 'ts';
+  }
+
+  /** 主播放列表里有单独成流的音轨：只下画面那一路，存下来就没有声音。 */
+  static separateAudio(masterText: string): boolean {
+    const own = new Set<string>();
+    const muxed = new Set<string>();
+    for (const line of masterText.split(/\r?\n/)) {
+      if (!/^#EXT-X-MEDIA:/i.test(line) || !/[:,]\s*TYPE=AUDIO\b/i.test(line)) continue;
+      const group = line.match(/[:,]\s*GROUP-ID="([^"]*)"/i);
+      // 同一组里有不带 URI 的一条，说明声音就在画面那一路里，其余的只是可选的别的音轨。
+      (/[:,]\s*URI="/i.test(line) ? own : muxed).add(group ? group[1] : '');
+    }
+    return Array.from(own).some((group: string): boolean => !muxed.has(group));
   }
 
   private static async fetchMap(mapUrl: string, task: AudioDownloadTask): Promise<Uint8Array> {

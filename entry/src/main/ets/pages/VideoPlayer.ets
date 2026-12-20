@@ -241,6 +241,8 @@ struct VideoPlayerPage {
   @State videoPageUrl: string = '';
   /** 当前这集由书源接管播放列表请求（content.playlist）；没有时为 null。 */
   private videoPlaylist: VideoPlaylistMode | null = null;
+  /** 整集没下成的那一集（章节地址），见 startPrefetch。 */
+  private downloadFailedUrl: string = '';
   /** Video 组件播不下去（直播、反复读流出错）后改用 AVPlayer 的那一集；换到别的集时清掉。 */
   private avEpisode: number = -1;
   @State @Watch('syncKeepScreenOn') playbackFailed: boolean = false;
@@ -696,8 +698,8 @@ struct VideoPlayerPage {
     // 切到提前准备好的那一集就直接用；本集重试、重载时留着它；切到别的集就作废。
     const prefetch = this.prefetch;
     const prefetched = !isRetry && !isReload && prefetch !== null && prefetch.index === target &&
-      prefetch.chapterUrl === chapter.url && prefetch.result !== null && !this.prefetchExpired(prefetch) ?
-      prefetch : null;
+      prefetch.chapterUrl === chapter.url && prefetch.result !== null &&
+      (!!prefetch.localPath || !this.prefetchUrlExpired(prefetch)) ? prefetch : null;
     if (prefetch && !prefetched && !(sameEpisode && prefetch.index === target + 1)) this.dropPrefetch();
     this.saveProgress(true);
     this.cancelResolve();
@@ -898,6 +900,11 @@ struct VideoPlayerPage {
   private prefetchExpired(prefetch: VideoEpisodePrefetch): boolean {
     // 整集在下或已下好：用的是本机文件，地址过不过期无所谓。
     if (prefetch.localPath || prefetch.downloading) return false;
+    return this.prefetchUrlExpired(prefetch);
+  }
+
+  /** 只看取到的地址过没过期。整集还没下完就切过去时播的是这个地址，要按它判断。 */
+  private prefetchUrlExpired(prefetch: VideoEpisodePrefetch): boolean {
     return prefetch.result !== null && Date.now() - prefetch.fetchedAt > PAUSE_REFRESH_MS;
   }
 
@@ -961,10 +968,12 @@ struct VideoPlayerPage {
     prefetch.fraction = -1;
     const serial = ++prefetch.downloadSerial;
     const stale = (): boolean => this.prefetch !== prefetch || prefetch.downloadSerial !== serial;
+    // 暂停或切到后台时没有播放进度来检查网络，下载自己看着：换到不允许缓冲的网络就停下。
+    const halted = (): boolean => stale() || !this.prefetchNetAllowed(prefetch);
     const startedAt = Date.now();
     console.info(`[VideoPlayer] download next episode=${prefetch.index}`);
     this.refreshPrefetchStatus();
-    VideoEpisodeCache.download(result.url, result.headers || {}, stale,
+    VideoEpisodeCache.download(result.url, result.headers || {}, halted,
       (received: number, total: number, fraction: number): void => {
         if (stale()) return;
         prefetch.received = received;
@@ -985,8 +994,16 @@ struct VideoPlayerPage {
       })
       .catch((error: Error): void => {
         if (stale()) return;
+        // 断网、换网时先报错的可能是请求本身，所以这里现查一次网络。
+        prefetch.netCheckedAt = 0;
+        if (error.message === VideoEpisodeCache.CANCELED || !this.prefetchNetAllowed(prefetch)) {
+          this.cancelDownload(prefetch);
+          this.refreshPrefetchStatus();
+          return;
+        }
         prefetch.downloading = false;
         prefetch.downloadFailed = true;
+        this.downloadFailedUrl = prefetch.chapterUrl;
         console.warn(`[VideoPlayer] download next episode failed episode=${prefetch.index}:`, error.message);
         this.refreshPrefetchStatus();
       });
@@ -1062,6 +1079,8 @@ struct VideoPlayerPage {
     const chapter = this.chapters[index];
     if (!book || !source || !chapter) return;
     const prefetch = new VideoEpisodePrefetch(index, chapter.url);
+    // 地址过期会重新准备这一集；之前整集没下成（太大、格式存不了）的不再从头下一遍。
+    prefetch.downloadFailed = this.downloadFailedUrl === chapter.url;
     // 后台准备不能弹验证页打断正在看的这一集；要验证的书源等切过去时再照常取。
     const service = new WebBookService().setSourceInteraction((): boolean => false);
     prefetch.service = service;
@@ -1874,8 +1893,9 @@ struct VideoPlayerPage {
       this.playIntent = false;
       this.saveProgress(true);
       this.nativePause();
-    } else if (this.pausedAt > 0 && Date.now() - this.pausedAt > PAUSE_REFRESH_MS) {
-      // 暂停太久，带时效的播放地址多半已过期，继续播会卡住：重新取地址从原位置接着播。
+    } else if (!this.playingLocalPath && this.pausedAt > 0 && Date.now() - this.pausedAt > PAUSE_REFRESH_MS) {
+      // 暂停太久，带时效的播放地址多半已过期，继续播会卡住：重新取地址从原位置接着播。播的是存好的本机文件时不用，
+      // 重新取反而要联网，还会把文件删掉。
       this.playEpisode(this.episodeIndex, this.durablePositionSec(), false, true);
       return;
     } else {
@@ -1931,12 +1951,24 @@ struct VideoPlayerPage {
     this.prefetchMode = mode;
     this.persistSetting(VideoPlayerSettingsStore.savePrefetchMode(getContext(this), mode));
     const prefetch = this.prefetch;
+    if (mode === 'full') {
+      // 重新选“整集”就再试一次之前没下成的。
+      this.downloadFailedUrl = '';
+      if (prefetch && prefetch.downloadFailed) {
+        prefetch.downloadFailed = false;
+        prefetch.downloadTried = false;
+      }
+    }
     if (mode === 'off') this.dropPrefetch();
     else if (mode !== 'full' && prefetch) {
       this.cancelDownload(prefetch);
       if (mode === 'url') {
         this.discardWarm(prefetch);
-        if (prefetch.localPath) VideoEpisodeCache.remove(prefetch.localPath);
+        prefetch.bufferTried = false;
+        if (prefetch.localPath) {
+          VideoEpisodeCache.remove(prefetch.localPath);
+          prefetch.downloadTried = false;
+        }
         prefetch.localPath = '';
       }
     }
