@@ -40,6 +40,10 @@ export class LocalBookExportResult {
 export class LocalBookFile {
   uri: string = '';
   name: string = '';
+  /** uri 是另起名字的临时文件时（WLAN 传书）：原文件名，按它取书名和作者；为空时从 uri 取。 */
+  sourceName: string = '';
+  /** 同上：书的身份地址，决定书架地址和阅读页显示的文件名；为空时用 uri。 */
+  identity: string = '';
   addedAt: number = 0;
 }
 
@@ -491,7 +495,7 @@ export class LocalBookService {
         continue;
       }
       try {
-        const outcome = await LocalBookService.importLocalFile(context, path.uri);
+        const outcome = await LocalBookService.importLocalFile(context, path.uri, '', path.sourceName, path.identity);
         if (outcome.duplicate) {
           result.duplicates.push(`${path.name || LocalBookService.displayName(path.uri)}（书架中为《${outcome.book.name}》）`);
         } else {
@@ -558,7 +562,8 @@ export class LocalBookService {
   private static async importComicArchive(context: Context, archive: LocalBookFile, archiveName: string,
     result: LocalBookScanResult): Promise<void> {
     try {
-      const outcome = await LocalBookService.importLocalFile(context, archive.uri, 'cbz', archiveName);
+      const outcome = await LocalBookService.importLocalFile(context, archive.uri, 'cbz', archiveName,
+        archive.identity);
       if (outcome.duplicate) {
         result.duplicates.push(`${archiveName}（书架中为《${outcome.book.name}》）`);
       } else {
@@ -2089,13 +2094,22 @@ export class LocalBookService {
       .trim();
   }
 
-  static extensionOf(path: string): string {
-    const resourcePath = LocalBookService.withoutFragment(path).split('?')[0];
-    let clean = resourcePath.toLowerCase();
+  /**
+   * 去掉地址里的 #、? 部分并解开 %XX。只有带协议头的地址（file://、https:// 等）才这样写；本机路径和单独的文件名
+   * 里的 #、?、% 就是名字本身，原样返回。
+   */
+  private static plainPath(path: string): string {
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) return path;
+    const clean = LocalBookService.withoutFragment(path).split('?')[0];
     try {
-      clean = decodeURIComponent(resourcePath).toLowerCase();
+      return decodeURIComponent(clean);
     } catch (_) {
+      return clean;
     }
+  }
+
+  static extensionOf(path: string): string {
+    const clean = LocalBookService.plainPath(path).toLowerCase();
     const index = clean.lastIndexOf('.');
     return index >= 0 ? clean.substring(index + 1) : '';
   }
@@ -2107,7 +2121,7 @@ export class LocalBookService {
   }
 
   private static displayName(path: string): string {
-    const clean = decodeURIComponent(LocalBookService.withoutFragment(path).replace(/\/+$/, ''));
+    const clean = LocalBookService.plainPath(path).replace(/\/+$/, '');
     const index = clean.lastIndexOf('/');
     return index >= 0 ? clean.substring(index + 1) : clean;
   }

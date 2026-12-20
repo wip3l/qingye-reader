@@ -761,8 +761,6 @@ export struct BookshelfPage {
   @State shelfJustImportedUrls: string[] = [];
   /** WLAN 传书面板：开着服务才运行。分组和隐私书架按打开面板时的位置放，与本地导入一致。 */
   @State showWlanTransferSheet: boolean = false;
-  private wlanTransferGroupId: number = 0;
-  private wlanTransferPrivate: boolean = false;
   private wlanTransferReloadTimer: number = -1;
   private wlanTransferPendingOpen: string = '';
   @State shelfRefreshCapsuleScale: number = 1;
@@ -19780,11 +19778,12 @@ export struct BookshelfPage {
 
   openWlanTransfer(): void {
     if (this.showWlanTransferSheet) return;
-    this.wlanTransferGroupId = this.shelfImportTargetGroupId();
-    this.wlanTransferPrivate = this.shelfScope === 'private';
+    // 随回调一起带着：面板关掉后最后一本可能才导完，那时书架也许已经切到别的分组。
+    const groupId = this.shelfImportTargetGroupId();
+    const isPrivate = this.shelfScope === 'private';
     this.wlanTransferPendingOpen = '';
     wlanTransferServer.setImportListener((result: LocalBookScanResult): void => {
-      this.onWlanTransferImported(result).catch((e: Error) => console.error('WLAN 传书入架失败:', e));
+      this.onWlanTransferImported(result, groupId, isPrivate).catch((e: Error) => console.error('WLAN 传书入架失败:', e));
     });
     wlanTransferServer.start(getContext(this)).catch((e: Error) => {
       console.error('WLAN 传书启动失败:', e);
@@ -19801,10 +19800,10 @@ export struct BookshelfPage {
   }
 
   /** 每传完一本：放进打开面板时所在的分组/隐私书架，标“新”，书架攒半秒刷新一次（连着传多本时不逐本重排）。 */
-  async onWlanTransferImported(result: LocalBookScanResult): Promise<void> {
+  async onWlanTransferImported(result: LocalBookScanResult, groupId: number, isPrivate: boolean): Promise<void> {
     const db = AppDatabase.getInstance();
-    if (this.wlanTransferGroupId > 0) await db.updateBooksGroup(result.importedUrls, this.wlanTransferGroupId);
-    if (this.wlanTransferPrivate) {
+    if (groupId > 0) await db.updateBooksGroup(result.importedUrls, groupId);
+    if (isPrivate) {
       for (const url of result.importedUrls) await db.setBookPrivate(url, true);
     }
     const marked = this.shelfJustImportedUrls.filter((url: string) => !result.importedUrls.includes(url));

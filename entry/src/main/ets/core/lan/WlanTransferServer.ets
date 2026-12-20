@@ -74,6 +74,8 @@ class WlanConnection {
   writes: Promise<void> = Promise.resolve();
   writeFailed: boolean = false;
   timer: number = -1;
+  /** 开始上传时的导入回调：面板在导入途中关掉，这本书仍放进打开面板时所在的分组或隐私书架。 */
+  importListener: ((result: LocalBookScanResult) => void) | null = null;
 
   constructor(client: socket.TCPSocketConnection) {
     this.client = client;
@@ -122,6 +124,8 @@ export class WlanTransferServer {
   private progressNotifyTimer: number = -1;
   private pageBytes: ArrayBuffer | null = null;
   private importListener: ((result: LocalBookScanResult) => void) | null = null;
+  /** 还在接收、写盘或导入的临时目录，用完各自删；停服务时有它们就不动总目录。 */
+  private readonly busyDirs: Set<string> = new Set<string>();
 
   static getInstance(): WlanTransferServer {
     if (!WlanTransferServer.instance) WlanTransferServer.instance = new WlanTransferServer();
@@ -226,7 +230,8 @@ export class WlanTransferServer {
     this.pairCode = '';
     this.ipAddress = '';
     this.port = 0;
-    this.removeUploadRoot();
+    // 收完的书可能还在导入，这时删总目录会让它导到一半找不到文件。
+    if (this.busyDirs.size === 0) this.removeUploadRoot();
     this.notify();
   }
 
@@ -354,8 +359,12 @@ export class WlanTransferServer {
         item.message = '传输中断';
         this.notify();
       }
-      this.closeUploadFile(conn);
-      this.removeDir(conn.dir);
+      // 已经交给系统的那次写完再关文件：先关掉的话，同一个编号可能已经分给别的文件。
+      conn.writeFailed = true;
+      conn.writes.then((): void => {
+        this.closeUploadFile(conn);
+        this.releaseUploadDir(conn);
+      });
     }
   }
 
@@ -488,19 +497,21 @@ export class WlanTransferServer {
     item.name = name;
     item.size = conn.contentLength;
     item.startedAt = Date.now();
-    // 每个文件一个目录，文件保留原名：导入按文件名取书名和作者，阅读页“文件名”也取这一段。
+    // 每个文件一个目录。存盘不用原名：系统的文件名最长 255 字节，八十几个汉字就超了；原名在导入时另外交过去。
     conn.dir = `${this.uploadRoot(context)}/${item.id}-${Date.now().toString(36)}`;
-    conn.path = `${conn.dir}/${name}`;
+    conn.path = `${conn.dir}/upload.${extension}`;
+    this.busyDirs.add(conn.dir);
     try {
       fs.mkdirSync(conn.dir, true);
       conn.fd = fs.openSync(conn.path, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC).fd;
     } catch (e) {
       console.warn('[WlanTransfer] create temp file failed', e);
-      this.removeDir(conn.dir);
+      this.releaseUploadDir(conn);
       await this.respond(conn, this.json(500, this.uploadDto('failed', '手机存储空间不可用')));
       return;
     }
     conn.item = item;
+    conn.importListener = this.importListener;
     conn.mode = 'upload';
     this.items = [item].concat(this.items);
     this.notify();
@@ -546,7 +557,7 @@ export class WlanTransferServer {
       item.state = 'failed';
       item.message = '手机存储写入失败';
       this.notify();
-      this.removeDir(conn.dir);
+      this.releaseUploadDir(conn);
       await this.respond(conn, this.json(500, this.uploadDto('failed', item.message)));
       return;
     }
@@ -568,6 +579,9 @@ export class WlanTransferServer {
       const file = new LocalBookFile();
       file.uri = conn.path;
       file.name = item.name;
+      file.sourceName = item.name;
+      // 阅读页“文件名”取来源地址的最后一段，按地址的写法编码，名字里的 #、% 才不会被当成别的意思。
+      file.identity = `${conn.dir}/${encodeURIComponent(item.name)}`;
       file.addedAt = Date.now();
       const result = await LocalBookService.importSelectedFiles(context, [file]);
       if (result.imported > 0) {
@@ -587,14 +601,14 @@ export class WlanTransferServer {
         item.message = (colon >= 0 ? failure.substring(colon + 1) : failure) || '导入失败';
         dto = this.uploadDto('failed', item.message);
       }
-      const listener = this.importListener;
+      const listener = conn.importListener;
       if (listener && result.importedUrls.length > 0) listener(result);
     } catch (e) {
       item.state = 'failed';
       item.message = (e instanceof Error && e.message) ? e.message : '导入失败';
       dto = this.uploadDto('failed', item.message);
     } finally {
-      this.removeDir(conn.dir);
+      this.releaseUploadDir(conn);
     }
     this.notify();
     await this.respond(conn, this.json(200, dto));
@@ -715,7 +729,8 @@ export class WlanTransferServer {
     if (name.length > 120) {
       const dot = name.lastIndexOf('.');
       const extension = dot > 0 ? name.substring(dot) : '';
-      name = name.substring(0, 120 - extension.length) + extension;
+      // 别把表情、生僻字从中间切开，剩下半个编码时会出错。
+      name = name.substring(0, 120 - extension.length).replace(/[\uD800-\uDBFF]$/, '') + extension;
     }
     return name;
   }
@@ -726,6 +741,11 @@ export class WlanTransferServer {
 
   private removeUploadRoot(): void {
     if (this.context) this.removeDir(this.uploadRoot(this.context));
+  }
+
+  private releaseUploadDir(conn: WlanConnection): void {
+    this.removeDir(conn.dir);
+    this.busyDirs.delete(conn.dir);
   }
 
   private removeDir(path: string): void {
@@ -762,10 +782,34 @@ export class WlanTransferServer {
     }, wait);
   }
 
+  /**
+   * 本机在 WLAN（或有线网）里的地址，没连时为空串。默认网络不一定是 WLAN：只开着移动数据、或 WLAN 连着但上不了网时
+   * 是蜂窝，开着 VPN 时是隧道，那些地址电脑都连不过来，要从全部网络里找。
+   */
   private async findLanIp(): Promise<string> {
     try {
-      const net = await connection.getDefaultNet();
-      if (!net) return '';
+      const nets: connection.NetHandle[] = [];
+      const main = await connection.getDefaultNet();
+      if (main) nets.push(main);
+      for (const net of await connection.getAllNets()) {
+        if (!nets.some((item: connection.NetHandle): boolean => item.netId === net.netId)) nets.push(net);
+      }
+      for (const net of nets) {
+        const address = await this.lanAddressOf(net);
+        if (address) return address;
+      }
+    } catch (e) {
+      console.warn('[WlanTransfer] get network address failed', e);
+    }
+    return '';
+  }
+
+  private async lanAddressOf(net: connection.NetHandle): Promise<string> {
+    try {
+      const bearers = (await connection.getNetCapabilities(net)).bearerTypes || [];
+      if (bearers.includes(connection.NetBearType.BEARER_VPN) ||
+        !(bearers.includes(connection.NetBearType.BEARER_WIFI) ||
+        bearers.includes(connection.NetBearType.BEARER_ETHERNET))) return '';
       const properties = await connection.getConnectionProperties(net);
       let fallback = '';
       for (const item of properties.linkAddresses || []) {
@@ -775,8 +819,8 @@ export class WlanTransferServer {
         if (this.isPrivateIpv4(address)) return address;
       }
       return fallback;
-    } catch (e) {
-      console.warn('[WlanTransfer] get network address failed', e);
+    } catch (_) {
+      // 查询期间这个网络断开了，当作没有。
       return '';
     }
   }

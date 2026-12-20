@@ -129,15 +129,17 @@ struct BookImportPage {
   openWlanTransfer(): void {
     if (this.showWlanTransferSheet || this.isScanning) return;
     this.wlanTransferPendingOpen = '';
+    // 先取好：最后一本可能在面板关掉、页面退出之后才导完。
+    const context = getContext(this);
     wlanTransferServer.setImportListener((_result: LocalBookScanResult): void => {
       // 连着传多本时攒半秒再通知书架刷新一次；从这里传入的书放在“全部”里。
       if (this.wlanTransferReloadTimer >= 0) clearTimeout(this.wlanTransferReloadTimer);
       this.wlanTransferReloadTimer = setTimeout(() => {
         this.wlanTransferReloadTimer = -1;
-        this.notifyShelfAfterWlanTransfer();
+        this.notifyShelfAfterWlanTransfer(context);
       }, 500);
     });
-    wlanTransferServer.start(getContext(this)).catch((e: Error) => {
+    wlanTransferServer.start(context).catch((e: Error) => {
       console.error('WLAN 传书启动失败:', e);
       HdsFeedback.showToast('WLAN 传书开启失败');
     });
@@ -149,15 +151,15 @@ struct BookImportPage {
     if (this.wlanTransferReloadTimer >= 0) {
       clearTimeout(this.wlanTransferReloadTimer);
       this.wlanTransferReloadTimer = -1;
-      this.notifyShelfAfterWlanTransfer();
+      this.notifyShelfAfterWlanTransfer(getContext(this));
     }
     wlanTransferServer.setImportListener(null);
     wlanTransferServer.stop().catch((e: Error) => console.error('WLAN 传书停止失败:', e));
   }
 
-  notifyShelfAfterWlanTransfer(): void {
+  notifyShelfAfterWlanTransfer(context: Context): void {
     AppStorage.setOrCreate('shelfUpdateTime', Date.now());
-    CloudAutoSync.schedule(getContext(this));
+    CloudAutoSync.schedule(context);
   }
 
   @Builder
