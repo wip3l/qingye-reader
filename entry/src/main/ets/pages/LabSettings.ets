@@ -94,23 +94,23 @@ struct LabSettingsPage {
     .clip(true)
     .backgroundColor(this.cardColor())
 
-    this.sectionTitle('书源解析')
-    Column() {
-      SettingSwitchRow({
-        title: '列表快速解析',
-        description: '书源的网页目录、搜索和发现列表改用更快的解析方式，章节多的目录提升明显。结果和原来不一样时，关闭即可恢复',
-        isOn: this.listFastParse,
-        showDivider: false,
-        onChange: (value: boolean) => { this.saveListFastParse(value); }
-      })
-    }
-    .width('calc(100% - 24vp)')
-    .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
-    .borderRadius(ThemeRuntime.cardRadius())
-    .clip(true)
-    .backgroundColor(this.cardColor())
-
     if (this.webParseEnabled) {
+      this.sectionTitle('书源解析')
+      Column() {
+        SettingSwitchRow({
+          title: '列表快速解析',
+          description: '书源的网页目录、搜索和发现列表改用更快的解析方式，章节多的目录提升明显。结果和原来不一样时，关闭即可恢复',
+          isOn: this.listFastParse,
+          showDivider: false,
+          onChange: (value: boolean) => { this.saveListFastParse(value); }
+        })
+      }
+      .width('calc(100% - 24vp)')
+      .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+      .borderRadius(ThemeRuntime.cardRadius())
+      .clip(true)
+      .backgroundColor(this.cardColor())
+
       this.sectionTitle('兼容与诊断')
       Column() {
         SettingRow({ title: '图片下载并发', description: '默认 4 张；网络快可调高，加载不稳时调回' }) {
