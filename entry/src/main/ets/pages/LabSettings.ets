@@ -98,7 +98,7 @@ struct LabSettingsPage {
     Column() {
       SettingSwitchRow({
         title: '列表快速解析',
-        description: '原生书源的网页目录、搜索和发现列表改用更快的解析方式，章节多的目录提升明显。结果和原来不一样时，关闭即可恢复',
+        description: '书源的网页目录、搜索和发现列表改用更快的解析方式，章节多的目录提升明显。结果和原来不一样时，关闭即可恢复',
         isOn: this.listFastParse,
         showDivider: false,
         onChange: (value: boolean) => { this.saveListFastParse(value); }

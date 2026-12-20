@@ -853,6 +853,11 @@ export class SearchCoordinator {
     fieldRequest.ownerId = this.stageRuntimeOwnerId;
     fieldRequest.typedContents = typedItems;
     fieldRequest.contents = items;
+    if (stageItems === null) {
+      fieldRequest.listContent = body;
+      fieldRequest.listRule = searchRule.bookList || '';
+      fieldRequest.listTotal = allTypedItems.length;
+    }
     fieldRequest.baseUrl = baseUrl || source.bookSourceUrl;
     fieldRequest.fields = [
       new RuleFieldRequest('name', searchRule.name || ''),

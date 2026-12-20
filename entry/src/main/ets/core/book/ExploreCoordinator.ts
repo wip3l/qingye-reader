@@ -259,6 +259,11 @@ export class ExploreCoordinator {
       fieldRequest.ownerId = `explore_${Date.now()}_${source.bookSourceUrl}`;
       fieldRequest.typedContents = parseTypedItems;
       fieldRequest.contents = parseItems;
+      if (stageItems === null) {
+        fieldRequest.listContent = resp.body;
+        fieldRequest.listRule = exploreRule.bookList || '';
+        fieldRequest.listTotal = typedItems.length;
+      }
       fieldRequest.baseUrl = baseUrl || source.bookSourceUrl;
       fieldRequest.fields = [
         new RuleFieldRequest('name', exploreRule.name || ''),

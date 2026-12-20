@@ -696,6 +696,9 @@ export class WebBookService {
     fieldRequest.ownerId = `toc_fields_${Date.now()}_${book.bookUrl}`;
     fieldRequest.typedContents = itemValues;
     fieldRequest.contents = items;
+    fieldRequest.listContent = body;
+    fieldRequest.listRule = tocRule.chapterList || '';
+    fieldRequest.listTotal = matchedValues.length;
     fieldRequest.baseUrl = baseUrl;
     fieldRequest.contextValues = ctx.toPersistentRecord();
     fieldRequest.fields = [
