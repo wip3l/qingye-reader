@@ -68,6 +68,7 @@ import lazy { HdsTabs } from '@kit.UIDesignKit';
 import { AccountCommerceApi } from '../account/AccountCommerceApi';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
+import { waitShelfBookMotion } from '../utils/ShelfBookMotion';
 import { TtsVoiceInfo } from '../account/AccountCommerceModels';
 import { AppDatabase, ReaderPaginationCacheRecord } from '../model/data/AppDatabase';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
@@ -28336,17 +28337,17 @@ ${leading}` : leading;
     try {
       await this.saveReadingProgress(true);
       this.readerExitProgressSaved = true;
-      // The sync's database and network callbacks land on the UI thread. Started here they fall into the cover
-      // close and the return transition; the shelf motion deadline already covers both.
+      // The sync's database and network callbacks land on the UI thread (it reads the whole shelf at once). Started
+      // here they fall into the cover close, the return transition and the book's way back onto the shelf. The shelf
+      // pushes the motion deadline back when the cover lands, so it is looked at again when it expires.
       const syncContext = getContext(this);
       const syncDelay = Math.max(0, (AppStorage.get<number>(SHELF_BOOK_MOTION_UNTIL_KEY) || 0) - Date.now());
       this.finishBookOrbitSync(syncDelay);
-      setTimeout((): void => {
-        CloudSyncCoordinator.syncAutomatically(syncContext, CloudSyncCoordinator.TRIGGER_CHANGE)
-          .catch((error: Error) => {
-            console.warn('离开阅读页同步进度失败:', error);
-          });
-      }, syncDelay);
+      waitShelfBookMotion()
+        .then((): Promise<void> => CloudSyncCoordinator.syncAutomatically(syncContext, CloudSyncCoordinator.TRIGGER_CHANGE))
+        .catch((error: Error) => {
+          console.warn('离开阅读页同步进度失败:', error);
+        });
     } catch (e) {
       console.error('返回阅读页时保存进度失败:', e);
     }

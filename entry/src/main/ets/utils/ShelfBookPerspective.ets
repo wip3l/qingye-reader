@@ -158,25 +158,27 @@ export class ShelfBookPerspective {
    * 拉近和抬起算同样的投影，所以预先抽出、固定展开的书和点开抽出的停在同一个位置、占一样宽。书底落在搁板上；
    * 这个角度看不到书顶，不画。改 ShelfBook3dStage.pose 时这里要跟着改。
    * 书脊排在 [0, spineWidth]、封面排在 [spineWidth, spineWidth + coverWidth]。progress 0 时书脊与架上重合，1 时抽出到头。
+   * face 同 pose：0 是抽出的样子，1 是封面正对着、左边对齐架上书脊的左边（不含让位）；关书后从正对着转到抽出用它。
    */
   static pulled(spineWidth: number, coverWidth: number, height: number, progress: number,
-    density: number): ShelfPulledShape {
+    density: number, face: number = 0): ShelfPulledShape {
     const t = Math.max(0, Math.min(1, progress));
+    const f = Math.max(0, Math.min(1, face));
+    const half = spineWidth / height / 2;
     const viewUnits = Math.round(height * ShelfBook3dStage.STAND_VIEW) / height;
     const distance = viewUnits / (2 * Math.tan(ShelfBook3dStage.FOV * Math.PI / 360));
     const lift = ShelfBook3dStage.standingLift(height, viewUnits) * t;
-    const yaw = (90 - (90 - ShelfBook3dStage.TURN_TO) * t) * Math.PI / 180;
-    const pitch = ShelfBook3dStage.PITCH * t * Math.PI / 180;
+    const yaw = (90 - (90 - ShelfBook3dStage.TURN_TO) * t) * (1 - f) * Math.PI / 180;
+    const pitch = ShelfBook3dStage.PITCH * t * (1 - f) * Math.PI / 180;
     // 书的坐标（书高为 1，书脊中线在原点）→ 舞台坐标（vp，书脊左上角为原点）。
     const project = (x: number, y: number, z: number): number[] => {
-      const turnedX = x * Math.cos(yaw) + z * Math.sin(yaw);
+      const turnedX = x * Math.cos(yaw) + z * Math.sin(yaw) - half * f;
       const turnedZ = -x * Math.sin(yaw) + z * Math.cos(yaw);
       const upY = y * Math.cos(pitch) - turnedZ * Math.sin(pitch) + lift;
       const nearZ = y * Math.sin(pitch) + turnedZ * Math.cos(pitch) + ShelfBook3dStage.FORWARD * t;
       const scale = distance / (distance - nearZ);
       return [spineWidth / 2 + turnedX * scale * height, height / 2 - upY * scale * height];
     };
-    const half = spineWidth / height / 2;
     const aspect = coverWidth / height;
     const backTop = project(0, 0.5, -half);
     const backBottom = project(0, -0.5, -half);
@@ -186,9 +188,10 @@ export class ShelfBookPerspective {
     const farBottom = project(aspect, -0.5, half);
     // 低头很小，三条竖边上下只差一两 vp：取中间当竖直的，矩阵里只有横向的透视。
     // 圆脊鼓出去，转开以后左边的轮廓是鼓得最高的那条线，比书脊的后棱还靠左一点。
-    const backX = Math.min((backTop[0] + backBottom[0]) / 2,
-      project(-ShelfBook3dStage.spineBulge(spineWidth / height), 0, 0)[0]);
+    // 快转到正对着时书脊收到封面后面去，只留一线，不翻到另一边。
     const edgeX = (edgeTop[0] + edgeBottom[0]) / 2;
+    const backX = Math.min((backTop[0] + backBottom[0]) / 2,
+      project(-ShelfBook3dStage.spineBulge(spineWidth / height) * (1 - f), 0, 0)[0], edgeX - 0.2);
     const farX = (farTop[0] + farBottom[0]) / 2;
     const shape = new ShelfPulledShape();
     // 书脊压成窄窄一条，透视项很大，系统按带透视的矩阵画出来右棱会比封面长出一截（真机实测）：改用不带透视的斜切，

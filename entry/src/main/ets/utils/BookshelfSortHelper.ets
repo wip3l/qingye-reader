@@ -25,6 +25,23 @@ export class BookshelfSortHelper {
     BookshelfSortHelper.heldReadTimes.clear();
   }
 
+  /**
+   * 假定这本书的阅读时间是 time 再算一遍（关书时书架还没刷新，先看它读完会排到哪），算完恢复原样。
+   * 前后各进一次版本：按版本认缓存的结果不会把假定的和真的混在一起。
+   */
+  static withReadTime<T>(bookUrl: string, time: number, run: () => T): T {
+    const held = BookshelfSortHelper.heldReadTimes.get(bookUrl);
+    BookshelfSortHelper.heldReadTimes.set(bookUrl, time);
+    BookshelfSortHelper.heldRevision++;
+    try {
+      return run();
+    } finally {
+      if (held === undefined) BookshelfSortHelper.heldReadTimes.delete(bookUrl);
+      else BookshelfSortHelper.heldReadTimes.set(bookUrl, held);
+      BookshelfSortHelper.heldRevision++;
+    }
+  }
+
   static getBookUpdateTime(book: Book): number {
     return Number.isFinite(book.confirmedChapterUpdateTime) ? Math.max(0, book.confirmedChapterUpdateTime) : 0;
   }
@@ -88,7 +105,11 @@ export class BookshelfSortHelper {
    */
   static getBookReadTime(book: Book): number {
     const held = BookshelfSortHelper.heldReadTimes.get(book.bookUrl);
-    if (held !== undefined) return held;
+    return held !== undefined ? held : BookshelfSortHelper.getSavedReadTime(book);
+  }
+
+  /** 书上记的阅读时间，不看有没有按住（见 holdReadTime）。 */
+  static getSavedReadTime(book: Book): number {
     const lastReadTime = BookshelfSortHelper.parseBookTime(book.getVariable('lastReadTime'));
     if (lastReadTime > 0) {
       return lastReadTime;

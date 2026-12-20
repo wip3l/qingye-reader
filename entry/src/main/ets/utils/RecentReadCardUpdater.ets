@@ -10,9 +10,12 @@ import {
   RecentReadCardDataProvider
 } from './RecentReadCardData';
 import { RecentReadFormInfo, RecentReadFormStore } from './RecentReadFormStore';
+import { waitShelfBookMotion } from './ShelfBookMotion';
 
 export class RecentReadCardUpdater {
   static async reload(context: common.UIAbilityContext): Promise<void> {
+    // 关书时也会来刷：读整个书架要占住主线程，等书回到架上再读。
+    await waitShelfBookMotion();
     const forms = await RecentReadCardUpdater.loadKnownForms(context);
     if (forms.length === 0) {
       await RecentReadCardUpdater.requestSystemReload(context);

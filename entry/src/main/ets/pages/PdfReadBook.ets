@@ -28,6 +28,7 @@ import { applyReaderSystemBars, syncDesktopTitleBar, syncSystemSafeAreas } from 
 import { readStatsTracker } from '../core/stats/ReadStatsTracker';
 import { CloudAutoSync } from '../account/CloudAutoSync';
 import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
+import { waitShelfBookMotion } from '../utils/ShelfBookMotion';
 import { RecentReadCardUpdater } from '../utils/RecentReadCardUpdater';
 import { WebDavBookService } from '../webdav/WebDavBookService';
 import { ReaderComicSuperResolution, ReaderComicSuperResolutionAccess } from '@legado/aiengine';
@@ -544,6 +545,8 @@ struct PdfReadBookPage {
   private flushAndSyncProgress(): void {
     const context = this.getUIContext().getHostContext();
     this.saveProgress(true).then(async (): Promise<void> => {
+      // 同步要在主线程读整个书架：关书时等书回到架上再开始，其余时候立即同步。
+      await waitShelfBookMotion();
       if (context) await CloudSyncCoordinator.syncAutomatically(context, CloudSyncCoordinator.TRIGGER_CHANGE);
     }).catch((error: Error): void => { console.warn('[PDF] progress sync failed:', error); });
   }

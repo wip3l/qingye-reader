@@ -983,6 +983,8 @@ struct Index {
       this.shelfReturnBackdropShown = false;
       return;
     }
+    // 书柜里转正的书自己接住了封面：这张截图里书还插在架上，盖上去封面会消失一下。截图由书架释放。
+    if (AppStorage.get<boolean>('shelfReturnSelfDrawn') === true) return;
     this.shelfReturnBackdropShown = true;
     this.armShelfReturnBackdropDrop(1500);
   }
