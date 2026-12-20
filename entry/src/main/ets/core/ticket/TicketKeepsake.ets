@@ -23,9 +23,65 @@ export class TicketKeepsakeItem {
 export class TicketKeepsake {
   private static readonly STORE_NAME: string = 'ticket_keepsake';
   private static readonly COVER_DIR: string = 'ticket_covers';
+  /** 进程内只搬一次；没搬成的下次启动再试。 */
+  private static adoption: Promise<void> | null = null;
+
+  /**
+   * 早先的版本删书时拿应用级上下文存存根，首选项和封面副本都进了应用级目录，票夹按页面上下文读不到。
+   * 第一次读存根前把那一份搬过来。
+   */
+  private static adoptStray(context: Context): Promise<void> {
+    if (!TicketKeepsake.adoption) {
+      TicketKeepsake.adoption = TicketKeepsake.moveStray(context).catch((error: Error): void => {
+        console.warn('搬回票夹存根失败:', error);
+      });
+    }
+    return TicketKeepsake.adoption;
+  }
+
+  private static async moveStray(context: Context): Promise<void> {
+    const app = context.getApplicationContext();
+    if (!app || !app.preferencesDir || app.preferencesDir === context.preferencesDir) return;
+    const stray = await preferences.getPreferences(app, TicketKeepsake.STORE_NAME);
+    const all = await stray.getAll() as Record<string, preferences.ValueType>;
+    const keys = Object.keys(all);
+    if (keys.length === 0) return;
+    const store = await preferences.getPreferences(context, TicketKeepsake.STORE_NAME);
+    for (const key of keys) {
+      const item = TicketKeepsake.parse(all[key], '');
+      if (!item) continue;
+      if (await store.has(key)) {
+        // 这边已经有更新的一份（例如从备份恢复的），以它为准。
+        TicketKeepsake.unlink(item.coverPath);
+        continue;
+      }
+      item.coverPath = await TicketKeepsake.moveCover(context, item.coverPath);
+      await store.put(key, JSON.stringify(item));
+    }
+    await store.flush();
+    await preferences.deletePreferences(app, TicketKeepsake.STORE_NAME);
+  }
+
+  /** 把封面副本挪进页面上下文的 filesDir（备份只收这里的）。挪不动就还用原来的路径，照样读得到。 */
+  private static async moveCover(context: Context, source: string): Promise<string> {
+    if (!source) return '';
+    const dir = `${context.filesDir}/${TicketKeepsake.COVER_DIR}`;
+    const target = `${dir}/${source.substring(source.lastIndexOf('/') + 1)}`;
+    try {
+      // 上次挪完封面、还没写完首选项就退出了。
+      if (await fs.access(target)) return target;
+      await fs.mkdir(dir, true).catch((): void => undefined);
+      await fs.rename(source, target);
+      return target;
+    } catch (error) {
+      console.warn('搬回票面封面失败:', error);
+      return source;
+    }
+  }
 
   static async get(context: Context, workKey: string): Promise<TicketKeepsakeItem | null> {
     if (!workKey) return null;
+    await TicketKeepsake.adoptStray(context);
     try {
       const store = await preferences.getPreferences(context, TicketKeepsake.STORE_NAME);
       return TicketKeepsake.parse(await store.get(TicketKeepsake.keyOf(workKey), ''), workKey);
@@ -38,6 +94,7 @@ export class TicketKeepsake {
   /** workKey → 存根。 */
   static async all(context: Context): Promise<Map<string, TicketKeepsakeItem>> {
     const result = new Map<string, TicketKeepsakeItem>();
+    await TicketKeepsake.adoptStray(context);
     try {
       const store = await preferences.getPreferences(context, TicketKeepsake.STORE_NAME);
       const all = await store.getAll() as Record<string, preferences.ValueType>;
@@ -52,7 +109,8 @@ export class TicketKeepsake {
   }
 
   /**
-   * 记下一份存根。新的封面、句子取不到时沿用旧存根里的（同一部作品先后删过几次）。
+   * 记下一份存根。context 要和打开票夹的页面是同一种（UIAbility 的，不是应用级的），否则存进另一个目录读不到。
+   * 新的封面、句子取不到时沿用旧存根里的（同一部作品先后删过几次）。
    * coverFile 是现在能读到的封面文件，会复制到 filesDir；为空表示这次没有封面可留。
    */
   static async save(context: Context, workKey: string, coverSource: string, coverFile: string, quote: string,

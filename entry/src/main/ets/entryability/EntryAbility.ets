@@ -184,11 +184,13 @@ export default class EntryAbility extends UIAbility {
       console.warn('恢复阅读统计开关失败:', error);
     });
     BookSourceRuntimeStore.install(AppDatabase.getInstance());
-    const ticketContext = this.context.getApplicationContext();
+    // 要和页面用同一个上下文：filesDir、cacheDir 和首选项按上下文分目录，换成应用级上下文（getApplicationContext）
+    // 就写到另一个目录，票夹读不到留下的存根，封面缓存也找不着。
+    const pageContext = this.context;
     // 删书前给票夹留封面和划线；票夹代码不在启动路径上，用到时再加载。
     AppDatabase.beforeBookDelete = async (book: Book, reason: string): Promise<void> => {
       const loader = await import('../core/ticket/ReadingTicketLoader');
-      await loader.ReadingTicketLoader.keepForDeletedBook(ticketContext, book, reason);
+      await loader.ReadingTicketLoader.keepForDeletedBook(pageContext, book, reason);
     };
     SourceErrorState.install();
     SourceScriptNotice.setHandler((sourceName: string, message: string): void => {

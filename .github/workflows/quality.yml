@@ -131,5 +131,6 @@ jobs:
       - run: node --experimental-strip-types scripts/video-full-prefetch-check.mjs
       - run: node --experimental-strip-types scripts/wlan-transfer-check.mjs
       - run: node --experimental-strip-types scripts/search-site-query-check.mjs
+      - run: node --experimental-strip-types scripts/ticket-keepsake-check.mjs
       # 书源解析内核（子模块）自己的回归检查。
       - run: for f in harmony-book-source-engine/scripts/*-check.mjs; do node --experimental-strip-types "$f" || exit 1; done
