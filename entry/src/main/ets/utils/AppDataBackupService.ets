@@ -18,6 +18,8 @@ import { ReaderReplaceRule, ReaderReplaceRuleStore } from './ReaderReplaceRuleSt
 import { TtsSettingsStore } from './TtsSettingsStore';
 import { BookshelfStateStore } from './BookshelfStateStore';
 import { ReaderFontHelper } from './ReaderFontHelper';
+import { StrayPreferences } from './StrayPreferences';
+import { TicketKeepsake } from '../core/ticket/TicketKeepsake';
 import { AndroidReadRecordImport } from '../core/stats/AndroidReadRecordImport';
 import { AndroidBackupJsonReader } from './AndroidBackupJsonReader';
 import { MimoVoiceLibrary, MimoVoicePolicy } from '../core/mimo/MimoVoicePolicy';
@@ -237,6 +239,11 @@ export class AppDataBackupService {
    * 要么列进 EXCLUDED_* 并写明原因；scripts/app-data-backup-check.mjs 会扫源码，出现没登记的名字就报错。
    * 新加存储时在这里登记一次，导出到本地文件就不会悄悄漏掉。
    */
+
+  /**
+   * 早先误存在应用级目录的几份，那时的备份里它们总是空的。恢复到空的就跳过，免得把本机现有的清掉。
+   */
+  private static readonly ONCE_STRAY_STORES: string[] = ['playback_loudness_gain', 'search_source_forms', 'ticket_keepsake'];
 
   /** “自定义设置与资源”一项整份导出的 Preferences 文件。 */
   private static readonly SETTINGS_STORES: string[] = [
@@ -492,6 +499,9 @@ export class AppDataBackupService {
     if (selection.settings) {
       AppDataBackupService.reportProgress(onProgress, '正在整理设置和自定义资源...', 36);
       manifest.categories.push(AppDataBackupService.CATEGORY_SETTINGS);
+      // 这两份用到时才从应用级目录搬过来，升级后还没用过就备份的，先搬好才收得全。
+      await StrayPreferences.adopt(context, 'search_source_forms');
+      await TicketKeepsake.all(context);
       for (const storeName of AppDataBackupService.SETTINGS_STORES) {
         manifest.preferenceStores[storeName] = AppDataBackupService.sanitizeStructuredText(
           await AppDataBackupService.readPreferenceStore(context, storeName));
@@ -897,7 +907,10 @@ export class AppDataBackupService {
         if (!AppDataBackupService.SETTINGS_STORES.includes(storeName)) continue;
         tracker.tick('设置与资源', Math.min(++settingsIndex, settingsCount), settingsCount);
         // Paths have already been rebased together with the font IDs above.
-        await AppDataBackupService.restorePreferenceStore(context, storeName, stores[storeName], '');
+        if (!AppDataBackupService.ONCE_STRAY_STORES.includes(storeName) ||
+          Object.keys(JSON.parse(stores[storeName] || '{}') as Object).length > 0) {
+          await AppDataBackupService.restorePreferenceStore(context, storeName, stores[storeName], '');
+        }
         result.settings++;
       }
     }

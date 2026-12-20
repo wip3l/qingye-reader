@@ -2,6 +2,7 @@ import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
 import { BookSource, BookTypeSupport } from '@legado/sourceengine';
 import { appDb } from '../../model/data/AppDatabase';
+import { StrayPreferences } from '../../utils/StrayPreferences';
 import { SourceFormFacts, SourceFormJudge, SourceFormTally, SourceFormVerdict } from './SourceFormJudge';
 
 /** 按形态挑书源的结果：要搜的书源和跳过的书源（附原因）。 */
@@ -42,7 +43,7 @@ export class SourceFormProfile {
   private static dirty: boolean = false;
   private static saveTimer: number = -1;
 
-  /** 启动时绑定应用上下文，不读盘；第一次要用时再读。 */
+  /** 启动时绑定 UIAbility 的上下文（备份只收这边的首选项），不读盘；第一次要用时再读。 */
   static bindContext(context: Context): void {
     SourceFormProfile.context = context;
   }
@@ -193,6 +194,7 @@ export class SourceFormProfile {
     const tallies: Map<string, SourceFormTally> = new Map();
     const always: Set<string> = new Set();
     if (context) {
+      await StrayPreferences.adopt(context, SourceFormProfile.STORE_NAME);
       try {
         const store = await preferences.getPreferences(context, SourceFormProfile.STORE_NAME);
         // 只取书源地址这一列，比读完整书源轻；书源库还没打开（读不到任何地址）时全部保留，免得误删。

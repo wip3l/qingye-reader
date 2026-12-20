@@ -4,6 +4,7 @@ import { media } from '@kit.MediaKit';
 import preferences from '@ohos.data.preferences';
 import deviceInfo from '@ohos.deviceInfo';
 import { PcmOutput } from './PcmOutput';
+import { StrayPreferences } from './StrayPreferences';
 
 interface TrackedAvPlayer {
   kind: string;
@@ -39,10 +40,12 @@ export class PlaybackLoudnessGain {
   private static renderers: PcmOutput[] = [];
   private static avPlayers: TrackedAvPlayer[] = [];
 
+  /** context 用 UIAbility 的，不用应用级的：备份只收页面上下文那边的首选项。 */
   static async load(context: Context): Promise<void> {
     PlaybackLoudnessGain.context = context;
     AppStorage.setOrCreate(PlaybackLoudnessGain.TTS_SUPPORTED_KEY, true);
     AppStorage.setOrCreate(PlaybackLoudnessGain.AUDIO_SUPPORTED_KEY, PlaybackLoudnessGain.avPlayerSupported());
+    await StrayPreferences.adopt(context, PlaybackLoudnessGain.STORE);
     const store = await preferences.getPreferences(context, PlaybackLoudnessGain.STORE);
     const tts = await store.get(PlaybackLoudnessGain.TTS_KEY, 0);
     const audioGain = await store.get(PlaybackLoudnessGain.AUDIO_KEY, 0);

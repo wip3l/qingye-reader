@@ -147,10 +147,10 @@ export default class EntryAbility extends UIAbility {
     AudioBookSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复听书设置失败:', error);
     });
-    PlaybackLoudnessGain.load(this.context.getApplicationContext()).catch((error: Error) => {
+    PlaybackLoudnessGain.load(this.context).catch((error: Error) => {
       console.warn('恢复音量增益设置失败:', error);
     });
-    SourceFormProfile.bindContext(this.context.getApplicationContext());
+    SourceFormProfile.bindContext(this.context);
     AppStorage.setOrCreate('appCacheDir', this.context.cacheDir);
     AppStorage.setOrCreate('appFilesDir', this.context.filesDir);
     AppIntentActions.install(this.context);

@@ -22,6 +22,7 @@ function harness(t, nestedTarget = false) {
     fs.rmSync(root, { recursive: true, force: true });
   });
   const states = new Map();
+  const adopted = [];
   const makeDevice = name => {
     const filesDir = path.join(root, name, 'files').replaceAll('\\', '/');
     const tempDir = path.join(root, name, 'temp').replaceAll('\\', '/');
@@ -153,6 +154,9 @@ function harness(t, nestedTarget = false) {
     ReaderReplaceRuleStore: { load: async () => [], save: async () => {} },
     TtsSettingsStore: { load: async () => ({ customVoices: '' }), save: async () => {} },
     MimoStore: { reloadVoices() {} },
+    // 搬家本身由 stray-preferences-check、ticket-keepsake-check 覆盖；这里记下导出前先搬过。
+    StrayPreferences: { adopt: async (_context, name) => { adopted.push(name); } },
+    TicketKeepsake: { all: async () => { adopted.push('ticket_keepsake'); } },
     // 合并恢复本身由 shelf-ornament-restore-check 覆盖；这里只记下被调用。
     ShelfCustomOrnamentStore: { DIR_NAME: 'shelf_ornaments', restoreFromBackup: async () => {} },
     BookshelfStateStore: { normalizeSortMode: value => value, saveSortMode: async () => {} },
@@ -214,7 +218,7 @@ function harness(t, nestedTarget = false) {
     sources: false, bookshelf: false, progress: false, bookmarks: false, localBooks: false, settings: false,
     searchHistory: false
   }, Object.fromEntries(keys.map(key => [key, true])));
-  return { service, Selection, source, target, fonts, write, addBook, selection, zlib, api: sandbox.api,
+  return { adopted, service, Selection, source, target, fonts, write, addBook, selection, zlib, api: sandbox.api,
     from: states.get(source.filesDir), to: states.get(target.filesDir),
     failCopy: file => { failCopy = file; } };
 }
@@ -372,6 +376,28 @@ test('theme packs, shelf backdrops, picked covers and ticket stubs restore with 
   assert.equal(h.to.books.get('https://books.example/1').customCoverUrl, `file://${h.target.filesDir}/book_covers/album_1.jpg`);
   assert.equal(h.to.prefs.get('home_tab_bar_settings').tabs, 'shelf,explore,mine');
   assert.equal(h.to.prefs.has('private_shelf_settings'), false);
+});
+
+test('stores once kept in the application-level directory are collected, and their empty old backups do not wipe the device', async t => {
+  const h = harness(t);
+  h.to.prefs.set('playback_loudness_gain', { ttsLoudnessGain: 9 });
+  h.to.prefs.set('search_source_forms', { alwaysSearch: '["https://a"]' });
+  h.to.prefs.set('ticket_keepsake', { w1: '{}' });
+  h.to.prefs.set('shelf_backdrop', { config: 'old' });
+  const restore = async () => {
+    const backup = await h.service.createBackup(h.source, h.selection('settings'), '');
+    const session = await h.service.prepareImport(h.target, backup.archivePath);
+    await h.service.importBackup(h.target, session, h.selection('settings'));
+  };
+  await restore();
+  assert.deepEqual(h.adopted, ['search_source_forms', 'ticket_keepsake'], 'moved over before the export reads them');
+  assert.equal(h.to.prefs.get('playback_loudness_gain').ttsLoudnessGain, 9);
+  assert.equal(h.to.prefs.get('search_source_forms').alwaysSearch, '["https://a"]');
+  assert.equal(h.to.prefs.get('ticket_keepsake').w1, '{}');
+  assert.equal(h.to.prefs.get('shelf_backdrop').config, undefined, 'other stores still follow the backup');
+  h.from.prefs.set('playback_loudness_gain', { ttsLoudnessGain: 4 });
+  await restore();
+  assert.equal(h.to.prefs.get('playback_loudness_gain').ttsLoudnessGain, 4);
 });
 
 // 应用里每个 Preferences 文件、filesDir 下每个目录都要在 AppDataBackupService 的登记表里有归属，
