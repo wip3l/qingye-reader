@@ -75,6 +75,30 @@ export class BodyChapterTocService {
     return chapters.map((chapter: BookChapter): string => chapter.title || '');
   }
 
+  /** 两份目录的章名和地址逐章相同：正文目录按章节序号对照，有一章不同就得重排。 */
+  static sameCatalog(a: BookChapter[], b: BookChapter[]): boolean {
+    if (a === b) return true;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i].title !== b[i].title || a[i].url !== b[i].url) return false;
+    }
+    return true;
+  }
+
+  /** 后台补扫期间读到的章节已经在 current 里扫过，并进 full，免得换上后又变回“没缓存”。 */
+  static mergeScans(full: BodyTocState, current: BodyTocState | null, chapters: BookChapter[]): void {
+    if (!current || current.ruleSignature !== full.ruleSignature || current.scans.length !== full.scans.length) return;
+    let merged = false;
+    for (let i = 0; i < full.scans.length; i++) {
+      if (full.scans[i] || !current.scans[i]) continue;
+      full.scans[i] = current.scans[i];
+      merged = true;
+    }
+    if (!merged) return;
+    full.result = BodyChapterToc.build(BodyChapterTocService.titlesOf(chapters), full.scans,
+      BodyChapterTocService.passThroughOf(chapters));
+  }
+
   /** 原样保留、不参与合并拆开的章节：图文书里的视频章。 */
   static passThroughOf(chapters: BookChapter[]): boolean[] {
     return chapters.map((chapter: BookChapter): boolean => BookChapter.isVideoChapter(chapter));
@@ -152,7 +176,8 @@ export class BodyChapterTocService {
         continue;
       }
       const item = new BodyTocCacheItem();
-      item.length = text.length;
+      // 下次拿它和数据库里的长度比，要用同一种算法（见 BodyChapterToc.storedLength）。
+      item.length = length > 0 ? length : BodyChapterToc.storedLength(text);
       item.scan = BodyChapterTocService.scanText(resolved, text, chapter.title || '');
       scans.push(item.scan);
       nextItems.set(key, item);
@@ -188,12 +213,12 @@ export class BodyChapterTocService {
   }
 
   /** 阅读时新缓存了一章：补进记住的扫描结果，下次打开不用再扫。 */
-  static remember(context: Context, bookUrl: string, signature: string, chapter: BookChapter, length: number,
+  static remember(context: Context, bookUrl: string, signature: string, chapter: BookChapter, text: string,
     scan: BodyChapterScan): void {
     const cache = BodyChapterTocService.memory.get(bookUrl);
     if (!cache || cache.signature !== signature) return;
     const item = new BodyTocCacheItem();
-    item.length = length;
+    item.length = BodyChapterToc.storedLength(text);
     item.scan = scan;
     cache.items.set(chapter.url || '', item);
     BodyChapterTocService.saveCache(context, cache).catch((error: Error): void => {
@@ -207,7 +232,7 @@ export class BodyChapterTocService {
     await AppDatabase.getInstance().updateBook(book, false);
   }
 
-  /** 删书时顺手删掉扫描记录。 */
+  /** 删书、换源后顺手删掉旧地址的扫描记录。 */
   static async forget(context: Context, bookUrl: string): Promise<void> {
     BodyChapterTocService.memory.delete(bookUrl);
     const path = BodyChapterTocService.pathOf(context, bookUrl);

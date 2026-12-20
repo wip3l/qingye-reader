@@ -185,10 +185,12 @@ export default class EntryAbility extends UIAbility {
     });
     BookSourceRuntimeStore.install(AppDatabase.getInstance());
     // 要和页面用同一个上下文：filesDir、cacheDir 和首选项按上下文分目录，换成应用级上下文（getApplicationContext）
-    // 就写到另一个目录，票夹读不到留下的存根，封面缓存也找不着。
+    // 就写到另一个目录，票夹读不到留下的存根，封面缓存和扫描记录也找不着。
     const pageContext = this.context;
-    // 删书前给票夹留封面和划线；票夹代码不在启动路径上，用到时再加载。
+    // 删书前给票夹留封面和划线，再删掉正文目录的扫描记录；这些代码不在启动路径上，用到时再加载。
     AppDatabase.beforeBookDelete = async (book: Book, reason: string): Promise<void> => {
+      const toc = await import('../core/book/BodyChapterTocService');
+      await toc.BodyChapterTocService.forget(pageContext, book.bookUrl);
       const loader = await import('../core/ticket/ReadingTicketLoader');
       await loader.ReadingTicketLoader.keepForDeletedBook(pageContext, book, reason);
     };

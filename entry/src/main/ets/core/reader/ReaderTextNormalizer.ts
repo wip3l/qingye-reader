@@ -242,10 +242,13 @@ export class ReaderTextNormalizer {
     return !/[㐀-鿿A-Za-z0-9０-９]/.test(line);
   }
 
-  /** matcher 给出按段落开头另设缩进的规则（正则字体规则的“段首缩进”）；没有时所有段落用 indentChars。 */
+  /**
+   * matcher 给出按段落开头另设缩进的规则（正则字体规则的“段首缩进”）；没有时所有段落用 indentChars。
+   * mergeSoftWraps 与 normalizeChapterBody 的同一个开关：关着时这里也不能把断行接回去。
+   */
   static indentChapterBody(text: string, indentChars: number = ReaderParagraphIndent.DEFAULT,
-    matcher: ReaderParagraphIndentMatcher | null = null): string {
-    const normalized = ReaderTextNormalizer.normalizeChapterBody(text);
+    matcher: ReaderParagraphIndentMatcher | null = null, mergeSoftWraps: boolean = true): string {
+    const normalized = ReaderTextNormalizer.normalizeChapterBody(text, '', mergeSoftWraps);
     if (!normalized) {
       return '';
     }

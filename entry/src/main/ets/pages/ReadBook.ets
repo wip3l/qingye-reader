@@ -616,6 +616,11 @@ struct ReadBookPage {
   @State @Watch('onSystemDialogFlagChanged') showBodyTocDialog: boolean = false;
   private bodyTocDialogSession: SystemDialogSession = new SystemDialogSession();
   private readerBodyTocState: BodyTocState | null = null;
+  /** 每次重排正文目录或换规则加一，还在后台补扫的旧结果据此作废。 */
+  private readerBodyTocLoadSerial: number = 0;
+  /** 后台补扫好、等阅读页空下来再换上的正文目录。 */
+  private readerBodyTocPending: BodyTocState | null = null;
+  private readerBodyTocPendingTimerId: number = -1;
   private readerBodyTocHeadOffsetCache: Map<string, number[]> = new Map<string, number[]>();
   @State @Watch('restoreReaderKeyboardFocus') showReaderCommentPanel: boolean = false;
   @State readerCommentPanelTitle: string = '段评';
@@ -1896,6 +1901,7 @@ struct ReadBookPage {
     this.onReaderAiAccessChanged();
     this.readerComicColor.setForeground(true);
     this.readerPageVisible = true;
+    this.applyPendingReaderBodyToc();
     this.syncWatchRemoteHost();
     this.readerBrightnessReady = false;
     this.readerBrightnessSession.activate(getContext(this), (value: number): void => {
@@ -2133,6 +2139,7 @@ struct ReadBookPage {
   }
 
   aboutToDisappear() {
+    this.dropPendingReaderBodyToc();
     this.clearLocalRebuildProgress();
     this.closeBookOrbitCapsule(false);
     this.ttsMotionCtl.dispose();
@@ -2751,9 +2758,12 @@ struct ReadBookPage {
     try {
       const engine = this.readerEngine();
       const marksRevision = engine.chapterMarksRevision;
+      const previousChapters = this.chapters;
       await engine.refreshToc();
       this.book = engine.book || this.book;
       this.chapters = engine.chapters;
+      // 章节增删或改名后，正文目录要按新目录重排，否则新章节不在里面、后面的跳转也会错位。
+      if (!BodyChapterTocService.sameCatalog(previousChapters, this.chapters)) await this.buildReaderBodyToc();
       if (engine.chapterMarksRevision !== marksRevision) {
         // 目录挪动后书签、划线已在库里换到新序号，内存里的旧列表要重读，否则会画到别的章节上。
         this.loadBookmarks().catch((error: Error) => console.warn('读取书签失败:', error));
@@ -10157,39 +10167,87 @@ struct ReadBookPage {
       BodyChapterTocService.passThroughOf(this.chapters));
     this.readerBodyTocVersion++;
     this.readerBodyTocEntries = state.result.entries;
-    BodyChapterTocService.remember(getContext(this), this.bookUrl, state.ruleSignature, chapter, raw.length, scan);
+    BodyChapterTocService.remember(getContext(this), this.bookUrl, state.ruleSignature, chapter, raw, scan);
   }
 
   /** 打开书：开着正文目录时先用记住的扫描结果（最多补扫几章），其余在后台补齐后重排当前章。 */
   async loadReaderBodyTocOnOpen(): Promise<void> {
-    this.readerBodyTocState = null;
-    this.readerBodyTocEntries = [];
+    this.setReaderBodyTocState(null);
+    await this.buildReaderBodyToc();
+  }
+
+  private setReaderBodyTocState(state: BodyTocState | null): void {
+    this.readerBodyTocState = state;
+    this.readerBodyTocEntries = state ? state.result.entries : [];
     this.readerBodyTocVersion++;
     this.readerBodyTocHeadOffsetCache.clear();
-    const book = this.book;
-    if (!book || !BodyChapterTocService.enabled(book) || this.chapters.length === 0) return;
+  }
+
+  /** 按当前目录排出正文目录（没开时清掉）。没扫完的章节在后台补，补好等读者停下来再换上。 */
+  private async buildReaderBodyToc(): Promise<void> {
+    const loadSerial = ++this.readerBodyTocLoadSerial;
+    this.dropPendingReaderBodyToc();
     const serial = this.bookLoadSerial;
+    const stale = (): boolean => serial !== this.bookLoadSerial || loadSerial !== this.readerBodyTocLoadSerial;
+    const book = this.book;
     const chapters = this.chapters;
     const ref = BodyChapterTocService.ruleRef(book);
-    try {
-      const state = await BodyChapterTocService.build(getContext(this), book, chapters, ref, null,
-        (): boolean => serial !== this.bookLoadSerial, 6, false);
-      if (!state || serial !== this.bookLoadSerial) return;
-      this.readerBodyTocState = state;
-      this.readerBodyTocEntries = state.result.entries;
-      this.readerBodyTocVersion++;
-      if (state.skipped === 0) return;
-      BodyChapterTocService.build(getContext(this), book, chapters, ref, null,
-        (): boolean => serial !== this.bookLoadSerial).then((full: BodyTocState | null): void => {
-        if (!full || serial !== this.bookLoadSerial || this.chapters !== chapters ||
-          !BodyChapterTocService.enabled(this.book)) return;
-        this.applyReaderBodyTocState(full);
+    let state: BodyTocState | null = null;
+    if (book && BodyChapterTocService.enabled(book) && chapters.length > 0) {
+      try {
+        state = await BodyChapterTocService.build(getContext(this), book, chapters, ref, null, stale, 6, false);
+      } catch (error) {
+        console.warn('读取正文目录失败:', error);
+      }
+    }
+    if (stale()) return;
+    if (state || this.readerBodyTocState) this.setReaderBodyTocState(state);
+    if (!book || !state || state.skipped === 0) return;
+    BodyChapterTocService.build(getContext(this), book, chapters, ref, null, stale)
+      .then((full: BodyTocState | null): void => {
+        if (!full || stale()) return;
+        this.readerBodyTocPending = full;
+        this.applyPendingReaderBodyToc();
       }).catch((error: Error): void => {
         console.warn('补扫正文章名失败:', error);
       });
-    } catch (error) {
-      console.warn('读取正文目录失败:', error);
+  }
+
+  private dropPendingReaderBodyToc(): void {
+    this.readerBodyTocPending = null;
+    if (this.readerBodyTocPendingTimerId >= 0) clearTimeout(this.readerBodyTocPendingTimerId);
+    this.readerBodyTocPendingTimerId = -1;
+  }
+
+  /** 现在重排当前章不会打断读者：已经打开好，没在翻页、滚动、选字和朗读。 */
+  private canSwapReaderBodyToc(): boolean {
+    return this.readerPageVisible && !this.readerEntryInitializing && !this.isLoading && !!this.content &&
+      this.readerInitialPageReady && this.pendingRestorePageIndex < 0 && this.readerTypographyRestoreOffset < 0 &&
+      !this.isTtsSpeaking && !this.isTtsPaused && !this.hasReaderTextSelection() &&
+      !this.isReaderPageMotionActive() && !this.isReaderPaginationInteractionBusy() &&
+      !this.isReaderContinuousScrollMoving();
+  }
+
+  /** 换上补扫好的正文目录：当前章可能要重排，打开恢复、翻页、选字、朗读期间先等着；页面被盖住时回来再换。 */
+  private applyPendingReaderBodyToc(): void {
+    const full = this.readerBodyTocPending;
+    if (!full || this.readerBodyTocPendingTimerId >= 0) return;
+    if (!this.readerEntryAlive || !BodyChapterTocService.enabled(this.book) ||
+      full.scans.length !== this.chapters.length) {
+      this.dropPendingReaderBodyToc();
+      return;
     }
+    if (!this.readerPageVisible) return;
+    if (!this.canSwapReaderBodyToc()) {
+      this.readerBodyTocPendingTimerId = setTimeout((): void => {
+        this.readerBodyTocPendingTimerId = -1;
+        this.applyPendingReaderBodyToc();
+      }, this.isTtsSpeaking || this.isTtsPaused ? 2000 : 400);
+      return;
+    }
+    this.readerBodyTocPending = null;
+    BodyChapterTocService.mergeScans(full, this.readerBodyTocState, this.chapters);
+    this.applyReaderBodyTocState(full);
   }
 
   openReaderBodyTocDialog(): void {
@@ -10235,6 +10293,9 @@ struct ReadBookPage {
   async setReaderBodyTocEnabled(ref: string, state: BodyTocState | null): Promise<void> {
     const book = this.book;
     if (!book) return;
+    // 用户刚选的规则为准，后台按旧规则补扫的结果作废。
+    this.readerBodyTocLoadSerial++;
+    this.dropPendingReaderBodyToc();
     await BodyChapterTocService.setEnabled(book, state !== null, ref);
     this.applyReaderBodyTocState(state);
   }
@@ -10243,10 +10304,7 @@ struct ReadBookPage {
   applyReaderBodyTocState(state: BodyTocState | null): void {
     const previousSource = this.pagedContentText;
     const previousOffset = previousSource && this.hasPagedReaderArea() ? this.getReaderStableReflowOffset() : -1;
-    this.readerBodyTocState = state;
-    this.readerBodyTocEntries = state ? state.result.entries : [];
-    this.readerBodyTocVersion++;
-    this.readerBodyTocHeadOffsetCache.clear();
+    this.setReaderBodyTocState(state);
     this.readerPaginationCache.clear();
     this.adjacentPaginationPreloadSerial++;
     this.pageTurnPreviewKey = '';
@@ -20799,7 +20857,8 @@ struct ReadBookPage {
       return body;
     }
     if (!title) {
-      return body;
+      // 按正文分章把这一章接在上一章后面：章首不排章名，章评入口单独留一行。
+      return titleAction ? `${titleAction}\n\n${body}` : body;
     }
     if (this.readerRemovesChapterTitle()) {
       // 替换净化里的内置“移除标题”：章首不排章节名。章评入口单独留一行，卷名照常放在卷首。
@@ -20856,7 +20915,8 @@ ${leading}` : leading;
   }
 
   buildIndentedChapterBody(text: string): string {
-    return ReaderTextNormalizer.indentChapterBody(text, this.readerParagraphIndent, this.readerRegexIndentMatcher());
+    return ReaderTextNormalizer.indentChapterBody(text, this.readerParagraphIndent, this.readerRegexIndentMatcher(),
+      this.readerMergesSoftWrappedLines());
   }
 
   /** 正则字体规则里另设了段首缩进的那些；规则列表换了才重新编译。没有时返回 null。 */

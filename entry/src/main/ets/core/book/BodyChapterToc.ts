@@ -299,9 +299,31 @@ export class BodyChapterToc {
     return BodyChapterToc.entryAt(result, sourceIndex, [], 0);
   }
 
+  /** 正文按码点数的长度，和数据库里 length(content) 的算法一致：表情、生僻字在 JS 里占两个单位，直接比 length 对不上。 */
+  static storedLength(text: string): number {
+    const source = text || '';
+    let count = source.length;
+    for (let i = 0; i + 1 < source.length; i++) {
+      const high = source.charCodeAt(i);
+      if (high < 0xD800 || high > 0xDBFF) continue;
+      const low = source.charCodeAt(i + 1);
+      if (low >= 0xDC00 && low <= 0xDFFF) {
+        count--;
+        i++;
+      }
+    }
+    return count;
+  }
+
+  /** 书源放在正文最前面的“章评”入口，没有时为空串。 */
+  private static leadingCommentAction(source: string): string {
+    const action = ReaderActionMarker.findFirst(source);
+    return action && action.start === 0 && action.data.title === '章评' ? action.marker : '';
+  }
+
   /**
    * 正文开头的章名排成章首时，正文里从开头到这个章名行（含）都去掉：前面只有空行、书源章名和没有正文的章名。
-   * 找不到这一行时原样返回。
+   * 最前面的“章评”入口留着，排版时挂到章首标题上。找不到这一行时原样返回。
    */
   static bodyAfterHead(text: string, ordinal: number, isTitle: BodyTitleTest): string {
     const source = text || '';
@@ -316,7 +338,10 @@ export class BodyChapterToc {
       if (!candidate) continue;
       if (isTitle(raw, candidate) && candidate.length <= BodyChapterToc.MAX_TITLE_LENGTH) {
         seen++;
-        if (seen === ordinal) return source.substring(Math.min(start, source.length)).replace(/^\s*\n/, '');
+        if (seen === ordinal) {
+          return BodyChapterToc.leadingCommentAction(source) +
+            source.substring(Math.min(start, source.length)).replace(/^\s*\n/, '');
+        }
       }
     }
     return source;

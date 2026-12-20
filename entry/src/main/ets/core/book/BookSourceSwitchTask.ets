@@ -8,6 +8,7 @@ import { SourceSwitchOperation } from './SourceSwitchOperation';
 import { ChapterPositionMatcher } from './ChapterPositionMatcher';
 import { BookMarkService } from '../mark/BookMarkService';
 import { MimoStore } from '../../utils/mimo/MimoStore';
+import { BodyChapterTocService } from './BodyChapterTocService';
 
 /** 一个候选准备好的换源结果：新源详情与目录已取到、阅读位置已对好，还没有写库。 */
 export class PreparedSourceSwitch {
@@ -155,6 +156,7 @@ export class BookSourceSwitchTask {
       try { MimoStore.moveCast(prepared.previousUrl, fullBook.bookUrl, fullBook.name); } catch (error) {
         console.warn('换源后挪人物档案失败:', error);
       }
+      if (prepared.previousUrl !== fullBook.bookUrl) BodyChapterTocService.forget(context, prepared.previousUrl);
       AppStorage.setOrCreate('shelfUpdateTime', Date.now());
     }
     BookSourceSwitchTask.revisions.set(prepared.previousVersion, ++BookSourceSwitchTask.revisionSerial);

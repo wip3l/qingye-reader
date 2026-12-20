@@ -52,6 +52,10 @@ try {
   const image = ReaderImageMarker.create('images/a.png', 100, 50);
   equal(N.indentLine(`  ${image}  `), image, '图片标记不缩进');
   equal(N.indentChapterBody(''), '', '空正文');
+  // 关掉“合并断行”时，排缩进这一步也不能把断行接回去。
+  const wrapped = '　　灯塔的门没有锁，他摸着冰凉的墙壁一步一步往上走，海风从窗缝里钻进来\n吹得他睁不开眼睛。\n　　楼上有光。';
+  equal(N.indentChapterBody(wrapped).split('\n').length, 2, '默认合并断行');
+  equal(N.indentChapterBody(wrapped, undefined, null, false).split('\n').length, 3, '关掉后按原样断行');
   for (let chars = 0; chars <= 4; chars++) {
     const prefix = '　'.repeat(chars);
     equal(N.indentChapterBody(`第一段。\n  第二段。\n　　　　第三段。\n\n${image}`, chars),

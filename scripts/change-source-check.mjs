@@ -89,6 +89,7 @@ function harness(disk = new Map()) {
     SearchChineseScriptRuntime: { forSearch: async () => null, saveHints: async () => {}, ready: () => null, enabled: () => true },
     HdsFeedback: { showToast: text => events.push(text) },
     MimoStore: { moveCast: (from, to) => { events.push('cast-move'); return from !== to; } },
+    BodyChapterTocService: { forget: (_context, url) => { events.push('body-toc-forget:' + url); } },
     BookMarkService: { carryOverOnSourceSwitch: async (from, to) => { events.push('mark-carry'); return from !== to; } }
   });
   function load(path, name, component = false) {
@@ -170,6 +171,13 @@ function harness(disk = new Map()) {
   assert(labels.includes('正在加载新源目录：已读 1 页 · 2 章'), labels.join('|'));
   assert.equal(next.durChapterIndex, 0);
   assert.equal(next.durChapterTitle, '第一章');
+}
+
+// 换源后删掉旧地址的正文目录扫描记录。
+{
+  const h = harness();
+  await new h.Task(false).run({}, 'key', h.old, book('B'), null, () => {}, () => {});
+  assert(h.events.includes('body-toc-forget:/a'), h.events.join('|'));
 }
 
 // Batch switching prepares candidates without touching the shelf, then commits the chosen one from a fresh task.

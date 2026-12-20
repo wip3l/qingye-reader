@@ -2,9 +2,13 @@
 // 按正文分章：章名扫描、正文目录合并拆开、位置换算的检查。
 // Usage: node --experimental-strip-types scripts/body-chapter-toc-check.mjs
 
+import vm from 'node:vm';
+import { stripTypeScriptTypes } from 'node:module';
+import { readEtsModule } from './lib/ets-module-staging.mjs';
 import { loadReaderModules } from './lib/load-reader-modules.mjs';
 
-const { BodyChapterToc: T, BodyChapterStart: S, cleanup } = await loadReaderModules();
+const { BodyChapterToc: T, BodyChapterStart: S, ReaderActionMarker: A, ReaderTextNormalizer: N, cleanup } =
+  await loadReaderModules();
 
 let failures = 0;
 function equal(actual, expected, label) {
@@ -75,6 +79,88 @@ try {
   equal(T.looksLikePart('第11章 灯塔（上）'), true, '像被拆开的一半');
   equal(T.looksLikePart('第11章 灯塔'), false, '普通章名');
   equal(T.mapOffsetBySnippet('标题\n\n　　灯塔的门没有锁。', 4, '　　灯塔的门没有锁。'), 2, '按片段找回位置');
+
+  // ---- 长度按码点数，和数据库的 length(content) 一致 ----
+  equal(['', '普通正文', '𠮷野家😀', '半个\ud83d'].map(T.storedLength), [0, 4, 4, 3], '表情、生僻字算一个字');
+
+  // ---- 章评入口不跟着章名行一起丢 ----
+  const comment = A.create('章评', 'https://site.example/comment', '章评', '12');
+  equal(A.findFirst(comment)?.data.title, '章评', '章评标记');
+  equal(T.bodyAfterHead(`${comment}第11章 灯塔\n　　门没有锁。`, 0, isTitle), `${comment}　　门没有锁。`, '排成章首后章评入口还在');
+
+  // ---- 阅读页与扫描服务 ----
+  const clean = (text) => text.replace(/^import [^;]*;\r?\n/gm, '').replace(/^export /gm, '');
+  const context = vm.createContext({ console: { warn() {} }, BodyChapterToc: T, BodyChapterStart: S, ReaderActionMarker: A,
+    ReaderTextNormalizer: N, LocalBookService: { hasEpubImageMarkers: () => false }, getContext: () => ({}),
+    setTimeout: (run) => { timers.push(run); return timers.length; }, clearTimeout: (id) => { timers[id - 1] = null; } });
+  const timers = [];
+  vm.runInContext(stripTypeScriptTypes(clean(readEtsModule('core/book/BodyChapterTocService.ets'))), context);
+  const Service = vm.runInContext('BodyChapterTocService', context);
+  const page = readEtsModule('pages/ReadBook.ets');
+  const method = (name) => {
+    const at = page.search(new RegExp(`^  (?:private )?(?:async )?${name}\\(`, 'm'));
+    if (at < 0) throw new Error(`ReadBook 里没有 ${name}`);
+    return page.slice(at, page.indexOf('\n  }', at) + 4).replace('private ', '');
+  };
+  const host = vm.runInContext(stripTypeScriptTypes(`({${['composePagedSourceText', 'loadReaderBodyTocOnOpen',
+    'setReaderBodyTocState', 'buildReaderBodyToc', 'dropPendingReaderBodyToc', 'applyPendingReaderBodyToc',
+    'retryFetchChapters'].map(method).join(',')}})`), context);
+  Object.assign(host, { readerRemovesDuplicateTitle: () => false, readerMergesSoftWrappedLines: () => true,
+    readerMergesBrokenParagraphs: () => false, buildIndentedChapterBody: (text) => text,
+    readerRemovesChapterTitle: () => false, readerVolumeTitle: () => '' });
+  equal(host.composePagedSourceText(2, `${comment}　　信封很薄。`, '', true).startsWith(comment), true, '接着上一章排时章评入口还在');
+
+  const chapter = (title) => ({ title, url: `/${title}` });
+  const list = [chapter('第1章'), chapter('第2章')];
+  equal(Service.sameCatalog(list, list.map((c) => ({ ...c }))), true, '同一份目录的副本');
+  equal([Service.sameCatalog(list, [...list, chapter('第3章')]), Service.sameCatalog(list, [list[0], chapter('第2章 改名')])],
+    [false, false], '多了一章、改了名');
+
+  const builds = [];
+  Service.enabled = () => true;
+  Service.ruleRef = () => 'rule';
+  Service.passThroughOf = (chapters) => chapters.map(() => false);
+  Service.build = (_context, _book, chapters, _ref, _progress, cancelled, limit) => new Promise((resolve) => {
+    builds.push({ chapters, cancelled, quick: limit !== undefined, resolve });
+  });
+  const stateOf = (chapters, cached) => {
+    const scanned = chapters.map((c, i) => cached.includes(i) ? T.scan(`${c.title}\n　　正文。`, isTitle, c.title) : null);
+    return { ruleSignature: 'r', scans: scanned, skipped: chapters.length - cached.length,
+      result: T.build(chapters.map((c) => c.title), scanned, chapters.map(() => false)) };
+  };
+  const flush = async () => { for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve)); };
+  let idle = false;
+  const applied = [];
+  Object.assign(host, { book: {}, chapters: list, bookLoadSerial: 1, readerBodyTocLoadSerial: 0, readerBodyTocPending: null,
+    readerBodyTocPendingTimerId: -1, readerBodyTocState: null, readerBodyTocVersion: 0, readerBodyTocHeadOffsetCache: new Map(),
+    readerEntryAlive: true, readerPageVisible: true, canSwapReaderBodyToc: () => idle,
+    applyReaderBodyTocState(state) { applied.push(state); this.setReaderBodyTocState(state); } });
+  const opened = host.loadReaderBodyTocOnOpen();
+  builds[0].resolve(stateOf(list, []));
+  await opened;
+  equal(host.readerBodyTocEntries.length, 2, '打开时先用记住的结果');
+  host.chapters = [...list];
+  host.readerBodyTocState = stateOf(list, [1]);
+  builds[1].resolve(stateOf(list, [0]));
+  await flush();
+  equal([applied.length, timers.length], [0, 1], '读者正忙时补扫结果先等着');
+  idle = true;
+  timers[0]();
+  equal([applied.length, applied[0]?.scans.map((s) => s !== null)], [1, [true, true]],
+    '目录数组换了副本也照样换上，期间读过的章不丢');
+  // 刷新出新章节：按新目录重排，旧目录的补扫作废。
+  const longer = [...list, chapter('第3章')];
+  const before = builds.length;
+  Object.assign(host, { isLoading: false, readerEngine: () => ({ book: {}, chapters: longer, chapterMarksRevision: 0,
+    refreshToc: async () => {} }), loadContent: async () => { host.loadedWith = host.readerBodyTocEntries.length; } });
+  const stub = new Proxy(host, { get: (target, key) => key in target ? target[key] : () => undefined });
+  const refreshed = host.retryFetchChapters.call(stub);
+  await flush();
+  equal(builds.length, before + 1, '刷新目录后重排正文目录');
+  builds[before].resolve(stateOf(longer, [0, 1, 2]));
+  await refreshed;
+  await flush();
+  equal([host.readerBodyTocEntries.length, host.loadedWith], [3, 3], '新章节进了正文目录，而且在重新排版之前');
 } finally {
   cleanup();
 }

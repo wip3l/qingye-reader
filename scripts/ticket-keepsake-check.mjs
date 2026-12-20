@@ -101,6 +101,7 @@ const save = (Keepsake, context, name, cover) =>
   const ability = readEtsModule('entryability/EntryAbility.ets');
   const hook = ability.slice(ability.indexOf('const pageContext'), ability.indexOf('SourceErrorState.install()'));
   assert.match(hook, /const pageContext = this\.context;/);
+  assert.match(hook, /BodyChapterTocService\.forget\(pageContext, book\.bookUrl\)/);
   assert.match(hook, /keepForDeletedBook\(pageContext, book, reason\)/);
 }
 
