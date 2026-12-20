@@ -214,4 +214,24 @@ assert.equal(merged.roles.map(r=>r.id+':'+r.name).join(),'narrator:旁白,lin:�
 assert.equal(merged.roles[1].voice,'冰糖');assert.equal(merged.roles[2].castVoice.id,'m1','a manual pick survives the merge');
 assert.equal(merged.corrections.map(c=>c.key+':'+c.roleId).join(),'k1:shen,k2:shen,k3:shen-2');
 store.deleteCast('src-c');assert.equal(castFiles(),'');
+// 多角色因为没有能识别人物的密钥而停下：提示一句，有密钥可用后自动恢复；用户自己关的不恢复。
+{
+  const toasts=[];context.HdsFeedback={showToast:text=>toasts.push(text)};
+  const key={id:'k',name:'我的密钥',kind:'own',tail:'',enabled:true,analysis:true,paused:''};
+  store.entries=()=>[key];store.saveKeys=()=>{};
+  const settings=store.load();
+  Object.assign(settings,{multi:true,multiSuspended:false,analysisAvailable:true});
+  const saved=()=>JSON.parse(files.get('/private/mimo_private/settings.json'));
+  key.enabled=false;store.recomputeAnalysis();
+  assert.equal(settings.multi,false);assert.equal(saved().multiSuspended,true,'remembered across restarts');
+  assert.match(toasts.at(-1),/单音色/);
+  key.enabled=true;store.recomputeAnalysis();
+  assert.equal(settings.multi,true,'back as soon as a key can tell speakers apart');assert.equal(saved().multiSuspended,false);
+  store.onKeyPaused('k','余额不足');
+  assert.equal(settings.multi,false);assert.match(toasts.at(-1),/余额不足.*单音色/);
+  store.chooseMulti(false);
+  assert.equal(saved().multiSuspended,false);
+  key.paused='';store.recomputeAnalysis();
+  assert.equal(settings.multi,false,'a choice the user made is not undone');
+}
 console.log('MiMo voice checks passed: age-aware bounded matching, missing/unknown fallback, library CRUD, immutable role versions, reference guards, locked/manual reallocation and corrupted-file preservation.');

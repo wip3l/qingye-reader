@@ -13936,12 +13936,15 @@ struct ReadBookPage {
   applyMimoVoice(multi: boolean): void {
     const settings = MimoStore.load();
     const nextMulti = multi && settings.analysisAvailable;
-    if (settings.enabled && settings.multi === nextMulti) return;
+    if (settings.enabled && settings.multi === nextMulti) {
+      MimoStore.chooseMulti(nextMulti);
+      return;
+    }
     const shouldResume = this.isTtsSpeaking || this.ttsReader?.isSpeaking();
     if (shouldResume) {
       this.stopTtsReading();
     }
-    settings.multi = nextMulti;
+    MimoStore.chooseMulti(nextMulti);
     MimoStore.setEnabled(true);
     if (shouldResume) {
       this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
@@ -19418,7 +19421,7 @@ struct ReadBookPage {
     if (result.index === 1 && failedToken === this.ttsReadToken && this.readerPageVisible) {
       if (this.ttsReadUsesCast) CastVoiceStore.setEnabled(false);
       else {
-        MimoStore.load().multi = false;
+        MimoStore.chooseMulti(false);
         MimoStore.saveSettings();
       }
       await this.startTtsReadingFromCurrentPosition(false);

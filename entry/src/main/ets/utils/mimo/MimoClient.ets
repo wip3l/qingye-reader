@@ -111,8 +111,10 @@ export class MimoCancel {
 /** 排队等合成名额的一路请求。 */
 class MimoSynthWaiter {
   foreground: boolean;
-  wake: () => void;
-  constructor(foreground: boolean, wake: () => void) { this.foreground = foreground; this.wake = wake; }
+  /** 等的是冷却或请求间隔，到点自己醒；名额让出时也会被叫醒重新挑。 */
+  timed: boolean;
+  wake: () => void = (): void => {};
+  constructor(foreground: boolean, timed: boolean) { this.foreground = foreground; this.timed = timed; }
 }
 
 /** 分析接口提供的模型名；status 是列模型请求的 HTTP 状态码，0 表示没连上或回复看不懂。 */
@@ -177,8 +179,8 @@ export class MimoClient {
     return MimoKeyPool.recentlyLimited(Date.now());
   }
   /**
-   * 拿一个合成名额并挑好密钥：有名额也到了能发的时候就占上返回；在冷却或请求间隔里就等（经 backoff，可被停止）；
-   * 名额都占着就排队等别的请求让出。
+   * 拿一个合成名额并挑好密钥：有名额也到了能发的时候就占上返回；在冷却或请求间隔里就等（经 backoff，可被停止；
+   * 期间别的密钥让出名额就提前醒来重新挑，不傻等这一个冷却完）；名额都占着就排队等别的请求让出。
    */
   private async acquireSynth(key: string, foreground: boolean, generation: number,
     onRetry: ((delay: number) => void) | undefined, cancelled: () => boolean): Promise<MimoPoolKey> {
@@ -187,9 +189,9 @@ export class MimoClient {
       const now = Date.now();
       const pick = MimoKeyPool.pick(key, foreground, now);
       if (!pick.id) throw new Error('没有可用的 MiMo 密钥：都已暂停或停用，请到“MiMo 朗读”设置里查看');
-      // 正在播的那段在等名额时，提前合成不抢。
+      // 正在播的那段在等名额时，提前合成不抢。只是在等冷却的（timed）到点会自己醒，不用给它让。
       const yieldToForeground = !foreground &&
-        MimoClient.synthWaiters.some((item: MimoSynthWaiter): boolean => item.foreground);
+        MimoClient.synthWaiters.some((item: MimoSynthWaiter): boolean => item.foreground && !item.timed);
       if (pick.wait === 0 && !yieldToForeground) {
         const chosen = new MimoPoolKey();
         chosen.id = pick.id; chosen.secret = pick.secret;
@@ -199,7 +201,7 @@ export class MimoClient {
       if (pick.wait > 0 && !yieldToForeground) {
         const cooling = MimoClient.coolingRemaining();
         if (onRetry && cooling > 0) onRetry(cooling);
-        await this.backoff(pick.wait, generation);
+        await this.backoff(pick.wait, generation, new MimoSynthWaiter(foreground, true));
         continue;
       }
       await this.waitForSlot(foreground, generation);
@@ -209,7 +211,8 @@ export class MimoClient {
     let abort: () => void = (): void => {};
     try {
       await new Promise<void>((resolve, reject) => {
-        const waiter = new MimoSynthWaiter(foreground, resolve);
+        const waiter = new MimoSynthWaiter(foreground, false);
+        waiter.wake = resolve;
         abort = (): void => {
           MimoClient.synthWaiters = MimoClient.synthWaiters.filter((item: MimoSynthWaiter): boolean => item !== waiter);
           reject(new Error('MiMo 请求已停止'));
@@ -284,7 +287,8 @@ export class MimoClient {
     }
     return 0;
   }
-  private async backoff(delay: number, generation: number): Promise<void> {
+  /** 等 delay 毫秒，可被停止；带了 waiter 时，有合成名额让出就提前结束。 */
+  private async backoff(delay: number, generation: number, waiter: MimoSynthWaiter | null = null): Promise<void> {
     if (generation !== this.generation) throw new Error('MiMo 请求已停止');
     let timer: number = -1;
     let abort: () => void = (): void => {};
@@ -293,8 +297,17 @@ export class MimoClient {
         abort = (): void => { clearTimeout(timer); reject(new Error('MiMo 请求已停止')); };
         this.aborters.push(abort);
         timer = setTimeout(resolve, delay);
+        if (waiter) {
+          waiter.wake = (): void => { clearTimeout(timer); resolve(); };
+          MimoClient.synthWaiters.push(waiter);
+        }
       });
-    } finally { this.aborters = this.aborters.filter((item: () => void): boolean => item !== abort); }
+    } finally {
+      this.aborters = this.aborters.filter((item: () => void): boolean => item !== abort);
+      if (waiter) {
+        MimoClient.synthWaiters = MimoClient.synthWaiters.filter((item: MimoSynthWaiter): boolean => item !== waiter);
+      }
+    }
     if (generation !== this.generation) throw new Error('MiMo 请求已停止');
   }
   /** 被截断后最多再拆几层：30 句的批拆到四五句一份为止。 */
@@ -498,25 +511,41 @@ export class MimoClient {
 
   private async json(key: string, body: MimoRequest, onRetry?: (delay: number) => void, url: string = ''): Promise<MimoResponse> {
     const generation = this.generation;
-    for (let attempt = 0; ; attempt++) {
+    // 这一轮里已经被限流的密钥，和其中最短的 Retry-After；waits 是全都被限流后一起等过几次。
+    let limited: string[] = [];
+    let retryAfter = 0;
+    let waits = 0;
+    for (;;) {
       // 别家分析接口的密钥不进池；MiMo 的从池里轮流取角色分析通过的密钥。
-      const pick = url ? null : MimoKeyPool.pickAnalysis(key, Date.now());
+      let pick = url ? null : MimoKeyPool.pickAnalysis(key, Date.now(), limited);
+      if (pick && !pick.id && limited.length > 0) {
+        limited = [];
+        pick = MimoKeyPool.pickAnalysis(key, Date.now());
+      }
       if (pick && !pick.id) throw new Error('没有可用于人物识别的 MiMo 密钥：请到“MiMo 朗读”设置里重新测试');
       const secret = pick ? pick.secret : key;
       // 小米按模型分别限流：识别用的文本模型和语音合成互不影响，所以这里不等合成那边的冷却，也不替它记限流。
       if (pick) MimoKeyPool.sent(pick.id, Date.now());
       try { return await this.jsonOnce(secret, body, url); } catch (error) {
-        if (pick && error instanceof MimoHttpError && MimoKeyPool.isPool(key) && MimoKeyPool.hasOther(pick.id, true) &&
-          attempt < 4) {
-          // 池里还有别的能识别的密钥：被限流的这个先放一边、马上换一个；密钥被拒（缺模型权限除外，可能只缺文本模型）就暂停它。
+        if (!(error instanceof MimoHttpError)) throw error as Error;
+        const others = pick !== null && MimoKeyPool.isPool(key) && MimoKeyPool.hasOther(pick.id, true);
+        if (pick && others) {
+          // 池里还有别的能识别的密钥：密钥被拒（缺模型权限除外，可能只缺文本模型）就暂停它、换一个。
           const failure = error.status === 404 ? '' : MimoPolicy.keyFailure(error.status);
-          if (error.status === 429 || failure) {
-            if (failure) MimoKeyPool.pause(pick.id, failure);
+          if (failure) {
+            MimoKeyPool.pause(pick.id, failure);
             continue;
           }
         }
-        if (!(error instanceof MimoHttpError) || error.status !== 429 || error.retryAfter > 30000 || attempt >= 2) throw error as Error;
-        const delay = Math.max(error.retryAfter, 1000 * Math.pow(2, attempt));
+        if (error.status !== 429) throw error as Error;
+        // 被限流的先放一边，马上换这一轮还没试过的；全试过了再一起等，和只有一个密钥时等得一样久。
+        retryAfter = limited.length > 0 ? Math.min(retryAfter, error.retryAfter) : error.retryAfter;
+        if (pick) limited.push(pick.id);
+        if (others && MimoKeyPool.pickAnalysis(key, Date.now(), limited).id) continue;
+        if (retryAfter > 30000 || waits >= 2) throw error as Error;
+        const delay = Math.max(retryAfter, 1000 * Math.pow(2, waits));
+        waits++;
+        limited = [];
         if (onRetry) onRetry(delay);
         await this.backoff(delay, generation);
       }

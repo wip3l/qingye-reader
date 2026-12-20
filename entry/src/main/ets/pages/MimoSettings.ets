@@ -473,7 +473,7 @@ struct MimoSettingsPage {
   }
   private setMode(multi: boolean): void {
     if (multi && !MimoStore.load().analysisAvailable) { HdsFeedback.showToast('请先重新测试，有密钥通过角色分析后再开启'); return; }
-    this.multi = multi; MimoStore.load().multi = multi; MimoStore.saveSettings();
+    this.multi = multi; MimoStore.chooseMulti(multi); MimoStore.saveSettings();
   }
   private setVoice(voice: string): void {
     this.voice = voice;

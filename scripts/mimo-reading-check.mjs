@@ -102,6 +102,7 @@ const {MimoClient:FakeClient,MimoCancel:MimoCancelClass}=vm.runInNewContext(stri
   util:{TextDecoder:{create:()=>{const d=new TextDecoder();return {decodeWithStream:(b,o)=>d.decode(b,o)}}},
     Base64Helper:class {decodeSync(s){return new Uint8Array(Buffer.from(s,'base64'));}}},
 });
+const realBackoff=FakeClient.prototype.backoff;
 // 等待只拨快时钟：请求之间平时也留最小间隔，真等的话停住的时钟永远到不了。
 FakeClient.prototype.backoff=async function(delay){clock.offset+=delay;};
 function wavOf(pcm,rate=24000){const h=Buffer.alloc(44);h.write('RIFF',0);h.writeUInt32LE(36+pcm.length,4);h.write('WAVE',8);
@@ -291,6 +292,49 @@ assert.equal(MimoPolicy.waitingStatus(0,64200),'MiMo 响应较慢，已等 64 �
   await pooled.analyze(MimoKeyPool.REF,MimoPolicy.split('小明说：“走。”'),[],'');
   assert.deepEqual(auth,['sk-dddd','sk-dddd'],'analysis only uses keys that passed the analysis check');
   MimoKeyPool.reset();MimoKeyPool.onPaused=()=>{};
+}
+// 两个密钥里有一个总被限流：等它冷却时，好用的那个一让出名额就接着发，不干等到冷却结束；也不优先挑刚被限流的。
+{
+  const keyOf=(id,secret)=>Object.assign(new MimoPoolKey(),{id,secret,analysis:true});
+  const now=()=>clock.base+clock.offset;
+  const tick=()=>new Promise(r=>setTimeout(r,5));
+  clock.offset+=MimoPolicy.RATE_LIMIT_FORGET*8;
+  MimoKeyPool.reset();MimoKeyPool.set([keyOf('good','sk-good'),keyOf('poor','sk-poor')]);
+  const waiting=new FakeClient();waiting.backoff=realBackoff;
+  const held=[MimoKeyPool.begin('good',true,now()),MimoKeyPool.begin('good',true,now())];
+  MimoKeyPool.limited('poor',20000,now());
+  let got=null;
+  const asked=waiting.acquireSynth(MimoKeyPool.REF,true,waiting.generation,undefined,()=>false).then(k=>{got=k;});
+  await tick();assert.equal(got,null);assert.equal(FakeClient.synthWaiters.length,1);
+  clock.offset+=1000;
+  FakeClient.releaseSynth(Object.assign(keyOf('good','sk-good'),{since:held[0]}),true);
+  await tick();assert.equal(got?.id,'good','a freed slot ends the wait for the cooling key');await asked;
+  assert.equal(FakeClient.synthWaiters.length,0);
+  // 停止时等待也要收干净，否则别的请求会一直给它让路。
+  const stopped=waiting.acquireSynth(MimoKeyPool.REF,true,waiting.generation,undefined,()=>false);
+  await tick();assert.equal(FakeClient.synthWaiters.length,1);
+  waiting.stop();await assert.rejects(stopped,/已停止/);assert.equal(FakeClient.synthWaiters.length,0);
+  // 冷却刚过、限流次数还没消退：正在播的那段宁可和好用的密钥挤一挤。
+  MimoKeyPool.reset();MimoKeyPool.set([keyOf('good','sk-good'),keyOf('poor','sk-poor')]);
+  MimoKeyPool.limited('poor',1000,now());MimoKeyPool.limited('poor',1000,now());
+  clock.offset+=MimoKeyPool.state('poor').coolUntil-now()+1;
+  MimoKeyPool.begin('good',true,now());
+  clock.offset+=1500;
+  assert.equal(MimoKeyPool.pick(MimoKeyPool.REF,true,now()).id,'good','a key that keeps getting limited is the last choice');
+  MimoKeyPool.reset();
+}
+// 人物识别：几个密钥都被限流时先各试一次，再和只有一个密钥时一样等着重试，不是几下就报错。
+{
+  const keyOf=(id,secret)=>Object.assign(new MimoPoolKey(),{id,secret,analysis:true});
+  MimoKeyPool.reset();MimoKeyPool.set([keyOf('a','sk-aaaa'),keyOf('b','sk-bbbb')]);
+  const sent=[];const waits=[];let left=4;
+  transport=()=>({destroy(){},request:async(url,options)=>{sent.push(options.header.Authorization.slice(7));
+    return {responseCode:left-->0?429:200,header:{},result:JSON.stringify({choices:[{message:{content:JSON.stringify({roles:[],assignments:[]})}}]})};}});
+  const busy=new FakeClient();busy.backoff=async d=>{waits.push(d);clock.offset+=d;};
+  await busy.analyze(MimoKeyPool.REF,MimoPolicy.split('小明说：“走。”'),[],'');
+  assert.deepEqual(waits,[1000,2000],'waits only after every key was tried');
+  assert.equal(new Set(sent.slice(0,2)).size,2);assert.equal(new Set(sent.slice(2,4)).size,2);assert.equal(sent.length,5);
+  MimoKeyPool.reset();
 }
 // 挑密钥：手上有请求迟迟没回来的排后面（另发的那一次不会又落到卡住的密钥上），最近明显偏慢的少派活，过一阵再试。
 {

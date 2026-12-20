@@ -23,6 +23,8 @@ export class MimoSettings {
    */
   listed: boolean = false;
   multi: boolean = false;
+  /** 多角色是因为暂时没有能识别人物的密钥而停下的（不是用户关的）：有密钥可用时自动恢复。 */
+  multiSuspended: boolean = false;
   analysisAvailable: boolean = false;
   voice: string = '白桦';
   namespace: string = '';
@@ -158,7 +160,7 @@ export class MimoStore {
         MimoStore.saveCast(book, cast);
       }
     }
-    MimoStore.load().multi = choice.multi;
+    MimoStore.chooseMulti(choice.multi);
     MimoStore.load().listed = true;
     MimoStore.setEnabled(true);
     return true;
@@ -344,6 +346,7 @@ export class MimoStore {
         MimoStore.settings.enabled = value.enabled === true;
         MimoStore.settings.listed = value.listed !== false;
         MimoStore.settings.multi = value.multi === true;
+        MimoStore.settings.multiSuspended = value.multiSuspended === true;
         MimoStore.settings.analysisAvailable = value.analysisAvailable === true;
         MimoStore.settings.voice = MIMO_VOICES.includes(value.voice) ? value.voice : '白桦';
         MimoStore.settings.namespace = typeof value.namespace === 'string' ? value.namespace : '';
@@ -355,6 +358,14 @@ export class MimoStore {
       MimoStore.refreshPool().catch((): void => {});
     }
     return MimoStore.settings;
+  }
+  /** 用户自己选了单音色或多角色：按选的来，不再等着自动恢复。其余设置由调用方接着存。 */
+  static chooseMulti(multi: boolean): void {
+    const settings = MimoStore.load();
+    settings.multi = multi;
+    if (!settings.multiSuspended) return;
+    settings.multiSuspended = false;
+    MimoStore.write(MimoStore.root() + '/settings.json', JSON.stringify(settings));
   }
   static saveSettings(): void {
     MimoStore.write(MimoStore.root() + '/settings.json', JSON.stringify(MimoStore.settings));
@@ -580,6 +591,7 @@ export class MimoStore {
       settings.enabled = true;
       settings.listed = true;
       settings.multi = analysis;
+      settings.multiSuspended = false;
       settings.voice = MIMO_VOICES.includes(voice) ? voice : '白桦';
       const library = MimoStore.library();
       if (!MimoPolicy.cloneId(library.defaultPreset.voice) && library.defaultPreset.voice !== settings.voice) {
@@ -605,6 +617,7 @@ export class MimoStore {
     if (list.length === 0) {
       MimoStore.load().enabled = false;
       MimoStore.settings.multi = false;
+      MimoStore.settings.multiSuspended = false;
       MimoStore.settings.analysisAvailable = false;
       MimoStore.configured = false;
       MimoKeyPool.set([]);
@@ -647,22 +660,33 @@ export class MimoStore {
     if (!item) return;
     item.paused = reason;
     MimoStore.saveKeys();
-    MimoStore.recomputeAnalysis();
-    try { HdsFeedback.showToast(`MiMo 密钥“${MimoStore.keyDisplayName(item)}”${reason}，已暂停，改用其他密钥`); } catch (_) {}
+    const suspended = MimoStore.recomputeAnalysis(true, false);
+    try {
+      HdsFeedback.showToast(`MiMo 密钥“${MimoStore.keyDisplayName(item)}”${reason}，已暂停，改用其他密钥` +
+        (suspended ? '；其余密钥不能识别人物，先改为单音色' : ''));
+    } catch (_) {}
   }
   /**
-   * 有没有能做人物识别的密钥（启用、没暂停、角色分析通过）。没有了就关掉多角色（turnOffMulti 为假时只更新可用性）。
+   * 有没有能做人物识别的密钥（启用、没暂停、角色分析通过）。没有了就停下多角色（turnOffMulti 为假时只更新可用性），
+   * 又有了再恢复。返回这次是否停下了多角色；notify 为真时顺便提示一句。
    */
-  private static recomputeAnalysis(turnOffMulti: boolean = true): void {
+  private static recomputeAnalysis(turnOffMulti: boolean = true, notify: boolean = true): boolean {
     const settings = MimoStore.load();
     const available = MimoStore.entries().some((item: MimoKeyEntry): boolean =>
       item.enabled && !item.paused && item.analysis);
-    const multi = settings.multi && (available || !turnOffMulti);
+    const multi = available ? settings.multi || settings.multiSuspended : settings.multi && !turnOffMulti;
     // 没变就不存：saveSettings 会让正在读的段落按“声音配置已更新”重新合成。
-    if (available === settings.analysisAvailable && multi === settings.multi) return;
+    if (available === settings.analysisAvailable && multi === settings.multi) return false;
+    const suspended = settings.multi && !multi;
     settings.analysisAvailable = available;
     settings.multi = multi;
+    if (available) settings.multiSuspended = false;
+    else if (suspended) settings.multiSuspended = true;
     MimoStore.saveSettings();
+    if (suspended && notify) {
+      try { HdsFeedback.showToast('没有能识别人物的 MiMo 密钥，先改为单音色；有可用的密钥后自动恢复多角色'); } catch (_) {}
+    }
+    return suspended;
   }
   private static scheduleStatsSave(): void {
     if (MimoStore.statsTimer >= 0) return;

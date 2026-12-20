@@ -56,10 +56,12 @@ export class MimoKeyPool {
   static readonly MAX_PREFETCH: number = 3;
   /**
    * 挑密钥时的惩罚（毫秒，加在“最早能发的时刻”上）：手上有请求没回来的，按最老那个请求已经等了多久加（封顶
-   * 30 秒），卡住的密钥自然排到后面；最近明显偏慢的再加 SLOW_PENALTY。
+   * 30 秒），卡住的密钥自然排到后面；最近明显偏慢的再加 SLOW_PENALTY；接连被限流的按还没消退的次数加（封顶 30 秒），
+   * 正在播的那段宁可跟好用的密钥挤一挤，也不去等一个刚冷却完多半又被限流的。
    */
   static readonly BUSY_PENALTY: number = 2000;
   static readonly SLOW_PENALTY: number = 8000;
+  static readonly LIMIT_PENALTY: number = 4000;
   /** 每字毫秒超过这个、且是其他密钥的 1.5 倍以上，算偏慢。正常约 70～80（23 字 2.9 秒、156 字 12 秒）。 */
   static readonly SLOW_FLOOR: number = 150;
   /** 偏慢的判断只看这么久以内的样本；过了就当它恢复正常，再派活试一次。 */
@@ -160,6 +162,7 @@ export class MimoKeyPool {
       penalty += MimoKeyPool.BUSY_PENALTY + Math.min(30000, now - oldest);
     }
     if (MimoKeyPool.slow(id, candidates, now)) penalty += MimoKeyPool.SLOW_PENALTY;
+    if (state.limitStrikes > 0) penalty += Math.min(30000, state.limitStrikes * MimoKeyPool.LIMIT_PENALTY);
     return penalty;
   }
   /** 这个密钥最近明显比池里其他密钥慢（只比较 SLOW_MEMORY 内有样本的）。 */
@@ -194,12 +197,13 @@ export class MimoKeyPool {
     const count = MimoKeyPool.candidates(MimoKeyPool.REF, false).length;
     return Math.max(1, Math.min(MimoKeyPool.MAX_PREFETCH, count));
   }
-  /** 挑一个密钥发人物识别请求（不占合成名额）：没在冷却的里面最久没用的。 */
-  static pickAnalysis(key: string, now: number): MimoKeyPick {
+  /** 挑一个密钥发人物识别请求（不占合成名额）：没在冷却的里面最久没用的。skipped 里的这一轮不挑。 */
+  static pickAnalysis(key: string, now: number, skipped: string[] = []): MimoKeyPick {
     const result = new MimoKeyPick();
     let best: MimoPoolKey | null = null;
     let bestAt = 0;
     for (const item of MimoKeyPool.candidates(key, true)) {
+      if (skipped.includes(item.id)) continue;
       const at = Math.max(MimoKeyPool.state(item.id).coolUntil, MimoKeyPool.state(item.id).lastSendAt);
       if (!best || at < bestAt) { best = item; bestAt = at; }
     }
