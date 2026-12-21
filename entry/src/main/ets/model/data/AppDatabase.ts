@@ -2166,6 +2166,32 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     return native;
   }
 
+  /**
+   * 在 RDB 后台线程上把结果集分批取完（调用方负责 close），行按列名取值。
+   * querySql 虽然是 await 的，结果集却是懒执行的：goToFirstRow/goToNextRow 时才真正跑 sqlite3_step，就在调用它的
+   * 主线程上。整表、整索引扫描平时几百毫秒，应用在后台放久了页缓存全冷，回前台时一行行读盘能卡满 6 秒被判
+   * THREAD_BLOCK。getRows 把取行挪到后台线程，主线程只接结果；后台整理这类大查询用它，不要逐行 goTo。
+   */
+  private async fetchRows(resultSet: relationalStore.ResultSet, batch: number = 2000): Promise<relationalStore.ValuesBucket[]> {
+    const rows: relationalStore.ValuesBucket[] = [];
+    while (true) {
+      const part = await resultSet.getRows(batch);
+      for (const row of part) rows.push(row);
+      if (part.length < batch) break;
+    }
+    return rows;
+  }
+
+  private static bucketNumber(row: relationalStore.ValuesBucket, column: string): number {
+    const value = row[column];
+    return value === null || value === undefined ? 0 : Number(value);
+  }
+
+  private static bucketString(row: relationalStore.ValuesBucket, column: string): string {
+    const value = row[column];
+    return value === null || value === undefined ? '' : String(value);
+  }
+
   private readStringColumn(resultSet: relationalStore.ResultSet, columns: Map<string, number>, column: string,
     fallback: string = ''): string {
     const known = columns.get(column);
@@ -3574,7 +3600,9 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const resultSet = await this.store.querySql(
       `SELECT SUM(MAX(contentBytes, 0)) AS total FROM book_contents WHERE ${AppDatabase.ONLINE_CONTENT_WHERE} AND pinned = ${pinned ? 1 : 0}`);
     try {
-      return resultSet.goToFirstRow() ? resultSet.getLong(this.columnIndex(resultSet, 'total')) : 0;
+      // 求和要扫完整个覆盖索引，回前台的缓存整理会调它：在后台线程上取。
+      const rows = await this.fetchRows(resultSet, 1);
+      return rows.length ? AppDatabase.bucketNumber(rows[0], 'total') : 0;
     } finally {
       resultSet.close();
     }
@@ -3589,19 +3617,15 @@ export class AppDatabase implements BookSourceRuntimePersistence {
         `FROM book_contents WHERE ${AppDatabase.ONLINE_CONTENT_WHERE}${onlyAuto ? ' AND pinned = 0' : ''} ` +
         'ORDER BY usedAt ASC');
     try {
-      const rid = this.columnIndex(resultSet, 'rid');
-      const book = this.columnIndex(resultSet, 'bookUrl');
-      const bytes = this.columnIndex(resultSet, 'bytes');
-      const usedAt = this.columnIndex(resultSet, 'usedAt');
-      while (resultSet.goToNextRow()) {
+      for (const row of await this.fetchRows(resultSet)) {
         const entry = new CachedContentEntry();
-        entry.rowId = resultSet.getLong(rid);
-        entry.chapterIndex = resultSet.getLong(this.columnIndex(resultSet, 'chapterIndex'));
-        entry.revision = resultSet.getLong(this.columnIndex(resultSet, 'cacheRevision'));
-        entry.pinned = resultSet.getLong(this.columnIndex(resultSet, 'pinned')) === 1;
-        entry.bookUrl = resultSet.getString(book);
-        entry.bytes = resultSet.getLong(bytes);
-        entry.usedAt = resultSet.getLong(usedAt);
+        entry.rowId = AppDatabase.bucketNumber(row, 'rid');
+        entry.chapterIndex = AppDatabase.bucketNumber(row, 'chapterIndex');
+        entry.revision = AppDatabase.bucketNumber(row, 'cacheRevision');
+        entry.pinned = AppDatabase.bucketNumber(row, 'pinned') === 1;
+        entry.bookUrl = AppDatabase.bucketString(row, 'bookUrl');
+        entry.bytes = AppDatabase.bucketNumber(row, 'bytes');
+        entry.usedAt = AppDatabase.bucketNumber(row, 'usedAt');
         entries.push(entry);
       }
     } finally {
@@ -3674,20 +3698,32 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   async imagePaths(offlineOnly: boolean = false, protectedBooks: string[] = []): Promise<string[]> {
     if (!this.store) throw new Error('数据库未就绪');
     const marks = protectedBooks.map((): string => '?').join(',');
-    let sql = 'SELECT DISTINCT r.path FROM reader_image_refs r JOIN book_contents c ' +
+    let sql = 'SELECT DISTINCT r.path AS path FROM reader_image_refs r JOIN book_contents c ' +
       'ON c.bookUrl=r.bookUrl AND c.chapterIndex=r.chapterIndex';
     if (offlineOnly) {
       // 写成行值 IN 子查询：按 JOIN 写时规划器走主键索引回表取 pinned，要读正文溢出页；
       // 子查询只扫 idx_book_contents_book_chars 覆盖索引，不碰正文。
       await this.ensureContentIndexes();
-      sql = 'SELECT DISTINCT r.path FROM reader_image_refs r WHERE (r.bookUrl, r.chapterIndex) IN ' +
+      sql = 'SELECT DISTINCT r.path AS path FROM reader_image_refs r WHERE (r.bookUrl, r.chapterIndex) IN ' +
         '(SELECT c.bookUrl, c.chapterIndex FROM book_contents c WHERE c.pinned=1 OR c.bookUrl LIKE \'local://%\' OR ' +
         'c.bookUrl IN (SELECT bookUrl FROM books WHERE origin=\'local\')' + (marks ? ` OR c.bookUrl IN (${marks})` : '') + ')';
     }
     const rs = await this.store.querySql(sql, offlineOnly ? protectedBooks : []);
+    // 引用表连正文表要逐行回查，漫画看得多时几万行；回前台的缓存整理会调它，在后台线程上取。
     const paths: string[] = [];
-    try { while (rs.goToNextRow()) paths.push(rs.getString(0)); } finally { rs.close(); }
+    try {
+      for (const row of await this.fetchRows(rs)) paths.push(AppDatabase.bucketString(row, 'path'));
+    } finally { rs.close(); }
     return paths;
+  }
+
+  /** 是否还有图片引用指向 directory 下（按 path 索引取一行，不扫表）。 */
+  async hasImageReferencesUnder(directory: string): Promise<boolean> {
+    if (!this.store) throw new Error('数据库未就绪');
+    // '/' 的下一个字符是 '0'：[dir/, dir0) 正好是 dir/ 开头的全部字符串。
+    const rs = await this.store.querySql('SELECT 1 FROM reader_image_refs WHERE path >= ? AND path < ? LIMIT 1',
+      [`${directory}/`, `${directory}0`]);
+    try { return (await this.fetchRows(rs, 1)).length > 0; } finally { rs.close(); }
   }
 
   async listImageResources(): Promise<ReaderImageResource[]> {
@@ -3695,9 +3731,10 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const rs = await this.store.querySql('SELECT path,bytes,usedAt,state FROM reader_image_resources');
     const rows: ReaderImageResource[] = [];
     try {
-      while (rs.goToNextRow()) {
-        const row = new ReaderImageResource(); row.path=rs.getString(0); row.bytes=rs.getLong(1);
-        row.usedAt=rs.getLong(2); row.state=rs.getString(3); rows.push(row);
+      for (const bucket of await this.fetchRows(rs)) {
+        const row = new ReaderImageResource(); row.path = AppDatabase.bucketString(bucket, 'path');
+        row.bytes = AppDatabase.bucketNumber(bucket, 'bytes'); row.usedAt = AppDatabase.bucketNumber(bucket, 'usedAt');
+        row.state = AppDatabase.bucketString(bucket, 'state'); rows.push(row);
       }
     } finally { rs.close(); }
     return rows;

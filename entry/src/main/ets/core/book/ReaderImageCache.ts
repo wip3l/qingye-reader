@@ -161,6 +161,10 @@ export class ReaderImageCache {
     const dir = ReaderImageCache.directory();
     const legacy = ReaderImageCache.legacyDirectory();
     if (!dir || !legacy) return false;
+    // 每次回前台的缓存整理都会走到这里；旧图迁完以后就没事可做，先按索引看一眼还有没有指向旧目录的引用，
+    // 免得每回都把整张引用表连正文表读两遍。
+    if (onlyPaths ? !onlyPaths.some((path: string): boolean => path.startsWith(`${legacy}/`)) :
+      !await appDb.hasImageReferencesUnder(legacy)) return false;
     const paths = onlyPaths || await appDb.imagePaths();
     const active = new Set(await appDb.imagePaths(true, ReaderCacheCoordinator.protectedBooks()));
     let migrated = 0;
