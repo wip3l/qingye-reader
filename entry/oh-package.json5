@@ -12,6 +12,7 @@
     "@legado/sourceengine": "file:../harmony-book-source-engine/sourceengine",
     "@legado/aiengine": "file:../harmony-book-ai-engine/aiengine",
     "sherpa_onnx": "1.13.3",
-    "libsubtitle_audio.so": "file:./src/main/cpp/types/libsubtitle_audio"
+    "libsubtitle_audio.so": "file:./src/main/cpp/types/libsubtitle_audio",
+    "libreader_native.so": "file:./src/main/cpp/types/libreader_native"
   }
 }

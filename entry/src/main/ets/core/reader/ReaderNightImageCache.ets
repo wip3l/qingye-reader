@@ -1,11 +1,14 @@
 import image from '@ohos.multimedia.image';
 import { ReaderNightImage } from './ReaderNightImage';
+import { ReaderNativeCompute } from './ReaderNativeCompute';
 
 /**
  * 应用排版夜间插图的处理结果缓存：把已解码的插图按“夜间图片”设置调暗或反色，生成一张新的 PixelMap。
  * 实时页面的 Image 和自绘翻页纹理用的是同一张，翻页时插图不会闪回原色。
  * 不用 ArkUI ColorFilter：它的颜色矩阵偏移量取值范围没有文档保证，反色要靠偏移量，自己算像素最稳。
  * 新图用 DMA 分配：交给翻页 Canvas 反复绘制的 PixelMap 用堆内存会让 RS 显存泄漏（见 ReaderPageRasterizer）。
+ * 逐像素那一段交给原生后台线程（ReaderNativeCompute，结果逐字节相同）；整张原图在主线程逐像素算要占好几帧。
+ * 原生不可用或调用失败时退回下面的 ArkTS 实现。
  */
 export class ReaderNightImageCache {
   private static readonly MAX_ENTRIES: number = 32;
@@ -74,10 +77,7 @@ export class ReaderNightImageCache {
         region: { size: { width: width, height: height }, x: 0, y: 0 }
       };
       await source.readPixels(area);
-      const bytes = new Uint8Array(area.pixels);
-      let invert = mode === ReaderNightImage.INVERT;
-      if (mode === ReaderNightImage.AUTO) invert = ReaderNightImageCache.autoInvert(bytes);
-      if (invert) ReaderNightImageCache.invertBgra(bytes); else ReaderNightImageCache.dimBgra(bytes);
+      await ReaderNightImageCache.applyMode(area.pixels, mode);
       const options: image.InitializationOptions = {
         size: { width: width, height: height },
         srcPixelFormat: image.PixelMapFormat.BGRA_8888,
@@ -94,6 +94,50 @@ export class ReaderNightImageCache {
       console.warn('[ReaderNightImage] process failed:', error);
       return null;
     }
+  }
+
+  /** 按模式就地处理 BGRA 像素：先走原生后台线程，不可用或失败时在这里用 ArkTS 算。 */
+  private static async applyMode(pixels: ArrayBuffer, mode: string): Promise<void> {
+    if (ReaderNativeCompute.available()) {
+      const code = ReaderNativeCompute.nightModeCode(mode, ReaderNightImage.INVERT, ReaderNightImage.AUTO);
+      // 影子比对（只在调试包）：原图先拷一份，原生做完后用 ArkTS 再算一遍逐字节比。
+      const copy = ReaderNativeCompute.shadow ? pixels.slice(0) : null;
+      const startedAt = Date.now();
+      let done = false;
+      try {
+        await ReaderNativeCompute.nightImageProcess(pixels, code);
+        done = true;
+      } catch (error) {
+        console.warn('[ReaderNightImage] native processing failed, using ArkTS:', error);
+      }
+      if (done) {
+        if (copy) {
+          const nativeMs = Date.now() - startedAt;
+          const arkStartedAt = Date.now();
+          ReaderNightImageCache.applyModeArkTs(new Uint8Array(copy), mode);
+          const arkTsMs = Date.now() - arkStartedAt;
+          const actual = new Uint8Array(pixels);
+          const expected = new Uint8Array(copy);
+          let at = -1;
+          for (let i = 0; i < expected.length; i++) {
+            if (actual[i] !== expected[i]) {
+              at = i;
+              break;
+            }
+          }
+          ReaderNativeCompute.report('night-image', at < 0, nativeMs, arkTsMs,
+            `mode=${mode} bytes=${expected.length}${at >= 0 ? ` firstDiff=${at}` : ''}`);
+        }
+        return;
+      }
+    }
+    ReaderNightImageCache.applyModeArkTs(new Uint8Array(pixels), mode);
+  }
+
+  private static applyModeArkTs(bytes: Uint8Array, mode: string): void {
+    let invert = mode === ReaderNightImage.INVERT;
+    if (mode === ReaderNightImage.AUTO) invert = ReaderNightImageCache.autoInvert(bytes);
+    if (invert) ReaderNightImageCache.invertBgra(bytes); else ReaderNightImageCache.dimBgra(bytes);
   }
 
   /** 取样后交给 ReaderNightImage.shouldInvert（它按 RGBA 读，这里把 BGRA 换成 RGBA）。 */

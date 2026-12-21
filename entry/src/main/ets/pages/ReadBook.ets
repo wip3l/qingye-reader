@@ -141,7 +141,7 @@ import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { ThemePackRegistry } from '../theme/ThemePackRegistry';
 import { AnimatedImagePolicy } from '../utils/AnimatedImagePolicy';
 import { ReaderContentPreprocessor } from '../core/concurrency/ReaderContentPreprocessor';
-import { ReaderTextConvert } from '../core/reader/ReaderTextConvert';
+import { ReaderTextConvert, ReaderTextConverter } from '../core/reader/ReaderTextConvert';
 import { ReaderTextConvertRuntime } from '../core/reader/ReaderTextConvertRuntime';
 import {
   ReaderV2Document,
@@ -277,7 +277,7 @@ import {
   ReaderComicSuperResolution,
   ReaderComicSuperResolutionAccess
 } from '@legado/aiengine';
-import { ComicChineseConverter, ComicChineseDictionary } from '@legado/aiengine';
+import { ComicChineseConverter } from '@legado/aiengine';
 import { ReaderCustomFontItem, ReaderCustomFontData } from '../core/reader/ReaderSettingsModels';
 import {
   PageTurnPreview,
@@ -10565,7 +10565,7 @@ struct ReadBookPage {
       !ReaderTextConvert.undecided(this.book.getVariable(ReaderTextConvert.VARIABLE) || '')) return;
     this.readerTextConvertChecked = true;
     const bookUrl = this.bookUrl;
-    ReaderTextConvertRuntime.load(getContext(this)).then((dictionary: ComicChineseDictionary): void => {
+    ReaderTextConvertRuntime.load(getContext(this)).then((dictionary: ReaderTextConverter): void => {
       if (bookUrl !== this.bookUrl || this.readerTextConvert) return;
       const sample = ReaderTextConvert.sample(dictionary, content);
       // 字太少（封面、简介页）判断不了，留给下一章。

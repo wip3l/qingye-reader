@@ -17,6 +17,7 @@ import { AnimatedImagePolicy } from '../utils/AnimatedImagePolicy';
 import { HomeTabBarSettingsStore } from '../utils/HomeTabBarSettingsStore';
 import { AbilityConstant, UIAbility, Want, Configuration, ConfigurationConstant } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { ReaderNativeCompute, ReaderNativeShadowReport } from '../core/reader/ReaderNativeCompute';
 import { UIContext, window } from '@kit.ArkUI';
 import { RecentReadShortcut, OPEN_BOOK_SHORTCUT_ACTION } from '../utils/RecentReadShortcut';
 import { CoverGalleryStore } from '../utils/CoverGalleryStore';
@@ -215,6 +216,19 @@ export default class EntryAbility extends UIAbility {
           'cells=%{public}d/%{public}d %{public}s', report.source, report.stage, report.list, report.originalRows,
           report.tableRows, report.different, report.compared, JSON.stringify(report.fields).substring(0, 1500));
       };
+      // 阅读器原生计算（夜间插图、繁→简）同样做影子对比：hdc hilog | grep ReaderNativeShadow。
+      ReaderNativeCompute.shadow = true;
+      ReaderNativeCompute.onShadowReport = (report: ReaderNativeShadowReport): void => {
+        const format = '%{public}s %{public}s native=%{public}dms arkts=%{public}dms %{public}s';
+        if (report.same) {
+          hilog.info(0x0000, 'ReaderNativeShadow', format, 'same', report.feature, report.nativeMs, report.arkTsMs,
+            report.detail);
+        } else {
+          hilog.warn(0x0000, 'ReaderNativeShadow', format, 'diff', report.feature, report.nativeMs, report.arkTsMs,
+            report.detail);
+        }
+      };
+      hilog.info(0x0000, 'ReaderNativeShadow', 'available=%{public}s', String(ReaderNativeCompute.available()));
     }
     TlsTrustStore.load(this.context).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Load TLS trust settings failed: %{public}s', JSON.stringify(e));

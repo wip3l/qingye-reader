@@ -1,0 +1,6 @@
+{
+  "name": "libreader_native.so",
+  "types": "./index.d.ts",
+  "version": "1.0.0",
+  "description": "阅读器的原生计算：夜间插图、繁简转换"
+}
