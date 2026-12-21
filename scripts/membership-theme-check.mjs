@@ -166,6 +166,25 @@ test('exclusive themes require both super membership and an unexpired manual gra
   }
 });
 
+test('a claimed exclusive theme lasts as long as the super membership', async () => {
+  // The server writes claims with this far-future date (superThemeService SUPER_THEME_PERMANENT_EXPIRES_AT).
+  const permanent = Date.parse('9999-12-31T23:59:59+08:00');
+  const years = 30 * 365 * 24 * hour;
+  for (const themeId of EXCLUSIVE) {
+    const f = fixture();
+    const member = SUPER(f.now);
+    const entitlements = [{ themeId, expiresAt: permanent }];
+    await f.login(f.account({ membership: member, entitlements }));
+    assert.equal(f.store.hasValidEntitlement(themeId, f.now + years), true);
+    await f.login(f.account({ membership: { ...member, restricted: true }, entitlements }));
+    assert.equal(f.store.hasValidEntitlement(themeId), false, 'Suspended membership suspends the theme');
+    await f.login(f.account({ membership: { ...member, active: false }, entitlements }));
+    assert.equal(f.store.hasValidEntitlement(themeId), false);
+    await f.login(f.account({ membership: member, entitlements }));
+    assert.equal(f.store.hasValidEntitlement(themeId), true, 'Membership back, theme back without a new claim');
+  }
+});
+
 test('expired exclusive theme and every custom source fall back; exclusive icon is reset', async () => {
   for (const themeId of EXCLUSIVE) {
     for (const settings of [

@@ -27,7 +27,7 @@ export class MembershipCommerceService {
       await AccountSessionStore.updateSnapshot(context, response.account);
       await store.delete(key);
       await store.flush();
-      if (response.claim.expiresAt <= Date.now()) throw new Error('上次领取已确认，请重新领取本年的主题');
+      if (response.claim.expiresAt <= Date.now()) throw new Error('上次领取已确认，请重新领取');
     } catch (error) {
       const apiError = error as AccountApiError;
       if (apiError.statusCode >= 400 && apiError.statusCode < 500 && apiError.statusCode !== 429) {

@@ -3163,12 +3163,12 @@ struct ThemeSettingsPage {
       }
       const choice = await ThemedDialog.showDialog(this.getUIContext(), {
         title: `领取「${name}」`,
-        message: '终身超级会员专属，不扣除点数。领取后有效一年，到期后可再次手动领取；有效期内不重复叠加。',
-        buttons: [{ text: '取消', color: this.subTextColor() }, { text: '领取一年', color: this.accentColor() }]
+        message: '终身超级会员专属，不扣除点数。领取一次长期有效，终身超级会员期间一直可用。',
+        buttons: [{ text: '取消', color: this.subTextColor() }, { text: '领取', color: this.accentColor() }]
       });
       if (choice.index !== 1) return false;
       await MembershipCommerceService.claimSuperTheme(getContext(this), themeId);
-      HdsFeedback.showToast(`已领取「${name}」，有效一年`);
+      HdsFeedback.showToast(`已领取「${name}」，长期有效`);
       return AccountSessionStore.hasOwnedEntitlement(themeId);
     } catch (e) {
       HdsFeedback.showToast((e as Error).message || '领取失败，请稍后重试');
@@ -4846,7 +4846,7 @@ struct ThemeSettingsPage {
   acquireButtonLabel(themeId: string, action: string): string {
     if (SuperExclusiveThemes.has(themeId)) {
       return AccountSessionStore.hasOwnedEntitlement(themeId) ? '已领取 · 应用主题' :
-        (AccountSessionStore.activeMembershipSku() === 'SUPER_LIFETIME' ? '领取一年' : '终身超级会员专属');
+        (AccountSessionStore.activeMembershipSku() === 'SUPER_LIFETIME' ? '领取' : '终身超级会员专属');
     }
     const offer = this.themeOffer(themeId);
     if (offer) return `${action} · ${offer.pricePoints}点`;
@@ -4871,8 +4871,9 @@ struct ThemeSettingsPage {
   storeThemeCaption(theme: ThemePack): string {
     if (SuperExclusiveThemes.has(theme.id)) {
       const owned = AccountSessionStore.entitlement(theme.id);
-      return AccountSessionStore.hasOwnedEntitlement(theme.id) && owned ?
-        `已领取 · 有效至 ${this.formatDate(owned.expiresAt)}` : '终身超级会员手动领取 · 每次一年 · 不售卖';
+      if (!AccountSessionStore.hasOwnedEntitlement(theme.id) || !owned) return '终身超级会员领取 · 长期有效 · 不售卖';
+      return SuperExclusiveThemes.isPermanentGrant(owned.expiresAt) ? '已领取 · 长期有效' :
+        `已领取 · 有效至 ${this.formatDate(owned.expiresAt)}`;
     }
     if (theme.id === ThemeIds.CUSTOM) {
       return '自定义方案';
@@ -4898,7 +4899,7 @@ struct ThemeSettingsPage {
 
   themeAccessLabel(themeId: string): string {
     if (SuperExclusiveThemes.has(themeId) && !AccountSessionStore.hasOwnedEntitlement(themeId)) {
-      return '终身超级会员专属 · 领取一年';
+      return '终身超级会员专属 · 领取后长期有效';
     }
     if (AccountSessionStore.hasMemberThemeAccess(themeId)) return '会员免费';
     if (BuiltinThemeRegistry.isFree(themeId)) {

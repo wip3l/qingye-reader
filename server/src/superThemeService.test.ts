@@ -8,10 +8,10 @@ import type { PoolClient } from 'pg';
 import { registerMembershipRoutes } from './membershipRoutes.js';
 import { MembershipError } from './membershipPolicy.js';
 import type { MembershipDb } from './membershipService.js';
-import { claimSuperTheme, SUPER_THEME_ID } from './superThemeService.js';
+import { claimSuperTheme, SUPER_THEME_ID, SUPER_THEME_PERMANENT_EXPIRES_AT } from './superThemeService.js';
 import { findRedeemableTheme, listPublishedThemes, themeOfferMatchesExpectation } from './themeCatalog.js';
 
-test('exclusive annual theme claims enforce membership, idempotency and no point redemption', async t => {
+test('exclusive theme claims enforce membership, never lapse, stay idempotent and are never sold', async t => {
   const db = new PGlite();
   t.after(() => db.close());
   const migrations = new URL('../migrations/', import.meta.url);
@@ -20,7 +20,11 @@ test('exclusive annual theme claims enforce membership, idempotency and no point
   }
   const query = { query: db.query.bind(db) } as unknown as MembershipDb;
   const now = Date.parse('2028-02-29T15:20:00+08:00');
+  // The one-year date the earlier claims were given; migration 041 and fresh claims move them to permanent.
   const nextYear = Date.parse('2029-02-28T15:20:00+08:00');
+  const permanent = SUPER_THEME_PERMANENT_EXPIRES_AT;
+  const grantOf = async (id: string, theme = SUPER_THEME_ID) => (await db.query<{ expires_at: Date }>(
+    'SELECT expires_at FROM theme_entitlements WHERE user_id=$1 AND theme_id=$2', [id, theme])).rows[0]?.expires_at.getTime();
   const tx = (id: string, requestId: string = randomUUID(), at = now, theme = SUPER_THEME_ID) =>
     db.transaction(client => claimSuperTheme(client as unknown as MembershipDb, id, theme, requestId, at));
   async function user(sku: string | null) {
@@ -52,26 +56,43 @@ test('exclusive annual theme claims enforce membership, idempotency and no point
     }
   });
   const request = randomUUID();
-  await t.test('super claim lasts a Beijing calendar year, including leap-day clamping', async () => {
+  await t.test('a super claim does not lapse on its own and costs no points', async () => {
+    assert.equal(new Date(permanent).toISOString(),'9999-12-31T15:59:59.000Z');
     const claim = await tx(owner,request);
-    assert.deepEqual(claim,{themeId:SUPER_THEME_ID,expiresAt:nextYear,duplicate:false});
+    assert.deepEqual(claim,{themeId:SUPER_THEME_ID,expiresAt:permanent,duplicate:false});
+    assert.equal(await grantOf(owner),permanent);
     assert.equal(Number((await db.query<{balance:string}>('SELECT balance FROM point_wallets WHERE user_id=$1',[owner])).rows[0]!.balance),1000);
     assert.equal((await db.query('SELECT 1 FROM point_ledger WHERE user_id=$1',[owner])).rows.length,0);
   });
-  let noOpRequest = '';
-  await t.test('same and distinct requests during the year never extend the entitlement', async () => {
-    assert.equal((await tx(owner,request,now+1000)).expiresAt,nextYear);
-    noOpRequest=randomUUID();
-    const repeated=await tx(owner,noOpRequest,nextYear-1);
-    assert.equal(repeated.duplicate,true); assert.equal(repeated.expiresAt,nextYear);
+  await t.test('repeated and later requests, years on, are no-ops', async () => {
+    assert.deepEqual(await tx(owner,request,now+1000),{themeId:SUPER_THEME_ID,expiresAt:permanent,duplicate:true});
+    const noOpRequest=randomUUID();
+    const repeated=await tx(owner,noOpRequest,nextYear+86400000);
+    assert.equal(repeated.duplicate,true); assert.equal(repeated.expiresAt,permanent);
+    assert.equal((await tx(owner,noOpRequest,Date.parse('2040-01-01T00:00:00+08:00'))).expiresAt,permanent);
+    assert.equal((await tx(owner,randomUUID(),Date.parse('2040-01-01T00:00:00+08:00'))).duplicate,true);
     assert.equal((await db.query('SELECT 1 FROM theme_entitlements WHERE user_id=$1',[owner])).rows.length,1);
   });
-  await t.test('expired request replay never renews; a fresh manual request grants one new year', async () => {
-    assert.equal((await tx(owner,request,nextYear)).expiresAt,nextYear);
-    assert.equal((await tx(owner,noOpRequest,nextYear)).expiresAt,nextYear);
-    const renewal=await tx(owner,randomUUID(),nextYear);
-    assert.equal(renewal.duplicate,false);
-    assert.equal(renewal.expiresAt,Date.parse('2030-02-28T15:20:00+08:00'));
+  await t.test('one-year grants from before the change: a fresh claim and migration 041 make them permanent', async () => {
+    const live = await user('SUPER_LIFETIME'), lapsed = await user('SUPER_LIFETIME'), buyer = await user(null);
+    const annual = async (id: string, theme: string, at: number) => db.query(
+      'INSERT INTO theme_entitlements(user_id,theme_id,expires_at) VALUES($1,$2,$3)', [id, theme, new Date(at)]);
+    await annual(live, SUPER_THEME_ID, nextYear);
+    const upgraded = await tx(live, randomUUID(), now);
+    assert.deepEqual(upgraded, {themeId:SUPER_THEME_ID,expiresAt:permanent,duplicate:false});
+    assert.equal(await grantOf(live), permanent);
+    await annual(lapsed, 'celestial-vault', now-1000);
+    await annual(lapsed, SUPER_THEME_ID, nextYear);
+    await annual(buyer, 'classic-blue', nextYear);
+    const migration = await readFile(new URL('041_super_theme_permanent.sql',migrations),'utf8');
+    await db.exec(migration);
+    assert.equal(await grantOf(lapsed, 'celestial-vault'), permanent);
+    assert.equal(await grantOf(lapsed), permanent);
+    assert.equal(await grantOf(buyer, 'classic-blue'), nextYear, 'grants bought with points keep their date');
+    const before = (await db.query('SELECT * FROM theme_entitlements ORDER BY user_id,theme_id')).rows;
+    await db.exec(migration);
+    assert.deepEqual((await db.query('SELECT * FROM theme_entitlements ORDER BY user_id,theme_id')).rows, before);
+    assert.equal((await tx(lapsed, randomUUID(), now)).duplicate, true);
   });
   await t.test('refund debt denies claiming even with a previous request', async () => {
     await db.query('INSERT INTO account_debts(user_id,iap_debt_points) VALUES($1,1)',[owner]);
@@ -94,7 +115,7 @@ test('exclusive annual theme claims enforce membership, idempotency and no point
     const fresh = await user('SUPER_LIFETIME');
     await tx(fresh,randomUUID(),now);
     assert.equal((await db.query('SELECT 1 FROM theme_entitlements WHERE user_id=$1 AND theme_id=$2',[fresh,second])).rows.length,0);
-    assert.deepEqual(await tx(fresh,randomUUID(),now,second),{themeId:second,expiresAt:nextYear,duplicate:false});
+    assert.deepEqual(await tx(fresh,randomUUID(),now,second),{themeId:second,expiresAt:permanent,duplicate:false});
     assert.equal((await db.query('SELECT 1 FROM theme_entitlements WHERE user_id=$1',[fresh])).rows.length,2);
     await assert.rejects(tx(await user('LIFETIME'),randomUUID(),now,second),{code:'SUPER_THEME_REQUIRED'});
     // A request ID stays bound to the theme it first claimed.
@@ -102,7 +123,7 @@ test('exclusive annual theme claims enforce membership, idempotency and no point
     await tx(fresh,shared,now);
     await assert.rejects(tx(fresh,shared,now,second),{code:'REQUEST_CONFLICT'});
   });
-  await t.test('rerunning migration preserves the already claimed year', async () => {
+  await t.test('rerunning migration preserves the claimed grant', async () => {
     const before = (await db.query('SELECT * FROM theme_entitlements WHERE user_id=$1',[owner])).rows;
     await db.exec(await readFile(new URL('023_super_exclusive_theme.sql',migrations),'utf8'));
     assert.deepEqual((await db.query('SELECT * FROM theme_entitlements WHERE user_id=$1',[owner])).rows,before);
@@ -159,10 +180,10 @@ test('exclusive annual theme claims enforce membership, idempotency and no point
     }), { code: '42501' });
     const requestId = randomUUID();
     const first = await restrictedClaim(requestId, now);
-    assert.equal(first.expiresAt, nextYear);
-    assert.equal((await restrictedClaim(requestId, now+1)).expiresAt, nextYear);
-    assert.equal((await restrictedClaim(randomUUID(), now+2)).expiresAt, nextYear);
-    assert.equal((await restrictedClaim(randomUUID(), nextYear)).expiresAt, Date.parse('2030-02-28T15:20:00+08:00'));
+    assert.equal(first.expiresAt, permanent);
+    assert.equal((await restrictedClaim(requestId, now+1)).expiresAt, permanent);
+    assert.equal((await restrictedClaim(randomUUID(), now+2)).expiresAt, permanent);
+    assert.equal((await restrictedClaim(randomUUID(), nextYear)).duplicate, true);
     assert.equal((await db.query<{ allowed: boolean }>("SELECT has_table_privilege('qingye','theme_catalog','UPDATE') AS allowed")).rows[0]!.allowed, false);
   });
 });

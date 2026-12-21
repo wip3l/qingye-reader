@@ -51,10 +51,16 @@ export class DefaultBaseRevision {
 
 /**
  * 终身超级会员手动领取的专属主题：不进会员主题库，不能点数兑换或试用；
- * 授权同时要求终身超级会员身份和一年内的领取记录（服务端 theme_catalog.acquisition = SUPER_CLAIM）。
+ * 授权同时要求终身超级会员身份和领取记录（服务端 theme_catalog.acquisition = SUPER_CLAIM）。
+ * 领取一次长期有效，跟随终身超级会员身份：服务端把领取记录的到期日写成 9999 年。
  */
 export class SuperExclusiveThemes {
   static readonly IDS: string[] = [ThemeIds.OBSIDIAN_ARCHIVE, ThemeIds.CELESTIAL_VAULT];
+
+  /** 领取记录是否为长期有效的那种；更早的日期是服务端更新前按一年发的记录，照旧显示到期日。 */
+  static isPermanentGrant(expiresAt: number): boolean {
+    return expiresAt >= Date.UTC(9000, 0, 1);
+  }
 
   static has(themeId: string): boolean {
     return SuperExclusiveThemes.IDS.indexOf((themeId || '').trim()) >= 0;

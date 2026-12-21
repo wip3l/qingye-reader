@@ -1,11 +1,19 @@
 import type { MembershipDb } from './membershipService.js';
 import { membershipSnapshot } from './membershipService.js';
-import { MembershipError, membershipAnniversary } from './membershipPolicy.js';
+import { MembershipError } from './membershipPolicy.js';
 import { SUPER_CLAIM_THEME_IDS } from './themeCatalog.js';
 
 export const SUPER_THEME_ID = 'obsidian-archive';
 
-/** Run in a transaction. One live annual grant per theme; repeated requests never extend it. */
+/**
+ * A claimed exclusive theme does not lapse: access follows super lifetime membership, which the claim and the
+ * clients check separately. expires_at stays NOT NULL, so the grant carries this far-future date (Beijing
+ * 9999-12-31 23:59:59); older clients compare the date and keep treating it as owned. Migration 041 moved the
+ * earlier one-year grants to the same date.
+ */
+export const SUPER_THEME_PERMANENT_EXPIRES_AT = Date.parse('9999-12-31T23:59:59+08:00');
+
+/** Run in a transaction. One permanent grant per theme; repeated requests are no-ops. */
 export async function claimSuperTheme(db: MembershipDb, userId: string, themeId: string,
   requestId: string, now = Date.now()) {
   if (!SUPER_CLAIM_THEME_IDS.includes(themeId)) throw new MembershipError(404, 'THEME_NOT_FOUND', '专属主题不存在');
@@ -32,15 +40,15 @@ export async function claimSuperTheme(db: MembershipDb, userId: string, themeId:
   const current = (await db.query<{ expires_at: Date }>(
     'SELECT expires_at FROM theme_entitlements WHERE user_id=$1 AND theme_id=$2 FOR UPDATE',
     [userId, themeId])).rows[0];
-  const duplicate = !!current && current.expires_at.getTime() > now;
-  // A year follows the Beijing calendar anniversary, including Feb 29 -> Feb 28.
-  const expiresAt = duplicate ? current!.expires_at.getTime() : membershipAnniversary(now, 12);
+  // A grant still on a one-year date (claimed before 041 ran) is upgraded by a fresh claim.
+  const duplicate = !!current && current.expires_at.getTime() >= SUPER_THEME_PERMANENT_EXPIRES_AT;
+  const expiresAt = duplicate ? current!.expires_at.getTime() : SUPER_THEME_PERMANENT_EXPIRES_AT;
   if (!duplicate) {
     await db.query(`INSERT INTO theme_entitlements(user_id,theme_id,expires_at) VALUES($1,$2,$3)
       ON CONFLICT(user_id,theme_id) DO UPDATE SET expires_at=EXCLUDED.expires_at,updated_at=now()`,
       [userId, themeId, new Date(expiresAt)]);
   }
-  // Remember no-op requests too: a delayed retry after expiry must not silently renew.
+  // Remember no-op requests too, so a retried request ID always answers with the grant it first saw.
   await db.query(`INSERT INTO membership_theme_claims(user_id,theme_id,request_id,claimed_at,expires_at)
     VALUES($1,$2,$3,$4,$5)`, [userId, themeId, requestId.trim(), new Date(now), new Date(expiresAt)]);
   return { themeId, expiresAt, duplicate };

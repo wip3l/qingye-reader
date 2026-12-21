@@ -379,8 +379,9 @@ struct MemberBenefitsPage {
 
   exclusiveThemeHint(themeId: string): string {
     const owned = AccountSessionStore.entitlement(themeId);
-    return this.exclusiveThemeOwned(themeId) && owned ? `已领取 · 有效至 ${this.formatDate(owned.expiresAt)}` :
-      '每次领取一年，到期后可再次领取';
+    if (!this.exclusiveThemeOwned(themeId) || !owned) return '领取一次，终身超级会员期间一直可用';
+    return SuperExclusiveThemes.isPermanentGrant(owned.expiresAt) ? '已领取 · 长期有效' :
+      `已领取 · 有效至 ${this.formatDate(owned.expiresAt)}`;
   }
 
   async claimExclusiveTheme(themeId: string): Promise<void> {
@@ -391,8 +392,8 @@ struct MemberBenefitsPage {
     }
     const name = BuiltinThemeRegistry.findById(themeId).name;
     const choice = await ThemedDialog.showDialog(this.getUIContext(), { title: `领取「${name}」`,
-      message: '终身超级会员专属，不扣除点数。领取后有效一年，到期后可再次手动领取。',
-      buttons: [{ text: '取消', color: this.subTextColor() }, { text: '领取一年', color: this.accentColor() }] });
+      message: '终身超级会员专属，不扣除点数。领取一次长期有效，终身超级会员期间一直可用。',
+      buttons: [{ text: '取消', color: this.subTextColor() }, { text: '领取', color: this.accentColor() }] });
     if (choice.index !== 1) return;
     this.memberBusy = true;
     try {
@@ -409,7 +410,7 @@ struct MemberBenefitsPage {
       Column({ space: AppSpacing.XXS }) {
         Text('专属主题').fontSize(AppFontSize.BODY_LARGE)
           .fontWeight(FontWeight.Medium).fontColor(this.primaryTextColor())
-        Text('终身超级会员专属 · 每套各领一年 · 不支持点数购买')
+        Text('终身超级会员专属 · 每套领取一次、长期有效 · 不支持点数购买')
           .fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor())
       }.alignItems(HorizontalAlign.Start).width('100%')
       ForEach(SuperExclusiveThemes.IDS, (themeId: string) => {
@@ -431,7 +432,7 @@ struct MemberBenefitsPage {
         Text(this.exclusiveThemeHint(themeId)).fontSize(AppFontSize.CAPTION).fontColor(this.subTextColor())
           .maxLines(2)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      Button(this.exclusiveThemeOwned(themeId) ? '查看' : '领取一年')
+      Button(this.exclusiveThemeOwned(themeId) ? '查看' : '领取')
         .height(34).fontSize(AppFontSize.CAPTION)
         .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
         .fontColor(this.exclusiveThemeOwned(themeId) ? this.accentColor() : ThemeRuntime.onAccentColor(this.accentColor()))

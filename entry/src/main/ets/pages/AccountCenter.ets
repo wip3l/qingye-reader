@@ -2215,7 +2215,7 @@ struct AccountCenterPage {
     if (syncShown && limits) monthly.push(new BenefitLadderLine('同步', '配置同步 500 个，单个 512KB'));
     monthly.push(new BenefitLadderLine('期限', `1 个月${renew}`));
     const superLines: BenefitLadderLine[] = [
-      new BenefitLadderLine('', '专属主题曜金藏书、星穹御藏，各领一年'),
+      new BenefitLadderLine('', '专属主题曜金藏书、星穹御藏，领取后长期有效'),
       new BenefitLadderLine('', '每月在线朗读字数 ', '+12000 / +6000'),
       new BenefitLadderLine('', '1GB 云空间：字体、本地书、自定义主题换机恢复，每月下载 1GB'),
       new BenefitLadderLine('', `自定义方案 ${CustomThemeQuota.forSku('SUPER_LIFETIME')} 套`)
