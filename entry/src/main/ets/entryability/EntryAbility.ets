@@ -80,6 +80,7 @@ import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
 import { ListFastParseStore } from '../utils/ListFastParseStore';
 import { FastRegexStore } from '../utils/FastRegexStore';
+import { ReaderRegexNative } from '../core/reader/ReaderRegexNative';
 import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
 import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
@@ -147,6 +148,8 @@ export default class EntryAbility extends UIAbility {
     FastRegexStore.load(this.context).catch((error: Error) => {
       console.warn('恢复快速正则设置失败:', error);
     });
+    // 阅读页强调规则（正则字体）找命中也跟着“快速正则”走，开关关着时什么都不做。
+    ReaderRegexNative.install();
     AudioOfflineSettingsStore.load(this.context).catch((error: Error) => {
       console.warn('恢复离线音频设置失败:', error);
     });
@@ -233,8 +236,8 @@ export default class EntryAbility extends UIAbility {
         }
       };
       hilog.info(0x0000, 'ReaderNativeShadow', 'available=%{public}s', String(ReaderNativeCompute.available()));
-      // 实验室“快速正则”没开时，书源正文替换与阅读净化的正则也让原生算一遍比对（结果仍用 ArkTS 的），
-      // 比对在 TaskPool 里做并直接写日志：hdc hilog | grep RegexShadow。
+      // 实验室“快速正则”没开时，书源正文替换、阅读净化与强调规则的正则也让原生算一遍比对（结果仍用 ArkTS 的），
+      // 直接写日志：hdc hilog | grep RegexShadow。
       NativeRegex.shadow = true;
     }
     TlsTrustStore.load(this.context).catch((e: Error) => {

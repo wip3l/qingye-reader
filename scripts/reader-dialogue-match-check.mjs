@@ -173,6 +173,9 @@ try {
   };
   let seed = 7;
   const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  const chapters = [];
+  const windowPatterns = ['【[^】\\n]*】', '【.*?】', '【[^】]*】', '“[^”\\n]*”', '林舟|阿芜', '^　　他', '(?<=\\n)　　林',
+    '(?=他)', ReaderDialogueMatcher.FALLBACK_PATTERN, '。$', '[“「][^”」]*[”」]'];
   const pieces = ['林舟', '阿芜', '他说：', '“你好。”', '【心声', '】', '「走吧」', '旁白，', '。', '“没收的', '他'];
   for (let round = 0; round < 6; round++) {
     const paragraphs = [];
@@ -184,13 +187,125 @@ try {
       paragraphs.push(line);
     }
     const chapter = paragraphs.join('\n');
-    for (const pattern of ['【[^】\\n]*】', '【.*?】', '【[^】]*】', '“[^”\\n]*”', '林舟|阿芜', '^　　他', '(?<=\\n)　　林',
-      '(?=他)', ReaderDialogueMatcher.FALLBACK_PATTERN, '。$', '[“「][^”」]*[”」]']) {
+    chapters.push(chapter);
+    for (const pattern of windowPatterns) {
       for (const cross of [false, true]) {
         const actual = ReaderRegexRuleHits.ranges(spec(pattern, { crossParagraph: cross }), chapter);
         assert.deepEqual(actual, wholeRanges(pattern, chapter, cross), `${pattern} cross=${cross} round=${round}`);
       }
     }
+  }
+
+  // 原生找命中（快速正则）：宿主装上的 finder 只换掉“在一段文本上找”这一步，窗口、跨段拆分、下标换算不变。
+  // 这里用 JS 写一个与原生语义相同的 finder（[next, 起, 止, …]，window 下标），结果必须与不装时一样；
+  // 不接手（undefined）的那一段照旧用 ArkTS，超时（null）与 ArkTS 超时一样不出命中。
+  const jsFind = (pattern, window, from, acceptEnd) => {
+    const regex = new RegExp(pattern, 'g');
+    const out = [from];
+    regex.lastIndex = from;
+    let match = regex.exec(window);
+    while (match) {
+      const start = match.index;
+      if (start >= acceptEnd) break;
+      const end = start + match[0].length;
+      if (end > start) {
+        out.push(start, end);
+        out[0] = end;
+      } else {
+        out[0] = start + 1;
+        if (start >= window.length) break;
+        regex.lastIndex = start + 1;
+      }
+      match = regex.exec(window);
+    }
+    return Int32Array.from(out);
+  };
+  const makeFinder = (mode, find) => {
+    const finder = { mode: () => mode, supports: () => true, find, calls: 0, reports: [], summaries: [] };
+    finder.report = (pattern, chars, outcome, detail) => finder.reports.push({ pattern, outcome, detail });
+    finder.summarize = (tally) => finder.summaries.push({ ...tally });
+    return finder;
+  };
+  try {
+    let calls = 0;
+    const native = makeFinder(1, (...args) => {
+      calls++;
+      return jsFind(...args);
+    });
+    // 每隔一段不接手：一章里原生与 ArkTS 交替。
+    let flip = 0;
+    const mixed = makeFinder(1, (...args) => (flip++ % 2 === 0 ? undefined : jsFind(...args)));
+    for (const chapter of chapters) {
+      for (const pattern of windowPatterns) {
+        for (const cross of [false, true]) {
+          ReaderRegexRuleHits.nativeFinder = null;
+          const want = ReaderRegexRuleHits.ranges(spec(pattern, { crossParagraph: cross }), chapter);
+          for (const finder of [native, mixed]) {
+            ReaderRegexRuleHits.nativeFinder = finder;
+            assert.deepEqual(ReaderRegexRuleHits.ranges(spec(pattern, { crossParagraph: cross }), chapter), want,
+              `native finder ${pattern} cross=${cross}`);
+          }
+        }
+      }
+    }
+    assert.ok(calls > chapters.length * windowPatterns.length, 'native finder was not used');
+    // 原生不接手这条规则时一次都不调。
+    calls = 0;
+    native.supports = () => false;
+    ReaderRegexRuleHits.nativeFinder = native;
+    assert.deepEqual(ReaderRegexRuleHits.ranges(spec('林舟'), chapters[0]),
+      wholeRanges('林舟', chapters[0], false));
+    assert.equal(calls, 0);
+    // 超时：不出命中，这次运行里不再用这条规则。
+    const warn = console.warn;
+    try {
+      console.warn = () => {};
+      ReaderRegexRuleHits.nativeFinder = makeFinder(1, () => null);
+      assert.deepEqual(ReaderRegexRuleHits.ranges(spec('阿芜'), chapters[0]), []);
+      ReaderRegexRuleHits.nativeFinder = null;
+      assert.deepEqual(ReaderRegexRuleHits.ranges(spec('阿芜'), chapters[0]), []);
+    } finally {
+      console.warn = warn;
+      ReaderRegexRuleHits.resetSlowPatterns();
+    }
+    // 影子对比：结果用 ArkTS 的，原生另算一遍报告；一次 collect 汇总一次。
+    let wrong = 0;
+    const shadow = makeFinder(2, (...args) => {
+      const found = jsFind(...args);
+      return wrong++ === 0 && found.length > 1 ? Int32Array.from([found[0], found[1] + 1, found[2]]) : found;
+    });
+    ReaderRegexRuleHits.nativeFinder = shadow;
+    const names = spec('林舟|阿芜');
+    const shown = ReaderRegexRuleHits.collect([names, spec('【.*?】')], chapters[0], []);
+    ReaderRegexRuleHits.nativeFinder = null;
+    assert.deepEqual(shown, ReaderRegexRuleHits.collect([names, spec('【.*?】')], chapters[0], []));
+    assert.equal(shadow.reports.length, 2);
+    assert.deepEqual(shadow.reports.map((report) => report.outcome), ['diff', 'same']);
+    assert.deepEqual(shadow.summaries.map((tally) => [tally.rules, tally.same, tally.different]), [[2, 1, 1]]);
+    // ArkTS 超时、原生找完：结果仍是 ArkTS 的（不出命中），记为 arkts-timeout 而不是差异。
+    const budgetBefore = ReaderRegexRuleHits.budgetMs;
+    const warnBefore = console.warn;
+    try {
+      console.warn = () => {};
+      ReaderRegexRuleHits.budgetMs = -1000;
+      const quick = makeFinder(2, (pattern, window, from, acceptEnd) => jsFind(pattern, window, from, acceptEnd));
+      ReaderRegexRuleHits.nativeFinder = quick;
+      let nativeDeadlineSeen = false;
+      quick.find = (pattern, window, from, acceptEnd, budget) => {
+        nativeDeadlineSeen = true;
+        return jsFind(pattern, window, from, acceptEnd);
+      };
+      assert.deepEqual(ReaderRegexRuleHits.collect([spec('阿芜')], chapters[0], []), []);
+      assert.ok(nativeDeadlineSeen);
+      assert.deepEqual(quick.reports.map((report) => report.outcome), ['arkts-timeout']);
+      assert.deepEqual(quick.summaries.map((tally) => [tally.rules, tally.different, tally.arkTsTimeouts]), [[1, 0, 1]]);
+    } finally {
+      ReaderRegexRuleHits.budgetMs = budgetBefore;
+      console.warn = warnBefore;
+      ReaderRegexRuleHits.resetSlowPatterns();
+    }
+  } finally {
+    ReaderRegexRuleHits.nativeFinder = null;
   }
 
   // 配得太慢的规则（方舟回溯慢，“.*?”遇到没闭合的引号扫到章末）：这次不出命中，之后也不再试；改了正则重新试。

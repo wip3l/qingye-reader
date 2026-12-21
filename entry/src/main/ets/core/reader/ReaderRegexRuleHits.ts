@@ -13,6 +13,52 @@ export class ReaderRuleMatchSpec {
   dialogue: ReaderDialogueOptions = new ReaderDialogueOptions();
 }
 
+/**
+ * 原生找命中（实验室“快速正则”），宿主启动时装到 ReaderRegexRuleHits.nativeFinder 上（ReaderRegexNative）。
+ * 检查脚本里没有装，只走 ArkTS。
+ */
+export interface ReaderRegexNativeFinder {
+  /** 0 关；1 用原生；2 影子对比（结果仍用 ArkTS 的，原生另算一遍比较，只在调试版）。 */
+  mode(): number;
+  /** 规则写法原生接不接手（按 g 标志）。 */
+  supports(pattern: string): boolean;
+  /**
+   * 与 regexRanges 的 exec 循环相同：在 window 上从 from 起找，只认起点在 acceptEnd 之前的命中，空命中不计入。
+   * 返回 [next, 起, 止, 起, 止, …]（window 下标），超时 null，不接手 undefined。
+   */
+  find(pattern: string, window: string, from: number, acceptEnd: number,
+    budgetMs: number): Int32Array | number[] | null | undefined;
+  /**
+   * 影子对比一条规则的结果：outcome 为 same；diff（detail 写明哪里不同，原生超时也算）；
+   * arkts-timeout（ArkTS 超时不出命中、原生在预算内找完，是改进不是差异）。
+   */
+  report(pattern: string, chars: number, outcome: string, detail: string, arkTsMs: number, nativeMs: number): void;
+  /** 一次 collect 的影子对比汇总。 */
+  summarize(tally: ReaderRegexShadowTally, chars: number): void;
+}
+
+export class ReaderRegexShadowTally {
+  rules: number = 0;
+  same: number = 0;
+  different: number = 0;
+  arkTsTimeouts: number = 0;
+  arkTsMs: number = 0;
+  nativeMs: number = 0;
+}
+
+/** 一条正则规则：ArkTS 的 RegExp，以及这次是否交给原生找。 */
+class ReaderRuleRegex {
+  regex: RegExp;
+  pattern: string;
+  native: boolean;
+
+  constructor(regex: RegExp, pattern: string, native: boolean) {
+    this.regex = regex;
+    this.pattern = pattern;
+    this.native = native;
+  }
+}
+
 /** 一处命中。overlay 为 true 时它落在一条 nestOthers 规则的命中里，只换文字颜色和粗细。 */
 export class ReaderRuleHit {
   start: number = 0;
@@ -79,6 +125,13 @@ export class ReaderRegexRuleHits {
   static budgetMs: number = 300;
   private static slowPatterns: Set<string> = new Set<string>();
 
+  static readonly MODE_NATIVE: number = 1;
+  static readonly MODE_SHADOW: number = 2;
+  /** 原生找命中；为空时只用 ArkTS。 */
+  static nativeFinder: ReaderRegexNativeFinder | null = null;
+  /** 影子对比时这次 collect 的汇总（collect 之外单独调 ranges 时为空）。 */
+  private static shadowTally: ReaderRegexShadowTally | null = null;
+
   /** 检查脚本用：清掉“太慢不再用”的记录。 */
   static resetSlowPatterns(): void {
     ReaderRegexRuleHits.slowPatterns.clear();
@@ -97,9 +150,17 @@ export class ReaderRegexRuleHits {
     } catch (_) {
       return [];
     }
+    const finder = ReaderRegexRuleHits.nativeFinder;
+    const mode = finder !== null ? finder.mode() : 0;
+    const native = finder !== null && mode !== 0 && finder.supports(spec.pattern);
     const startedAt = Date.now();
-    const deadline = startedAt + ReaderRegexRuleHits.budgetMs + Math.floor(text.length / 500);
-    const result = ReaderRegexRuleHits.rangesWithin(regex, spec.crossParagraph, text, deadline);
+    const deadline = startedAt + ReaderRegexRuleHits.budgetFor(text);
+    const result = ReaderRegexRuleHits.rangesWithin(
+      new ReaderRuleRegex(regex, spec.pattern, native && mode === ReaderRegexRuleHits.MODE_NATIVE),
+      spec.crossParagraph, text, deadline);
+    if (native && mode === ReaderRegexRuleHits.MODE_SHADOW) {
+      ReaderRegexRuleHits.shadowCompare(spec, regex, text, result, Date.now() - startedAt);
+    }
     if (result === null) {
       ReaderRegexRuleHits.slowPatterns.add(slowKey);
       console.warn(`[ReaderRegexRuleHits] rule too slow, skipped: chars=${text.length},` +
@@ -109,8 +170,54 @@ export class ReaderRegexRuleHits {
     return result;
   }
 
+  private static budgetFor(text: string): number {
+    return ReaderRegexRuleHits.budgetMs + Math.floor(text.length / 500);
+  }
+
+  /** 影子对比：原生按同样的预算再找一遍，与 ArkTS 的结果比较，交给宿主写日志。 */
+  private static shadowCompare(spec: ReaderRuleMatchSpec, regex: RegExp, text: string, expected: number[][] | null,
+    arkTsMs: number): void {
+    const finder = ReaderRegexRuleHits.nativeFinder;
+    if (finder === null) return;
+    const startedAt = Date.now();
+    let actual: number[][] | null = null;
+    try {
+      actual = ReaderRegexRuleHits.rangesWithin(new ReaderRuleRegex(regex, spec.pattern, true), spec.crossParagraph,
+        text, startedAt + ReaderRegexRuleHits.budgetFor(text));
+    } catch (_) {
+      actual = null;
+    }
+    const nativeMs = Date.now() - startedAt;
+    const flat = (ranges: number[][] | null): string => ranges === null ? 'timeout' :
+      ranges.map((range: number[]): string => `${range[0]}-${range[1]}`).join(',');
+    const want = flat(expected);
+    const got = flat(actual);
+    let outcome = 'same';
+    let detail = '';
+    if (expected === null && actual !== null) {
+      outcome = 'arkts-timeout';
+      detail = `native=${actual.length} ranges`;
+    } else if (want !== got) {
+      outcome = 'diff';
+      let at = 0;
+      while (at < want.length && at < got.length && want.charCodeAt(at) === got.charCodeAt(at)) at++;
+      const from = Math.max(0, at - 40);
+      detail = `at=${at} arkts=${want.substring(from, at + 80)} native=${got.substring(from, at + 80)}`;
+    }
+    const tally = ReaderRegexRuleHits.shadowTally;
+    if (tally !== null) {
+      tally.rules++;
+      if (outcome === 'same') tally.same++;
+      else if (outcome === 'diff') tally.different++;
+      else tally.arkTsTimeouts++;
+      tally.arkTsMs += arkTsMs;
+      tally.nativeMs += nativeMs;
+    }
+    finder.report(spec.pattern, text.length, outcome, detail, arkTsMs, nativeMs);
+  }
+
   /** 超过 deadline 时返回 null。 */
-  private static rangesWithin(regex: RegExp, crossParagraph: boolean, text: string,
+  private static rangesWithin(regex: ReaderRuleRegex, crossParagraph: boolean, text: string,
     deadline: number): number[][] | null {
     if (!crossParagraph || text.indexOf('\n') < 0) {
       return ReaderRegexRuleHits.windowedRanges(regex, text, text, 0, deadline);
@@ -142,7 +249,7 @@ export class ReaderRegexRuleHits {
    * regex 带 g，在 subject 上配；layout 和 subject 等长，用它的换行分段落窗口（跨段时 subject 里的换行已换掉）。
    * 结果的下标加上 offset，空命中跳过，超过 deadline 时返回 null。
    */
-  private static windowedRanges(regex: RegExp, subject: string, layout: string, offset: number,
+  private static windowedRanges(regex: ReaderRuleRegex, subject: string, layout: string, offset: number,
     deadline: number): number[][] | null {
     const starts: number[] = [0];
     for (let at = layout.indexOf('\n'); at >= 0; at = layout.indexOf('\n', at + 1)) starts.push(at + 1);
@@ -173,10 +280,23 @@ export class ReaderRegexRuleHits {
   /**
    * regex 带 g，从 from 起在 window 上配；window 是 subject 从 base 开始的一截，只认起点在 acceptEnd
    * （subject 下标）之前的命中，放进 out（subject 下标加 offset，空命中不放）。返回下一处该从哪接着配
-   * （subject 下标），超过 deadline 时返回 -1。
+   * （subject 下标），超过 deadline 时返回 -1。交给原生时结果相同（PCRE2 按 JS 语义改写后执行），
+   * 原生不接手这段文本时照旧用 ArkTS。
    */
-  private static regexRanges(regex: RegExp, window: string, from: number, base: number, acceptEnd: number,
+  private static regexRanges(rule: ReaderRuleRegex, window: string, from: number, base: number, acceptEnd: number,
     offset: number, deadline: number, out: number[][]): number {
+    const finder = ReaderRegexRuleHits.nativeFinder;
+    if (rule.native && finder !== null) {
+      const found = finder.find(rule.pattern, window, from, acceptEnd - base, deadline - Date.now());
+      if (found === null) return -1;
+      if (found !== undefined) {
+        for (let index = 1; index + 1 < found.length; index += 2) {
+          out.push([base + found[index] + offset, base + found[index + 1] + offset]);
+        }
+        return base + found[0];
+      }
+    }
+    const regex = rule.regex;
     let next = base + from;
     regex.lastIndex = from;
     let match = regex.exec(window);
@@ -200,6 +320,19 @@ export class ReaderRegexRuleHits {
   }
 
   static collect(specs: ReaderRuleMatchSpec[], text: string, titles: number[][]): ReaderRuleHit[] {
+    const finder = ReaderRegexRuleHits.nativeFinder;
+    const tally = finder !== null && finder.mode() === ReaderRegexRuleHits.MODE_SHADOW ?
+      new ReaderRegexShadowTally() : null;
+    ReaderRegexRuleHits.shadowTally = tally;
+    try {
+      return ReaderRegexRuleHits.collectHits(specs, text, titles);
+    } finally {
+      ReaderRegexRuleHits.shadowTally = null;
+      if (finder !== null && tally !== null && tally.rules > 0) finder.summarize(tally, text.length);
+    }
+  }
+
+  private static collectHits(specs: ReaderRuleMatchSpec[], text: string, titles: number[][]): ReaderRuleHit[] {
     const primaries: ReaderRuleHit[] = [];
     const overlays: ReaderRuleHit[] = [];
     for (let ruleIndex = 0; ruleIndex < specs.length; ruleIndex++) {

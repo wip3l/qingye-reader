@@ -101,7 +101,7 @@ struct LabSettingsPage {
     Column() {
       SettingSwitchRow({
         title: '快速正则',
-        description: '书源替换规则和阅读净化改用更快的匹配方式，长章节和复杂规则不再卡顿。结果和原来不一样时，关闭即可恢复',
+        description: '书源替换规则、阅读净化和正则字体改用更快的匹配方式，长章节和复杂规则不再卡顿。结果和原来不一样时，关闭即可恢复',
         isOn: this.fastRegex,
         showDivider: false,
         onChange: (value: boolean) => { this.saveFastRegex(value); }
