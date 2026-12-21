@@ -26392,15 +26392,42 @@ ${leading}` : leading;
   readerV2NightBitmap(fragment: ReaderV2PageFragment, base: image.PixelMap): image.PixelMap | undefined {
     const mode = this.readerNightImageModeActive();
     if (mode === ReaderNightImage.ORIGINAL) return base;
-    const key = `${Math.round(fragment.imageRect.width())}x${Math.round(fragment.imageRect.height())}|` +
-      fragment.imageSource;
+    const key = this.readerV2NightKey(fragment);
     const result = this.readerNightImages.get(key, mode);
     if (result === null) return base;
     if (result) return result;
     this.readerNightImages.prepare(key, base, mode, (): void => {
-      this.readerV2ImageBitmapVersion++;
+      this.onReaderV2ImageReady();
     });
     return undefined;
+  }
+
+  readerV2NightKey(fragment: ReaderV2PageFragment): string {
+    return `${Math.round(fragment.imageRect.width())}x${Math.round(fragment.imageRect.height())}|` +
+      fragment.imageSource;
+  }
+
+  /**
+   * 已解码的插图在夜间立刻排上处理，不等它所在的页建出来：预解码的前后几页翻到时处理好的图已经在了，
+   * 不会翻到时才开始处理（先空着再淡入，处理完又整页刷新）。返回 false 表示还在处理，处理完会自己刷新。
+   */
+  prepareReaderV2NightBitmap(fragment: ReaderV2PageFragment): boolean {
+    const base = this.readerV2ImageBitmaps.get(fragment.imageSource, fragment.imageRect.width(),
+      fragment.imageRect.height());
+    return !base || this.readerV2NightBitmap(fragment, base) !== undefined;
+  }
+
+  /** 插图解码或夜间处理好了：刷新插图；当前页的翻页纹理因此要重画时，趁空闲画好，下一次翻页开头不用现画。 */
+  onReaderV2ImageReady(): void {
+    this.readerV2ImageBitmapVersion++;
+    if (!this.readerEntryAlive || !this.readerPageVisible || !this.usesReaderPageCurlCanvas() ||
+      this.pageSlideDirection !== 0 || this.isPageTurning) return;
+    const lease = this.readerPageTextureCache.acquire(this.readerSettledTextureKey(1));
+    if (lease) {
+      lease.release();
+      return;
+    }
+    this.scheduleReaderPageTextureWarmup();
   }
 
   /** 只给没有本地位图的插图（网络图）用：夜间时调暗。本地插图已经换成处理过的位图。 */
@@ -26427,10 +26454,12 @@ ${leading}` : leading;
 
   prepareReaderV2ImageBitmap(fragment: ReaderV2PageFragment): void {
     if (!fragment.imageSource) return;
-    this.readerV2ImageBitmaps.prepare(fragment.imageSource, fragment.imageRect.width(),
+    const started = this.readerV2ImageBitmaps.prepare(fragment.imageSource, fragment.imageRect.width(),
       fragment.imageRect.height(), () => {
-        this.readerV2ImageBitmapVersion++;
+        // 夜间还要接着处理时先不刷新：没处理完的插图本来就不显示，处理完再刷新一次。
+        if (this.prepareReaderV2NightBitmap(fragment)) this.onReaderV2ImageReady();
       });
+    if (!started) this.prepareReaderV2NightBitmap(fragment);
   }
 
   /** 提前解码当前页前后几页的插图，翻到时新建的 Image 已能直接用缓存。 */
@@ -30688,11 +30717,47 @@ ${leading}` : leading;
     return `${this.currentChapterIndex}_${this.currentPageIndex}_${this.pageRenderVersion}_` +
       `${this.ttsHighlightRenderVersion}_${this.themeRevision}_${this.readerBackgroundDisplayRevision}_` +
       `${this.getPageTurnWidth()}_` +
-      `${this.getPageTurnHeight()}_${this.readerPageCurlSnapshotScale()}_${this.readerV2ImageBitmapVersion}_` +
+      `${this.getPageTurnHeight()}_${this.readerPageCurlSnapshotScale()}_${this.readerSettledImageSignature()}_` +
       `${this.readerNightImageModeActive()}_${this.readerInfoTimeText}_${this.readerInfoBatteryPercent}_${this.currentReaderInfoBarLayoutIdentity()}_` +
       `${this.readerInfoBarTextureSignature()}_` +
       `${this.getReaderPageContentTopPadding()}_${this.navBarHeight}_${this.readerExtendToStatusBar}_` +
       `${this.isLandscapeDoublePageActive() ? direction : 0}`;
+  }
+
+  /**
+   * 当前页（双页时两页）插图的就绪情况，放进翻页纹理键：只有这一页的插图解码好、夜间处理好、加载完或失败时纹理才要重画。
+   * 不用全局的 readerV2ImageBitmapVersion：前后几页预先解码的插图一好就会让已画好的当前页纹理作废，下一次翻页开头
+   * 只能现画（带插图的页要十几毫秒），正好落在翻页动画的第一帧上。旧排版没有逐页信息，仍用全局版本。
+   */
+  readerSettledImageSignature(): string {
+    if (!this.shouldUseReaderLayoutV2(this.pagedContentText)) return `v${this.readerV2ImageBitmapVersion}`;
+    const pageIndexes: number[] = this.isLandscapeDoublePageActive() ?
+      [this.currentPageIndex, this.currentPageIndex + 1] : [this.currentPageIndex];
+    let signature = '';
+    for (const pageIndex of pageIndexes) {
+      const page = this.readerV2Page(this.currentChapterIndex, pageIndex, this.pagedContentText);
+      if (!page) {
+        signature += '-';
+        continue;
+      }
+      for (const fragment of page.fragments) {
+        if (fragment.imageSource) signature += this.readerV2ImageReadyMark(fragment);
+      }
+    }
+    return signature;
+  }
+
+  /** 一张插图画进页面时的样子：1 处理好的位图、0 还没好（空着）、l 按地址加载完、x 加载失败。不触发解码或处理。 */
+  readerV2ImageReadyMark(fragment: ReaderV2PageFragment): string {
+    if (this.readerV2BrokenImageSources.includes(fragment.imageSource)) return 'x';
+    const base = this.readerV2ImageBitmaps.get(fragment.imageSource, fragment.imageRect.width(),
+      fragment.imageRect.height());
+    if (base) {
+      const mode = this.readerNightImageModeActive();
+      if (mode === ReaderNightImage.ORIGINAL) return '1';
+      return this.readerNightImages.get(this.readerV2NightKey(fragment), mode) === undefined ? '0' : '1';
+    }
+    return this.readerV2LoadedImageSources.includes(fragment.imageSource) ? 'l' : '0';
   }
 
   /** 纹理里页眉页脚的内容：总页数排出来、进度变化这类不换页也会变的文字都要让纹理键跟着变。 */

@@ -1,5 +1,5 @@
 // 阅读器原生计算（entry/src/main/cpp/reader_native）与 ArkTS 实现的逐字节比对：
-// 夜间插图的调暗/反色/自动判断（ReaderNightImageCache + ReaderNightImage），繁→简（ComicChineseDictionary）。
+// 夜间插图的调暗/反色/自动判断（ReaderNightImagePixels + ReaderNightImage），繁→简（ComicChineseDictionary）。
 // 用本机 C++ 编译器把不含 NAPI 的那部分编成命令行工具；没有编译器时跳过。
 //
 //   node scripts/reader-native-parity-check.mjs [--rounds N]
@@ -44,21 +44,24 @@ function loadNightImage() {
   vm.createContext(sandbox);
   vm.runInContext(`${strip(readEtsModule('core/reader/ReaderNightImage.ts'))}\nglobalThis.ReaderNightImage = ReaderNightImage;`,
     sandbox);
-  vm.runInContext(`${strip(readEtsModule('core/reader/ReaderNightImageCache.ets'))}
-globalThis.ReaderNightImageCache = ReaderNightImageCache;`, sandbox);
+  vm.runInContext(`${strip(readEtsModule('core/reader/ReaderNightImagePixels.ts'))}
+globalThis.ReaderNightImagePixels = ReaderNightImagePixels;`, sandbox);
   return sandbox;
 }
 
 const night = loadNightImage();
 const MODES = { 1: night.ReaderNightImage.DIM, 2: night.ReaderNightImage.INVERT, 3: night.ReaderNightImage.AUTO };
 
-/** ReaderNightImageCache.process 里处理像素的那一段。 */
+/** ReaderNightImagePixels.apply（原生不可用时的 ArkTS 路径），另外返回是否做了反色，与原生的返回值比对。 */
 function nightJs(bytes, modeCode) {
-  const cache = night.ReaderNightImageCache;
+  const pixels = night.ReaderNightImagePixels;
   const mode = MODES[modeCode];
-  let invert = mode === night.ReaderNightImage.INVERT;
-  if (mode === night.ReaderNightImage.AUTO) invert = cache.autoInvert(bytes);
-  if (invert) cache.invertBgra(bytes); else cache.dimBgra(bytes);
+  const invert = mode === night.ReaderNightImage.INVERT ||
+    (mode === night.ReaderNightImage.AUTO && pixels.autoInvert(bytes));
+  const check = bytes.slice();
+  pixels.apply(bytes, mode);
+  if (invert) pixels.invertBgra(check); else pixels.dimBgra(check);
+  if (Buffer.compare(Buffer.from(check), Buffer.from(bytes)) !== 0) fail(`night apply() disagrees with invert=${invert}`);
   return invert;
 }
 

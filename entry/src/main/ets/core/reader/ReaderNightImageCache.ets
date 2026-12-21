@@ -1,6 +1,8 @@
 import image from '@ohos.multimedia.image';
 import { ReaderNightImage } from './ReaderNightImage';
+import { ReaderNightImagePixels } from './ReaderNightImagePixels';
 import { ReaderNativeCompute } from './ReaderNativeCompute';
+import { ReaderNightImageShadowTask } from '../concurrency/ReaderNightImageShadowTask';
 
 /**
  * 应用排版夜间插图的处理结果缓存：把已解码的插图按“夜间图片”设置调暗或反色，生成一张新的 PixelMap。
@@ -8,12 +10,10 @@ import { ReaderNativeCompute } from './ReaderNativeCompute';
  * 不用 ArkUI ColorFilter：它的颜色矩阵偏移量取值范围没有文档保证，反色要靠偏移量，自己算像素最稳。
  * 新图用 DMA 分配：交给翻页 Canvas 反复绘制的 PixelMap 用堆内存会让 RS 显存泄漏（见 ReaderPageRasterizer）。
  * 逐像素那一段交给原生后台线程（ReaderNativeCompute，结果逐字节相同）；整张原图在主线程逐像素算要占好几帧。
- * 原生不可用或调用失败时退回下面的 ArkTS 实现。
+ * 原生不可用或调用失败时退回 ReaderNightImagePixels 的 ArkTS 实现。
  */
 export class ReaderNightImageCache {
   private static readonly MAX_ENTRIES: number = 32;
-  /** 自动模式的取样：每隔这么多个像素取一个。 */
-  private static readonly SAMPLE_STRIDE: number = 7;
 
   private readonly results: Map<string, image.PixelMap> = new Map<string, image.PixelMap>();
   private readonly pending: Set<string> = new Set<string>();
@@ -100,8 +100,8 @@ export class ReaderNightImageCache {
   private static async applyMode(pixels: ArrayBuffer, mode: string): Promise<void> {
     if (ReaderNativeCompute.available()) {
       const code = ReaderNativeCompute.nightModeCode(mode, ReaderNightImage.INVERT, ReaderNightImage.AUTO);
-      // 影子比对（只在调试包）：原图先拷一份，原生做完后用 ArkTS 再算一遍逐字节比。
-      const copy = ReaderNativeCompute.shadow ? pixels.slice(0) : null;
+      // 影子比对（只在调试包）：原图先拷一份，原生做完后在 TaskPool 里用 ArkTS 再算一遍逐字节比，不占主线程。
+      const original = ReaderNativeCompute.shadow ? pixels.slice(0) : null;
       const startedAt = Date.now();
       let done = false;
       try {
@@ -111,76 +111,21 @@ export class ReaderNightImageCache {
         console.warn('[ReaderNightImage] native processing failed, using ArkTS:', error);
       }
       if (done) {
-        if (copy) {
-          const nativeMs = Date.now() - startedAt;
-          const arkStartedAt = Date.now();
-          ReaderNightImageCache.applyModeArkTs(new Uint8Array(copy), mode);
-          const arkTsMs = Date.now() - arkStartedAt;
-          const actual = new Uint8Array(pixels);
-          const expected = new Uint8Array(copy);
-          let at = -1;
-          for (let i = 0; i < expected.length; i++) {
-            if (actual[i] !== expected[i]) {
-              at = i;
-              break;
-            }
-          }
-          ReaderNativeCompute.report('night-image', at < 0, nativeMs, arkTsMs,
-            `mode=${mode} bytes=${expected.length}${at >= 0 ? ` firstDiff=${at}` : ''}`);
-        }
+        if (original) ReaderNightImageCache.shadowCompare(original, pixels.slice(0), mode, Date.now() - startedAt);
         return;
       }
     }
-    ReaderNightImageCache.applyModeArkTs(new Uint8Array(pixels), mode);
+    ReaderNightImagePixels.apply(new Uint8Array(pixels), mode);
   }
 
-  private static applyModeArkTs(bytes: Uint8Array, mode: string): void {
-    let invert = mode === ReaderNightImage.INVERT;
-    if (mode === ReaderNightImage.AUTO) invert = ReaderNightImageCache.autoInvert(bytes);
-    if (invert) ReaderNightImageCache.invertBgra(bytes); else ReaderNightImageCache.dimBgra(bytes);
-  }
-
-  /** 取样后交给 ReaderNightImage.shouldInvert（它按 RGBA 读，这里把 BGRA 换成 RGBA）。 */
-  private static autoInvert(bgra: Uint8Array): boolean {
-    const pixelCount = Math.floor(bgra.length / 4);
-    const step = ReaderNightImageCache.SAMPLE_STRIDE;
-    const samples = new Uint8Array(Math.ceil(pixelCount / step) * 4);
-    let out = 0;
-    for (let pixel = 0; pixel < pixelCount; pixel += step) {
-      const i = pixel * 4;
-      samples[out] = bgra[i + 2];
-      samples[out + 1] = bgra[i + 1];
-      samples[out + 2] = bgra[i];
-      samples[out + 3] = bgra[i + 3];
-      out += 4;
-    }
-    return ReaderNightImage.shouldInvert(samples.subarray(0, out));
-  }
-
-  private static dimBgra(bgra: Uint8Array): void {
-    const k = ReaderNightImage.DIM_BRIGHTNESS;
-    for (let i = 0; i + 3 < bgra.length; i += 4) {
-      bgra[i] = Math.round(bgra[i] * k);
-      bgra[i + 1] = Math.round(bgra[i + 1] * k);
-      bgra[i + 2] = Math.round(bgra[i + 2] * k);
-    }
-  }
-
-  /** 与 ReaderNightImage.invertMatrix 相同：亮度反转、色度保持，out = c − 2·a·L + a。 */
-  private static invertBgra(bgra: Uint8Array): void {
-    const a = ReaderNightImage.INVERT_AMOUNT;
-    const offset = a * 255;
-    for (let i = 0; i + 3 < bgra.length; i += 4) {
-      const alpha = bgra[i + 3];
-      if (alpha === 0) continue;
-      const b = bgra[i];
-      const g = bgra[i + 1];
-      const r = bgra[i + 2];
-      // 偏移按不透明度缩放：预乘透明度的像素颜色不会超过透明度，半透明边缘也不会发亮。
-      const shift = offset * alpha / 255 - 2 * a * (0.2126 * r + 0.7152 * g + 0.0722 * b);
-      bgra[i] = Math.max(0, Math.min(255, Math.round(b + shift)));
-      bgra[i + 1] = Math.max(0, Math.min(255, Math.round(g + shift)));
-      bgra[i + 2] = Math.max(0, Math.min(255, Math.round(r + shift)));
-    }
+  private static shadowCompare(original: ArrayBuffer, processed: ArrayBuffer, mode: string, nativeMs: number): void {
+    const bytes = original.byteLength;
+    ReaderNightImageShadowTask.compare(original, processed, mode).then((result: number[]): void => {
+      const at = result[0];
+      ReaderNativeCompute.report('night-image', at < 0, nativeMs, result[1],
+        `mode=${mode} bytes=${bytes}${at >= 0 ? ` firstDiff=${at}` : ''}`);
+    }).catch((error: Error): void => {
+      console.warn('[ReaderNightImage] shadow compare failed:', error);
+    });
   }
 }
