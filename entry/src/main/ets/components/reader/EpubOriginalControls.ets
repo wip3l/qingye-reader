@@ -21,6 +21,7 @@ import { ImmersiveMaterialRuntime } from '../../utils/ImmersiveMaterialRuntime';
 import { HdsFeedback } from '../../utils/HdsFeedback';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { ReaderHaptics } from '../../utils/ReaderHaptics';
+import { ReaderPageTurnSoundRows } from './ReaderPageTurnSoundRows';
 import { ReaderInputKind, ReaderInputScopes } from '../../utils/ReaderInputScopes';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { ReaderTtsCapsule } from './ReaderTtsControls';
@@ -810,6 +811,9 @@ export struct EpubOriginalControls {
           ReaderHaptics.toggle(this.getUIContext().getHostContext() as Context, ReaderInputKind.NOVEL, checked)
             .catch((e: Error) => console.error('[EpubOriginal] save haptics failed:', e));
         } })
+      ReaderPageTurnSoundRows({ kind: ReaderInputKind.NOVEL, kindLabel: '小说', chapterWord: '',
+        textColor: ThemeRuntime.primaryTextColor(this.darkMode), subTextColor: ThemeRuntime.subTextColor(this.darkMode),
+        accentColor: ThemeRuntime.accentColor(this.darkMode), dark: this.darkMode })
     }
   }
 

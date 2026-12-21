@@ -86,6 +86,7 @@ import { ReaderNightImage } from '../core/reader/ReaderNightImage';
 import { TapZoneSettingsDialogContent } from '../components/TapZoneSettingsDialog';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderInputKind, ReaderInputScopes } from '../utils/ReaderInputScopes';
+import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
 import { WatchReaderHost, WatchReaderSnapshot, WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import {
   ReaderSnapshotPageTurn, ReaderSnapshotTurnController, ReaderSnapshotTurnHost
@@ -697,8 +698,9 @@ struct EpubOriginalReadBookPage {
     this.adoptReadAloud = EpubOriginalReadAloud.detachedFor(this.bookUrl);
     this.adoptReadAloud?.claim();
     ReaderProgressCheckpoint.attach(this.owner, (): Promise<void> => this.saveProgress(), (): string => this.bookUrl);
-    // 按键翻页、翻页震感按阅读类型存；直接从书架打开时普通阅读页还没读过。
+    // 按键翻页、翻页震感、翻页音效按阅读类型存；直接从书架打开时普通阅读页还没读过。
     ReaderInputScopes.load(this.getUIContext().getHostContext() as Context);
+    ReaderPageTurnSound.prepare(this.getUIContext().getHostContext() as Context);
     this.open();
   }
 

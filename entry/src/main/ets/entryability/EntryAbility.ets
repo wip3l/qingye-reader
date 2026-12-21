@@ -84,6 +84,7 @@ import { PlaybackLoudnessGain } from '../utils/PlaybackLoudnessGain';
 import { SourceFormProfile } from '../core/book/SourceFormProfile';
 import { SourceErrorState } from '../core/book/SourceErrorState';
 import { ReaderInputScopes } from '../utils/ReaderInputScopes';
+import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
 import { WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { AudioOfflineStore } from '../core/book/AudioOfflineStore';
 import { syncDesktopTitleBar, releaseSystemBarListeners } from '../utils/SystemBars';
@@ -302,6 +303,7 @@ export default class EntryAbility extends UIAbility {
     PersistentStorage.persistProp('readerVolumeTurnPage', false);
     PersistentStorage.persistProp('readerSmartKeyTurnPage', false);
     ReaderInputScopes.load(this.context);
+    ReaderPageTurnSound.load(this.context);
     PersistentStorage.persistProp('readerKeepScreenOn', true);
     PersistentStorage.persistProp('readerExtendToStatusBar', false);
     // 开关值由 ReaderNavIndicatorStore 落盘，这里只先给各阅读页一个初值。
@@ -674,6 +676,7 @@ export default class EntryAbility extends UIAbility {
     ReaderCacheBudget.scheduleStartupTrim();
     ComicColorizer.setAppForeground(true);
     AmbientSound.setAppForeground(true);
+    ReaderPageTurnSound.setAppForeground(true);
     WindowGrayscaleStore.reapply();
     CarScreenState.refresh();
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onForeground');
@@ -772,6 +775,7 @@ export default class EntryAbility extends UIAbility {
     AiAccessPolicy.stop();
     ComicColorizer.setAppForeground(false);
     AmbientSound.setAppForeground(false);
+    ReaderPageTurnSound.setAppForeground(false);
     hilog.info(0x0000, 'testTag', '%{public}s', 'Ability onBackground');
     CrashContextTrail.flush();
     // 能正常退到后台，说明“继续阅读”这次自动开书没有卡死。

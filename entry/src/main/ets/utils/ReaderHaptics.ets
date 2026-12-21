@@ -1,10 +1,11 @@
 import { vibrator } from '@kit.SensorServiceKit';
 import { ReaderInputScopes } from './ReaderInputScopes';
+import { ReaderPageTurnSound } from './ReaderPageTurnSound';
 
 /**
  * 翻页震感：手动翻页时给一下轻震，跨章时稍重一些。按阅读类型开关（ReaderInputScopes.KEY_PAGE_TURN_HAPTICS）。
  * 触发点：小说 runPageTurnAnimation、漫画翻页视图、快照翻页（PDF/EPUB 原版）、滚动模式与条漫的点击/按键翻屏。
- * 听书自动翻页、自动滚动和手指拖动滚动不震。
+ * 听书自动翻页、自动滚动和手指拖动滚动不震。翻页音效（ReaderPageTurnSound）用同一批触发点，在这里一起调用。
  */
 export class ReaderHaptics {
   private static softEffect: string = '';
@@ -17,6 +18,7 @@ export class ReaderHaptics {
   }
 
   static pageTurned(kind: number, crossChapter: boolean): void {
+    ReaderPageTurnSound.pageTurned(kind, crossChapter);
     if (!ReaderInputScopes.enabled(ReaderInputScopes.KEY_PAGE_TURN_HAPTICS, kind)) return;
     ReaderHaptics.vibrate(crossChapter);
   }

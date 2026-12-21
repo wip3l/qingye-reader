@@ -537,3 +537,16 @@ Copyright 2018-2020 Alexander Borisov
 Used by the book-source engine to parse HTML list pages natively. The
 sources are included unmodified; only the core, dom, ns, tag, css,
 selectors, html and ports/posix modules are built.
+
+==========================================================================
+14. Page-turn sound recordings (CC0 1.0)
+==========================================================================
+
+"book flip sounds" by Voltiment555, https://opengameart.org/content/book-flip-sounds
+"10 book page flips" by StarNinjas, https://opengameart.org/content/10-book-page-flips
+License: CC0 1.0 Universal (public domain dedication),
+https://creativecommons.org/publicdomain/zero/1.0/
+
+Used for the reader's page-turn sounds. The recordings were denoised,
+declipped, trimmed, level-matched and encoded to AAC; the chapter sounds are
+assembled from several of the recordings.

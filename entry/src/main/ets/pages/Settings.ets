@@ -41,6 +41,7 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { PlaybackSpeed } from '../utils/PlaybackSpeed';
 import { PageScaffold } from '../components/common/PageScaffold';
 import { SettingNavRow, SettingRow, SettingScopeRow, SettingSwitchRow } from '../components/common/SettingRow';
+import { PageTurnSoundSettingRows } from '../components/common/PageTurnSoundSettingRows';
 import { ReaderInputKind, ReaderInputScopes } from '../utils/ReaderInputScopes';
 import { WatchRemoteBridge, WatchRemoteStatus, WatchRemoteStatusKind } from '../utils/WatchRemoteBridge';
 import { WATCH_TURN_AVAILABLE } from '../utils/WatchTurnFeature';
@@ -50,6 +51,7 @@ import { ScreenTimeoutStepper } from '../components/common/ScreenTimeoutStepper'
 import { CloudAutoSync, CloudRemoteFont } from '../account/CloudAutoSync';
 import { CloudFontMenu } from '../account/CloudFontMenu';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
+import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
 import { ReaderTypographyThemes, TypographyThemeOption } from '../utils/ReaderTypographyThemes';
 import { PlatformInfo } from '../platform/PlatformInfo';
@@ -186,6 +188,7 @@ struct SettingsPage {
   @StorageLink('readerEpubFileLayout') readerEpubFileLayout: boolean = true;
   @StorageLink('readerScrollTapTurn') readerScrollTapTurn: boolean = false;
   @StorageProp('readerPageTurnHapticsScope') readerPageTurnHapticsScope: number = 0;
+  @StorageProp('readerPageTurnSoundScope') readerPageTurnSoundScope: number = 0;
   @StorageLink('appLightAccentColor') appLightAccentColor: string = '#007DFF';
   @StorageLink('appDarkAccentColor') appDarkAccentColor: string = '#4E9BFF';
   @StorageLink('appLightButtonColor') appLightButtonColor: string = '#007DFF';
@@ -707,6 +710,21 @@ struct SettingsPage {
           });
         }
       })
+      SettingScopeRow({
+        title: '翻页音效',
+        description: '翻页时放一声翻书声，翻到新章节换成连翻声',
+        scope: this.readerPageTurnSoundScope,
+        labels: ReaderInputKind.LABELS,
+        values: ReaderInputKind.VALUES,
+        onToggle: (kind: number, on: boolean): void => {
+          ReaderPageTurnSound.toggle(getContext(this), kind, on).catch((e: Error) => {
+            console.error('保存翻页音效设置失败:', e);
+          });
+        }
+      })
+      if (this.readerPageTurnSoundScope !== 0) {
+        PageTurnSoundSettingRows()
+      }
       SettingSwitchRow({
         title: '隐藏底部小白条',
         description: '阅读时收起底部导航条，呼出菜单时恢复',

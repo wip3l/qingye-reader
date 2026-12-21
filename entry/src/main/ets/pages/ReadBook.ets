@@ -346,6 +346,8 @@ import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { KnockShare } from '../utils/KnockShare';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderInputKind, ReaderInputScopes } from '../utils/ReaderInputScopes';
+import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
+import { ReaderPageTurnSoundRows } from '../components/reader/ReaderPageTurnSoundRows';
 import { WatchReaderHost, WatchReaderSnapshot, WatchRemoteBridge } from '../utils/WatchRemoteBridge';
 import { READER_TURN_FRAME_RATE, applyReaderTurnFrameRate } from '../utils/ReaderTurnFrameRate';
 import { PlatformInfo } from '../platform/PlatformInfo';
@@ -1773,6 +1775,7 @@ struct ReadBookPage {
 
   async aboutToAppear() {
     ReaderInputScopes.load(getContext(this));
+    ReaderPageTurnSound.prepare(getContext(this));
     ReaderReadingRuler.load(getContext(this));
     this.readerEntryAlive = true;
     ReaderEmojiImages.bind(getContext(this).cacheDir, (): void => this.scheduleReaderEmojiRepaint());
@@ -18166,6 +18169,16 @@ struct ReadBookPage {
             console.error('保存翻页震感设置失败:', e);
           });
         })
+
+      ReaderPageTurnSoundRows({
+        kind: ReaderInputKind.NOVEL,
+        kindLabel: '小说',
+        chapterWord: '新章节',
+        textColor: this.readerPanelTextColor(),
+        subTextColor: this.readerPanelSubTextColor(),
+        accentColor: this.accentColor(),
+        dark: this.isReaderThemeDark()
+      })
     }
 
     // 安卓首版不带眼动翻页（EyeTurnController 在安卓上不启动）。

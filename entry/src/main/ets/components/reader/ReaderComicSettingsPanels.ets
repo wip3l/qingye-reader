@@ -15,6 +15,7 @@ import { ReaderComicSuperResolutionAccess } from '@legado/aiengine';
 import { ReaderNavIndicatorSwitchRow, ReaderSettingActionRow, ReaderSettingSelectRow, ReaderSettingSwitchRow } from './ReaderSettingRows';
 import { ReaderAirSwipeGuideRow, ReaderAirSwipeSupport } from './ReaderAirSwipeGuide';
 import { ReaderHaptics } from '../../utils/ReaderHaptics';
+import { ReaderPageTurnSoundRows } from './ReaderPageTurnSoundRows';
 import { ReaderInputKind, ReaderInputScopes } from '../../utils/ReaderInputScopes';
 
 /** 阅读主题下的设置面板配色，由阅读页传入。 */
@@ -341,6 +342,16 @@ export struct ReaderComicModeSettingsPanel {
           ReaderHaptics.toggle(this.getUIContext().getHostContext() as Context, ReaderInputKind.COMIC, checked)
             .catch((e: Error) => console.error('保存翻页震感设置失败:', e));
         }
+      })
+
+      ReaderPageTurnSoundRows({
+        kind: ReaderInputKind.COMIC,
+        kindLabel: '漫画',
+        chapterWord: '新一话',
+        textColor: this.colors.textColor,
+        subTextColor: this.colors.subTextColor,
+        accentColor: this.colors.accentColor,
+        dark: this.colors.dark
       })
 
       ReaderSettingSelectRow({

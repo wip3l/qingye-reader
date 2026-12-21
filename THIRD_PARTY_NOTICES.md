@@ -44,6 +44,14 @@
 
 用于书源列表页（目录、搜索、发现）的原生解析。原始许可与声明见 [harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/LICENSE](harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/LICENSE) 和同目录的 NOTICE。
 
+## 翻页音效录音
+
+- 来源：OpenGameArt 上的两套翻书录音，均以 CC0 1.0（公有领域）发布
+  - Voltiment555，“book flip sounds”：https://opengameart.org/content/book-flip-sounds
+  - StarNinjas，“10 book page flips”：https://opengameart.org/content/10-book-page-flips
+- 文件：`entry/src/main/resources/rawfile/sounds/page_turn/`，经降噪、去削顶、滤除高频啸叫、剪辑、响度对齐后转为 AAC；跨章声由多段录音拼成。处理脚本见 `scripts/page-turn-sound/`。
+- 用途：阅读时的翻页音效。CC0 不要求署名，这里记下来源以便追溯。
+
 ## OpenCC 繁简字典
 
 - 上游：https://github.com/BYVoid/OpenCC/tree/ver.1.1.9
