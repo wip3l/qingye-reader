@@ -44,6 +44,15 @@
 
 用于书源列表页（目录、搜索、发现）的原生解析。原始许可与声明见 [harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/LICENSE](harmony-book-source-engine/sourceengine/src/main/cpp/third_party/lexbor/LICENSE) 和同目录的 NOTICE。
 
+## PCRE2
+
+- 组件：PCRE2 正则表达式库 10.49（源码位于 `harmony-book-source-engine/sourceengine/src/main/cpp/third_party/pcre2/`，库源码未修改，另写 config.h，只编译 16 位库，不含即时编译）
+- 上游项目：https://github.com/PCRE2Project/pcre2
+- 许可证：BSD-3-Clause WITH PCRE2-exception
+- 版权所有：Copyright (c) 1997-2007 University of Cambridge；Copyright (c) 2007-2024 Philip Hazel
+
+用于书源正文替换规则与阅读净化规则的原生执行。原始许可见 [harmony-book-source-engine/sourceengine/src/main/cpp/third_party/pcre2/LICENCE.md](harmony-book-source-engine/sourceengine/src/main/cpp/third_party/pcre2/LICENCE.md)。
+
 ## 翻页音效录音
 
 - 来源：OpenGameArt 上的两套翻书录音，均以 CC0 1.0（公有领域）发布
@@ -81,7 +90,7 @@
 
 ## 完整许可文本
 
-为确保源码和二进制发行均携带必要声明，MIT 与 Apache-2.0 的完整许可文本统一存放于：
+为确保源码和二进制发行均携带必要声明，MIT、Apache-2.0 与 BSD-3-Clause 的完整许可文本统一存放于：
 
 - [entry/src/main/resources/rawfile/licenses/THIRD_PARTY_LICENSES.txt](entry/src/main/resources/rawfile/licenses/THIRD_PARTY_LICENSES.txt)
 

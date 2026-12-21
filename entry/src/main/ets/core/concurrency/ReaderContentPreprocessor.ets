@@ -1,8 +1,9 @@
 import taskpool from '@ohos.taskpool';
 import { JSScriptSession, JSScriptSessionOptions } from '@devzeng/quickjs';
-import { Book, BudgetedRegexReplace, JavaRegexCompat } from '@legado/sourceengine';
+import { Book, JavaRegexCompat, NativeRegex } from '@legado/sourceengine';
 import { ReaderReplaceRule, ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { ReaderMarkerScan } from '../book/ReaderMarkerScan';
+import { RegexRuleRunner, RegexShadowTally } from './RegexRuleRunner';
 
 const SOURCE_CONTENT_REPLACE_BUDGET_MS = 3000;
 /** 脚本替换规则一次处理的正文上限；再长的章节不跑脚本，保留原文。 */
@@ -12,16 +13,19 @@ const SCRIPT_RULE_MAX_TEXT = 2 * 1024 * 1024;
  * 书源正文替换规则的后台执行（应用启动时注入为 WebBookService.contentRegexReplacer）。与下面的阅读净化同理用
  * BudgetedRegexReplace：每次原生调用都很短，共享堆 GC 不会因为等这个线程而拖住界面；超出预算返回 null，保留原文。
  * 规则无效（编译失败）同样返回 null，与原来在主线程上 try/catch 后保留原文一致。
+ * regexMode 是主线程读到的 NativeRegex.mode()（实验室“快速正则”），见 RegexRuleRunner。
  */
 @Concurrent
 function replaceSourceContentInTask(text: string, source: string, flags: string, replacement: string,
-  budgetMs: number): string | null {
+  budgetMs: number, regexMode: number): string | null {
   const startedAt = Date.now();
   try {
-    const matcher = new BudgetedRegexReplace(source, flags, (text || '').indexOf('\r') >= 0);
-    const value = matcher.replace(text, replacement, startedAt + budgetMs);
-    if (value === null) console.warn('[ReaderPreprocessor] source content rule timed out after ' + budgetMs + 'ms');
-    return value;
+    const tally = new RegexShadowTally();
+    const parts = RegexRuleRunner.run(source, flags, replacement, [text || ''], (text || '').indexOf('\r') >= 0,
+      startedAt + budgetMs, regexMode, 'source-content', tally);
+    RegexRuleRunner.summarize('source-content', tally, (text || '').length);
+    if (parts === null) console.warn('[ReaderPreprocessor] source content rule timed out after ' + budgetMs + 'ms');
+    return parts === null ? null : parts[0];
   } catch (_) {
     return null;
   }
@@ -30,10 +34,11 @@ function replaceSourceContentInTask(text: string, source: string, flags: string,
 /**
  * Pure TaskPool entry. It deliberately owns no UI or database state. Running off the UI thread is
  * not enough on its own: a long regex call here blocks shared-heap GC and the UI thread with it,
- * so rules run through BudgetedRegexReplace (short native calls plus a time budget).
+ * so rules run through BudgetedRegexReplace (short native calls plus a time budget), or through the PCRE2 port
+ * when the lab switch is on (regexMode, see RegexRuleRunner).
  */
 @Concurrent
-function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: string): string {
+function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: string, regexMode: number): string {
   let rules: Record<string, Object>[] = [];
   try {
     const parsed = JSON.parse(rulesJson || '[]') as Object;
@@ -61,6 +66,7 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
   // A regex running here still stalls the UI thread through shared-heap GC, so every rule gets a
   // time budget (its own timeoutMs, 3 s at most) and the whole task a hard ceiling.
   const taskDeadline = Date.now() + 8000;
+  const tally = new RegexShadowTally();
   for (let index = 0; index < rules.length; index++) {
     const rule = rules[index];
     const ruleStartedAt = Date.now();
@@ -122,7 +128,9 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
 
     try {
       let replacement = String(rule['replacement'] || '');
-      let matcher: BudgetedRegexReplace | null = null;
+      let regexSource = '';
+      let regexFlags = '';
+      let isRegex = false;
       let plain = '';
       let budget = Number(rule['timeoutMs']);
       if (!(budget > 0)) budget = 3000;
@@ -137,7 +145,9 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
         // The guard reads the converted source: a Java possessive quantifier such as `[abc]*+` is
         // already downgraded to a plain greedy one there and must not be mistaken for nesting.
         if (/(?:\([^)]*[+*][^)]*\)|\[[^\]]+\][+*])[+*{]/.test(conversion.source)) continue;
-        matcher = new BudgetedRegexReplace(conversion.source, conversion.flags, textHasCarriageReturn);
+        regexSource = conversion.source;
+        regexFlags = conversion.flags;
+        isRegex = true;
         replacement = JavaRegexCompat.convertReplacement(replacement);
       } else {
         plain = pattern;
@@ -147,18 +157,21 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
       // timed-out rule leaves the text exactly as the previous rule produced it.
       const next: string[] = segments.slice();
       let timedOut = false;
-      for (let si = 0; si < next.length; si += 2) {
-        const segment = next[si];
-        if (!segment) continue;
-        if (matcher !== null) {
-          const replaced = matcher.replace(segment, replacement, deadline);
-          if (replaced === null) {
-            timedOut = true;
-            break;
-          }
-          next[si] = replaced;
+      if (isRegex) {
+        const parts: string[] = [];
+        for (let si = 0; si < next.length; si += 2) parts.push(next[si]);
+        const label = String(rule['name'] || rule['id'] || index);
+        const replaced = RegexRuleRunner.run(regexSource, regexFlags, replacement, parts, textHasCarriageReturn,
+          deadline, regexMode, label, tally);
+        if (replaced === null) {
+          timedOut = true;
         } else {
-          next[si] = segment.split(plain).join(replacement);
+          for (let pi = 0; pi < replaced.length; pi++) next[pi * 2] = replaced[pi];
+        }
+      } else {
+        for (let si = 0; si < next.length; si += 2) {
+          const segment = next[si];
+          if (segment) next[si] = segment.split(plain).join(replacement);
         }
       }
       if (timedOut) {
@@ -169,6 +182,7 @@ function applyReaderRulesInTask(text: string, rulesJson: string, scopeText: stri
     } catch (_) {
     }
   }
+  RegexRuleRunner.summarize('reader-rules', tally, (text || '').length);
   if (hasMarkers) ReaderMarkerScan.dropOrphanedActions(segments, aloneBefore);
   return segments.join('');
 }
@@ -178,7 +192,7 @@ export class ReaderContentPreprocessor {
   static async replaceSourceContent(text: string, source: string, flags: string,
     replacement: string): Promise<string | null> {
     const value = await taskpool.execute(replaceSourceContentInTask, text, source, flags, replacement,
-      SOURCE_CONTENT_REPLACE_BUDGET_MS);
+      SOURCE_CONTENT_REPLACE_BUDGET_MS, NativeRegex.mode());
     return typeof value === 'string' ? value : null;
   }
 
@@ -218,7 +232,8 @@ export class ReaderContentPreprocessor {
   private static async applyInTask(text: string, rules: ReaderReplaceRule[], scopeText: string): Promise<string> {
     if (!text) return text;
     try {
-      const value = await taskpool.execute(applyReaderRulesInTask, text, JSON.stringify(rules), scopeText);
+      const value = await taskpool.execute(applyReaderRulesInTask, text, JSON.stringify(rules), scopeText,
+        NativeRegex.mode());
       return typeof value === 'string' ? value : text;
     } catch (error) {
       console.warn('[ReaderPreprocessor] TaskPool failed, keep original content:', error);

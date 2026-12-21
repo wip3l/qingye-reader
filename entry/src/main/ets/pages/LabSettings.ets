@@ -13,9 +13,10 @@ import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
 import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
 import { ListFastParseStore } from '../utils/ListFastParseStore';
+import { FastRegexStore } from '../utils/FastRegexStore';
 
 /**
- * 我的 › 实验室：显示（墨水屏灰阶、车机布局预览）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
+ * 我的 › 实验室：显示（墨水屏灰阶、车机布局预览）、原生加速（快速正则）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
  * 网页解析的开关在“我的 › 在线阅读”。
  */
 @Entry
@@ -33,6 +34,8 @@ struct LabSettingsPage {
   @State savingCarPreview: boolean = false;
   @StorageProp('labListFastParse') listFastParse: boolean = false;
   @State savingListFastParse: boolean = false;
+  @StorageProp('labFastRegex') fastRegex: boolean = false;
+  @State savingFastRegex: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('lanReaderEnabled') lanReaderEnabled: boolean = false;
@@ -86,6 +89,22 @@ struct LabSettingsPage {
         isOn: this.carLayoutPreview,
         showDivider: false,
         onChange: (value: boolean) => { this.saveCarPreview(value); }
+      })
+    }
+    .width('calc(100% - 24vp)')
+    .margin({ left: AppSpacing.LG, right: AppSpacing.LG })
+    .borderRadius(ThemeRuntime.cardRadius())
+    .clip(true)
+    .backgroundColor(this.cardColor())
+
+    this.sectionTitle('原生加速')
+    Column() {
+      SettingSwitchRow({
+        title: '快速正则',
+        description: '书源替换规则和阅读净化改用更快的匹配方式，长章节和复杂规则不再卡顿。结果和原来不一样时，关闭即可恢复',
+        isOn: this.fastRegex,
+        showDivider: false,
+        onChange: (value: boolean) => { this.saveFastRegex(value); }
       })
     }
     .width('calc(100% - 24vp)')
@@ -216,6 +235,18 @@ struct LabSettingsPage {
         '当前设备不支持灰阶显示' : '灰阶设置失败，请重试');
     } finally {
       this.savingGrayscale = false;
+    }
+  }
+
+  private async saveFastRegex(value: boolean): Promise<void> {
+    if (this.savingFastRegex || value === this.fastRegex) return;
+    this.savingFastRegex = true;
+    try {
+      await FastRegexStore.save(this.getUIContext().getHostContext()!, value);
+    } catch (_) {
+      HdsFeedback.showToast('快速正则设置保存失败，请重试');
+    } finally {
+      this.savingFastRegex = false;
     }
   }
 

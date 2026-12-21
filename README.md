@@ -483,4 +483,4 @@ for f in harmony-book-source-engine/scripts/*-check.mjs; do node --experimental-
 - 版权所有：Copyright © 2026 qingye-reader contributors
 - 源码地址：https://github.com/wip3l/qingye-reader
 
-项目包含的 QuickJS、ohos_quickjs、lexbor 及 OpenHarmony/Huawei N-API 封装代码继续适用各自的 MIT 或 Apache-2.0 许可证，详见 [第三方开源软件声明](THIRD_PARTY_NOTICES.md)。相关完整许可文本同时打包进入 HAP，并可在应用“关于 → 开源许可”中查看。
+项目包含的 QuickJS、ohos_quickjs、lexbor、PCRE2 及 OpenHarmony/Huawei N-API 封装代码继续适用各自的 MIT、Apache-2.0 或 BSD-3-Clause 许可证，详见 [第三方开源软件声明](THIRD_PARTY_NOTICES.md)。相关完整许可文本同时打包进入 HAP，并可在应用“关于 → 开源许可”中查看。

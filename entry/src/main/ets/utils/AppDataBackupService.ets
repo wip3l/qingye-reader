@@ -330,7 +330,7 @@ export class AppDataBackupService {
     'private_shelf_settings': '隐私书架的密码与生物识别只在这台设备上有效',
     'web_parse_settings': '网页解析总开关，不由备份改动',
     'display_lab_settings': '墨水屏灰阶只对这台设备的屏幕有意义',
-    'source_lab_settings': '列表快速解析是实验室开关，换设备后由用户自己决定开不开',
+    'source_lab_settings': '列表快速解析、快速正则是实验室开关，换设备后由用户自己决定开不开',
     'reader_brightness': '亮度与护眼滤层跟这台设备的屏幕走',
     'recent_read_forms': '桌面卡片实例，换机后不存在',
     'settings_search': '设置搜索的最近记录，随用随记',
