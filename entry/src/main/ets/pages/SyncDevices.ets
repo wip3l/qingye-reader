@@ -124,6 +124,7 @@ struct SyncDevicesPage {
             Button('重试')
               .height(40)
               .backgroundColor(this.accentColor())
+              .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
               .onClick(() => this.loadDevices())
           }
           .width('100%')

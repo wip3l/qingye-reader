@@ -248,7 +248,7 @@ struct ExcerptSharePage {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
       Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+        .selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
         .accessibilityText(title)
         .onChange((value: boolean): void => onChange(value))
     }

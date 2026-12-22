@@ -584,7 +584,7 @@ export struct SearchBookResultList {
             if (!this.showResultCover) {
               Text(this.safeText(this.resultBook(key).name, '书').substring(0, 1))
                 .fontSize(AppFontSize.HEADLINE)
-                .fontColor('#FFFFFF')
+                .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
             }
           }
           .width('100%')
@@ -612,7 +612,7 @@ export struct SearchBookResultList {
         } else if (this.mediaBadge(this.resultBook(key))) {
           Text(this.mediaBadge(this.resultBook(key)))
             .fontSize(AppFontSize.MICRO)
-            .fontColor('#FFFFFF')
+            .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
             .padding({ left: AppSpacing.SM, right: AppSpacing.SM, top: AppSpacing.XXS, bottom: AppSpacing.XXS })
             .backgroundColor(this.accentColor())
             .borderRadius(8)
@@ -881,7 +881,7 @@ export struct SearchBookResultList {
             if (!this.showResultCover) {
               Text(this.safeText(this.resultBook(key).name, '书').substring(0, 1))
                 .fontSize(AppFontSize.HEADLINE)
-                .fontColor('#FFFFFF')
+                .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
             }
           }
           .width('100%')
@@ -1148,10 +1148,10 @@ export struct SearchBookResultList {
       Column({ space: AppSpacing.XS }) {
         SymbolGlyph($r('sys.symbol.book'))
           .fontSize(22)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
         Text('阅读')
           .fontSize(AppFontSize.CAPTION)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
       }
       .width(64)
       .height('100%')

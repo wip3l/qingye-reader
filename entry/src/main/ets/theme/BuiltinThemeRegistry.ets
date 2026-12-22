@@ -86,7 +86,7 @@ export class BuiltinThemeRegistry {
   static isFree(themeId: string): boolean {
     const normalized = (themeId || '').trim();
     return normalized === ThemeIds.PLAIN_DEFAULT || normalized === BuiltinThemeRegistry.DEFAULT_THEME_ID ||
-      normalized === ThemeIds.MORNING_MIST || normalized === ThemeIds.PLAIN_BASE;
+      normalized === ThemeIds.MORNING_MIST || normalized === ThemeIds.MINIMAL || normalized === ThemeIds.PLAIN_BASE;
   }
 
   /** 主题包 ID（pack:<packageId>）原样保留：缺包时由 findById 回退，不把方案里的来源改写掉。 */
@@ -142,6 +142,7 @@ export class BuiltinThemeRegistry {
     const themes: ThemePack[] = [];
     themes.push(BuiltinThemeRegistry.plainDefault());
     themes.push(BuiltinThemeRegistry.morningMist());
+    themes.push(BuiltinThemeRegistry.minimal());
     themes.push(BuiltinThemeRegistry.plainBase());
     themes.push(BuiltinThemeRegistry.strawberryCream());
     themes.push(BuiltinThemeRegistry.crimsonArchive());
@@ -258,6 +259,46 @@ export class BuiltinThemeRegistry {
     theme.radius = BuiltinThemeRegistry.radius(8, 14, 22, 20, 24, 10);
     theme.readerLayout = BuiltinThemeRegistry.readerLayout(20, 13, 4, 22, 22, 22, 22);
     theme.glass = BuiltinThemeRegistry.glass(28, 20, 70, 62, 80, 14, 24, 6);
+    return theme;
+  }
+
+  /**
+   * 简约：界面只有黑白灰，颜色留给书封，红色只用于提醒。卡片和页面同色，没有首页背景、书架边框、文件夹插画、
+   * 章首饰图和听书插画，底栏只显示图标；启动和默认主题一样走系统启动页。免费。
+   * 深色的强调色接近白，画在它上面的文字要用 ThemeRuntime.onFillColor()；开关和勾选框的滑块、对勾固定是白的，
+   * 所以按钮色只能取中灰。
+   */
+  private static minimal(): ThemePack {
+    const theme = BuiltinThemeRegistry.theme(
+      ThemeIds.MINIMAL,
+      '简约',
+      '只有黑、白与灰，把颜色留给书封，把页面留给文字',
+      'sans-serif',
+      'minimal'
+    );
+    theme.light = BuiltinThemeRegistry.variant(
+      BuiltinThemeRegistry.colors('#FFFFFF', '#FFFFFF', '#F4F4F4', '#111111', '#737373', '#E6E6E6',
+        '#111111', '#111111', '#D2362E'),
+      BuiltinThemeRegistry.reader('#FFFFFF', '', '#1A1A1A', '#767676', 'light'),
+      BuiltinThemeRegistry.regex(ThemeBubbleStyles.CAPSULE, '#EFEFEF', '#1A1A1A')
+    );
+    theme.dark = BuiltinThemeRegistry.variant(
+      BuiltinThemeRegistry.colors('#0A0A0A', '#131313', '#202020', '#EDEDED', '#949494', '#2A2A2A',
+        '#EDEDED', '#6B6B6B', '#E5675F'),
+      BuiltinThemeRegistry.reader('#0A0A0A', '', '#C6C6C6', '#808080', 'dark'),
+      BuiltinThemeRegistry.regex(ThemeBubbleStyles.CAPSULE, '#262626', '#EDEDED')
+    );
+    // 对话只铺一层浅灰底，不画气泡。
+    theme.light.regexEmphasis.emphasisMode = ThemeRegexEmphasisModes.HIGHLIGHT;
+    theme.dark.regexEmphasis.emphasisMode = ThemeRegexEmphasisModes.HIGHLIGHT;
+    theme.book.shelfFrameAssetId = '';
+    theme.book.shelfFolderAssetId = '';
+    theme.startup.styleId = ThemeIds.PLAIN_DEFAULT;
+    theme.radius = BuiltinThemeRegistry.radius(8, 12, 16, 12, 22, 4);
+    theme.readerLayout = BuiltinThemeRegistry.readerLayout(20, 16, 0, 28, 28, 22, 22);
+    // 卡片没有描边和投影，浮在书封上的部件靠底色分开。
+    theme.glass = BuiltinThemeRegistry.glass(20, 16, 94, 90, 0, 10, 0, 0);
+    theme.glass.shadowEnabled = false;
     return theme;
   }
 

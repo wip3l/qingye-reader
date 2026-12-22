@@ -57,6 +57,7 @@ struct RecentReadCard {
   @LocalStorageProp('emptyTitle') emptyTitle: string = '暂无最近阅读';
   @LocalStorageProp('emptySubtitle') emptySubtitle: string = '打开书架阅读后会显示在这里';
   @LocalStorageProp('accentColor') accentColor: string = '#007DFF';
+  @LocalStorageProp('accentTextColor') accentTextColor: string = '#FFFFFF';
   @LocalStorageProp('accentBackgroundColor') accentBackgroundColor: string = '#1A007DFF';
   @LocalStorageProp('cardBackgroundColor') cardBackgroundColor: string = '';
 
@@ -400,7 +401,7 @@ struct RecentReadCard {
         Text(item.name ? item.name.substring(0, 1) : '书')
           .fontSize(20)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(this.accentTextColor)
       }
       .width('100%')
       .height('100%')

@@ -18642,11 +18642,11 @@ struct ReadBookPage {
           Row({ space: 2 }) {
             SymbolGlyph($r('sys.symbol.chevron_up'))
               .fontSize(AppFontSize.CAPTION)
-              .fontColor([ThemeRuntime.onAccentColor()])
+              .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
             Text('抬眼翻页')
               .fontSize(AppFontSize.CAPTION)
               .fontWeight(FontWeight.Medium)
-              .fontColor(ThemeRuntime.onAccentColor())
+              .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           }
           .height(READER_EYE_TURN_SETTINGS_PILL_HEIGHT)
           .padding({ left: AppSpacing.MD, right: AppSpacing.MD })

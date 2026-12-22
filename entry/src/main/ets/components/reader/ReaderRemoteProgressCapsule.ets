@@ -1,4 +1,5 @@
 import { AppFontSize } from '../../theme/AppFontSize';
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { ReaderMaterialPanel } from './ReaderFloatingMaterialBar';
 
 /**
@@ -66,7 +67,7 @@ export struct ReaderRemoteProgressCapsule {
         .margin({ left: 8 })
         .fontSize(AppFontSize.BODY)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(ThemeRuntime.onFillColor(this.accentColor))
         .backgroundColor(this.accentColor)
         .accessibilityText(`跳到${this.title}`)
         .onClick(() => this.onJump())

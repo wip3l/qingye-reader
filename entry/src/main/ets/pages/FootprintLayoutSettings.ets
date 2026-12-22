@@ -167,7 +167,7 @@ struct FootprintLayoutSettingsPage {
             }))
       }
       Toggle({ type: ToggleType.Switch, isOn: this.layout.isVisible(section.id) })
-        .selectedColor(ThemeRuntime.accentColor(this.darkMode))
+        .selectedColor(ThemeRuntime.buttonColor(this.darkMode))
         .accessibilityText(`显示${section.title}`)
         .onChange((isOn: boolean) => this.setVisible(section.id, isOn))
     }

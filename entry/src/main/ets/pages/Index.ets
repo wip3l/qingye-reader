@@ -1379,7 +1379,7 @@ struct Index {
       } else {
         Text((this.globalTtsBookName || '书').substring(0, 1))
           .fontSize(16)
-          .fontColor(ThemeRuntime.onAccentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.tabBarActiveColor()))
       }
     }
     .width(this.globalTtsPanelLerp(HomeTtsAccessory.DISC_SIZE, this.globalTtsMotion.heroWidth))

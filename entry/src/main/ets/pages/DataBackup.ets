@@ -198,6 +198,7 @@ struct DataBackupPage {
           .enabled(!this.busy && this.hasExportSelection())
           .opacity(this.hasExportSelection() ? 1 : 0.45)
           .backgroundColor(this.accentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .onClick(() => this.requestExport())
         if (this.exportSummary) {
           this.sectionTitle('导出结果')
@@ -253,6 +254,7 @@ struct DataBackupPage {
             .enabled(!this.busy && this.hasImportSelection())
             .opacity(this.hasImportSelection() ? 1 : 0.45)
             .backgroundColor(this.accentColor())
+            .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
             .onClick(() => this.importData())
         }
 
@@ -315,7 +317,7 @@ struct DataBackupPage {
       .alignItems(HorizontalAlign.Start)
 
       Toggle({ type: ToggleType.Checkbox, isOn: this.selectionValue(exporting, category) })
-        .selectedColor(this.accentColor())
+        .selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
         .enabled(exporting || this.importCategoryAvailable(category))
         .opacity(exporting || this.importCategoryAvailable(category) ? 1 : 0.35)
         .onChange((value: boolean) => this.setSelectionValue(exporting, category, value))

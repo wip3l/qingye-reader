@@ -63,13 +63,14 @@ entry/src/main/resources/base/media/
 | --- | --- |
 | `plain-default` | 默认主题“素笺”，`BuiltinThemeRegistry.DEFAULT_THEME_ID`，也是所有令牌的回退来源。暖白纸底、墨蓝强调，带封面、文件夹、书架边框、首页背景、听书面板位图和章首饰图 `theme_chapter_head_plain_default_*`；启动走系统启动页，没有启动封面。 |
 | `morning-mist` | 晨雾：免费的内置主题，有封面、文件夹、书架边框、启动封面、首页背景和听书面板位图。默认主题与晨雾的听书面板都取自各自首页背景的上部，素材记录见 [生成记录](../scripts/assets/default-theme-refresh-generation.json)。 |
+| `minimal` | 简约：免费的内置主题，只有黑白灰，卡片与页面同色、不描边不投影。没有首页背景、书架边框、文件夹插画、章首饰图和听书插画，启动走系统启动页，底栏只显示图标，对话用荧光底；只带四张封面 `theme_cover_minimal_*`，应用时默认不勾“应用主题封面”。 |
 | `classic-blue`、`warm-paper`、`forest-mist`、`ink-wash`、`neon-night`、`strawberry-cream`、`crimson-archive`、`plum-tea`、`rose-letter`、`moon-crane` | 内置主题。 |
 | `sword-frost`、`qingluan-water`、`cat-pipi`、`azure-mecha`、`starwish-magic`、`letterpress-page` | 带整套位图资源的主题，`theme-framework-check` 会逐个校验其资源文件和尺寸。 |
 | `custom` | 自定义主题，不是独立的主题包：`BuiltinThemeRegistry.customTheme()` 以某个内置主题为基底克隆，再由 `ThemeComponentSourceIds` 按浅色、深色分别指定各部件来自哪个主题。 |
 
 `plain-base`（`ThemeIds.PLAIN_BASE`）是默认主题改成素笺之前的原样，名称“原默认主题”，不在 `BuiltinThemeRegistry.all()` 里，只给改版前的自定义方案和主题包打底，数值不要再改。`DefaultBaseRevision` 标出 `plain-default` 的含义版本：方案设置的 `defaultBaseRevision`、主题包记录的 `baseRevision`、清单的 `baseRevision` 缺省或小于 2 时，读取时把其中的 `plain-default`（基底为空也算）换成 `plain-base`；主题页当前自定义设置在 `AppThemeSettingsStore.load()` 里只升级一次（`appCustomDefaultBaseRevision`）。方案编辑器只在方案正在用它时把它列进来源下拉。
 
-`BuiltinThemeRegistry.isFree()` 对 `plain-default`、`morning-mist`、`plain-base` 返回 `true`；免费主题不进服务端 `theme_catalog`。
+`BuiltinThemeRegistry.isFree()` 对 `plain-default`、`morning-mist`、`minimal`、`plain-base` 返回 `true`；免费主题不进服务端 `theme_catalog`。
 
 ## ThemePack 字段
 
@@ -215,7 +216,7 @@ BuiltinThemeRegistry.register(theme);
 朗读面板和有声书面板共用 `ReaderTtsPlayerPanel`，背景由 `TtsPanelThemeBackground` 绘制，与阅读页背景相互独立。结构是“顶部插画 + 天空渐变 + 面板底色 + 播放区柔光”：插画贴顶、按宽度等比缩放，下半部分渐隐到面板底色，控件始终落在干净的底色上。
 
 1. 在 `scripts/generate-tts-panel-backgrounds.py` 中为主题写一个绘制函数，并在 `THEMES` 里登记浅色、深色两套配色，然后运行脚本生成 `tts_panel_<id>_light.svg` 和 `_dark.svg`。同一主题的浅深两张图共用一份图形，只换配色。
-2. 在 `TtsPanelThemeStyles.resolve()` 中增加分支，填写插画资源、`skyColor`（插画背后的天空色）、`surfaceColor`（不透明的面板底色，取接近主题 `pageColor` 的颜色以保证文字对比度）和 `glowColor`（带透明度的强调色）。
+2. 在 `TtsPanelThemeStyles.resolve()` 中增加分支，填写插画资源、`skyColor`（插画背后的天空色）、`surfaceColor`（不透明的面板底色，取接近主题 `pageColor` 的颜色以保证文字对比度）和 `glowColor`（带透明度的强调色）。不要插画时资源填空串，整块面板就是 `surfaceColor`。
 3. 把主题名加入 `theme-framework-check.mjs` 的 `ttsPanelThemeNames`。
 
 生效范围：

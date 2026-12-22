@@ -170,7 +170,7 @@ struct AppIconSettingsPage {
         if (this.appIconId === option.id) {
           Text('✓')
             .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.onAccentColor())
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .fontWeight(FontWeight.Bold)
             .width(22)
             .height(22)

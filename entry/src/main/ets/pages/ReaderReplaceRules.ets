@@ -262,7 +262,7 @@ struct ReaderReplaceRulesPage {
             .layoutWeight(1)
             Checkbox({ name: `replace_kind_${kind}` })
               .select(this.bookKinds.includes(kind))
-              .selectedColor(this.accentColor())
+              .selectedColor(this.buttonColor())
               .width(22)
               .height(22)
               .hitTestBehavior(HitTestMode.None)

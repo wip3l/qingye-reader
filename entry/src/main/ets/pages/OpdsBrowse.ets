@@ -828,12 +828,12 @@ struct OpdsBrowsePage {
         .textAlign(TextAlign.Center)
       if (this.serverMissing) {
         Button('返回')
-          .fontColor(Color.White)
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .backgroundColor(this.accentColor())
           .onClick(() => router.back())
       } else {
         Button('重试')
-          .fontColor(Color.White)
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .backgroundColor(this.accentColor())
           .onClick(() => this.retry())
         // 用网页账号登录的 BookOrbit 靠令牌，过期了要回书库列表重新登录，网页里登录帮不上忙。

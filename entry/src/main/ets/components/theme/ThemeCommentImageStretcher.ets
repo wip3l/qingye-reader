@@ -100,7 +100,7 @@ export struct ThemeCommentImageStretcher {
         Button('使用', { type: ButtonType.Capsule })
           .height(36)
           .fontSize(AppFontSize.BODY)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(true)))
           .backgroundColor(ThemeRuntime.accentColor(true))
           .enabled(!!this.pixelMap)
           .onClick(() => this.onDone(this.result()))

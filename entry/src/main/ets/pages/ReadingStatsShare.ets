@@ -281,7 +281,7 @@ struct ReadingStatsSharePage {
         Row() {
           Text('底部个人信息').fontSize(AppFontSize.BODY).fontColor(ThemeRuntime.primaryTextColor(this.appDarkMode))
           Blank()
-          Toggle({ type: ToggleType.Switch, isOn: this.options.profile }).selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+          Toggle({ type: ToggleType.Switch, isOn: this.options.profile }).selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
             .accessibilityText('展示底部个人信息')
             .onChange((enabled: boolean): void => { this.options.profile = enabled; this.changed(); })
         }.width('100%')

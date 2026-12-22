@@ -5101,7 +5101,7 @@ struct EpubOriginalReadBookPage {
             .textAlign(TextAlign.Center)
           if (this.failed) {
             Button('返回书架').backgroundColor(ThemeRuntime.accentColor(this.darkMode))
-              .fontColor(ThemeRuntime.onAccentColor()).onClick((): void => { this.close(); })
+              .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode))).onClick((): void => { this.close(); })
             if (this.book || this.bookUrl) {
               Button('改用应用排版打开').backgroundColor(ThemeRuntime.accentSurfaceColor(this.darkMode))
                 .fontColor(ThemeRuntime.accentColor(this.darkMode)).onClick((): void => { this.switchToAppLayout(); })

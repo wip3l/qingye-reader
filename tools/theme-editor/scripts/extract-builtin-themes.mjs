@@ -66,6 +66,10 @@ function extract(root) {
     if (!head) throw new Error(`${method}() 的 theme(...) 无法解析`);
     const variants = [...body.matchAll(/BuiltinThemeRegistry\.variant\(\s*BuiltinThemeRegistry\.colors\(([^)]*)\),\s*BuiltinThemeRegistry\.reader\(([^)]*)\),\s*BuiltinThemeRegistry\.regex\(([^)]*)\)/gs)];
     if (variants.length !== 2) throw new Error(`${method}() 的浅深变体数量不是 2`);
+    // regex() 给的是气泡强调，主题可以在下面单独改成荧光底（浅深一起改）。
+    const highlight = ['light', 'dark'].map((mode) =>
+      body.includes(`theme.${mode}.regexEmphasis.emphasisMode = ThemeRegexEmphasisModes.HIGHLIGHT;`));
+    if (highlight[0] !== highlight[1]) throw new Error(`${method}() 的浅深强调方式不一致`);
     const variant = (m) => {
       const c = strings(m[1]);
       const r = strings(m[2]);
@@ -74,7 +78,7 @@ function extract(root) {
       return {
         colors: Object.fromEntries(keys.map((k, i) => [k, c[i]])),
         reader: { backgroundColor: r[0], hasArtwork: !!r[1], textColor: r[2], subTextColor: r[3], contentTone: r[4] },
-        emphasis: { mode: 'bubble', bubbleStyle: resolve(e[0], bubbleIds, '气泡样式'), color: e[1].replace(/'/g, ''), textColor: e[2].replace(/'/g, '') }
+        emphasis: { mode: highlight[0] ? 'highlight' : 'bubble', bubbleStyle: resolve(e[0], bubbleIds, '气泡样式'), color: e[1].replace(/'/g, ''), textColor: e[2].replace(/'/g, '') }
       };
     };
     const radius = /BuiltinThemeRegistry\.radius\(([^)]*)\)/.exec(body);

@@ -27,35 +27,38 @@ export struct TtsPanelThemeBackground {
         .height('100%')
         .backgroundColor(this.style().surfaceColor)
 
-      Stack({ alignContent: Alignment.Bottom }) {
-        if (this.cachedArtwork()) {
-          Image(this.cachedArtwork() as image.PixelMap)
+      // 没有插画的主题（简约）整块就是面板底色。
+      if (this.style().artwork) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          if (this.cachedArtwork()) {
+            Image(this.cachedArtwork() as image.PixelMap)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Fill)
+              .draggable(false)
+          } else {
+            Image(this.style().artwork)
+              .width('100%')
+              .height('100%')
+              .objectFit(ImageFit.Fill)
+              .syncLoad(true)
+              .draggable(false)
+          }
+          Column()
             .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Fill)
-            .draggable(false)
-        } else {
-          Image(this.style().artwork)
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Fill)
-            .syncLoad(true)
-            .draggable(false)
+            .height('50%')
+            .linearGradient({
+              direction: GradientDirection.Bottom,
+              colors: [[this.transparent(this.style().surfaceColor), 0], [this.style().surfaceColor, 1]]
+            })
         }
-        Column()
-          .width('100%')
-          .height('50%')
-          .linearGradient({
-            direction: GradientDirection.Bottom,
-            colors: [[this.transparent(this.style().surfaceColor), 0], [this.style().surfaceColor, 1]]
-          })
+        .width('100%')
+        .aspectRatio(TtsPanelThemeStyles.ARTWORK_ASPECT_RATIO)
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [[this.style().skyColor, 0], [this.style().surfaceColor, 1]]
+        })
       }
-      .width('100%')
-      .aspectRatio(TtsPanelThemeStyles.ARTWORK_ASPECT_RATIO)
-      .linearGradient({
-        direction: GradientDirection.Bottom,
-        colors: [[this.style().skyColor, 0], [this.style().surfaceColor, 1]]
-      })
 
       Column() {
         Blank()

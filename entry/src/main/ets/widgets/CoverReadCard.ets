@@ -43,6 +43,7 @@ struct CoverReadCard {
   @LocalStorageProp('emptyTitle') emptyTitle: string = '暂无最近阅读';
   @LocalStorageProp('emptySubtitle') emptySubtitle: string = '打开书架阅读后会显示在这里';
   @LocalStorageProp('accentColor') accentColor: string = '#007DFF';
+  @LocalStorageProp('accentTextColor') accentTextColor: string = '#FFFFFF';
 
   @LocalStorageProp('book0Name') book0Name: string = '';
   @LocalStorageProp('book0Chapter') book0Chapter: string = '';
@@ -80,7 +81,8 @@ struct CoverReadCard {
         Text(this.bookName().substring(0, 1))
           .fontSize(56)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#59FFFFFF')
+          .fontColor(this.accentTextColor)
+          .opacity(0.35)
       }
       .width('100%')
       .height('100%')
@@ -164,16 +166,17 @@ struct CoverReadCard {
     Column() {
       SymbolGlyph($r('sys.symbol.book_pages'))
         .fontSize(28)
-        .fontColor(['#FFFFFF'])
+        .fontColor([this.accentTextColor])
       Text(this.emptyTitle || '暂无最近阅读')
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(this.accentTextColor)
         .maxLines(1)
         .margin({ top: 10 })
       Text(this.emptySubtitle || '打开书架阅读后会显示在这里')
         .fontSize(10)
-        .fontColor('#CCFFFFFF')
+        .fontColor(this.accentTextColor)
+        .opacity(0.8)
         .maxLines(2)
         .textAlign(TextAlign.Center)
         .margin({ top: 4 })

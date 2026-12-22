@@ -80,7 +80,7 @@ struct WebParseNoticePage {
       Row({ space: AppSpacing.MD }) {
         Checkbox()
           .select(this.checked)
-          .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
           .onChange((value: boolean) => { this.checked = value; })
           .accessibilityText(WebParseSettingsStore.NOTICE_CHECK_LABEL)
         Text(WebParseSettingsStore.NOTICE_CHECK_LABEL)

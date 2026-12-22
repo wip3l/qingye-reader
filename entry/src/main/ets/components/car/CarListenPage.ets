@@ -144,7 +144,7 @@ export struct CarListenPage {
         Text(this.ttsBookName.substring(0, 1) || '书')
           .fontSize(96 * this.uiScale)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
       }
     }
     .width(this.coverWidth())
@@ -286,7 +286,7 @@ export struct CarListenPage {
       Stack() {
         SymbolGlyph(this.ttsPaused ? $r('sys.symbol.play_fill') : $r('sys.symbol.pause_fill'))
           .fontSize(48 * this.uiScale)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
       }
       .width(117 * this.uiScale)
       .height(117 * this.uiScale)

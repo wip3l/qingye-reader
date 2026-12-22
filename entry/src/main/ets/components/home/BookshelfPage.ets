@@ -3750,11 +3750,11 @@ export struct BookshelfPage {
                 Row({ space: AppSpacing.SM }) {
                   SymbolGlyph($r('sys.symbol.square_and_arrow_down'))
                     .fontSize(18)
-                    .fontColor([ThemeRuntime.onAccentColor()])
+                    .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
                   Text('导入本地书')
                     .fontSize(AppFontSize.BODY_LARGE)
                     .fontWeight(FontWeight.Medium)
-                    .fontColor(ThemeRuntime.onAccentColor())
+                    .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
                 }
                 .padding({ left: 24, right: 24 })
               }
@@ -4242,7 +4242,7 @@ export struct BookshelfPage {
                 .width(12)
                 .height(12)
                 .borderRadius(6)
-                .backgroundColor(this.multiSelectExpandFolders ? ThemeRuntime.onAccentColor() : '#FFFFFF')
+                .backgroundColor(this.multiSelectExpandFolders ? ThemeRuntime.onFillColor(this.accentColor()) : '#FFFFFF')
                 .shadow({ radius: 2, color: '#33000000', offsetY: 1 })
             }
             .width(28)
@@ -4667,7 +4667,7 @@ export struct BookshelfPage {
                   Column() {
                     Text((candidate.name || '书').substring(0, 1))
                       .fontSize(28)
-                      .fontColor('#FFFFFF')
+                      .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
                   }
                   .width('100%')
                   .aspectRatio(0.72)
@@ -4880,7 +4880,7 @@ export struct BookshelfPage {
             Row({ space: 6 }) {
               Checkbox()
                 .select(this.networkIntroUseCover)
-                .selectedColor(this.accentColor())
+                .selectedColor(this.buttonColor())
                 .width(16)
                 .height(16)
                 .onChange((value: boolean) => {
@@ -7054,7 +7054,8 @@ export struct BookshelfPage {
     Text('新')
       .fontSize(AppFontSize.MICRO)
       .fontWeight(FontWeight.Medium)
-      .fontColor(ThemeRuntime.onAccentColor())
+      .fontColor(this.shelfCardUpdateCornerForUpdate(book) ? ThemeRuntime.onAccentColor() :
+        ThemeRuntime.onFillColor(this.accentColor()))
       .height(this.shelfCardUpdateCornerHeight())
       .padding({ left: 8, right: 8 })
       .borderRadius({ topRight: ThemeRuntime.mediumRadius(), bottomLeft: 10 })
@@ -18633,7 +18634,7 @@ export struct BookshelfPage {
       if (this.shelfRefreshSheetHeaderAction(section)) {
         Text(this.shelfRefreshSheetHeaderAction(section))
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(section === SHELF_REFRESH_SECTION_FAILED ? Color.White : this.accentColor())
+          .fontColor(section === SHELF_REFRESH_SECTION_FAILED ? ThemeRuntime.onFillColor(this.accentColor()) : this.accentColor())
           .padding({ left: 10, right: 10, top: 3, bottom: 3 })
           .borderRadius(12)
           .backgroundColor(section === SHELF_REFRESH_SECTION_FAILED ? this.accentColor() : Color.Transparent)

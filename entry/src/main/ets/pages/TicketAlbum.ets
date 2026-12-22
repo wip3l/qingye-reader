@@ -220,7 +220,7 @@ struct TicketAlbumPage {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.issueAnimation })
-          .selectedColor(ThemeRuntime.accentColor(this.darkMode))
+          .selectedColor(ThemeRuntime.buttonColor(this.darkMode))
           .onChange((isOn: boolean) => {
             if (isOn === this.issueAnimation) return;
             this.issueAnimation = isOn;

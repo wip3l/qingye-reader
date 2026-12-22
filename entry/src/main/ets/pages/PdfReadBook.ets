@@ -1679,7 +1679,7 @@ struct PdfReadBookPage {
             .textAlign(TextAlign.Center)
           if (this.failed) {
             Button('返回书架').backgroundColor(ThemeRuntime.accentColor(this.darkMode))
-              .fontColor(ThemeRuntime.onAccentColor()).onClick((): void => { this.close(); })
+              .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode))).onClick((): void => { this.close(); })
           }
         }.padding(24).width('100%').height('100%').justifyContent(FlexAlign.Center)
           .backgroundColor(ThemeRuntime.pageColor(this.darkMode))

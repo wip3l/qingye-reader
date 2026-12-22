@@ -2613,7 +2613,7 @@ struct BookSourcePage {
       if ($$.badge) {
         Text($$.badge)
           .fontSize(10)
-          .fontColor(ThemeRuntime.onAccentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .constraintSize({ minWidth: 16 })
           .height(16)
           .padding({ left: 4, right: 4 })

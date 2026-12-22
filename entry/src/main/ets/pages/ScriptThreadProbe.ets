@@ -61,7 +61,7 @@ struct ScriptThreadProbePage {
       Button(this.running ? `运行中（已完成 ${this.results.length} 项）` : '开始验证')
         .type(ButtonType.Capsule)
         .fontSize(AppFontSize.BODY_LARGE)
-        .fontColor(ThemeRuntime.onAccentColor())
+        .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
         .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
         .width('calc(100% - 24vp)')
         .height(46)

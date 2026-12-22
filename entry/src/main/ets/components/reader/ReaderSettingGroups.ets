@@ -138,7 +138,7 @@ export struct ReaderSettingChipRow {
           Text(label)
             .fontSize(AppFontSize.BODY)
             .fontWeight(this.selected === index ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(this.selected === index ? ThemeRuntime.onAccentColor() : this.subTextColor)
+            .fontColor(this.selected === index ? ThemeRuntime.onFillColor(this.accentColor) : this.subTextColor)
             .height(32)
             .padding({ left: 14, right: 14 })
             .borderRadius(16)

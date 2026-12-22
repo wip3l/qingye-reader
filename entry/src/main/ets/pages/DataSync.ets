@@ -637,6 +637,7 @@ struct DataSyncPage {
           .width('100%')
           .height(42)
           .backgroundColor(this.accentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .onClick(() => {
             router.pushUrl({ url: 'pages/AccountCenter' });
           })
@@ -649,7 +650,7 @@ struct DataSyncPage {
           .width('100%')
           .height(42)
           .enabled(!this.saving && this.syncStatus !== CloudSyncSettingsStore.STATUS_SYNCING)
-          .fontColor(this.cloudSyncEnabled ? Color.White : this.primaryTextColor())
+          .fontColor(this.cloudSyncEnabled ? ThemeRuntime.onFillColor(this.accentColor()) : this.primaryTextColor())
           .backgroundColor(this.cloudSyncEnabled ? this.accentColor() : this.softColor())
           .onClick(() => {
             this.syncNow();

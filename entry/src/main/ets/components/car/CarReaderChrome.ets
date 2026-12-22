@@ -1,3 +1,5 @@
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
+
 /**
  * 车机布局下阅读页的菜单：顶部一条（返回、书名与进度、书签、设置），底部一条大按钮
  * （上一章、目录、朗读、字号、夜间、下一章）。按 1280×720vp 设计、uiScale 缩放，配色跟阅读主题。
@@ -99,11 +101,11 @@ export struct CarReaderChrome {
       Row({ space: 9 * this.uiScale }) {
         SymbolGlyph($r('sys.symbol.headphones'))
           .fontSize(27 * this.uiScale)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accent)])
         Text('朗读')
           .fontSize(20 * this.uiScale)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(this.accent))
       }
       .width(187 * this.uiScale)
       .height(64 * this.uiScale)

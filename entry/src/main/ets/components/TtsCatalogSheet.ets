@@ -157,7 +157,7 @@ export struct TtsCatalogSheet {
         Text(this.bookInitial || '书')
           .fontSize(AppFontSize.HEADLINE)
           .fontWeight(FontWeight.Bold)
-          .fontColor(ThemeRuntime.onAccentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor))
           .textAlign(TextAlign.Center)
           .width(CATALOG_COVER_WIDTH)
           .height(CATALOG_COVER_HEIGHT)

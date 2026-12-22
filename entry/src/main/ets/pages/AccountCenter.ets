@@ -3311,6 +3311,7 @@ struct AccountCenterPage {
           .height(44)
           .fontSize(AppFontSize.BODY)
           .backgroundColor(this.accentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .enabled(!this.redeeming)
           .onClick(() => {
             this.redeemCode();

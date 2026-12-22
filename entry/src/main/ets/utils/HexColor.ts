@@ -51,6 +51,19 @@ export class HexColor {
     return result.toUpperCase();
   }
 
+  /**
+   * 实心底色上的文字、图标用黑还是白：白字对比度够 3:1 就用白字，底色再亮（相对亮度超过 0.3）才换黑字。
+   * 浅色模式的强调色都没到这条线，只有深色模式里偏亮的强调色会换。
+   */
+  static onFill(color: string): string {
+    const rgb = HexColor.rgb(color);
+    const channels = [1, 3, 5].map((start: number): number => {
+      const value = parseInt(rgb.substring(start, start + 2), 16) / 255;
+      return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    });
+    return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722 > 0.3 ? '#000000' : '#FFFFFF';
+  }
+
   private static readonly WITH_HASH: RegExp = /^#[0-9a-fA-F]{6}$/;
   private static readonly WITHOUT_HASH: RegExp = /^[0-9a-fA-F]{6}$/;
 

@@ -480,7 +480,7 @@ export struct PdfReaderControls {
           '需要 API 26 及以上且支持图片超分的设备' : AiAccessPolicy.blockedMessage(),
         actionText: this.superResolutionAccess === ReaderComicSuperResolutionAccess.MEMBER_REQUIRED ? AiAccessPolicy.actionText() : '',
         textColor: ThemeRuntime.primaryTextColor(this.darkMode), subTextColor: ThemeRuntime.subTextColor(this.darkMode),
-        buttonColor: ThemeRuntime.accentColor(this.darkMode), buttonTextColor: ThemeRuntime.onAccentColor(),
+        buttonColor: ThemeRuntime.accentColor(this.darkMode), buttonTextColor: ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)),
         onAction: this.onOpenMembership })
     }
   }
@@ -523,7 +523,7 @@ export struct PdfReaderControls {
         ReaderSettingActionRow({ title: '布局元素设置', description: '控制唤出菜单时显示的快捷组件，如亮度条',
           actionText: '设置', textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
-          buttonTextColor: ThemeRuntime.onAccentColor(), onAction: this.onLayoutElements })
+          buttonTextColor: ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)), onAction: this.onLayoutElements })
         if (this.superResolution && this.superResolutionReady()) {
           Text('AI 可能改变细小文字和数字，可通过“查看原页”对照。').fontSize(AppFontSize.CAPTION)
             .fontColor(ThemeRuntime.subTextColor(this.darkMode)).width('100%')
@@ -600,7 +600,7 @@ export struct PdfReaderControls {
         ReaderSettingActionRow({ title: '点击区域动作', description: this.tapZoneSummary,
           actionText: '配置', textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
-          buttonTextColor: ThemeRuntime.onAccentColor(), onAction: this.onTapZones })
+          buttonTextColor: ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)), onAction: this.onTapZones })
         ReaderSettingSwitchRow({ title: '音量键翻页', description: '音量上/下键翻到上一页/下一页，只改PDF',
           checked: this.volumeTurnPage, textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), onChange: this.onVolumeTurnChange })
@@ -673,7 +673,7 @@ export struct PdfReaderControls {
           .backgroundColor(ThemeRuntime.softFillColor(this.darkMode)).enterKeyType(EnterKeyType.Go)
           .onChange((text: string): void => { this.jumpText = text; }).onSubmit((): void => this.onJump(this.jumpText))
         Button('跳转').height(44).fontSize(AppFontSize.BODY).backgroundColor(ThemeRuntime.accentColor(this.darkMode))
-          .fontColor(ThemeRuntime.onAccentColor()).enabled(this.jumpText.trim().length > 0)
+          .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode))).enabled(this.jumpText.trim().length > 0)
           .onClick((): void => this.onJump(this.jumpText))
       }
       Text(`当前第 ${this.pageIndex + 1} 页，共 ${this.pageCount} 页`).fontSize(AppFontSize.CAPTION)
@@ -691,7 +691,7 @@ export struct PdfReaderControls {
           .backgroundColor(ThemeRuntime.softFillColor(this.darkMode)).enterKeyType(EnterKeyType.Search)
           .onChange(this.onSearchInput).onSubmit(this.onSearch)
         Button(this.searching ? '搜索中' : '搜索').height(44).fontSize(AppFontSize.BODY)
-          .backgroundColor(ThemeRuntime.accentColor(this.darkMode)).fontColor(ThemeRuntime.onAccentColor())
+          .backgroundColor(ThemeRuntime.accentColor(this.darkMode)).fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)))
           .enabled(!this.searching && this.searchInput.trim().length > 0).onClick(this.onSearch)
       }
       Row({ space: 4 }) {

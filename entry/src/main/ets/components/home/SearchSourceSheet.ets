@@ -267,13 +267,13 @@ export struct SearchSourceSheet {
       if (this.groupState(key) === 2) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(13)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
       } else if (this.groupState(key) === 1) {
         Row()
           .width(10)
           .height(2)
           .borderRadius(1)
-          .backgroundColor('#FFFFFF')
+          .backgroundColor(ThemeRuntime.onFillColor(this.accentColor()))
       }
     }
     .width(18)
@@ -391,7 +391,7 @@ export struct SearchSourceSheet {
       if (this.isSelected(url)) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(13)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
       }
     }
     .width(18)
@@ -415,7 +415,7 @@ export struct SearchSourceSheet {
       Text('完成')
         .fontSize(AppFontSize.BODY_LARGE)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
+        .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
         .height(40)
         .padding({ left: 32, right: 32 })
         .borderRadius(20)

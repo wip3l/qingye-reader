@@ -720,7 +720,7 @@ struct BookMarkListPage {
       ForEach([0, ...BookMarkStatus.ALL], (value: number) => {
         Text(value === 0 ? '全部' : BookMarkStatus.label(value))
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.statusFilter === value ? Color.White : ThemeRuntime.primaryTextColor(this.darkMode))
+          .fontColor(this.statusFilter === value ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)) : ThemeRuntime.primaryTextColor(this.darkMode))
           .height(32)
           .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
           .borderRadius(16)

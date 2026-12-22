@@ -1,4 +1,5 @@
 import { BookAnnotationStyles } from '../../model/reader/BookAnnotation';
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { AdaptiveColorPicker } from '../AdaptiveColorPicker';
 
 /** 弹层种类：标注面板、笔记气泡、整屏笔记编辑、划线设置。 */
@@ -514,7 +515,7 @@ export struct ReaderAnnotationLayer {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: value })
-        .selectedColor(this.accentColor)
+        .selectedColor(ThemeRuntime.buttonColor(this.dark))
         .onChange((isOn: boolean) => onChange(isOn))
     }
     .width('100%')

@@ -218,7 +218,7 @@ export struct ReaderCustomThemeEditor {
           .height(36)
           .fontSize(AppFontSize.BODY)
           .backgroundColor(this.accentColor)
-          .fontColor(ThemeRuntime.onAccentColor())
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor))
           .onClick(() => this.add())
         Button('删除')
           .height(36)
@@ -284,7 +284,7 @@ export struct ReaderCustomThemeEditor {
             .height(36)
             .fontSize(AppFontSize.BODY)
             .backgroundColor(this.accentColor)
-            .fontColor(ThemeRuntime.onAccentColor())
+            .fontColor(ThemeRuntime.onFillColor(this.accentColor))
             .onClick(() => {
               this.chooseImage();
             })

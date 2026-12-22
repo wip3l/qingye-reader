@@ -227,7 +227,7 @@ struct ExcerptListPage {
   chip(bookUrl: string, label: string) {
     Text(label)
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(this.bookFilter === bookUrl ? Color.White : ThemeRuntime.primaryTextColor(this.darkMode))
+      .fontColor(this.bookFilter === bookUrl ? ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)) : ThemeRuntime.primaryTextColor(this.darkMode))
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .constraintSize({ maxWidth: 180 })

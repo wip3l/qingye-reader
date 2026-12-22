@@ -332,7 +332,7 @@ struct CloudFilesPage {
           .layoutWeight(1)
           .height(38)
           .fontSize(AppFontSize.BODY)
-          .fontColor(ThemeRuntime.onAccentColor())
+          .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.dark)))
           .backgroundColor(ThemeRuntime.accentColor(this.dark))
           .enabled(this.summary.eligible)
           .onClick(() => { this.resume() })

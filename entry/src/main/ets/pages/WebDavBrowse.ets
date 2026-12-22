@@ -341,12 +341,12 @@ struct WebDavBrowsePage {
         .textAlign(TextAlign.Center)
       if (this.connectionMissing) {
         Button('返回')
-          .fontColor(Color.White)
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .backgroundColor(this.accentColor())
           .onClick(() => router.back())
       } else {
         Button('重试')
-          .fontColor(Color.White)
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
           .backgroundColor(this.accentColor())
           .onClick(() => this.retry())
       }

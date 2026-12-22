@@ -584,7 +584,7 @@ export struct EpubOriginalControls {
         Row({ space: 6 }) {
           Stack({ alignContent: Alignment.Center }) {
             Circle().width(30).height(30).fill(ThemeRuntime.accentColor(this.darkMode))
-            SymbolGlyph($r('sys.symbol.music')).fontSize(15).fontColor(['#FFFFFF'])
+            SymbolGlyph($r('sys.symbol.music')).fontSize(15).fontColor([ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode))])
           }
           .width(30)
           .height(30)
@@ -786,7 +786,7 @@ export struct EpubOriginalControls {
       ReaderSettingActionRow({ title: '点击区域动作', description: this.tapZoneSummary,
         actionText: '配置', textColor: ThemeRuntime.primaryTextColor(this.darkMode),
         subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
-        buttonTextColor: ThemeRuntime.onAccentColor(), onAction: this.onTapZones })
+        buttonTextColor: ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)), onAction: this.onTapZones })
     }
 
     // 与普通阅读页的阅读设置同一组开关：在这里改了，回到普通阅读页也是这个设置。
@@ -802,7 +802,7 @@ export struct EpubOriginalControls {
       if (ReaderAirSwipeSupport.available()) {
         ReaderAirSwipeGuideRow({ textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
-          buttonTextColor: ThemeRuntime.onAccentColor() })
+          buttonTextColor: ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)) })
       }
       ReaderSettingSwitchRow({ title: '翻页震感', description: '翻页时轻震一下，只改小说',
         checked: ReaderInputScopes.includes(this.pageTurnHapticsScope, ReaderInputKind.NOVEL),
@@ -895,7 +895,7 @@ export struct EpubOriginalControls {
       ReaderSettingActionRow({ title: '使用应用排版', description: '改回阅读主题、字体与仿真翻页排版这本书',
         actionText: '切换', textColor: ThemeRuntime.primaryTextColor(this.darkMode),
         subTextColor: ThemeRuntime.subTextColor(this.darkMode), buttonColor: ThemeRuntime.accentColor(this.darkMode),
-        buttonTextColor: ThemeRuntime.onAccentColor(), onAction: this.onAppLayout })
+        buttonTextColor: ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.darkMode)), onAction: this.onAppLayout })
     }
     Text('文件排版按书本身的样式显示，阅读主题、字号和行距在这里不生效；夜间模式下页面整体转成深色。')
       .fontSize(AppFontSize.CAPTION)

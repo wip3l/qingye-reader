@@ -49,6 +49,8 @@ export class ThemeAssetRegistry {
 
   static readonly ICON_PACK_CLASSIC: string = 'classic';
   static readonly ICON_PACK_ROUNDED: string = 'rounded';
+  /** 简约主题：图标同 classic，底栏不显示文字。 */
+  static readonly ICON_PACK_MINIMAL: string = 'minimal';
   static readonly ICON_PACK_INK: string = 'ink';
   static readonly ICON_PACK_STRAWBERRY: string = 'strawberry';
   static readonly ICON_PACK_CRIMSON: string = 'crimson';
@@ -515,6 +517,8 @@ export class ThemeAssetRegistry {
         return $r('app.media.theme_logo_plain_base');
       case ThemeIds.MORNING_MIST:
         return $r('app.media.theme_logo_morning_mist');
+      case ThemeIds.MINIMAL:
+        return $r('app.media.theme_logo_minimal');
       case ThemeIds.WARM_PAPER:
         return $r('app.media.theme_logo_warm_paper');
       case ThemeIds.FOREST_MIST:
@@ -699,6 +703,10 @@ export class ThemeAssetRegistry {
       case ThemeIds.MORNING_MIST: return [
         $r('app.media.theme_cover_morning_mist_01'), $r('app.media.theme_cover_morning_mist_02'),
         $r('app.media.theme_cover_morning_mist_03'), $r('app.media.theme_cover_morning_mist_04')
+      ];
+      case ThemeIds.MINIMAL: return [
+        $r('app.media.theme_cover_minimal_01'), $r('app.media.theme_cover_minimal_02'),
+        $r('app.media.theme_cover_minimal_03'), $r('app.media.theme_cover_minimal_04')
       ];
       case ThemeIds.WARM_PAPER: return [
         $r('app.media.theme_cover_warm_paper_01'), $r('app.media.theme_cover_warm_paper_02'),
@@ -1015,6 +1023,7 @@ export class ThemeAssetRegistry {
     }
     const normalized = (iconPackId || '').trim().toLowerCase();
     if (normalized === ThemeAssetRegistry.ICON_PACK_ROUNDED ||
+      normalized === ThemeAssetRegistry.ICON_PACK_MINIMAL ||
       normalized === ThemeAssetRegistry.ICON_PACK_INK ||
       normalized === ThemeAssetRegistry.ICON_PACK_STRAWBERRY ||
       normalized === ThemeAssetRegistry.ICON_PACK_CRIMSON ||
@@ -1055,10 +1064,11 @@ export class ThemeAssetRegistry {
     return !!pack && pack.hasAnyNavigation() && pack.navDark.size > 0;
   }
 
-  /** 主题包要求底栏只显示图标。 */
+  /** 底栏只显示图标：简约、星穹御藏，和要求这么显示的主题包。 */
   static navigationHidesLabels(iconPackId: string): boolean {
     const normalizedPackId = ThemeAssetRegistry.normalizeIconPackId(iconPackId);
-    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT) return true;
+    if (normalizedPackId === ThemeAssetRegistry.ICON_PACK_CELESTIAL_VAULT ||
+      normalizedPackId === ThemeAssetRegistry.ICON_PACK_MINIMAL) return true;
     if (!ThemePackRegistry.isPackId(normalizedPackId)) return false;
     const pack = ThemePackRegistry.get(normalizedPackId);
     return !!pack && pack.hasAnyNavigation() && pack.navHideLabels;

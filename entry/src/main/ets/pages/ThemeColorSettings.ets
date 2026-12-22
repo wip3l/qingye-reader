@@ -3004,7 +3004,7 @@ struct ThemeColorSettingsPage {
       SettingRow({ title: '染成底色', description: '单色剪影图适用，彩色图保持关闭' }) {
         Toggle({ type: ToggleType.Switch, isOn: this.commentImageTint() })
           .enabled(this.commentImageOwnActive(this.selectedMode === 'dark'))
-          .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
           .onChange((isOn: boolean) => this.setCommentImageTint(isOn))
       }
     } else {
@@ -4880,7 +4880,7 @@ struct ThemeColorSettingsPage {
         '上传导航图标后可用' }) {
         Toggle({ type: ToggleType.Switch, isOn: this.navLabelsHidden() })
           .enabled(this.ownNavigationActive())
-          .selectedColor(ThemeRuntime.accentColor(this.appDarkMode))
+          .selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
           .onChange((isOn: boolean) => this.setNavLabelsHidden(isOn))
       }
     }
@@ -5574,7 +5574,7 @@ struct ThemeColorSettingsPage {
             .fontSize(AppFontSize.CAPTION)
             .height(30)
             .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))
-            .fontColor(Color.White)
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .onClick(() => this.importShelfSettings())
         }
         .width('100%')
@@ -5910,7 +5910,10 @@ struct ThemeColorSettingsPage {
   startupSlotImage(): ResourceStr {
     const path = this.currentStartupImagePath();
     if (path) return path;
-    return ThemeAssetRegistry.startupBackground(this.currentSources().startupThemeId, this.selectedMode === 'dark');
+    // 来源主题走系统启动页（默认主题、简约）时没有启动封面，格子留空。
+    const styleId = BuiltinThemeRegistry.findById(this.currentSources().startupThemeId).startup.styleId;
+    return styleId === ThemeIds.PLAIN_DEFAULT ? '' :
+      ThemeAssetRegistry.startupBackground(styleId, this.selectedMode === 'dark');
   }
 
   async tapStartupSlot(): Promise<void> {
@@ -6181,7 +6184,7 @@ struct ThemeColorSettingsPage {
         } else if ($$.state === 'own') {
           Text('自传')
             .fontSize(9)
-            .fontColor(ThemeRuntime.onAccentColor())
+            .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
             .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
             .borderRadius(5)
             .backgroundColor(ThemeRuntime.accentColor(this.appDarkMode))

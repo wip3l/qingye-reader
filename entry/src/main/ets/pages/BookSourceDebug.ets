@@ -200,14 +200,14 @@ struct BookSourceDebugPage {
           Text(this.checkLargeToc ? '目录检查：最多 3000 章' : '目录检查：前 32 章')
             .fontSize(AppFontSize.BODY).fontColor(this.subTextColor()).layoutWeight(1)
           Toggle({ type: ToggleType.Switch, isOn: this.checkLargeToc })
-            .enabled(!this.running).selectedColor(this.accentColor())
+            .enabled(!this.running).selectedColor(ThemeRuntime.buttonColor(this.appDarkMode))
             .onChange((value: boolean): void => { this.checkLargeToc = value; })
         }.width('100%')
       }
       Row({ space: AppSpacing.MD }) {
         Button(this.running ? '取消调试' : '开始调试', { type: ButtonType.Capsule })
           .layoutWeight(1).height(44).enabled(this.running || !!this.source.bookSourceUrl)
-          .backgroundColor(this.accentColor()).fontColor(ThemeRuntime.onAccentColor()).onClick(() => this.runDebug())
+          .backgroundColor(this.accentColor()).fontColor(ThemeRuntime.onFillColor(this.accentColor())).onClick(() => this.runDebug())
         Button('清空', { type: ButtonType.Capsule }).height(44).width(82)
           .backgroundColor(this.inputColor()).fontColor(this.primaryTextColor())
           .onClick(() => this.clearDebugResult())
@@ -234,7 +234,7 @@ struct BookSourceDebugPage {
           Text(`正文内容（${this.debugContent.length} 字符）`).fontSize(AppFontSize.BODY)
             .fontColor(this.subTextColor()).layoutWeight(1)
           Button('复制正文', { type: ButtonType.Capsule })
-            .height(34).fontSize(AppFontSize.CAPTION).backgroundColor(this.accentColor()).fontColor(ThemeRuntime.onAccentColor())
+            .height(34).fontSize(AppFontSize.CAPTION).backgroundColor(this.accentColor()).fontColor(ThemeRuntime.onFillColor(this.accentColor()))
             .onClick(() => this.copyDebugContent())
         }.width('100%')
       }

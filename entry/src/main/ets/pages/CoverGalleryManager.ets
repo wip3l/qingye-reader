@@ -669,7 +669,7 @@ struct CoverGalleryManagerPage {
 
       Text(`${this.albumCount} 个图集`)
         .fontSize(AppFontSize.BODY)
-        .fontColor(ThemeRuntime.onAccentColor())
+        .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
         .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: AppSpacing.XS, bottom: AppSpacing.XS })
         .borderRadius(ThemeRuntime.smallRadius())
         .backgroundColor(this.accentColor())

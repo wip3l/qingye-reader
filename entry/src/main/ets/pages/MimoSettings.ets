@@ -542,7 +542,7 @@ struct MimoSettingsPage {
         .fontColor(ThemeRuntime.primaryTextColor(this.dark)).width('100%')
       this.keyFields(true)
       Row({ space: AppSpacing.MD }) {
-        Checkbox().select(this.consent).enabled(!this.busy).selectedColor(ThemeRuntime.accentColor(this.dark))
+        Checkbox().select(this.consent).enabled(!this.busy).selectedColor(ThemeRuntime.buttonColor(this.dark))
           .width(20).height(20).margin(0)
           .onChange((value: boolean) => { this.consent = value; })
         Text('我知晓小说片段将发送给小米进行人物识别与语音合成，用量和费用以小米平台规则为准。')

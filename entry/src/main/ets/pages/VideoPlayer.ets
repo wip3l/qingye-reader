@@ -2416,7 +2416,7 @@ struct VideoPlayerPage {
         Text(hint).fontSize(AppFontSize.CAPTION).fontColor(PANEL_SUB_TEXT)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Toggle({ type: ToggleType.Switch, isOn: isOn })
-        .selectedColor(ThemeRuntime.accentColor(true))
+        .selectedColor(ThemeRuntime.buttonColor(true))
         .accessibilityText(title)
         .onChange((value: boolean) => onChange(value))
     }.width('100%').constraintSize({ minHeight: 44 }).padding(AppSpacing.LG)

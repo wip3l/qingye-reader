@@ -1067,7 +1067,7 @@ struct TtsSettingsPage {
               .height(34)
               .fontSize(AppFontSize.BODY)
               .enabled(!this.redeemingTtsSku && this.accountLoggedIn && this.paidPoints >= item.points)
-              .fontColor(ThemeRuntime.onAccentColor())
+              .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
               .backgroundColor(this.accentColor())
               .onClick(() => {
                 this.redeemTtsPackage(item);

@@ -1,6 +1,7 @@
 import { BookCover } from '../book/BookCover';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
 
 /**
@@ -61,7 +62,7 @@ export struct HomeTtsAccessory {
             this.disc()
             if (this.isVideo()) {
               Stack() {
-                SymbolGlyph($r('sys.symbol.play_fill')).fontSize(8).fontColor([Color.White])
+                SymbolGlyph($r('sys.symbol.play_fill')).fontSize(8).fontColor([ThemeRuntime.onFillColor(this.accentColor)])
               }
               .width(15)
               .height(15)
@@ -139,7 +140,7 @@ export struct HomeTtsAccessory {
       } else {
         Text((this.bookName || '书').substring(0, 1))
           .fontSize(AppFontSize.BODY)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor))
       }
       Circle()
         .width(HomeTtsAccessory.DISC_SIZE)

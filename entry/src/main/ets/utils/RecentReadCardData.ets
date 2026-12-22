@@ -9,6 +9,7 @@ import { BookCoverResolver } from './BookCoverResolver';
 import { ThemeBookCoverSettings } from './ThemeBookCoverSettings';
 import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
 import { ThemeIds } from '../theme/ThemeModels';
+import { HexColor } from './HexColor';
 import { CoverGallerySnapshot, CoverGalleryStore } from './CoverGalleryStore';
 import { SearchExplorePendingBook } from './SearchExplorePendingBook';
 import { PrivateShelfStore } from './PrivateShelfStore';
@@ -38,6 +39,8 @@ export class RecentReadCardData {
   emptyTitle: string = '暂无最近阅读';
   emptySubtitle: string = '打开书架阅读后会显示在这里';
   accentColor: string = '#007DFF';
+  // 画在强调色底上的文字色；卡片页不引用主题模块，由这里算好带过去。
+  accentTextColor: string = '#FFFFFF';
   accentBackgroundColor: string = '#1A007DFF';
   cardBackgroundColor: string = '#F7F8FA';
 
@@ -160,6 +163,7 @@ export class RecentReadCardDataProvider {
   ): Promise<RecentReadCardData> {
     const data = RecentReadCardDataProvider.empty(dimension, darkMode);
     data.accentColor = accent;
+    data.accentTextColor = HexColor.onFill(accent);
     data.accentBackgroundColor = RecentReadCardDataProvider.alphaColor(accent, darkMode ? '33' : '1A');
     data.cardBackgroundColor = RecentReadCardDataProvider.mixColor(
       darkMode ? CARD_BACKGROUND_DARK : CARD_BACKGROUND_LIGHT, accent, darkMode ? 0.08 : 0.05);

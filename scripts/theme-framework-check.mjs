@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -86,11 +87,14 @@ const pages = JSON.parse(read('entry/src/main/resources/base/profile/main_pages.
 const expectedThemes = [
   'classic-blue', 'warm-paper', 'forest-mist', 'ink-wash', 'neon-night', 'sword-frost',
   'qingluan-water', 'cat-pipi', 'azure-mecha', 'starwish-magic', 'letterpress-page', 'obsidian-archive', 'neon-harbor',
-  'celestial-vault', 'morning-mist'
+  'celestial-vault', 'morning-mist', 'minimal'
 ];
 // 晨雾和默认主题（素笺）一样免费，不进服务端主题目录。
 assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.MORNING_MIST/.test(registry),
   'Morning Mist must be a free builtin theme');
+// 简约同样免费，而且没有任何装饰图：启动走系统启动页，听书面板是纯底色，底栏只有图标。
+assert(/static isFree\(themeId: string\)[\s\S]*?ThemeIds\.MINIMAL[\s\S]*?\n  \}/.test(registry),
+  'Minimal must be a free builtin theme');
 for (const themeId of expectedThemes) {
   assert(models.includes(`'${themeId}'`), `Theme id is missing from ThemeModels: ${themeId}`);
   assert(registry.includes(`ThemeIds.`), 'Builtin registry is not using stable ThemeIds');
@@ -186,6 +190,10 @@ for (const themeName of ttsPanelThemeNames) {
       `TTS panel artwork is not mapped in TtsPanelThemeStyles: ${resourceName}`);
   }
 }
+assert(/case ThemeIds\.MINIMAL:\s*return darkMode \? new TtsPanelThemeStyle\('',[^)]*\) :\s*new TtsPanelThemeStyle\('',/
+  .test(ttsPanelStyles) &&
+  read('entry/src/main/ets/components/TtsPanelThemeBackground.ets').includes('if (this.style().artwork) {'),
+  'The minimal theme must keep a picture-free TTS panel');
 assert(read('entry/src/main/ets/components/ReaderTtsPlayerPanel.ets').includes('TtsPanelThemeBackground('),
   'TTS player panel must draw the themed panel background');
 assert(themePage.includes("this.detailSceneCard(entry, 'listen')") &&
@@ -219,8 +227,9 @@ const swordFrostJpegs = [
   'theme_cover_sword_frost_05.jpg', 'theme_cover_sword_frost_06.jpg',
   'theme_folder_art_sword_frost.jpg'
 ];
-// 默认主题（素笺）与晨雾的即梦位图；默认主题走系统启动页，没有启动封面。
+// 简约的四张封面；默认主题（素笺）与晨雾的即梦位图；默认主题走系统启动页，没有启动封面。
 for (const [fileName, width, height] of [
+  ...Array.from({ length: 4 }, (_, i) => [`theme_cover_minimal_0${i + 1}.jpg`, 450, 660]),
   ...['plain_default', 'morning_mist'].flatMap(name => [
     ...Array.from({ length: 4 }, (_, i) => [`theme_cover_${name}_0${i + 1}.jpg`, 450, 660]),
     [`theme_folder_art_${name}.jpg`, 450, 660]
@@ -656,6 +665,18 @@ for (const fileName of fs.readdirSync(pageRoot).filter(fileName => fileName.ends
     assert(source.includes('ThemeRuntime.pageColor'), `Page color is not connected to ThemeRuntime: ${fileName}`);
   }
 }
+
+// 强调色底上的文字（ThemeRuntime.onFillColor）：浅色模式的主题强调色都保持白字，简约深色的近白强调色换黑字。
+const hexColorSource = stripTypeScriptTypes(read('entry/src/main/ets/utils/HexColor.ts'));
+const { HexColor } = await import(`data:text/javascript;base64,${Buffer.from(hexColorSource).toString('base64')}`);
+const accents = [...registry.matchAll(/BuiltinThemeRegistry\.colors\(([^)]*)\)/g)]
+  .map(match => match[1].split(',').map(value => value.trim().replace(/'/g, ''))[6])
+  .filter(value => value.startsWith('#'));
+assert(accents.length >= expectedThemes.length * 2 && accents.length % 2 === 0, 'Theme accents could not be parsed');
+accents.filter((_, i) => i % 2 === 0).forEach(accent =>
+  assert(HexColor.onFill(accent) === '#FFFFFF', `Light accent must keep white text: ${accent}`));
+assert(accents.includes('#EDEDED') && HexColor.onFill('#EDEDED') === '#000000' && HexColor.onFill('#80EDEDED') === '#000000',
+  'The near-white dark accent of the minimal theme needs black text');
 
 console.log(`Theme framework check passed: ${expectedThemes.length} themes, ` +
   `${backgroundFiles.length} legacy backgrounds, ${readerDecorationFiles.length} responsive ornaments, ` +

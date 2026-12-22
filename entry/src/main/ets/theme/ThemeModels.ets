@@ -24,6 +24,8 @@ export class ThemeIds {
   static readonly CELESTIAL_VAULT: string = 'celestial-vault';
   /** 晨雾：光晕背景与玻璃卡片，和默认主题一样免费。 */
   static readonly MORNING_MIST: string = 'morning-mist';
+  /** 简约：黑白灰、没有任何装饰图，免费。 */
+  static readonly MINIMAL: string = 'minimal';
   /**
    * 默认主题改成“素笺”之前的样子（灰白、无封面边框、无章首饰图），不在主题列表里出现。
    * 只给改版前做的自定义方案和主题包打底：它们没单独设置的部件原本取自旧默认主题。

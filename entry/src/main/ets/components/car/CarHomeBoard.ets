@@ -359,7 +359,7 @@ export struct CarHomeBoard {
       Stack() {
         SymbolGlyph(this.ttsPaused ? $r('sys.symbol.play_fill') : $r('sys.symbol.pause_fill'))
           .fontSize(42 * this.uiScale)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
       }
       .width(106 * this.uiScale)
       .height(106 * this.uiScale)
@@ -509,11 +509,11 @@ export struct CarHomeBoard {
       Row({ space: 10 * this.uiScale }) {
         SymbolGlyph($r('sys.symbol.headphones'))
           .fontSize(25 * this.uiScale)
-          .fontColor(['#FFFFFF'])
+          .fontColor([ThemeRuntime.onFillColor(this.accentColor())])
         Text('继续收听')
           .fontSize(21 * this.uiScale)
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(ThemeRuntime.onFillColor(this.accentColor()))
       }
       .layoutWeight(1)
       .height(66 * this.uiScale)

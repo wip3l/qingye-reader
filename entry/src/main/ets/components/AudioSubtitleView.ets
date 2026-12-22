@@ -280,7 +280,7 @@ export struct AudioSubtitleView {
       .fontSize(AppFontSize.BODY)
       .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
       .backgroundColor(this.accentColor)
-      .fontColor(ThemeRuntime.onAccentColor())
+      .fontColor(ThemeRuntime.onFillColor(this.accentColor))
       .onClick(action)
   }
 

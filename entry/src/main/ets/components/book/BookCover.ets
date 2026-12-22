@@ -9,6 +9,7 @@ import { ThemeBookCoverSettings } from '../../utils/ThemeBookCoverSettings';
 import { CoverDimSettings } from '../../utils/CoverDimSettings';
 import { PreparedResultCover } from '../../utils/ResultCoverPreparation';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
+import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { ThemeImageSlots } from '../../theme/ThemePackRegistry';
 import { ThemeImageCrop } from '../../theme/share/ThemePackageFormat';
 import { ThemeCroppedImage } from '../theme/ThemeCroppedImage';
@@ -381,7 +382,7 @@ export struct BookCover {
         Column() {
           Text((this.name || '书').substring(0, 1))
             .fontSize(24)
-            .fontColor('#FFFFFF')
+            .fontColor(ThemeRuntime.onFillColor(this.placeholderColor))
         }
         .width('100%')
         .height('100%')

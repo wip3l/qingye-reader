@@ -402,6 +402,14 @@ export class ThemeRuntime {
     return '#FFFFFF';
   }
 
+  /**
+   * 画在强调色实心底上的文字和图标：默认白字，底色太亮（深色模式的浅强调色）时用黑字，规则见 HexColor.onFill()。
+   * 参数传底色本身。
+   */
+  static onFillColor(fillColor: ResourceColor): string {
+    return typeof fillColor === 'string' ? HexColor.onFill(fillColor) : '#FFFFFF';
+  }
+
   /** 弹窗与浮层背后的遮罩。 */
   static scrimColor(darkMode: boolean): string {
     return darkMode ? '#99000000' : '#33000000';

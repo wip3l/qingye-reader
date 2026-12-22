@@ -143,7 +143,7 @@ const THEME_STORE_GROUPS: ThemeStoreGroup[] = [
     ThemeIds.AZURE_MECHA, ThemeIds.NEON_HARBOR]),
   new ThemeStoreGroup('纸本质感', [ThemeIds.LETTERPRESS_PAGE, ThemeIds.WARM_PAPER,
     ThemeIds.ROSE_LETTER, ThemeIds.CRIMSON_ARCHIVE]),
-  new ThemeStoreGroup('清爽日常', [ThemeIds.PLAIN_DEFAULT, ThemeIds.MORNING_MIST,
+  new ThemeStoreGroup('清爽日常', [ThemeIds.PLAIN_DEFAULT, ThemeIds.MINIMAL, ThemeIds.MORNING_MIST,
     ThemeIds.CLASSIC_BLUE, ThemeIds.FOREST_MIST, ThemeIds.NEON_NIGHT])
 ];
 
@@ -915,7 +915,7 @@ struct ThemeSettingsPage {
     .width('100%')
   }
 
-  /** 色块图：方案的预览图或启动图，否则主题启动图；默认主题没有启动插画，画应用图标。 */
+  /** 色块图：方案的预览图或启动图，否则主题启动图；没有启动插画的主题（默认主题、简约）画它的桌面图标。 */
   @Builder
   swatchArt(entry: ThemeListEntry) {
     if (this.swatchImage(entry)) {
@@ -926,7 +926,7 @@ struct ThemeSettingsPage {
         .draggable(false)
     } else {
       Stack() {
-        Image($r('app.media.icon'))
+        Image(entry.customSchemeId ? $r('app.media.icon') : AppIconManager.optionForTheme(entry.theme.id).preview)
           .width('46%')
           .aspectRatio(1)
           .objectFit(ImageFit.Contain)
@@ -3006,8 +3006,9 @@ struct ThemeSettingsPage {
       // 默认沿用当前排版，不让调好的字号和页眉页脚在换主题时意外丢失。
       this.applyDialogApplyLayout = false;
     }
-    // 主题带封面时默认勾选“应用主题封面”，不再沿用上次的选择；默认主题例外，默认保留书的原封面。
-    this.applyDialogApplyCover = this.applyDialogHasCover && theme.id !== ThemeIds.PLAIN_DEFAULT;
+    // 主题带封面时默认勾选“应用主题封面”，不再沿用上次的选择；默认主题和简约例外，默认保留书的原封面。
+    this.applyDialogApplyCover = this.applyDialogHasCover && theme.id !== ThemeIds.PLAIN_DEFAULT &&
+      theme.id !== ThemeIds.MINIMAL;
     // 主题边框同样默认勾选，默认主题例外；两项可分开关，比如保留原封面只套边框。
     this.applyDialogApplyFrame = this.applyDialogHasFrame && theme.id !== ThemeIds.PLAIN_DEFAULT;
     // 桌面图标默认不随主题更换，由用户主动打开。
@@ -4103,7 +4104,9 @@ struct ThemeSettingsPage {
   }
 
   canEditStartupText(theme: ThemePack): boolean {
-    return theme.id !== ThemeIds.PLAIN_DEFAULT && theme.id !== ThemeIds.CUSTOM && this.hasThemeAccess(theme.id);
+    // 走系统启动页的主题（默认主题、简约）没有启动封面，也就没有文案可改。
+    return theme.startup.styleId !== ThemeIds.PLAIN_DEFAULT && theme.id !== ThemeIds.CUSTOM &&
+      this.hasThemeAccess(theme.id);
   }
 
   swatchImage(entry: ThemeListEntry): ResourceStr | null {

@@ -606,7 +606,7 @@ export struct CarExplorePage {
     Text(label)
       .fontSize(17 * this.uiScale)
       .fontWeight(FontWeight.Medium)
-      .fontColor(primary() ? '#FFFFFF' : this.primaryTextColor())
+      .fontColor(primary() ? ThemeRuntime.onFillColor(this.accentColor()) : this.primaryTextColor())
       .height(52 * this.uiScale)
       .padding({ left: 28 * this.uiScale, right: 28 * this.uiScale })
       .borderRadius(26 * this.uiScale)
@@ -622,7 +622,7 @@ export struct CarExplorePage {
         Stack() {
           Text((book.name || '书').substring(0, 1))
             .fontSize(30 * this.uiScale)
-            .fontColor(this.showResultCover ? this.subTextColor() : '#FFFFFF')
+            .fontColor(this.showResultCover ? this.subTextColor() : ThemeRuntime.onFillColor(this.accentColor()))
           if (this.showResultCover) {
             BookCover({
               bookUrl: book.bookUrl,

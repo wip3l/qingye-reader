@@ -195,7 +195,7 @@ struct ShelfCustomOrnamentEditPage {
     Text(this.saving ? '正在保存…' : '保存')
       .fontSize(AppFontSize.BODY)
       .fontWeight(FontWeight.Medium)
-      .fontColor('#FFFFFF')
+      .fontColor(ThemeRuntime.onFillColor(ThemeRuntime.accentColor(this.appDarkMode)))
       .textAlign(TextAlign.Center)
       .width('calc(100% - 24vp)')
       .height(46)

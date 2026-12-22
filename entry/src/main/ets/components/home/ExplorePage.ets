@@ -3298,7 +3298,7 @@ export struct ExplorePage {
         Stack() {
           Text((book.name || '书').substring(0, 1))
             .fontSize(AppFontSize.HEADLINE)
-            .fontColor(this.searchExploreShowResultCover ? this.secondaryTextColor() : '#FFFFFF')
+            .fontColor(this.searchExploreShowResultCover ? this.secondaryTextColor() : ThemeRuntime.onFillColor(this.accentColor()))
           if (this.searchExploreShowResultCover) {
             BookCover({
               bookUrl: book.bookUrl,

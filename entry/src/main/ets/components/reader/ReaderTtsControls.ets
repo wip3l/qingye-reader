@@ -67,7 +67,7 @@ export struct ReaderTtsCapsule {
           Circle().width(30).height(30).fill(this.accentColor)
           SymbolGlyph($r('sys.symbol.speaker_wave_3'))
             .fontSize(15)
-            .fontColor(['#FFFFFF'])
+            .fontColor([ThemeRuntime.onFillColor(this.accentColor)])
         }
 
         Column({ space: 1 }) {
