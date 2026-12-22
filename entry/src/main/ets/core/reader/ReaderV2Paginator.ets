@@ -29,7 +29,9 @@ import { ReaderV2ChapterHeadLayout, ReaderV2ChapterHeadMetrics } from './ReaderV
 
 class ReaderV2MeasuredBlock {
   block: ReaderV2Block;
-  paragraph: graphicsText.Paragraph;
+  /** ArkTS 排出的段落；原生量的块（native 不为 null）没有，片段要用时再按同样的输入建。 */
+  paragraph: graphicsText.Paragraph | null;
+  native: ReaderV2MeasuredLines | null;
   lineCount: number;
   /** The paragraph covers block.text[sliceStart, sliceEnd); line indices are relative to sliceStart. */
   sliceStart: number = 0;
@@ -41,19 +43,26 @@ class ReaderV2MeasuredBlock {
   stretchPx: number = 0;
   private lines: Map<number, graphicsText.LineMetrics> = new Map<number, graphicsText.LineMetrics>();
 
-  constructor(block: ReaderV2Block, paragraph: graphicsText.Paragraph) {
+  constructor(block: ReaderV2Block, paragraph: graphicsText.Paragraph | null,
+    native: ReaderV2MeasuredLines | null = null) {
     this.block = block;
     this.paragraph = paragraph;
-    this.lineCount = paragraph.getLineCount();
+    this.native = native;
+    this.lineCount = native ? native.lines.length : (paragraph ? paragraph.getLineCount() : 0);
     this.sliceEnd = block.text.length;
   }
 
   line(index: number): graphicsText.LineMetrics {
+    if (this.native) {
+      const line = index >= 0 && index < this.native.lines.length ? this.native.lines[index] : undefined;
+      if (!line) throw new Error(`Missing native line metrics at ${index}`);
+      return line;
+    }
     const cached = this.lines.get(index);
     if (cached) return cached;
-    const startedAt = Date.now();
-    const metric = this.paragraph.getLineMetrics(index);
-    ReaderV2Paginator.onWorkMeasured?.('line-metrics', Date.now() - startedAt);
+    const startedAt = ReaderV2Paginator.mark();
+    const metric = this.paragraph!.getLineMetrics(index);
+    ReaderV2Paginator.measured('line-metrics', startedAt);
     if (!metric) throw new Error(`Missing native line metrics at ${index}`);
     this.lines.set(index, metric);
     return metric;
@@ -123,6 +132,91 @@ class ReaderV2TailSpacing {
 
   key(): string {
     return `tail${this.start}_${this.end}_${Math.round(this.extraPx * 100)}`;
+  }
+}
+
+/**
+ * 原生排版量出的一段（ReaderV2Paginator.lineEngine）：与 ArkTS getLineMetrics 同形的行度量，加上每行字形墨迹的
+ * 上下沿（getRectsForRange TIGHT/TIGHT 的并集，没要或没有墨迹时为 NaN）。
+ */
+export class ReaderV2MeasuredLines {
+  lines: graphicsText.LineMetrics[] = [];
+  inkTops: number[] = [];
+  inkBottoms: number[] = [];
+}
+
+/** 分页器量段落用的原生排版（宿主 ReaderV2NativeLayout 实现）：与 ArkTS 同一个文字引擎，在后台线程排。 */
+export interface ReaderV2LineEngine {
+  /** 实验室开关开着、本机支持时为 true；每排一份文档开头问一次。 */
+  enabled(): boolean;
+  /** 按 specs 排版并返回每段的行度量；wantInk 时同时给出每行墨迹上下沿。失败时 reject。 */
+  measure(specs: ReaderV2ParagraphSpec[], wantInk: boolean): Promise<ReaderV2MeasuredLines[]>;
+}
+
+class ReaderV2LineRequest {
+  blockIndex: number;
+  stretchPx: number;
+
+  constructor(blockIndex: number, stretchPx: number) {
+    this.blockIndex = blockIndex;
+    this.stretchPx = stretchPx;
+  }
+}
+
+/** 原生分页的一页还缺量好的段落：preparePageAsync 交给原生量完再从页首重来。 */
+class ReaderV2PendingLines extends Error {
+  requests: ReaderV2LineRequest[];
+
+  constructor(requests: ReaderV2LineRequest[]) {
+    super('pending native line metrics');
+    this.requests = requests;
+  }
+}
+
+/** 原生分页的一步用完了时间预算：让出主线程，再从页首接着排（已建好的片段照用，见 ReaderV2NativeSlice）。 */
+class ReaderV2PendingSlice extends Error {
+  constructor() {
+    super('native page step out of budget');
+  }
+}
+
+/** 一页里已经建好的片段。点按区域和段评气泡是片段建好后才追加的，连同一起存，沿用时不再追加一遍。 */
+class ReaderV2BuiltFragment {
+  fragment: ReaderV2PageFragment;
+  actions: ReaderV2ActionHitArea[];
+
+  constructor(fragment: ReaderV2PageFragment, actions: ReaderV2ActionHitArea[]) {
+    this.fragment = fragment;
+    this.actions = actions;
+  }
+}
+
+/** 试排定下的断页结果：行距份额、要不要页底对齐、页尾那一段按不加份额量出的行。 */
+class ReaderV2NativePlan {
+  stretch: number = 0;
+  alignBottom: boolean = false;
+  endMeasured: ReaderV2MeasuredBlock | null = null;
+}
+
+/** 原生分页把一页拆成几步排：跨步保留断页结果和已建好的片段，只在这一页的事务里有效。 */
+class ReaderV2NativeSlice {
+  plan: ReaderV2NativePlan | null = null;
+  built: Map<string, ReaderV2BuiltFragment> = new Map<string, ReaderV2BuiltFragment>();
+  private deadline: number = 0;
+  private progressed: boolean = false;
+
+  begin(budgetMs: number): void {
+    this.deadline = Date.now() + budgetMs;
+    this.progressed = false;
+  }
+
+  progress(): void {
+    this.progressed = true;
+  }
+
+  /** 每步至少做成一件事才让出，预算再小也排得完。 */
+  yieldIfSpent(): void {
+    if (this.progressed && Date.now() >= this.deadline) throw new ReaderV2PendingSlice();
   }
 }
 
@@ -255,6 +349,19 @@ class ReaderV2ParagraphCache {
   }
 }
 
+/**
+ * buildParagraph 交给文字引擎的全部输入：段落样式、逐段的文字范围（块内下标）与样式、排版宽度。
+ * 原生排版（ReaderV2NativeLayout）按同一份输入排，两边断行才会一致。
+ */
+export class ReaderV2ParagraphSpec {
+  text: string = '';
+  paragraphStyle: graphicsText.ParagraphStyle = {};
+  runStarts: number[] = [];
+  runEnds: number[] = [];
+  runStyles: graphicsText.TextStyle[] = [];
+  layoutWidth: number = 1;
+}
+
 /** Retains the page cursor and native paragraphs across asynchronous layout transactions. */
 export class ReaderV2PaginationSession {
   document: ReaderV2Document;
@@ -286,6 +393,19 @@ export class ReaderV2PaginationSession {
   lineStretchPx: number = 0;
   /** 书封扉页已排出（翻页模式是单独一页，滚动阅读是第一页顶上的一屏）。 */
   frontDone: boolean = false;
+  /**
+   * 原生分页（实验室“原生排版”）：原生量好的段落，键见 ReaderV2Paginator.lineKey；null 时照原来用 ArkTS 段落量。
+   * 只由 preparePageAsync 打开。
+   */
+  nativeLines: Map<string, ReaderV2MeasuredLines> | null = null;
+  /** 原生量段用的段落参数（行距份额为 0），按块下标；会话的文档、配置与宽度都不变，可以一直沿用。 */
+  nativeSpecs: Map<number, ReaderV2ParagraphSpec> = new Map<number, ReaderV2ParagraphSpec>();
+  /** 原生量段失败过：这份文档之后都走原来的方式。 */
+  nativeFailed: boolean = false;
+  /** 原生分页的试排：只定断页、不建片段的显示内容（见 layoutPageAlignedNative）。 */
+  dryRun: boolean = false;
+  /** 原生分页正在分步排的那一页；null 时一步排完。 */
+  nativeSlice: ReaderV2NativeSlice | null = null;
   private blockStyles: ReaderV2SpanStyleRange[] = [];
   private blockStylesIndex: number = -1;
 
@@ -325,6 +445,22 @@ export class ReaderV2PaginationSession {
 export class ReaderV2Paginator {
   /** Optional benchmark probe; inactive during ordinary reading. Durations are synchronous CPU sections. */
   static onWorkMeasured: ((stage: string, elapsedMs: number) => void) | null = null;
+
+  /** 开始计一段：没装探针时返回 0、不读时钟。 */
+  static mark(): number {
+    return ReaderV2Paginator.onWorkMeasured ? Date.now() : 0;
+  }
+
+  static measured(stage: string, startedAt: number): void {
+    ReaderV2Paginator.onWorkMeasured?.(stage, Date.now() - startedAt);
+  }
+
+  /** 原生排版；null 或 enabled() 为 false 时分页照原来的方式（ArkTS 段落、异步排版等回调）。 */
+  static lineEngine: ReaderV2LineEngine | null = null;
+  /** 调试用：原生分页每排出一页调用一次（影子比对，见 ReaderV2NativeLayout）。 */
+  static onNativePage: ((session: ReaderV2PaginationSession, page: ReaderV2PageLayout) => void) | null = null;
+  /** 原生一次量多少字：开书第一页要等它，太多等得久，太少来回次数多。 */
+  private static readonly NATIVE_CHUNK_CHARS: number = 6000;
   /** Measures a plain selectable surface with the same native paragraph engine as pagination. */
   static glyphPositionForPlainText(text: string, snapshot: ReaderV2LayoutSnapshot,
     width: number, x: number, y: number): number {
@@ -364,7 +500,8 @@ export class ReaderV2Paginator {
 
   static start(document: ReaderV2Document, snapshot: ReaderV2LayoutSnapshot,
     regexStyles: ReaderV2SpanStyleRange[] = []): ReaderV2PaginationSession {
-    return new ReaderV2PaginationSession(document, snapshot, regexStyles);
+    const session = new ReaderV2PaginationSession(document, snapshot, regexStyles);
+    return session;
   }
 
   static async layoutContinuousAsync(document: ReaderV2Document, snapshot: ReaderV2LayoutSnapshot,
@@ -406,6 +543,13 @@ export class ReaderV2Paginator {
   private static async preparePageAsync(session: ReaderV2PaginationSession,
     isCurrent: () => boolean, beforeWork: (() => Promise<void>) | null, syncLayout: boolean): Promise<number> {
     if (session.cancelled || session.pageSet.complete || !isCurrent()) return 0;
+    if (session.nativeLines === null && !session.nativeFailed && !session.continuous &&
+      ReaderV2Paginator.lineEngine?.enabled()) {
+      session.nativeLines = new Map<string, ReaderV2MeasuredLines>();
+    }
+    if (session.nativeLines !== null) {
+      return ReaderV2Paginator.prepareNativePageAsync(session, isCurrent, beforeWork, syncLayout);
+    }
     const blockIndex = session.blockIndex;
     const lineIndex = session.lineIndex;
     const pageIndex = session.pageIndex;
@@ -427,13 +571,13 @@ export class ReaderV2Paginator {
           if (session.cancelled || !isCurrent()) break;
         }
         restore();
-        const workStartedAt = Date.now();
+        const workStartedAt = ReaderV2Paginator.mark();
         try {
           const appended = ReaderV2Paginator.appendPages(session, 1);
-          ReaderV2Paginator.onWorkMeasured?.('page', Date.now() - workStartedAt);
+          ReaderV2Paginator.measured('page', workStartedAt);
           return appended;
         } catch (error) {
-          ReaderV2Paginator.onWorkMeasured?.('page', Date.now() - workStartedAt);
+          ReaderV2Paginator.measured('page', workStartedAt);
           restore();
           if (!(error instanceof ReaderV2PendingLayout)) throw error as Error;
           const pending = error as ReaderV2PendingLayout;
@@ -447,6 +591,163 @@ export class ReaderV2Paginator {
       session.paragraphCache = null;
       cache.clear();
     }
+  }
+
+  /**
+   * 原生分页的一页：段落由原生在后台量好（ReaderV2PendingLines 时等它量完、从页首重来），断页按量出的数字一次定下，
+   * 显示用的段落与片段每页只建一遍（layoutPageAlignedNative）。排出的页与原来的方式逐页相同。
+   * 原生量段失败时这份文档改回原来的方式接着排。
+   */
+  private static async prepareNativePageAsync(session: ReaderV2PaginationSession,
+    isCurrent: () => boolean, beforeWork: (() => Promise<void>) | null, syncLayout: boolean): Promise<number> {
+    const blockIndex = session.blockIndex;
+    const lineIndex = session.lineIndex;
+    const pageIndex = session.pageIndex;
+    const measuredBlock = session.measuredBlock;
+    const dropPart = session.dropPart;
+    // 显示用的段落、首字装饰、单独成页的标题仍是 ArkTS 段落，都当场排：一页只建一遍，不再等回调重来。
+    const cache = new ReaderV2ParagraphCache(true);
+    // 没有让出点（beforeWork）时拆步没有意义，一步排完。
+    const slice = beforeWork ? new ReaderV2NativeSlice() : null;
+    const restore = (): void => {
+      session.blockIndex = blockIndex;
+      session.lineIndex = lineIndex;
+      session.pageIndex = pageIndex;
+      session.measuredBlock = measuredBlock;
+      session.dropPart = dropPart;
+      session.dryRun = false;
+      session.lineStretchPx = 0;
+    };
+    try {
+      while (!session.cancelled && isCurrent()) {
+        if (beforeWork) {
+          await beforeWork();
+          if (session.cancelled || !isCurrent()) break;
+        }
+        restore();
+        session.paragraphCache = cache;
+        session.nativeSlice = slice;
+        slice?.begin(ReaderV2Paginator.nativeStepMs);
+        const workStartedAt = ReaderV2Paginator.mark();
+        let requests: ReaderV2LineRequest[] = [];
+        try {
+          const appended = ReaderV2Paginator.appendPages(session, 1);
+          ReaderV2Paginator.measured('page', workStartedAt);
+          if (appended > 0) {
+            ReaderV2Paginator.onNativePage?.(session, session.pageSet.pages[session.pageSet.pages.length - 1]);
+          }
+          return appended;
+        } catch (error) {
+          ReaderV2Paginator.measured('page', workStartedAt);
+          restore();
+          if (error instanceof ReaderV2PendingSlice) continue;
+          if (!(error instanceof ReaderV2PendingLines)) throw error as Error;
+          requests = (error as ReaderV2PendingLines).requests;
+        } finally {
+          session.paragraphCache = null;
+          session.nativeSlice = null;
+        }
+        try {
+          await ReaderV2Paginator.measureNative(session, requests, beforeWork);
+        } catch (error) {
+          console.warn(`原生排版失败，这一章改回原来的分页：${(error as Error)?.message ?? error}`);
+          session.nativeLines = null;
+          session.nativeFailed = true;
+          return ReaderV2Paginator.preparePageAsync(session, isCurrent, beforeWork, syncLayout);
+        }
+      }
+      restore();
+      return 0;
+    } finally {
+      session.paragraphCache = null;
+      cache.clear();
+    }
+  }
+
+  /** 原生分页一步的时间预算：动画中每次让出等到的空闲是 5 毫秒（ReadBook 的 READER_PAGINATION_MOTION_IDLE_MS）。 */
+  static nativeStepMs: number = 4;
+
+  static lineKey(blockIndex: number, stretchPx: number): string {
+    return `${blockIndex}|${stretchPx}`;
+  }
+
+  /** 交给原生量 requests 里还没量过的块（整块、会话宽度），结果按 lineKey 存进会话。 */
+  private static async measureNative(session: ReaderV2PaginationSession,
+    requests: ReaderV2LineRequest[], beforeWork: (() => Promise<void>) | null): Promise<void> {
+    const engine = ReaderV2Paginator.lineEngine;
+    const store = session.nativeLines;
+    if (!engine || !store) throw new Error('native layout unavailable');
+    // 准备一整批段落参数要好几毫秒：和刚才那步排版分开，中途也按预算让出。
+    if (beforeWork) await beforeWork();
+    let deadline = Date.now() + ReaderV2Paginator.nativeStepMs;
+    const specs: ReaderV2ParagraphSpec[] = [];
+    const keys: string[] = [];
+    for (const request of requests) {
+      if (beforeWork && specs.length > 0 && Date.now() >= deadline) {
+        await beforeWork();
+        deadline = Date.now() + ReaderV2Paginator.nativeStepMs;
+      }
+      const key = ReaderV2Paginator.lineKey(request.blockIndex, request.stretchPx);
+      if (store.has(key) || keys.indexOf(key) >= 0) continue;
+      const block = session.document.blocks[request.blockIndex];
+      let base = session.nativeSpecs.get(request.blockIndex);
+      if (!base) {
+        const blockEnd = block.displayStart + block.text.length;
+        const styles = session.regexStyles.length === 0 ? session.regexStyles :
+          session.regexStyles.filter((style: ReaderV2SpanStyleRange): boolean =>
+            style.end > block.displayStart && style.start < blockEnd);
+        base = ReaderV2Paginator.paragraphSpec(session.document, block, session.snapshot, styles, session.width,
+          0, block.text.length, 0);
+        session.nativeSpecs.set(request.blockIndex, base);
+      }
+      if (request.stretchPx === 0) {
+        specs.push(base);
+      } else {
+        // 页底对齐加了行距的版本：沿用这一段已经算好的分段与样式，只换段落样式。
+        const stretched = new ReaderV2ParagraphSpec();
+        stretched.text = base.text;
+        stretched.runStarts = base.runStarts;
+        stretched.runEnds = base.runEnds;
+        stretched.runStyles = base.runStyles;
+        stretched.layoutWidth = base.layoutWidth;
+        stretched.paragraphStyle = ReaderV2Paginator.paragraphStyleOf(block, session.snapshot,
+          base.paragraphStyle.textStyle as graphicsText.TextStyle, request.stretchPx);
+        specs.push(stretched);
+      }
+      keys.push(key);
+    }
+    if (specs.length === 0) return;
+    if (beforeWork) await beforeWork();
+    const snapshot = session.snapshot;
+    const wantInk = snapshot.commentsEnabled && (snapshot.commentCardStyle > 0 || snapshot.commentChapterCard);
+    const results = await engine.measure(specs, wantInk);
+    if (results.length !== specs.length) throw new Error(`native layout returned ${results.length}/${specs.length}`);
+    for (let index = 0; index < keys.length; index++) store.set(keys[index], results[index]);
+  }
+
+  /**
+   * 原生量段的请求：从 blockIndex 起按行距份额 stretchPx 量。份额为 0 时顺带量后面的块，凑够 NATIVE_CHUNK_CHARS 字，
+   * 这样一次往返能排好几页。图片块和空块不交给原生（见 measureCurrent）。
+   */
+  private static nativeRequests(session: ReaderV2PaginationSession, blockIndex: number,
+    stretchPx: number): ReaderV2LineRequest[] {
+    const requests: ReaderV2LineRequest[] = [new ReaderV2LineRequest(blockIndex, stretchPx)];
+    if (stretchPx !== 0) return requests;
+    const store = session.nativeLines;
+    let chars = session.document.blocks[blockIndex].text.length;
+    for (let index = blockIndex + 1; index < session.document.blocks.length &&
+      chars < ReaderV2Paginator.NATIVE_CHUNK_CHARS; index++) {
+      const block = session.document.blocks[index];
+      if (!ReaderV2Paginator.nativeMeasurable(block)) continue;
+      if (store && store.has(ReaderV2Paginator.lineKey(index, 0))) continue;
+      requests.push(new ReaderV2LineRequest(index, 0));
+      chars += block.text.length;
+    }
+    return requests;
+  }
+
+  private static nativeMeasurable(block: ReaderV2Block): boolean {
+    return !block.image && block.text.length > 0;
   }
 
   /**
@@ -522,6 +823,9 @@ export class ReaderV2Paginator {
       session.pageIndex, session.frontDone);
     const savedMeasured = session.measuredBlock;
     const cache = new ReaderV2ParagraphCache(syncLayout);
+    // 换配色重排沿用原来的方式（ArkTS 段落）：两边逐页相同，这里只排眼前几页。
+    const savedNative = session.nativeLines;
+    session.nativeLines = null;
     try {
       while (!session.cancelled && isCurrent()) {
         session.blockIndex = cursor.blockIndex;
@@ -563,6 +867,7 @@ export class ReaderV2Paginator {
       session.pageIndex = saved.pageIndex;
       session.frontDone = saved.frontDone;
       session.measuredBlock = savedMeasured;
+      session.nativeLines = savedNative;
       cache.clear();
     }
   }
@@ -643,6 +948,7 @@ export class ReaderV2Paginator {
    */
   private static layoutPageAligned(session: ReaderV2PaginationSession, column: ReaderV2Rect,
     columnIndex: number): ReaderV2PageDraft {
+    if (session.nativeLines) return ReaderV2Paginator.layoutPageAlignedNative(session, column, columnIndex);
     const startBlock = session.blockIndex;
     const startLine = session.lineIndex;
     const startPart = session.dropPart;
@@ -706,6 +1012,121 @@ export class ReaderV2Paginator {
     }
     ReaderV2Paginator.alignPageBottom(draft.page, draft.fragmentActionStarts, column.bottom - draft.y, snapshot);
     return draft;
+  }
+
+  /**
+   * 原生分页的 layoutPageAligned：判断与取舍和它逐条相同，但前面几遍都是试排（dryRun，只用原生量好的行度量
+   * 定断页），选定行距份额后才正式排一遍、建显示内容，最后同样做页底对齐的收尾。
+   */
+  private static layoutPageAlignedNative(session: ReaderV2PaginationSession, column: ReaderV2Rect,
+    columnIndex: number): ReaderV2PageDraft {
+    const startBlock = session.blockIndex;
+    const startLine = session.lineIndex;
+    const startPart = session.dropPart;
+    const startMeasured = session.measuredBlock;
+    const rewind = (): void => {
+      session.blockIndex = startBlock;
+      session.lineIndex = startLine;
+      session.dropPart = startPart;
+      session.measuredBlock = startMeasured;
+    };
+    const snapshot = session.snapshot;
+    const slice = session.nativeSlice;
+    const plan = slice?.plan ?? ReaderV2Paginator.planPageNative(session, column, columnIndex, rewind);
+    rewind();
+    const stretch = plan.stretch;
+    const endMeasured = plan.endMeasured;
+    if (slice && !slice.plan) {
+      slice.plan = plan;
+      slice.progress();
+      slice.yieldIfSpent();
+    }
+    session.lineStretchPx = stretch;
+    let draft: ReaderV2PageDraft;
+    try {
+      draft = ReaderV2Paginator.layoutPage(session, column, columnIndex);
+    } finally {
+      session.lineStretchPx = 0;
+    }
+    if (stretch !== 0) {
+      draft.page.lineStretchPx = stretch;
+      // 同 layoutPageAligned：下一页按不加份额的行距排，接着用第一遍量好的这一段。
+      if (session.measuredBlock && session.measuredBlock.stretchPx !== 0) {
+        session.measuredBlock = endMeasured && endMeasured.stretchPx === 0 &&
+          endMeasured.block === session.document.blocks[session.blockIndex] ? endMeasured : null;
+      }
+    }
+    if (plan.alignBottom) {
+      ReaderV2Paginator.alignPageBottom(draft.page, draft.fragmentActionStarts, column.bottom - draft.y, snapshot);
+    }
+    return draft;
+  }
+
+  /** 试排：定下这一页从哪断、要不要页底对齐、行距加多少。只读量好的行，不建显示内容。 */
+  private static planPageNative(session: ReaderV2PaginationSession, column: ReaderV2Rect, columnIndex: number,
+    rewind: () => void): ReaderV2NativePlan {
+    const snapshot = session.snapshot;
+    const startBlock = session.blockIndex;
+    const plan = new ReaderV2NativePlan();
+    session.dryRun = true;
+    try {
+      const draft = ReaderV2Paginator.layoutPage(session, column, columnIndex);
+      plan.endMeasured = session.measuredBlock;
+      const leftover = column.bottom - draft.y;
+      if (draft.hasContent && !session.continuous && !draft.titlePageBoundary &&
+        session.blockIndex < session.document.blocks.length && leftover > 0.5 &&
+        leftover <= (snapshot.fontSizePx + snapshot.lineSpacingPx) * 2) {
+        plan.alignBottom = true;
+        const paragraphGaps = ReaderV2Paginator.alignableGaps(draft.page);
+        const hasDropCap = draft.page.fragments.some((fragment: ReaderV2PageFragment): boolean =>
+          fragment.dropCapBoxPx > 0 || fragment.blockContinuation);
+        if (draft.lineGaps > 0 && !hasDropCap && leftover > Math.max(2, paragraphGaps) &&
+          !ReaderV2Paginator.splitsLongBlock(session, draft.page)) {
+          const endBlock = session.blockIndex;
+          const endLine = session.lineIndex;
+          const endPart = session.dropPart;
+          const exact = (leftover - 0.5) / draft.lineGaps;
+          const candidates: number[] = [exact];
+          if (Math.floor(exact) >= 1 && Math.floor(exact) < exact) candidates.push(Math.floor(exact));
+          ReaderV2Paginator.requireStretched(session, startBlock, endBlock, candidates);
+          for (const candidate of candidates) {
+            rewind();
+            session.lineStretchPx = candidate;
+            const retry = ReaderV2Paginator.layoutPage(session, column, columnIndex);
+            if (retry.hasContent && session.blockIndex === endBlock && session.lineIndex === endLine &&
+              session.dropPart === endPart && retry.y <= column.bottom + 0.01 &&
+              retry.page.displayEnd === draft.page.displayEnd) {
+              plan.stretch = candidate;
+              break;
+            }
+          }
+        }
+      }
+    } finally {
+      session.dryRun = false;
+      session.lineStretchPx = 0;
+    }
+    return plan;
+  }
+
+  /** 页底对齐要试的行距份额：这一页涉及的正文块还没按这些份额量过的，一次交给原生量（抛 ReaderV2PendingLines）。 */
+  private static requireStretched(session: ReaderV2PaginationSession, startBlock: number, endBlock: number,
+    candidates: number[]): void {
+    const store = session.nativeLines;
+    if (!store) return;
+    const requests: ReaderV2LineRequest[] = [];
+    // 试排在放不下的那一块上量过才停，所以多带后面一块。
+    const last = Math.min(session.document.blocks.length - 1, endBlock + 1);
+    for (let index = startBlock; index <= last; index++) {
+      const block = session.document.blocks[index];
+      if (block.title || !ReaderV2Paginator.nativeMeasurable(block)) continue;
+      for (const candidate of candidates) {
+        if (!store.has(ReaderV2Paginator.lineKey(index, candidate))) {
+          requests.push(new ReaderV2LineRequest(index, candidate));
+        }
+      }
+    }
+    if (requests.length > 0) throw new ReaderV2PendingLines(requests);
   }
 
   /**
@@ -1052,10 +1473,16 @@ export class ReaderV2Paginator {
           session.lineIndex = fragmentFirstLine + 1;
         }
 
-        const fragment = ReaderV2Paginator.createFragment(session.document, current, session.blockIndex,
-          fragmentFirstLine, fragmentLastLine, column.left, y, paragraphLineTop, fragmentBottom,
+        // 试排时段末挂热评卡的那一段照常建：卡片尖角要指向这一段里段评气泡的位置，尖角也算在卡片高度里。
+        const slice = session.dryRun ? null : session.nativeSlice;
+        const builtKey = slice ? `${session.blockIndex}|${session.dropPart}|${fragmentFirstLine}|` +
+          `${fragmentLastLine}|${current.stretchPx}|${y}` : '';
+        const built = slice?.built.get(builtKey);
+        if (!built) slice?.yieldIfSpent();
+        const fragment = built ? built.fragment : ReaderV2Paginator.createFragment(session.document, current,
+          session.blockIndex, fragmentFirstLine, fragmentLastLine, column.left, y, paragraphLineTop, fragmentBottom,
           session.snapshot, session.currentBlockStyles(), session.width, session.paragraphCache,
-          current.stretchPx);
+          current.stretchPx, session.dryRun && !(cardsEnabled && !!current.block.trailingCard));
         if (!current.block.title) draft.lineGaps += fragmentLastLine - fragmentFirstLine + (joinsText ? 1 : 0);
         const previous = session.blockIndex > 0 ? session.document.blocks[session.blockIndex - 1] : null;
         fragment.fixedGapBefore = startsNewBlock && hasContent &&
@@ -1070,10 +1497,19 @@ export class ReaderV2Paginator {
           fragment.blockContinuation = true;
           fragment.fixedGapBefore = true;
         }
-        fragmentActionStarts.push(page.actions.length);
+        const actionStart = page.actions.length;
+        fragmentActionStarts.push(actionStart);
         page.fragments.push(fragment);
-        ReaderV2Paginator.appendActionAreas(page, fragment, session.document.actions, session.snapshot,
-          session.paragraphCache);
+        if (built) {
+          for (const action of built.actions) page.actions.push(action);
+        } else {
+          ReaderV2Paginator.appendActionAreas(page, fragment, session.document.actions, session.snapshot,
+            session.paragraphCache);
+          if (slice) {
+            slice.built.set(builtKey, new ReaderV2BuiltFragment(fragment, page.actions.slice(actionStart)));
+            slice.progress();
+          }
+        }
         if (!hasContent) page.displayStart = fragment.displayStart;
         page.displayEnd = fragment.displayEnd;
         hasContent = true;
@@ -1405,25 +1841,56 @@ export class ReaderV2Paginator {
       const ready = paragraphCache.ready.get(cacheKey);
       if (ready) return ready;
     }
-    const startedAt = Date.now();
-    const baseStyle = ReaderV2Paginator.baseTextStyle(block, snapshot);
-    const paragraphStyle: graphicsText.ParagraphStyle = {
-      textStyle: baseStyle,
+    const startedAt = ReaderV2Paginator.mark();
+    const spec = ReaderV2Paginator.paragraphSpec(document, block, snapshot, regexStyles, width, sliceStart, sliceEnd,
+      stretchPx, tail);
+    const builder = new graphicsText.ParagraphBuilder(spec.paragraphStyle,
+      graphicsText.FontCollection.getGlobalInstance());
+    for (let index = 0; index < spec.runStyles.length; index++) {
+      const style = spec.runStyles[index];
+      builder.pushStyle(outlineOnly ? ReaderFontStroke.outlineStyle(style) : style);
+      builder.addText(block.text.substring(spec.runStarts[index], spec.runEnds[index]));
+      builder.popStyle();
+    }
+    const paragraph = builder.build();
+    ReaderV2Paginator.measured('paragraph-build', startedAt);
+    const layoutWidth = spec.layoutWidth;
+    if (paragraphCache && !paragraphCache.sync) throw new ReaderV2PendingLayout(cacheKey, paragraph, layoutWidth);
+    paragraph.layoutSync(layoutWidth);
+    paragraphCache?.ready.set(cacheKey, paragraph);
+    return paragraph;
+  }
+
+  /** 一个块（或其中一截）交给文字引擎的输入；buildParagraph 与原生排版共用，见 ReaderV2ParagraphSpec。 */
+  /** 行距份额只改段落样式的行距（标题不加份额），分段与每段样式都不变。 */
+  private static paragraphStyleOf(block: ReaderV2Block, snapshot: ReaderV2LayoutSnapshot,
+    textStyle: graphicsText.TextStyle, stretchPx: number): graphicsText.ParagraphStyle {
+    return {
+      textStyle: textStyle,
       align: block.title ? ReaderV2Paginator.titleTextAlign(snapshot.titleAlignment) :
         ReaderV2Paginator.textAlign(snapshot.textAlign),
       textDirection: graphicsText.TextDirection.LTR,
       wordBreak: graphicsText.WordBreak.BREAK_WORD,
       breakStrategy: graphicsText.BreakStrategy.GREEDY,
       trailingSpaceOptimized: true,
-      lineSpacing: block.title ? snapshot.titleLineGapPx : snapshot.lineSpacingPx + stretch,
+      lineSpacing: block.title ? snapshot.titleLineGapPx : snapshot.lineSpacingPx + stretchPx,
       // A paragraph is painted independently for every source block. With font padding disabled, glyph ink from
       // some CJK families can extend above the first logical line box and be clipped by Paragraph itself. Later
       // lines appear intact because their preceding line spacing provides bleed room. Include the native font
       // padding so the first-row ink is part of the measured paragraph; pagination consumes the same metrics.
       includeFontPadding: true
     };
-    const builder = new graphicsText.ParagraphBuilder(paragraphStyle,
-      graphicsText.FontCollection.getGlobalInstance());
+  }
+
+  static paragraphSpec(document: ReaderV2Document, block: ReaderV2Block,
+    snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[], width: number,
+    sliceStart: number, sliceEnd: number, stretchPx: number = 0,
+    tail: ReaderV2TailSpacing | null = null): ReaderV2ParagraphSpec {
+    const paragraphStyle = ReaderV2Paginator.paragraphStyleOf(block, snapshot,
+      ReaderV2Paginator.baseTextStyle(block, snapshot), stretchPx);
+    const spec = new ReaderV2ParagraphSpec();
+    spec.text = block.text;
+    spec.paragraphStyle = paragraphStyle;
     const safeStart = Math.max(0, Math.min(block.text.length, sliceStart));
     const safeEnd = Math.max(safeStart, Math.min(block.text.length, sliceEnd));
     const boundaries = ReaderV2Paginator.withTailBoundaries(ReaderV2Paginator.styleBoundaries(document, block,
@@ -1435,18 +1902,13 @@ export class ReaderV2Paginator {
       const absoluteStart = block.displayStart + start;
       const style = ReaderV2Paginator.styleAt(document, block, absoluteStart, snapshot, regexStyles);
       ReaderV2Paginator.applyTailSpacing(style, document, block, start, end, tail);
-      builder.pushStyle(outlineOnly ? ReaderFontStroke.outlineStyle(style) : style);
-      builder.addText(block.text.substring(start, end));
-      builder.popStyle();
+      spec.runStarts.push(start);
+      spec.runEnds.push(end);
+      spec.runStyles.push(style);
     }
-    const paragraph = builder.build();
-    ReaderV2Paginator.onWorkMeasured?.('paragraph-build', Date.now() - startedAt);
-    const layoutWidth = Math.max(1, width - ReaderV2Paginator.titleLeadReserve(document, block, snapshot, width) -
+    spec.layoutWidth = Math.max(1, width - ReaderV2Paginator.titleLeadReserve(document, block, snapshot, width) -
       ReaderV2Paginator.titleDecorationInset(block, regexStyles, width) * 2);
-    if (paragraphCache && !paragraphCache.sync) throw new ReaderV2PendingLayout(cacheKey, paragraph, layoutWidth);
-    paragraph.layoutSync(layoutWidth);
-    paragraphCache?.ready.set(cacheKey, paragraph);
-    return paragraph;
+    return spec;
   }
 
   /** The paragraph to lay lines out from at the session cursor: the whole block, or one slice of the drop-cap paragraph. */
@@ -1455,6 +1917,14 @@ export class ReaderV2Paginator {
     const plan = ReaderV2Paginator.dropCapPlan(session);
     if (!plan) {
       session.dropPart = 0;
+      if (session.nativeLines && ReaderV2Paginator.nativeMeasurable(block)) {
+        const stretch = ReaderV2Paginator.blockStretch(block, session);
+        const lines = session.nativeLines.get(ReaderV2Paginator.lineKey(session.blockIndex, stretch));
+        if (!lines) throw new ReaderV2PendingLines(ReaderV2Paginator.nativeRequests(session, session.blockIndex, stretch));
+        const measured = new ReaderV2MeasuredBlock(block, null, lines);
+        measured.stretchPx = stretch;
+        return measured;
+      }
       return ReaderV2Paginator.measureBlock(session.document, block, session.snapshot, session.currentBlockStyles(),
         session.width, session.paragraphCache, session.lineStretchPx);
     }
@@ -1529,7 +1999,7 @@ export class ReaderV2Paginator {
     const font = snapshot.fontSizePx;
     // 方框的上下边取第一行文字实际占的范围（和朗读高亮、选区用的是同一个范围），再各收进一点贴近字面。
     // 行距不为零时行度量里的基线不能直接当字的位置用，按它算方框会整体偏低。
-    const inkRects = full.paragraph.getRectsForRange({ start: capStart, end: bodyStart },
+    const inkRects = full.paragraph!.getRectsForRange({ start: capStart, end: bodyStart },
       graphicsText.RectWidthStyle.TIGHT, graphicsText.RectHeightStyle.TIGHT);
     if (inkRects.length === 0) return null;
     const inkTop = inkRects[0].rect.top - firstLine.topHeight;
@@ -1676,14 +2146,21 @@ export class ReaderV2Paginator {
   private static lineInk(measured: ReaderV2MeasuredBlock, lineIndex: number,
     snapshot: ReaderV2LayoutSnapshot): ReaderV2Rect | null {
     const line = measured.line(lineIndex);
-    const rects = measured.paragraph.getRectsForRange({ start: line.startIndex, end: line.endIndex },
-      graphicsText.RectWidthStyle.TIGHT, graphicsText.RectHeightStyle.TIGHT);
     let top = Number.MAX_VALUE;
     let bottom = -Number.MAX_VALUE;
-    for (const item of rects) {
-      if (item.rect.bottom <= item.rect.top) continue;
-      top = Math.min(top, item.rect.top);
-      bottom = Math.max(bottom, item.rect.bottom);
+    if (measured.native) {
+      // 原生量时已按同样的方式（TIGHT/TIGHT 的并集）算好。
+      top = measured.native.inkTops[lineIndex] ?? Number.NaN;
+      bottom = measured.native.inkBottoms[lineIndex] ?? Number.NaN;
+      if (Number.isNaN(top) || Number.isNaN(bottom)) return null;
+    } else {
+      const rects = measured.paragraph!.getRectsForRange({ start: line.startIndex, end: line.endIndex },
+        graphicsText.RectWidthStyle.TIGHT, graphicsText.RectHeightStyle.TIGHT);
+      for (const item of rects) {
+        if (item.rect.bottom <= item.rect.top) continue;
+        top = Math.min(top, item.rect.top);
+        bottom = Math.max(bottom, item.rect.bottom);
+      }
     }
     if (bottom <= top) return null;
     const inset = Math.max(0, (bottom - top - ReaderV2Paginator.blockFontSize(measured.block, snapshot)) / 2);
@@ -2049,7 +2526,9 @@ export class ReaderV2Paginator {
     lastLine: number, x: number, y: number, paragraphLineTop: number,
     paragraphLineBottom: number, snapshot: ReaderV2LayoutSnapshot,
     regexStyles: ReaderV2SpanStyleRange[], width: number,
-    paragraphCache: ReaderV2ParagraphCache | null = null, stretchPx: number = 0): ReaderV2PageFragment {
+    paragraphCache: ReaderV2ParagraphCache | null = null, stretchPx: number = 0,
+    dryRun: boolean = false): ReaderV2PageFragment {
+    const fragmentStartedAt = ReaderV2Paginator.mark();
     const first = current.line(firstLine);
     const last = current.line(lastLine);
     const fragment = new ReaderV2PageFragment();
@@ -2069,7 +2548,20 @@ export class ReaderV2Paginator {
     const layoutWidth = current.widthPx > 0 ? current.widthPx : width;
     const wholeBlock = firstLine === 0 && lastLine === current.lineCount - 1 &&
       first.startIndex === 0 && sliceEnd === current.sliceEnd;
-    const plain = wholeBlock ? current.paragraph :
+    if (dryRun) {
+      // 原生分页的试排只定断页：显示用的段落、选区、描边、装饰和点按区域等定下这一页后正式排时再建。
+      fragment.titleContinuation = current.block.title && current.block.titleSegment > 0;
+      fragment.paragraphY = y;
+      fragment.paragraphHeight = paragraphLineBottom - paragraphLineTop;
+      fragment.localStart = sliceStart;
+      fragment.localEnd = sliceEnd;
+      fragment.displayStart = current.block.displayStart + sliceStart;
+      fragment.displayEnd = current.block.displayStart + sliceEnd;
+      return fragment;
+    }
+    // 原生量的块没有 ArkTS 段落：按量它时的同一份输入建（会话宽度、整块、同样的行距份额），排出的行完全相同。
+    const plain = wholeBlock ? (current.paragraph ?? ReaderV2Paginator.buildParagraph(document, current.block,
+      snapshot, regexStyles, width, 0, current.block.text.length, false, paragraphCache, stretchPx)) :
       ReaderV2Paginator.buildParagraph(document, current.block, snapshot, regexStyles, layoutWidth,
         sliceStart, sliceEnd, false, paragraphCache, stretchPx);
     // 这一截之后同一段还有字（页尾那一截、首字旁那一截）：末行补上两端对齐。
@@ -2114,8 +2606,9 @@ export class ReaderV2Paginator {
     fragment.paragraphY = y;
     fragment.paragraphHeight = paragraphLineBottom - paragraphLineTop;
     const localCount = fragment.paragraph.getLineCount();
-    const firstLocal = wholeBlock ? current.line(0) : fragment.paragraph.getLineMetrics(0);
-    const lastLocal = wholeBlock ? current.line(current.lineCount - 1) :
+    const fromMeasured = wholeBlock && !current.native;
+    const firstLocal = fromMeasured ? current.line(0) : fragment.paragraph.getLineMetrics(0);
+    const lastLocal = fromMeasured ? current.line(current.lineCount - 1) :
       fragment.paragraph.getLineMetrics(Math.max(0, localCount - 1));
     const topInkBleedPx = firstLocal ? ReaderV2Paginator.lineTopInkGuard(firstLocal) : 1;
     const bottomInkBleedPx = lastLocal ? ReaderV2Paginator.lineBottomInkGuard(lastLocal) : 1;
@@ -2131,6 +2624,7 @@ export class ReaderV2Paginator {
       snapshot.viewport.right, snapshot, (offset: number): graphicsText.TextStyle =>
         ReaderV2Paginator.styleAt(document, current.block, offset, snapshot, regexStyles));
     if (!fragment.title) fragment.regexRanges = ReaderV2Paginator.regexRangesIn(fragment, regexStyles);
+    ReaderV2Paginator.measured('fragment', fragmentStartedAt);
     return fragment;
   }
 

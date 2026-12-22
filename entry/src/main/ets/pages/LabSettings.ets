@@ -14,9 +14,10 @@ import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
 import { ListFastParseStore } from '../utils/ListFastParseStore';
 import { FastRegexStore } from '../utils/FastRegexStore';
+import { NativeLayoutStore } from '../utils/NativeLayoutStore';
 
 /**
- * 我的 › 实验室：显示（墨水屏灰阶、车机布局预览）、原生加速（快速正则）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
+ * 我的 › 实验室：显示（墨水屏灰阶、车机布局预览）、原生加速（快速正则、原生排版）、兼容与诊断（只对网页解析的内容有意义，开关关闭时不显示）和浏览器看书。
  * 网页解析的开关在“我的 › 在线阅读”。
  */
 @Entry
@@ -36,6 +37,8 @@ struct LabSettingsPage {
   @State savingListFastParse: boolean = false;
   @StorageProp('labFastRegex') fastRegex: boolean = false;
   @State savingFastRegex: boolean = false;
+  @StorageProp('labNativeLayout') nativeLayout: boolean = false;
+  @State savingNativeLayout: boolean = false;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('lanReaderEnabled') lanReaderEnabled: boolean = false;
@@ -103,8 +106,15 @@ struct LabSettingsPage {
         title: '快速正则',
         description: '书源替换规则、阅读净化和正则字体改用更快的匹配方式，长章节和复杂规则不再卡顿。结果和原来不一样时，关闭即可恢复',
         isOn: this.fastRegex,
-        showDivider: false,
+        showDivider: true,
         onChange: (value: boolean) => { this.saveFastRegex(value); }
+      })
+      SettingSwitchRow({
+        title: '原生排版',
+        description: '翻页阅读时正文分页改用更快的排版方式，翻到下一章、跳转章节更流畅。分页和原来不一样时，关闭即可恢复',
+        isOn: this.nativeLayout,
+        showDivider: false,
+        onChange: (value: boolean) => { this.saveNativeLayout(value); }
       })
     }
     .width('calc(100% - 24vp)')
@@ -247,6 +257,18 @@ struct LabSettingsPage {
       HdsFeedback.showToast('快速正则设置保存失败，请重试');
     } finally {
       this.savingFastRegex = false;
+    }
+  }
+
+  private async saveNativeLayout(value: boolean): Promise<void> {
+    if (this.savingNativeLayout || value === this.nativeLayout) return;
+    this.savingNativeLayout = true;
+    try {
+      await NativeLayoutStore.save(this.getUIContext().getHostContext()!, value);
+    } catch (_) {
+      HdsFeedback.showToast('原生排版设置保存失败，请重试');
+    } finally {
+      this.savingNativeLayout = false;
     }
   }
 

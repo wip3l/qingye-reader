@@ -12,3 +12,14 @@ export const t2sConvert: (handle: number, text: string) => string;
 
 /** 在原生后台线程逐段繁→简（段与段之间不连词），返回同样顺序的结果。 */
 export const t2sConvertParts: (handle: number, parts: string[]) => Promise<string[]>;
+
+/** 段落排版接口在这台设备上齐全（API 23 起）时为空串，否则是缺少的原因。 */
+export const textLayoutUnavailableReason: () => string;
+
+/**
+ * 在原生后台线程排一批段落：与 ArkTS ParagraphBuilder 同一个文字引擎和全局字体集合。styles 是样式表，
+ * paragraphs 每项给文字、段落样式和逐段样式（runs：[起, 止, 样式下标] 的 Int32Array），wantInk 为真时量墨迹。
+ * 结果按段依次是 [行数, 段落高, 最长行宽, 每行 10 个数（起, 止, ascender, descender, 行高, 行宽, x, y,
+ * 墨迹上沿, 墨迹下沿；没要或没有墨迹时后两个为 NaN）…]。
+ */
+export const layoutParagraphs: (styles: Object[], paragraphs: Object[]) => Promise<Float64Array>;

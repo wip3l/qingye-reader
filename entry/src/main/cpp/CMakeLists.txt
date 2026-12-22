@@ -20,7 +20,8 @@ add_library(reader_native SHARED
     reader_native/napi_init.cpp
     reader_native/napi_util.cpp
     reader_native/night_image.cpp
-    reader_native/t2s_dictionary.cpp)
+    reader_native/t2s_dictionary.cpp
+    reader_native/text_layout.cpp)
 target_compile_features(reader_native PRIVATE cxx_std_17)
 target_compile_options(reader_native PRIVATE -O2 -ffp-contract=off -fvisibility=hidden -Wall -Wextra)
-target_link_libraries(reader_native PUBLIC libace_napi.z.so)
+target_link_libraries(reader_native PUBLIC libace_napi.z.so libnative_drawing.so)

@@ -80,6 +80,7 @@ import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
 import { ListFastParseStore } from '../utils/ListFastParseStore';
 import { FastRegexStore } from '../utils/FastRegexStore';
+import { NativeLayoutStore } from '../utils/NativeLayoutStore';
 import { ReaderRegexNative } from '../core/reader/ReaderRegexNative';
 import { AudioOfflineSettingsStore } from '../utils/AudioOfflineSettingsStore';
 import { AudioBookSettingsStore } from '../utils/AudioBookSettingsStore';
@@ -147,6 +148,9 @@ export default class EntryAbility extends UIAbility {
     });
     FastRegexStore.load(this.context).catch((error: Error) => {
       console.warn('恢复快速正则设置失败:', error);
+    });
+    NativeLayoutStore.load(this.context).catch((error: Error) => {
+      console.warn('恢复原生排版设置失败:', error);
     });
     // 阅读页强调规则（正则字体）找命中也跟着“快速正则”走，开关关着时什么都不做。
     ReaderRegexNative.install();

@@ -1,9 +1,10 @@
-// 阅读器的原生计算：夜间插图的调暗/反色、繁→简转换。都在原生后台线程算，不占 UI 主线程；
+// 阅读器的原生计算：夜间插图的调暗/反色、繁→简转换、正文段落排版。都在原生后台线程算，不占 UI 主线程；
 // 结果与对应的 ArkTS 实现逐字节/逐字一致（见 scripts/reader-native-parity-check.mjs 的比对）。
 
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "napi_util.h"
 #include "night_image.h"
 #include "t2s_dictionary.h"
+#include "text_layout.h"
 
 namespace reader_native {
 namespace {
@@ -179,6 +181,200 @@ napi_value T2sConvertParts(napi_env env, napi_callback_info info)
     return QueueJob(env, "reader_native_t2s", std::move(job));
 }
 
+// ---- 正文段落排版 ----
+
+bool GetProperty(napi_env env, napi_value object, const char *name, napi_value &value)
+{
+    bool has = false;
+    if (napi_has_named_property(env, object, name, &has) != napi_ok || !has) return false;
+    if (napi_get_named_property(env, object, name, &value) != napi_ok) return false;
+    napi_valuetype type = napi_undefined;
+    return napi_typeof(env, value, &type) == napi_ok && type != napi_undefined && type != napi_null;
+}
+
+double GetDouble(napi_env env, napi_value object, const char *name, double fallback)
+{
+    napi_value value = nullptr;
+    double result = fallback;
+    if (!GetProperty(env, object, name, value) || napi_get_value_double(env, value, &result) != napi_ok) {
+        return fallback;
+    }
+    return result;
+}
+
+int32_t GetInt(napi_env env, napi_value object, const char *name, int32_t fallback)
+{
+    napi_value value = nullptr;
+    int32_t result = fallback;
+    if (!GetProperty(env, object, name, value) || napi_get_value_int32(env, value, &result) != napi_ok) {
+        return fallback;
+    }
+    return result;
+}
+
+bool GetBool(napi_env env, napi_value object, const char *name, bool fallback)
+{
+    napi_value value = nullptr;
+    bool result = fallback;
+    if (!GetProperty(env, object, name, value) || napi_get_value_bool(env, value, &result) != napi_ok) {
+        return fallback;
+    }
+    return result;
+}
+
+bool ReadUtf8(napi_env env, napi_value value, std::string &out)
+{
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok) return false;
+    std::string text(length + 1, '\0');
+    if (napi_get_value_string_utf8(env, value, &text[0], text.size(), &length) != napi_ok) return false;
+    text.resize(length);
+    out = std::move(text);
+    return true;
+}
+
+bool ReadStyle(napi_env env, napi_value object, LayoutTextStyle &style)
+{
+    style.fontSize = GetDouble(env, object, "fontSize", style.fontSize);
+    style.letterSpacing = GetDouble(env, object, "letterSpacing", style.letterSpacing);
+    style.fontWeight = GetInt(env, object, "fontWeight", style.fontWeight);
+    style.wght = GetDouble(env, object, "wght", style.wght);
+    style.halfLeading = GetBool(env, object, "halfLeading", style.halfLeading);
+    style.heightOnly = GetBool(env, object, "heightOnly", style.heightOnly);
+    style.heightScale = GetDouble(env, object, "heightScale", style.heightScale);
+    style.baselineShift = GetDouble(env, object, "baselineShift", style.baselineShift);
+    napi_value value = nullptr;
+    if (GetProperty(env, object, "locale", value) && !ReadUtf8(env, value, style.locale)) return false;
+    if (GetProperty(env, object, "fontFamilies", value)) {
+        uint32_t count = 0;
+        if (napi_get_array_length(env, value, &count) != napi_ok) return false;
+        for (uint32_t index = 0; index < count; index++) {
+            napi_value element = nullptr;
+            std::string family;
+            if (napi_get_element(env, value, index, &element) != napi_ok || !ReadUtf8(env, element, family)) {
+                return false;
+            }
+            style.fontFamilies.push_back(std::move(family));
+        }
+    }
+    return true;
+}
+
+bool ReadParagraph(napi_env env, napi_value object, LayoutParagraph &paragraph)
+{
+    napi_value value = nullptr;
+    if (!GetProperty(env, object, "text", value) || !ReadUtf16(env, value, paragraph.text)) return false;
+    paragraph.width = GetDouble(env, object, "width", paragraph.width);
+    paragraph.align = GetInt(env, object, "align", paragraph.align);
+    paragraph.direction = GetInt(env, object, "direction", paragraph.direction);
+    paragraph.wordBreak = GetInt(env, object, "wordBreak", paragraph.wordBreak);
+    paragraph.breakStrategy = GetInt(env, object, "breakStrategy", paragraph.breakStrategy);
+    paragraph.trailingSpaceOptimized = GetBool(env, object, "trailingSpaceOptimized", false);
+    paragraph.lineSpacing = GetDouble(env, object, "lineSpacing", -1);
+    paragraph.includeFontPadding = GetInt(env, object, "includeFontPadding", -1);
+    paragraph.wantInk = GetBool(env, object, "wantInk", false);
+    paragraph.baseStyle = GetInt(env, object, "baseStyle", 0);
+    if (!GetProperty(env, object, "runs", value)) return false;
+    bool isTyped = false;
+    if (napi_is_typedarray(env, value, &isTyped) != napi_ok || !isTyped) return false;
+    napi_typedarray_type type = napi_int8_array;
+    size_t infoLength = 0;
+    void *data = nullptr;
+    napi_value buffer = nullptr;
+    size_t byteOffset = 0;
+    if (napi_get_typedarray_info(env, value, &type, &infoLength, &data, &buffer, &byteOffset) != napi_ok ||
+        type != napi_int32_array) {
+        return false;
+    }
+    // 元素个数取数组自己的 length：方舟的 napi_get_typedarray_info 给出的长度是字节数（Node 给的是元素个数）。
+    napi_value lengthValue = nullptr;
+    uint32_t count = 0;
+    void *bufferData = nullptr;
+    size_t bufferLength = 0;
+    if (napi_get_named_property(env, value, "length", &lengthValue) != napi_ok ||
+        napi_get_value_uint32(env, lengthValue, &count) != napi_ok || count % 3 != 0 ||
+        napi_get_arraybuffer_info(env, buffer, &bufferData, &bufferLength) != napi_ok ||
+        byteOffset > bufferLength || (bufferLength - byteOffset) / sizeof(int32_t) < count) {
+        return false;
+    }
+    // data 是否已按 byteOffset 前移各实现不一，从 ArrayBuffer 起点自己算。
+    const int32_t *runs = reinterpret_cast<const int32_t *>(static_cast<const uint8_t *>(bufferData) + byteOffset);
+    paragraph.runs.assign(runs, runs + count);
+    return true;
+}
+
+class LayoutJob : public AsyncJobBase {
+public:
+    std::vector<LayoutTextStyle> styles;
+    std::vector<LayoutParagraph> paragraphs;
+    std::vector<double> result;
+
+    void Execute() override
+    {
+        std::string failure;
+        if (!LayoutParagraphs(styles, paragraphs, result, failure)) throw std::runtime_error(failure);
+    }
+
+    napi_value Resolve(napi_env env) override
+    {
+        void *data = nullptr;
+        napi_value buffer = nullptr;
+        napi_value array = nullptr;
+        if (napi_create_arraybuffer(env, result.size() * sizeof(double), &data, &buffer) != napi_ok ||
+            (!result.empty() && !data) ||
+            napi_create_typedarray(env, napi_float64_array, result.size(), buffer, 0, &array) != napi_ok) {
+            return MakeError(env, "layoutParagraphs: result allocation failed");
+        }
+        if (!result.empty()) std::memcpy(data, result.data(), result.size() * sizeof(double));
+        return array;
+    }
+};
+
+/** textLayoutUnavailableReason(): string，系统排版接口齐全时为空串。 */
+napi_value TextLayoutUnavailable(napi_env env, napi_callback_info)
+{
+    napi_value result = nullptr;
+    napi_create_string_utf8(env, TextLayoutUnavailableReason().c_str(), NAPI_AUTO_LENGTH, &result);
+    return result;
+}
+
+/**
+ * layoutParagraphs(styles: object[], paragraphs: object[]): Promise<Float64Array>
+ * 每段依次是 [行数, 段落高, 最长行宽, 每行 8 个数（起, 止, ascender, descender, 行高, 行宽, x, y）…]。
+ */
+napi_value LayoutParagraphsNapi(napi_env env, napi_callback_info info)
+{
+    size_t argc = 2;
+    napi_value args[2] = {nullptr, nullptr};
+    if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc < 2) {
+        return ThrowError(env, "layoutParagraphs(styles, paragraphs)");
+    }
+    auto job = std::make_unique<LayoutJob>();
+    uint32_t styleCount = 0;
+    uint32_t paragraphCount = 0;
+    if (napi_get_array_length(env, args[0], &styleCount) != napi_ok ||
+        napi_get_array_length(env, args[1], &paragraphCount) != napi_ok) {
+        return ThrowError(env, "layoutParagraphs: styles and paragraphs must be arrays");
+    }
+    job->styles.resize(styleCount);
+    for (uint32_t index = 0; index < styleCount; index++) {
+        napi_value element = nullptr;
+        if (napi_get_element(env, args[0], index, &element) != napi_ok ||
+            !ReadStyle(env, element, job->styles[index])) {
+            return ThrowError(env, "layoutParagraphs: bad style");
+        }
+    }
+    job->paragraphs.resize(paragraphCount);
+    for (uint32_t index = 0; index < paragraphCount; index++) {
+        napi_value element = nullptr;
+        if (napi_get_element(env, args[1], index, &element) != napi_ok ||
+            !ReadParagraph(env, element, job->paragraphs[index])) {
+            return ThrowError(env, "layoutParagraphs: bad paragraph");
+        }
+    }
+    return QueueJob(env, "reader_native_layout", std::move(job));
+}
+
 napi_value Init(napi_env env, napi_value exports)
 {
     napi_property_descriptor descriptors[] = {
@@ -186,6 +382,9 @@ napi_value Init(napi_env env, napi_value exports)
         {"t2sCreate", nullptr, T2sCreate, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"t2sConvert", nullptr, T2sConvert, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"t2sConvertParts", nullptr, T2sConvertParts, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"textLayoutUnavailableReason", nullptr, TextLayoutUnavailable, nullptr, nullptr, nullptr, napi_default,
+            nullptr},
+        {"layoutParagraphs", nullptr, LayoutParagraphsNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(descriptors) / sizeof(descriptors[0]), descriptors);
     return exports;
