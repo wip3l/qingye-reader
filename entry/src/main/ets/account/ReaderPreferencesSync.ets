@@ -2,7 +2,8 @@ import { ReaderRegexFontCodec, ReaderRegexLegacySettings } from '../model/reader
 import { ReaderSettings } from '../utils/ReaderSettingsStore';
 
 /**
- * 阅读偏好只同步字体规则、配色和“排版跟随主题”开关；设备排版、全局字体与交互设置始终留在本机。
+ * 阅读偏好只同步字体规则、配色和“排版跟随主题”开关；全局字体与交互设置始终留在本机，
+ * 排版每台设备各存一份（同步类型 reader_layout，见 DeviceLayoutService），不会互相覆盖。
  * 旧版本上传的数据没有开关字段，读取时保留本机值。
  */
 export class ReaderPreferencesSyncPayload {
@@ -46,7 +47,7 @@ export class ReaderPreferencesSync {
     return payload;
   }
 
-  /** 兼容旧版完整设置，只读取允许同步的字段，忽略其中的设备排版参数。 */
+  /** 兼容旧版完整设置，只读取允许同步的字段，忽略其中的排版参数。 */
   static merge(local: ReaderSettings, remote: ReaderPreferencesSyncPayload): ReaderSettings {
     const merged = JSON.parse(JSON.stringify(local)) as ReaderSettings;
     // 远端一条规则都没有而本机有时，整组正则规则（含总开关）留本机：上传那台设备当时可能在用别的主题档案，

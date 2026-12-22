@@ -1650,6 +1650,9 @@ struct ReadBookPage {
   private readerBottomInfoBarPendingHeight: number = 0;
   private readerExtendLayoutReadingOffset: number = -1;
   private readerTypographyRestoreOffset: number = -1;
+  // 从排版面板去“各设备排版”时读到的位置：在那边换了排版，回来按字符位置重排，不按页码。
+  private readerLayoutLeaveOffset: number = -1;
+  private readerLayoutLeaveChapterIndex: number = -1;
   // 发布的分页是 V2 还没量出第一页时的占位（一页、终点是整章末尾）：页码与终点都不能当作已排到的位置。
   private readerPagedBoundaryPlaceholder: boolean = false;
   // Theme changes can publish appDarkMode and themeRevision in the same frame. Keep a single
@@ -2092,8 +2095,20 @@ struct ReadBookPage {
     return true;
   }
 
+  /** 去别的页面换整套排版之前：先把没落盘的调整存好，再记下读到的位置。 */
+  openDeviceLayouts(): void {
+    this.flushPendingReaderLayoutChange(true);
+    this.readerLayoutLeaveOffset = !this.isReaderComicModeActive() && !this.isReaderFrontPageShown() &&
+      this.pagedContentText ? this.getReaderStableReflowOffset() : -1;
+    this.readerLayoutLeaveChapterIndex = this.currentChapterIndex;
+    router.pushUrl({ url: 'pages/DeviceLayouts' });
+  }
+
   async reloadReaderSettingsAfterPageShow(): Promise<void> {
     const reloadSerial = ++this.readerSettingsReloadSerial;
+    const leaveOffset = this.readerLayoutLeaveChapterIndex === this.currentChapterIndex ?
+      this.readerLayoutLeaveOffset : -1;
+    this.readerLayoutLeaveOffset = -1;
     const paginationSource = this.pagedContentText;
     const previousPaginationKey = paginationSource ?
       this.buildReaderPaginationCacheKey(this.currentChapterIndex, paginationSource) : '';
@@ -2112,6 +2127,18 @@ struct ReadBookPage {
     const missingV2Pagination = !!paginationSource && this.shouldUseReaderLayoutV2(paginationSource) &&
       !this.readerV2PageSet(this.currentChapterIndex, paginationSource);
     if (previousPaginationKey && previousPaginationKey === nextPaginationKey && !missingV2Pagination) {
+      return;
+    }
+    if (leaveOffset >= 0) {
+      if (this.readerLayoutApplyTimerId >= 0) clearTimeout(this.readerLayoutApplyTimerId);
+      this.readerLayoutApplyTimerId = -1;
+      const readingOffset = ReaderParagraphIndent.remapOffset(paginationSource, this.getPagedSourceText(), leaveOffset);
+      this.readerTypographyRestoreOffset = readingOffset;
+      this.invalidateReaderTypographyLayout();
+      this.refreshReaderTextRender();
+      this.paginateContent(this.content);
+      this.scheduleReaderLayoutStabilization(readingOffset);
+      this.preloadNextChapterPaginationLater();
       return;
     }
     this.pendingRestorePageIndex = Math.max(this.pendingRestorePageIndex, this.currentPageIndex);
@@ -17454,8 +17481,35 @@ struct ReadBookPage {
           .width('100%')
           .padding({ left: AppSpacing.XS, bottom: AppSpacing.SM })
       }
+
+      ReaderSettingGroup({ dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
+        this.readerDeviceLayoutEntryItem()
+      }
     }
     .width('100%')
+  }
+
+  @Builder
+  readerDeviceLayoutEntryItem() {
+    Row({ space: AppSpacing.LG }) {
+      SymbolGlyph($r('sys.symbol.icloud'))
+        .fontSize(20)
+        .fontColor([this.readerPanelSubTextColor()])
+      Text('用其他设备的排版')
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontColor(this.readerPanelTextColor())
+        .layoutWeight(1)
+      SymbolGlyph($r('sys.symbol.chevron_right'))
+        .fontSize(18)
+        .fontColor([this.readerPanelSubTextColor()])
+    }
+    .id('reader_device_layouts_entry')
+    .width('100%')
+    .constraintSize({ minHeight: 48 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => {
+      this.openDeviceLayouts();
+    })
   }
 
   @Builder

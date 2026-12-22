@@ -18,6 +18,7 @@ process.env.HUAWEI_IAP_ROOT_URL ||= 'https://example.com';
 process.env.HUAWEI_IAP_DELIVERABLE_STATUSES ||= '0,PAID';
 
 const {
+  HISTORY_ENTITY_TYPES,
   calculateNextSyncQuota,
   ensureSyncQuota,
   normalizeOperation,
@@ -153,6 +154,22 @@ test('reading record merges are accepted as a sync entity type', () => {
   });
   assert.equal(normalized.entityType, 'read_work_merge');
   assert.equal((normalized.payload as Record<string, unknown>).kind, 'member');
+});
+
+test('per-device reader layouts are accepted and stay out of the settings history', () => {
+  const normalized = normalizeOperation({
+    opId: OP_ID,
+    entityType: 'reader_layout',
+    entityId: OP_ID,
+    operation: 'upsert',
+    baseRevision: 0,
+    payload: { v: 1, deviceName: '平板', deviceKind: 'tablet', updatedAt: 1, followsTheme: true, profileId: 'day',
+      layout: { fontSize: 20, marginLeft: 48 }, themes: [] }
+  });
+  assert.equal(normalized.entityType, 'reader_layout');
+  assert.equal(normalized.entityId, OP_ID);
+  // Each device owns one entry and only that device writes it, so nothing is replaced that needs keeping.
+  assert.equal(HISTORY_ENTITY_TYPES.has('reader_layout'), false);
 });
 
 test('a "__proto__" payload key stays data after cleaning', () => {

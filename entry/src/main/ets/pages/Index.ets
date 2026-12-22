@@ -21,6 +21,9 @@ import { RecentReadShortcut } from '../utils/RecentReadShortcut';
 import { ReaderOpenTrace } from '../utils/ReaderOpenTrace';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
+import { DeviceLayoutRecord } from '../account/DeviceLayoutStore';
+import { DeviceLayoutFirstSyncChooser } from '../components/reader/DeviceLayoutFirstSyncChooser';
+import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
 import { AudioOfflineCatalogInfo, ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { ReaderTtsPlayerPanel } from '../components/ReaderTtsPlayerPanel';
@@ -123,6 +126,9 @@ struct Index {
   private stageRuntimeAttachRetryId: number = -1;
   private shortcutRoutingActive: boolean = false;
   private webParseNoticePrompted: boolean = false;
+  /** 新设备第一次同步后问“用哪台设备的排版”。 */
+  @State layoutChoices: DeviceLayoutRecord[] = [];
+  private layoutChoiceDialog: SystemDialogSession = new SystemDialogSession();
   /** 上次运行留下、还没提示过的崩溃记录 id；系统在启动后才投递事件，所以要监听变化。 */
   @StorageLink('crashReportPendingNotice') @Watch('onCrashReportNoticeChanged') crashReportPendingNotice: string = '';
   private crashReportPrompting: boolean = false;
@@ -281,6 +287,8 @@ struct Index {
     if (this.carLayoutActive()) this.carHomeRefreshTick++;
     this.promptWebParseNotice();
     this.promptCrashReport();
+    // 等首屏和书架刷新过去再查，不占冷启动的时间。
+    setTimeout((): void => { this.promptDeviceLayoutChoice(); }, 1200);
     this.syncHomeHoldingHandTracking();
     // ReadBook is pushed over the retained Index route. Its final progress notification can arrive while the
     // bookshelf component is covered, so the storage watcher may already have been consumed before the route is
@@ -303,6 +311,37 @@ struct Index {
       if (AppStorage.get<boolean>('webParseNoticePending') !== true || !this.shortcutRoutingActive) return;
       router.pushUrl({ url: 'pages/WebParseNotice', params: { mode: 'accept' } }).catch(() => {});
     }, 600);
+  }
+
+  /** 新设备第一次同步完、排版还没改过时问一次用哪台设备的排版；不用问时什么也不做。 */
+  private async promptDeviceLayoutChoice(): Promise<void> {
+    if (!this.shortcutRoutingActive || !!this.crashReportPendingNotice || AppStorage.get<boolean>('webParseNoticePending') === true ||
+      this.layoutChoiceDialog.isOpen()) return;
+    try {
+      const choices = await DeviceLayoutFirstSyncChooser.choices(getContext(this));
+      if (choices.length === 0 || !this.shortcutRoutingActive || this.layoutChoiceDialog.isOpen()) return;
+      this.layoutChoices = choices;
+      this.layoutChoiceDialog.open(this.getUIContext(), (): void => {
+        this.deviceLayoutChoiceContent();
+      }, {
+        autoCancel: true,
+        maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+        warnTag: '显示设备排版选择失败:',
+        onDismiss: (): void => {
+          DeviceLayoutFirstSyncChooser.skip(getContext(this)).catch(() => {});
+        }
+      });
+    } catch (e) {
+      console.warn('读取可选的设备排版失败:', e);
+    }
+  }
+
+  @Builder
+  deviceLayoutChoiceContent() {
+    DeviceLayoutFirstSyncChooser({
+      records: this.layoutChoices,
+      onClose: (): void => this.layoutChoiceDialog.close(this.getUIContext())
+    })
   }
 
   onCrashReportNoticeChanged(): void {

@@ -54,6 +54,15 @@ export class CloudSyncChangeTracker {
     CloudSyncChangeTracker.bump(CloudSyncChangeTracker.STORAGE_PREFERENCE_REVISION);
   }
 
+  /** 本机排版变了，等着存到云端。调字号时会连着触发，和阅读进度一样只记待同步，不发出 UI 响应式信号。 */
+  static markReaderLayoutChanged(): void {
+    if (CloudSyncChangeTracker.remoteApplyDepth > 0 ||
+      AppStorage.get<boolean>('cloudSyncReadingPreferencesEnabled') === false) {
+      return;
+    }
+    CloudSyncChangeTracker.revision++;
+  }
+
   static markApplicationPreferenceChanged(): void {
     if (CloudSyncChangeTracker.remoteApplyDepth > 0 ||
       AppStorage.get<boolean>('cloudSyncApplicationPreferencesEnabled') === false) {

@@ -29,7 +29,7 @@ function harness() {
     console,
     AppStorage: { get: key => values.get(key), setOrCreate: (key, value) => values.set(key, value) },
     preferences: { getPreferences: async () => store },
-    CloudSyncChangeTracker: { markPreferenceChanged() { syncMarks++; } },
+    CloudSyncChangeTracker: { markPreferenceChanged() { syncMarks++; }, markReaderLayoutChanged() {} },
     isPackThemeId: format.isPackThemeId,
     ReaderThemeHelper: {
       LIGHT_CUSTOM_BACKGROUND_COLOR: '#FFFFFF', LIGHT_CUSTOM_TEXT_COLOR: '#333333',

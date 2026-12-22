@@ -12,6 +12,7 @@ function harness() {
   const values = new Map([['appThemeId', 'classic-blue']]);
   const disk = new Map();
   let syncMarks = 0;
+  let layoutMarks = 0;
   let nextGate;
   const store = {
     get: async (key, fallback) => disk.has(key) ? disk.get(key) : fallback,
@@ -27,7 +28,7 @@ function harness() {
       if (gate) await gate;
       return store;
     } },
-    CloudSyncChangeTracker: { markPreferenceChanged() { syncMarks++; } },
+    CloudSyncChangeTracker: { markPreferenceChanged() { syncMarks++; }, markReaderLayoutChanged() { layoutMarks++; } },
     ReaderThemeHelper: {
       LIGHT_CUSTOM_BACKGROUND_COLOR: '#FFFFFF', LIGHT_CUSTOM_TEXT_COLOR: '#333333',
       DARK_CUSTOM_BACKGROUND_COLOR: '#121212', DARK_CUSTOM_TEXT_COLOR: '#CCCCCC',
@@ -69,6 +70,7 @@ function harness() {
   return { settings, Config, values, disk, context, sync: context.api.ReaderPreferencesSync,
     receive: context.receiveReaderPreferences,
     get syncMarks() { return syncMarks; },
+    get layoutMarks() { return layoutMarks; },
     pauseNextAccess() {
       let release;
       nextGate = new Promise(resolve => { release = resolve; });
@@ -708,6 +710,20 @@ const tests = {
     // before (default animation 1) and the typography from the theme profile; nothing turns it into 3D.
     assert.equal(reloaded.pageTurnAnimationType, 1);
     assert.equal(reloaded.fontSize, 27);
+  },
+  async 'only a real typography change marks the device layout for sync'() {
+    const h = harness();
+    await h.settings.saveLayoutSettings({}, 27, 16, 4);
+    assert.equal(h.layoutMarks, 1);
+    await h.settings.saveLayoutSettings({}, 27, 16, 4);
+    assert.equal(h.layoutMarks, 1);
+    await h.settings.savePageTurnAnimationType({}, 1);
+    assert.equal(h.layoutMarks, 1);
+    const config = new h.Config();
+    config.headerLeft = 'book';
+    await h.settings.saveReaderChromeSettings({}, true, true, config.serialize());
+    assert.equal(h.layoutMarks, 2);
+    assert.equal(h.syncMarks, 0);
   },
   async 'theme profiles remain independent after queued saves'() {
     const h = harness();

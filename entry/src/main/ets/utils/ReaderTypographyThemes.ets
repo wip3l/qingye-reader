@@ -21,9 +21,8 @@ export class ReaderTypographyThemes {
     return scheme ? scheme.name : '自定义主题';
   }
 
-  /** 已经有自己排版的其他主题，内置主题在前、自定义方案在后。 */
-  static async copySources(context: Context): Promise<TypographyThemeOption[]> {
-    const activeId = ReaderSettingsStore.activeProfileId();
+  /** 本机的全部主题（不管有没有自己的排版），内置主题在前、自定义方案在后。 */
+  static async all(context: Context): Promise<TypographyThemeOption[]> {
     const candidates: TypographyThemeOption[] = [];
     for (const theme of BuiltinThemeRegistry.all()) {
       candidates.push(ReaderTypographyThemes.option(ReaderSettingsStore.profileIdFor(theme.id, ''), theme.name));
@@ -32,8 +31,14 @@ export class ReaderTypographyThemes {
       candidates.push(ReaderTypographyThemes.option(
         ReaderSettingsStore.profileIdFor(ThemeIds.CUSTOM, scheme.id), scheme.name));
     }
+    return candidates;
+  }
+
+  /** 已经有自己排版的其他主题。 */
+  static async copySources(context: Context): Promise<TypographyThemeOption[]> {
+    const activeId = ReaderSettingsStore.activeProfileId();
     const sources: TypographyThemeOption[] = [];
-    for (const candidate of candidates) {
+    for (const candidate of await ReaderTypographyThemes.all(context)) {
       if (candidate.profileId === activeId) continue;
       if (await ReaderSettingsStore.hasThemeTypography(context, candidate.profileId)) sources.push(candidate);
     }

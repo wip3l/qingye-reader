@@ -111,6 +111,7 @@ const ALLOWED_ENTITY_TYPES = new Set([
   'book_annotation',
   'book_mark',
   'read_work_merge',
+  'reader_layout',
   'reader_settings',
   'replace_rule',
   'theme_settings',

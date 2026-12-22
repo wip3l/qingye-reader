@@ -1,4 +1,7 @@
 import { promptAction, router } from '@kit.ArkUI';
+import { DeviceLayoutRecord } from '../account/DeviceLayoutStore';
+import { DeviceLayoutFirstSyncChooser } from '../components/reader/DeviceLayoutFirstSyncChooser';
+import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { CloudSyncSettings, CloudSyncSettingsStore } from '../account/CloudSyncSettingsStore';
 import { CloudSyncCoordinator } from '../account/CloudSyncCoordinator';
@@ -65,6 +68,10 @@ struct DataSyncPage {
   @State saving: boolean = false;
   @State loadingSettings: boolean = false;
   private loadedUserId: string = '__not_loaded__';
+  /** 新设备第一次同步后问“用哪台设备的排版”。 */
+  @State layoutChoices: DeviceLayoutRecord[] = [];
+  private layoutChoiceDialog: SystemDialogSession = new SystemDialogSession();
+  private pageShown: boolean = false;
 
   aboutToAppear(): void {
     this.loadSettings();
@@ -78,6 +85,42 @@ struct DataSyncPage {
     }
     this.syncBars();
     if (this.webParseEnabled) this.refreshCacheUsage();
+    this.pageShown = true;
+    this.promptDeviceLayoutChoice();
+  }
+
+  onPageHide(): void {
+    this.pageShown = false;
+  }
+
+  /** 新设备第一次同步完、排版还没改过时问一次用哪台设备的排版；不用问时什么也不做。 */
+  private async promptDeviceLayoutChoice(): Promise<void> {
+    if (this.layoutChoiceDialog.isOpen()) return;
+    try {
+      const choices = await DeviceLayoutFirstSyncChooser.choices(getContext(this));
+      if (choices.length === 0 || !this.pageShown || this.layoutChoiceDialog.isOpen()) return;
+      this.layoutChoices = choices;
+      this.layoutChoiceDialog.open(this.getUIContext(), (): void => {
+        this.deviceLayoutChoiceContent();
+      }, {
+        autoCancel: true,
+        maskColor: ThemeRuntime.scrimColor(this.appDarkMode),
+        warnTag: '显示设备排版选择失败:',
+        onDismiss: (): void => {
+          DeviceLayoutFirstSyncChooser.skip(getContext(this)).catch(() => {});
+        }
+      });
+    } catch (e) {
+      console.warn('读取可选的设备排版失败:', e);
+    }
+  }
+
+  @Builder
+  deviceLayoutChoiceContent() {
+    DeviceLayoutFirstSyncChooser({
+      records: this.layoutChoices,
+      onClose: (): void => this.layoutChoiceDialog.close(this.getUIContext())
+    })
   }
 
   async loadSettings(): Promise<void> {
@@ -191,7 +234,7 @@ struct DataSyncPage {
         }
         SettingSwitchRow({
           title: '阅读偏好',
-          description: '字体规则、替换规则、主题；排版仅保存在本机',
+          description: '字体规则、替换规则、主题；排版每台设备各存一份',
           isOn: this.readingPreferencesEnabled,
           onChange: (value: boolean) => {
             this.setScopeEnabled(false, value);
@@ -222,6 +265,13 @@ struct DataSyncPage {
           return;
         }
         router.pushUrl({ url: 'pages/SyncDevices' });
+      })
+      this.actionItem('各设备排版', '看其他设备的排版，拿来用在本机', true, () => {
+        if (!this.accountLoggedIn) {
+          HdsFeedback.showToast('请先登录账号');
+          return;
+        }
+        router.pushUrl({ url: 'pages/DeviceLayouts', params: { from: 'sync' } });
       })
       this.actionItem('同步问题', this.issueSummary(), true, () => {
         if (!this.accountLoggedIn) {
@@ -829,6 +879,7 @@ struct DataSyncPage {
       if (result.conflicts > 0) details.push(`处理 ${result.conflicts} 个冲突`);
       if (result.skipped > 0) details.push(`跳过 ${result.skipped} 项，详见同步问题`);
       HdsFeedback.showToast(details.length > 0 ? `同步完成：${details.join('，')}` : '所有数据已同步');
+      this.promptDeviceLayoutChoice();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       HdsFeedback.showToast(`同步失败：${message}`);

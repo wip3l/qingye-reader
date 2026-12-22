@@ -42,6 +42,9 @@ import { ReaderReplaceBookState } from '../core/reader/ReaderReplaceBookState';
 import { ReaderSettingsStore } from '../utils/ReaderSettingsStore';
 import { jsonbSafeJson } from '../utils/JsonbSafeText';
 import { ReaderPreferencesSync, ReaderPreferencesSyncPayload } from './ReaderPreferencesSync';
+import { ReaderDeviceLayout, ReaderDeviceLayouts } from '../core/reader/ReaderDeviceLayout';
+import { DeviceLayoutService } from './DeviceLayoutService';
+import { DeviceLayoutStore } from './DeviceLayoutStore';
 import {
   ReaderReplaceBookKind,
   ReaderReplaceRule,
@@ -313,6 +316,11 @@ export class CloudSyncCoordinator {
   /** 阅读记录的手动合并关系与“不是同一本”，比书籍标记更晚加入服务端白名单，处理方式相同。 */
   private static mergeSyncUnsupportedUntil: number = 0;
   private static readonly MERGE_ENTITY_TYPE: string = 'read_work_merge';
+  /** 各设备排版，最晚加入服务端白名单，处理方式相同。一台设备一项，标识是同步设备号，只有那台设备写它。 */
+  private static layoutSyncUnsupportedUntil: number = 0;
+  private static readonly LAYOUT_ENTITY_TYPE: string = ReaderDeviceLayouts.ENTITY_TYPE;
+  /** 本机那份在云端被删过或对不上版本要再传一次，或者要删的那份在云端又更新了要再删一次。 */
+  private static layoutRetryPending: boolean = false;
 
   static async syncNow(context: Context, conflictPolicy: string = 'cloud'): Promise<CloudSyncRunResult> {
     // An explicit refresh must not be satisfied by an in-flight statistics-only run.
@@ -507,6 +515,7 @@ export class CloudSyncCoordinator {
     await readStatsTracker.flushAndWait();
     // 阅读时长按设备号上传。从没上传过的挪到新号下，否则这段时间读的再也传不上去。
     await db.moveUnsyncedReadStats(userId, previous, next);
+    await DeviceLayoutStore.deviceRenewed(context, userId, previous);
     console.warn('同步设备号已更换，重新加入同步');
   }
 
@@ -532,6 +541,7 @@ export class CloudSyncCoordinator {
     CloudSyncCoordinator.protectedLocalBooksDuringSync = 0;
     CloudSyncCoordinator.protectedLocalBookEntityIdsDuringSync.clear();
     CloudSyncCoordinator.readerSettingsBackfillPending = false;
+    CloudSyncCoordinator.layoutRetryPending = false;
     settings.status = CloudSyncSettingsStore.STATUS_SYNCING;
     settings.errorMessage = '';
     await CloudSyncSettingsStore.saveRuntimeState(context, userId, settings.status,
@@ -554,14 +564,18 @@ export class CloudSyncCoordinator {
         Date.now() - CloudSyncCoordinator.lastFullSyncAt < CloudSyncCoordinator.FOREGROUND_REFRESH_INTERVAL_MS;
       if (!statsOnly) {
         const state = await CloudSyncStateStore.load(context, userId);
-        localEntities = (await CloudSyncCoordinator.buildLocalEntities(context, db, settings))
+        localEntities = (await CloudSyncCoordinator.buildLocalEntities(context, db, settings, userId, deviceId))
           .filter((entity: LocalSyncEntity) =>
             CloudSyncCoordinator.scopeAllows(settings, entity.entityType));
         // 首次同步不上传自安装以来没改过的设置，让云端的设置下载下来，无论选的是哪一端为主。
         const initialSync = state.cursor === 0 && Object.keys(state.entities).length === 0;
         untouchedKeys = initialSync ?
           await CloudSyncCoordinator.untouchedPreferenceKeys(context, localEntities) : new Set<string>();
-        const operations = CloudSyncCoordinator.buildOperations(localEntities, state, settings)
+        if (settings.readingPreferencesEnabled) {
+          await DeviceLayoutStore.syncStarted(context, userId, state.cursor === 0, initialSync);
+        }
+        const operations = CloudSyncCoordinator.buildOperations(localEntities, state, settings,
+          await DeviceLayoutStore.pendingDeletes(context, userId))
           .filter((operation: CloudSyncOperation) => !untouchedKeys.has(
             CloudSyncStateStore.entityKey(operation.entityType, operation.entityId)));
         settings.pendingCount = operations.length;
@@ -586,11 +600,13 @@ export class CloudSyncCoordinator {
             try {
               response = await CloudSyncCoordinator.exchangeSyncWithRetry(request, userId, sessionToken);
             } catch (error) {
-              // 拒收信息不说是哪种类型。按加入白名单的先后，从最新的合并关系、标记到划线依次去掉重试。
+              // 拒收信息不说是哪种类型。按加入白名单的先后，从最新的各设备排版、合并关系、标记到划线依次去掉重试。
               const rejectedType = CloudSyncCoordinator.rejectedOptionalType(error as Object, batch);
               if (rejectedType) {
                 const retryAt = Date.now() + CloudSyncCoordinator.ANNOTATION_SYNC_RETRY_MS;
-                if (rejectedType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
+                if (rejectedType === CloudSyncCoordinator.LAYOUT_ENTITY_TYPE) {
+                  CloudSyncCoordinator.layoutSyncUnsupportedUntil = retryAt;
+                } else if (rejectedType === CloudSyncCoordinator.MERGE_ENTITY_TYPE) {
                   CloudSyncCoordinator.mergeSyncUnsupportedUntil = retryAt;
                 } else if (rejectedType === CloudSyncCoordinator.MARK_ENTITY_TYPE) {
                   CloudSyncCoordinator.markSyncUnsupportedUntil = retryAt;
@@ -649,6 +665,10 @@ export class CloudSyncCoordinator {
             // will therefore backfill the versioned reader-settings payload.
             CloudSyncChangeTracker.markPreferenceChanged();
           }
+          if (CloudSyncCoordinator.layoutRetryPending) {
+            CloudSyncCoordinator.layoutRetryPending = false;
+            CloudSyncChangeTracker.markPreferenceChanged();
+          }
           if (CloudSyncCoordinator.protectedLocalBooksDuringSync > 0) {
             CloudSyncCoordinator.protectedLocalBooksDuringSync = 0;
             // Keep the locally re-added shelf item pending after markSynced(changeSnapshot).
@@ -669,6 +689,9 @@ export class CloudSyncCoordinator {
         }
         if (settings.readingDataEnabled) {
           await CloudSyncCoordinator.dropMergeOrphans(context);
+        }
+        if (settings.readingPreferencesEnabled) {
+          await DeviceLayoutStore.syncFinished(context, userId, deviceId);
         }
         // 云端没有、本次又没上传的设置项留到下一次同步上传。
         // 本轮开始时的变更快照不含这次标记，结束时 markSynced 不会把它清掉。
@@ -894,11 +917,43 @@ export class CloudSyncCoordinator {
     return Date.now() >= CloudSyncCoordinator.mergeSyncUnsupportedUntil;
   }
 
+  /** 服务端还没更新、暂时存不了各设备排版时为 false。 */
+  static layoutSyncAvailable(): boolean {
+    return Date.now() >= CloudSyncCoordinator.layoutSyncUnsupportedUntil;
+  }
+
+  /**
+   * 取一次各设备的排版。旧版本的客户端会跳过不认识的类型，升级后只拉新变更看不到别的设备已经存过的，
+   * 所以没从头拉过的先把游标归零；阅读统计有自己的游标，不受影响。
+   * manual 为 false 是打开页面时顺带取：遵守“仅在 WLAN 下同步”，一分钟内同步过且本机没有改动就不再取。
+   */
+  static async refreshDeviceLayouts(context: Context, manual: boolean): Promise<void> {
+    if (CloudSyncCoordinator.running) {
+      try { await CloudSyncCoordinator.running; } catch (e) { /* 下面会再同步一次。 */ }
+    }
+    await AccountSessionStore.load(context);
+    if (!AccountSessionStore.isLoggedIn()) throw new Error('请先登录账号');
+    const userId = AccountSessionStore.account().userId;
+    const pulled = await DeviceLayoutStore.pulled(context, userId);
+    if (!manual) {
+      const settings = await CloudSyncSettingsStore.load(context, userId);
+      if (settings.wifiOnly && !CloudSyncCoordinator.isWifiConnected()) return;
+      if (pulled && CloudSyncCoordinator.lastFullSyncUserId === userId && !CloudSyncChangeTracker.hasUnsyncedChanges() &&
+        Date.now() - CloudSyncCoordinator.lastFullSyncAt < 60 * 1000) return;
+    }
+    if (!pulled) {
+      const state = await CloudSyncStateStore.load(context, userId);
+      state.cursor = 0;
+      await CloudSyncStateStore.save(context, userId, state);
+    }
+    await CloudSyncCoordinator.syncNow(context, 'cloud');
+  }
+
   /** 服务端拒收未知类型时，返回这批里该先撤下的可选类型（越晚加入的越先撤）；不是这种错误返回空串。 */
   private static rejectedOptionalType(error: Object, batch: CloudSyncOperation[]): string {
     if (!(error instanceof AccountApiError) || error.errorCode !== 'INVALID_ENTITY_TYPE') return '';
-    const types = [CloudSyncCoordinator.MERGE_ENTITY_TYPE, CloudSyncCoordinator.MARK_ENTITY_TYPE,
-      CloudSyncCoordinator.ANNOTATION_ENTITY_TYPE];
+    const types = [CloudSyncCoordinator.LAYOUT_ENTITY_TYPE, CloudSyncCoordinator.MERGE_ENTITY_TYPE,
+      CloudSyncCoordinator.MARK_ENTITY_TYPE, CloudSyncCoordinator.ANNOTATION_ENTITY_TYPE];
     for (const type of types) {
       if (batch.some((operation: CloudSyncOperation) => operation.entityType === type)) return type;
     }
@@ -961,7 +1016,7 @@ export class CloudSyncCoordinator {
   }
 
   private static async buildLocalEntities(context: Context, db: AppDatabase,
-    settings: CloudSyncSettings): Promise<LocalSyncEntity[]> {
+    settings: CloudSyncSettings, userId: string, deviceId: string): Promise<LocalSyncEntity[]> {
     const result: LocalSyncEntity[] = [];
     const groups = await db.getCustomBookGroups();
     const groupNames: Record<string, string> = {};
@@ -1148,6 +1203,15 @@ export class CloudSyncCoordinator {
       }
     }
 
+    // 不放进 buildPreferenceEntitiesUnhashed：它不参与“新装机没改过的设置”判断，也不进设置历史。
+    if (settings.readingPreferencesEnabled && CloudSyncCoordinator.layoutSyncAvailable()) {
+      const layout = await DeviceLayoutService.ownForUpload(context, userId,
+        CloudSyncCoordinator.deviceName(), CloudSyncCoordinator.deviceKind());
+      if (layout) {
+        result.push(CloudSyncCoordinator.entity(CloudSyncCoordinator.LAYOUT_ENTITY_TYPE, deviceId, layout, deviceId));
+      }
+    }
+
     result.push(...await CloudSyncCoordinator.buildPreferenceEntitiesUnhashed(context));
     await CloudSyncCoordinator.fillContentHashes(result);
     return result;
@@ -1258,7 +1322,8 @@ export class CloudSyncCoordinator {
   private static buildOperations(
     entities: LocalSyncEntity[],
     state: CloudSyncLocalState,
-    settings: CloudSyncSettings
+    settings: CloudSyncSettings,
+    layoutDeletes: Set<string>
   ): CloudSyncOperation[] {
     const result: CloudSyncOperation[] = [];
     const currentKeys = new Set<string>();
@@ -1300,6 +1365,11 @@ export class CloudSyncCoordinator {
         continue;
       }
       if (entityType === CloudSyncCoordinator.MERGE_ENTITY_TYPE && !CloudSyncCoordinator.mergeSyncAvailable()) {
+        continue;
+      }
+      // 本机只列自己那份排版，别的设备的不在列表里不代表要删；只删用户在页面里删掉的。
+      if (entityType === CloudSyncCoordinator.LAYOUT_ENTITY_TYPE && (!CloudSyncCoordinator.layoutSyncAvailable() ||
+        !layoutDeletes.has(key.substring(separator + 1)))) {
         continue;
       }
       // A local progress entity is retained when this device has not imported
@@ -1347,7 +1417,7 @@ export class CloudSyncCoordinator {
     }
   }
 
-  private static deviceName(): string {
+  static deviceName(): string {
     try {
       return deviceInfo.marketName || deviceInfo.productModelAlias ||
         deviceInfo.productModel || deviceInfo.productSeries || deviceInfo.brand || `${PlatformInfo.NAME} 设备`;
@@ -1356,7 +1426,7 @@ export class CloudSyncCoordinator {
     }
   }
 
-  private static deviceKind(): string {
+  static deviceKind(): string {
     try {
       if (display.isFoldable()) {
         return 'foldable';
@@ -1432,6 +1502,9 @@ export class CloudSyncCoordinator {
       if (ack.accepted) {
         entityState.deleted = !local.payloadJson;
         entityState.contentHash = local.contentHash;
+        if (local.entityType === CloudSyncCoordinator.LAYOUT_ENTITY_TYPE) {
+          await CloudSyncCoordinator.confirmLayout(context, local, deviceId);
+        }
       } else {
         conflicts++;
         const conflict = ack.conflict;
@@ -1543,12 +1616,15 @@ export class CloudSyncCoordinator {
     operation: string,
     payload: Object | null,
     state: CloudSyncLocalState,
-    _deviceId: string,
+    deviceId: string,
     changeCreatedAt: number = 0
   ): Promise<void> {
     const key = CloudSyncStateStore.entityKey(entityType, entityId);
     const entityState = state.entities[key] || new CloudSyncEntityState();
     if (operation === 'delete') {
+      if (entityType === CloudSyncCoordinator.LAYOUT_ENTITY_TYPE) {
+        await CloudSyncCoordinator.applyLayoutDelete(context, entityId, deviceId);
+      }
       await CloudSyncCoordinator.applyDelete(
         context, db, entityType, entityId, entityState, changeCreatedAt);
       entityState.revision = revision;
@@ -1616,6 +1692,22 @@ export class CloudSyncCoordinator {
           ReadWorkMergeStore.notifyChanged();
         }
         entityState.localKey = ReadWorkMergeSync.ignoreKey(incoming.title);
+      }
+    } else if (entityType === CloudSyncCoordinator.LAYOUT_ENTITY_TYPE) {
+      entityState.localKey = entityId;
+      if (entityId === deviceId) {
+        // 本机那份以本机为准，云端发回来的不用；摘要留空，下次同步按这个版本重新传。
+        entityState.revision = revision;
+        entityState.deleted = false;
+        entityState.contentHash = '';
+        state.entities[key] = entityState;
+        CloudSyncCoordinator.layoutRetryPending = true;
+        return;
+      }
+      const layout = ReaderDeviceLayouts.parse(JSON.parse(raw) as ReaderDeviceLayout);
+      if (layout && !await DeviceLayoutStore.receive(
+        context, AccountSessionStore.account().userId, entityId, layout)) {
+        CloudSyncCoordinator.layoutRetryPending = true;
       }
     } else if (entityType === 'book_source') {
       const sourcePayload = JSON.parse(raw) as BookSourceSyncPayload;
@@ -1701,6 +1793,27 @@ export class CloudSyncCoordinator {
     entityState.deleted = false;
     entityState.contentHash = CloudSyncCoordinator.digest(raw);
     state.entities[key] = entityState;
+  }
+
+  private static async confirmLayout(context: Context, local: LocalSyncEntity, deviceId: string): Promise<void> {
+    const userId = AccountSessionStore.account().userId;
+    if (!local.payloadJson) {
+      await DeviceLayoutStore.forget(context, userId, local.entityId);
+      return;
+    }
+    if (local.entityId === deviceId) await DeviceLayoutStore.confirmUploaded(context, userId);
+  }
+
+  private static async applyLayoutDelete(context: Context, entityId: string, deviceId: string): Promise<void> {
+    const userId = AccountSessionStore.account().userId;
+    if (entityId !== deviceId) {
+      await DeviceLayoutStore.forget(context, userId, entityId);
+      return;
+    }
+    // 别的设备删了本机这份：排版没再改过就不存回去，改过的下次同步重新存上。
+    await DeviceLayoutStore.ownRemoved(context, userId);
+    const own = await DeviceLayoutStore.own(context, userId);
+    if (own.contentKey !== own.removedKey) CloudSyncCoordinator.layoutRetryPending = true;
   }
 
   private static async applyReadingProgressPayload(
@@ -2325,6 +2438,7 @@ export class CloudSyncCoordinator {
       case 'book_annotation': return '划线';
       case 'book_mark': return '书籍标记';
       case 'read_work_merge': return '阅读记录合并';
+      case 'reader_layout': return '本机排版';
       case 'book_source': return '书源';
       case 'reader_settings': return '阅读设置';
       case 'replace_rule': return '替换规则';
@@ -2385,6 +2499,7 @@ export class CloudSyncCoordinator {
     if (entityType === 'bookshelf_display') return 9;
     if (entityType === 'search_preferences') return 10;
     if (entityType === 'custom_theme_schemes') return 11;
+    if (entityType === 'reader_layout') return 12;
     return 20;
   }
 
@@ -2404,7 +2519,8 @@ export class CloudSyncCoordinator {
     if (entityType === 'reader_settings' ||
       entityType === 'replace_rule' ||
       entityType === 'theme_settings' ||
-      entityType === 'custom_theme_schemes') {
+      entityType === 'custom_theme_schemes' ||
+      entityType === 'reader_layout') {
       return settings.readingPreferencesEnabled;
     }
     if (entityType === 'appearance_mode' ||

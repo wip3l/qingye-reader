@@ -317,6 +317,7 @@ export class AppDataBackupService {
     'cloud_file_transfers': '云文件传输进度',
     'cloud_sync_issues': '账号与云同步状态，跟账号走',
     'cloud_sync_preference_baseline': '账号与云同步状态，跟账号走',
+    'reader_device_layouts': '各设备排版的云端副本与上传状态，跟账号走；本机排版在阅读设置里',
     'member_display_settings': '会员显示设置，跟账号走',
     'membership_orders': '会员订单，跟账号走',
     'membership_theme_claims': '会员主题领取记录，跟账号走',

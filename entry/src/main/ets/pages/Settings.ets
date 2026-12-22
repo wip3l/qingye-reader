@@ -53,6 +53,7 @@ import { CloudFontMenu } from '../account/CloudFontMenu';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
+import { DeviceLayoutService } from '../account/DeviceLayoutService';
 import { ReaderTypographyThemes, TypographyThemeOption } from '../utils/ReaderTypographyThemes';
 import { PlatformInfo } from '../platform/PlatformInfo';
 import { ThemedDialog } from '../utils/ThemedDialog';
@@ -79,6 +80,8 @@ struct SettingsPage {
   @StorageLink('readerTypographyFollowsTheme') typographyFollowsTheme: boolean = true;
   @State typographyThemeName: string = '';
   @State typographyCopySources: TypographyThemeOption[] = [];
+  /** 各设备排版页里有几台设备（含本机）；没有别的设备时为 0，不显示。 */
+  @State deviceLayoutCount: number = 0;
   // 下拉选过一次后会停在所选主题上；每次选完换个键重建，让它回到“选择主题”。
   @State typographyCopyRevision: number = 0;
   @StorageLink('readerFontSize') readerFontSize: number = 20;
@@ -3515,6 +3518,12 @@ struct SettingsPage {
             })
         }, (revision: number) => `typography_copy_${revision}`)
       }
+      SettingNavRow({ title: '各设备排版', description: '看其他设备的排版，拿来用在本机',
+        value: this.deviceLayoutCount > 0 ? `${this.deviceLayoutCount} 台` : '',
+        onTap: () => {
+          this.applyTypographyValueInput();
+          router.pushUrl({ url: 'pages/DeviceLayouts' });
+        } })
       SettingSwitchRow({
         title: 'EPUB 使用文件排版',
         description: '按书里自带的样式排版；单独切换过的书不变',
@@ -3537,6 +3546,7 @@ struct SettingsPage {
       await ReaderSettingsStore.typographyFollowsTheme(getContext(this));
       this.typographyThemeName = await ReaderTypographyThemes.activeThemeName(getContext(this));
       this.typographyCopySources = await ReaderTypographyThemes.copySources(getContext(this));
+      this.deviceLayoutCount = await DeviceLayoutService.storedDeviceCount(getContext(this));
     } catch (e) {
       console.warn('读取主题排版信息失败:', e);
     }

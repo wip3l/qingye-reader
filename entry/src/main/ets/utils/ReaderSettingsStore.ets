@@ -662,6 +662,7 @@ export class ReaderSettingsStore {
     commentBubbleSize?: number
   ): Promise<void> {
     const settings = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
+    const previousTypography = ReaderSettingsStore.typographyKey(settings);
     settings.fontSize = ReaderSettingsStore.normalizeFontSize(fontSize);
     settings.fontWeight = ReaderFontWeight.normalize(fontWeight ?? settings.fontWeight);
     settings.letterSpacing = ReaderSettingsStore.normalizeLetterSpacing(letterSpacing);
@@ -674,6 +675,7 @@ export class ReaderSettingsStore {
     settings.marginTop = ReaderSettingsStore.normalizeVerticalMargin(marginTop);
     settings.marginBottom = ReaderSettingsStore.normalizeVerticalMargin(marginBottom);
     settings.commentBubbleSize = ReaderCommentBubbleSize.normalize(commentBubbleSize ?? settings.commentBubbleSize);
+    ReaderSettingsStore.markTypographyChange(previousTypography, settings);
     ReaderSettingsStore.cachedSettings = ReaderSettingsStore.clone(settings);
     ReaderSettingsStore.applyLayoutToStorage(settings);
     const snapshot = ReaderSettingsStore.clone(settings);
@@ -799,7 +801,9 @@ export class ReaderSettingsStore {
     settings.screenTimeoutMinutes = ReaderSettingsStore.normalizeScreenTimeoutMinutes(screenTimeoutMinutes);
     settings.keepScreenOn =
       settings.screenTimeoutMinutes !== ReaderSettingsStore.SCREEN_TIMEOUT_FOLLOW_SYSTEM;
+    const previousTypography = ReaderSettingsStore.typographyKey(settings);
     settings.extendToStatusBar = extendToStatusBar;
+    ReaderSettingsStore.markTypographyChange(previousTypography, settings);
     ReaderSettingsStore.cachedSettings = ReaderSettingsStore.clone(settings);
     ReaderSettingsStore.applyInteractionToStorage(settings);
     const store = await preferences.getPreferences(context, ReaderSettingsStore.STORE_NAME);
@@ -1022,6 +1026,7 @@ export class ReaderSettingsStore {
   static async saveReaderFontStyleSettings(context: Context, settings: ReaderSettings): Promise<void> {
     const current = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
     const previousRules = ReaderSettingsStore.fontRulesKey(current);
+    const previousTypography = ReaderSettingsStore.typographyKey(current);
     current.fontSize = ReaderSettingsStore.normalizeFontSize(settings.fontSize || current.fontSize);
     current.fontWeight = ReaderFontWeight.normalize(settings.fontWeight);
     current.bodyFontMode = ReaderSettingsStore.normalizeFontMode(settings.bodyFontMode);
@@ -1031,6 +1036,7 @@ export class ReaderSettingsStore {
     current.titleFontSize = ReaderSettingsStore.normalizeFontSize(settings.titleFontSize);
     current.titleFontWeight = ReaderFontWeight.normalize(settings.titleFontWeight ?? 600);
     current.titleStyleRaw = ReaderTitleStyleCodec.normalize(settings.titleStyleRaw);
+    ReaderSettingsStore.markTypographyChange(previousTypography, current);
     ReaderSettingsStore.updateFontRules(current, settings);
     ReaderSettingsStore.cachedSettings = ReaderSettingsStore.clone(current);
     ReaderSettingsStore.applyLayoutToStorage(current);
@@ -1064,6 +1070,21 @@ export class ReaderSettingsStore {
     current.regexFontSize = ReaderSettingsStore.normalizeFontSize(settings.regexFontSize);
     current.regexShadowColor = settings.regexShadowColor || '';
     current.regexFontRulesRaw = settings.regexFontRulesRaw || '';
+  }
+
+  /** 存到云端的那些排版参数（见 DeviceLayoutService.valuesOf），不含强调规则。 */
+  private static typographyKey(settings: ReaderSettings): string {
+    return JSON.stringify([settings.fontSize, settings.fontWeight, settings.letterSpacing, settings.textAlign,
+      settings.lineHeight, settings.paragraphSpacing, settings.paragraphIndent, settings.marginLeft,
+      settings.marginRight, settings.marginTop, settings.marginBottom, settings.commentBubbleSize,
+      settings.extendToStatusBar, settings.readerHeaderEnabled, settings.readerFooterEnabled,
+      settings.readerInfoBarConfig, settings.bodyFontMode, settings.bodyFontFamily, settings.titleFontMode,
+      settings.titleFontFamily, settings.titleFontSize, settings.titleFontWeight, settings.titleStyleRaw]);
+  }
+
+  /** 排版真的变了才记待同步：打开阅读页、保存别的设置时也会走这些保存路径。 */
+  private static markTypographyChange(previousKey: string, settings: ReaderSettings): void {
+    if (previousKey !== ReaderSettingsStore.typographyKey(settings)) CloudSyncChangeTracker.markReaderLayoutChanged();
   }
 
   private static fontRulesKey(settings: ReaderSettings): string {
@@ -1166,9 +1187,11 @@ export class ReaderSettingsStore {
   static saveReaderChromeSettings(context: Context, headerEnabled: boolean, footerEnabled: boolean,
     infoBarConfig: string): Promise<void> {
     const settings = ReaderSettingsStore.cachedSettings || ReaderSettingsStore.fromStorage();
+    const previousTypography = ReaderSettingsStore.typographyKey(settings);
     settings.readerHeaderEnabled = headerEnabled === true;
     settings.readerFooterEnabled = footerEnabled !== false;
     settings.readerInfoBarConfig = ReaderSettingsStore.resolveInfoBarConfig(infoBarConfig, settings);
+    ReaderSettingsStore.markTypographyChange(previousTypography, settings);
     const snapshot = ReaderSettingsStore.clone(settings);
     ReaderSettingsStore.cachedSettings = snapshot;
     ReaderSettingsStore.applyReaderChromeToStorage(snapshot);
@@ -1528,6 +1551,14 @@ export class ReaderSettingsStore {
     return await ReaderSettingsStore.load(context);
   }
 
+  /** 已经有自己排版的档案；没用过的返回 null，正在使用的就是当前设置。 */
+  static async loadSavedProfile(context: Context, profileId: string): Promise<ReaderSettings | null> {
+    const id = ReaderSettingsStore.normalizeThemeProfileId(profileId);
+    if (id === ReaderSettingsStore.activeThemeId()) return await ReaderSettingsStore.load(context);
+    const store = await preferences.getPreferences(context, ReaderSettingsStore.STORE_NAME);
+    return await ReaderSettingsStore.loadThemeProfile(store, id);
+  }
+
   /** 为尚未使用过的档案写入完整设置，例如导入的主题方案。 */
   static async writeProfile(context: Context, profileId: string, settings: ReaderSettings): Promise<void> {
     const id = ReaderSettingsStore.normalizeThemeProfileId(profileId);
@@ -1651,7 +1682,7 @@ export class ReaderSettingsStore {
   /**
    * 关闭后换主题时不再取用各主题档案里的排版，而是把当前排版带过去（用过的主题档案随之记下共用排版）；
    * 没用过的主题保留原有排版，重新打开后照常取用。
-   * 各主题档案只存本机，开关本身随阅读设置云同步，重装或换设备登录后仍按用户的选择。
+   * 开关本身随阅读设置云同步，重装或换设备登录后仍按用户的选择；各主题的排版随本机那份排版存到云端。
    * 同步下来的值写入时 markChanged 传 false，不再触发一轮上传。
    */
   static async setTypographyFollowsTheme(context: Context, follows: boolean,
@@ -1727,8 +1758,9 @@ export class ReaderSettingsStore {
       ReaderSettingsStore.copyTypography(source, profile);
       await store.put(ReaderSettingsStore.themeProfileKey(id), JSON.stringify(ReaderSettingsStore.clone(profile)));
       await store.flush();
+      CloudSyncChangeTracker.markReaderLayoutChanged();
     }
-    // 排版本身只存在本机，与阅读页里调整排版一样不触发云同步；强调规则的变化由各自的保存路径标记。
+    // 正在用的档案由各自的保存路径标记：排版变化只记待同步，不立刻触发同步。
   }
 
   private static typographyBoundKey(profileId: string): string {
