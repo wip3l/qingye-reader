@@ -12,7 +12,7 @@ import { DeviceLayoutPrevious, DeviceLayoutRecord, DeviceLayoutStore } from '../
 import { CloudSyncChangeTracker } from '../account/CloudSyncChangeTracker';
 import { DeleteParticleBurst, DeleteParticleLayer } from '../components/common/DeleteParticles';
 import { PageScaffold } from '../components/common/PageScaffold';
-import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
+import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
 import { DeviceLayoutApplySheet } from '../components/reader/DeviceLayoutApplySheet';
 import { ReaderLayoutThumbnail } from '../components/reader/ReaderLayoutThumbnail';
 import { ReaderDeviceLayout, ReaderDeviceLayouts, ReaderLayoutValues } from '../core/reader/ReaderDeviceLayout';
@@ -272,13 +272,14 @@ struct DeviceLayoutsPage {
 
   @Builder
   titleActions() {
-    ImmersiveHeaderAction({
-      icon: $r('sys.symbol.arrow_clockwise'),
-      tint: this.accentColor(),
-      accessibilityLabel: this.refreshing ? '正在刷新' : '刷新各设备排版',
-      onTap: () => { this.refresh(true); }
+    ImmersiveBackButton({
+      // 与“会员与账号”的刷新按钮同一套参数：中性色，刷新时变灰。
+      icon: $r('sys.symbol.arrow_clockwise'), iconColor: this.primaryTextColor(),
+      iconSize: 21, iconOffsetX: 0, darkMode: this.appDarkMode,
+      buttonSize: 40, containerWidth: 56, startInset: 8, materialScale: 0.83, compactLayout: true,
+      accessibilityLabel: '刷新各设备排版', buttonEnabled: !this.refreshing,
+      onBack: () => { this.refresh(true); }
     })
-      .margin({ right: AppSpacing.XL })
   }
 
   @Builder
