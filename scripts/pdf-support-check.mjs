@@ -169,6 +169,7 @@ test('leaving the text entry while PDF lookup is pending cannot redirect a diffe
   const sandbox = vm.createContext({ console, getContext: () => ({ cacheDir: '/cache' }),
     // Synchronous setup that now runs before the format lookup; irrelevant to the redirect race.
     ReaderInputScopes: { load() {} }, ReaderReadingRuler: { load() {} }, ReaderEmojiImages: { bind() {} },
+    ReaderV2NativeLayout: { install() {} }, ReaderPageTurnSound: { prepare() {} },
     router: { getParams: () => ({ bookUrl: 'local://pdf' }), replaceUrl: async () => { redirects++; } },
     AppDatabase: { getInstance: () => ({ initWithContext: async () => {}, getBook: () => { queries++; return lookup; } }) },
     LocalBookService: { isPdfBook: () => true },
