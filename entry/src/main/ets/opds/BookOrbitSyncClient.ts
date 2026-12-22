@@ -62,9 +62,10 @@ export class BookOrbitSyncClient {
 
   async push(document: string, fraction: number, device: string, deviceId: string): Promise<void> {
     // 不带 progress（KOReader 的文内定位串）：本应用的章节位置换不成它，服务器按百分比记。
+    // 比例留到百万分之一：上千章的书一章不到千分之一，只留四位小数会偏出好几页。
     const body: Record<string, string | number> = {
       'document': document,
-      'percentage': Math.round(Math.max(0, Math.min(1, fraction)) * 10000) / 10000,
+      'percentage': Math.round(Math.max(0, Math.min(1, fraction)) * 1000000) / 1000000,
       'device': device,
       'device_id': deviceId
     };

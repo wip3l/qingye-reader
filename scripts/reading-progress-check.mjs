@@ -49,7 +49,9 @@ const context = vm.createContext({
 });
 vm.runInContext(compile(readEtsModule('core/reader/ReaderScrollAnchor.ts')), context);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderFrontPageText.ts')), context);
+vm.runInContext(compile(readEtsModule('core/reader/BookContentScale.ts')), context);
 vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(readEtsModule('model/data/Book.ts')) +
+  compile(readEtsModule('core/book/BookContentProgress.ts').replace(/^import .*;\r?\n/gm, '')) +
   compile(readEtsModule('core/reader/ReaderReplaceBookState.ts').replace(/^import .*;\r?\n/gm, '')) + compile(`
   class ProgressDatabase {
     ${['insertBook', 'getBook', 'getAllBooks', 'restoreMissingChapterCounts', 'resultSetToBook',
@@ -66,9 +68,9 @@ vm.runInContext(compile(readEtsModule('core/book/pdf/PdfModels.ts')) + compile(r
     ${method(readerSource, 'saveReadingProgress')}
     ${method(readerSource, 'currentChapterProgressPageCount')}
   }
-  globalThis.api = { Book, ProgressDatabase, ProgressShelf, ProgressReader };
+  globalThis.api = { Book, BookContentProgress, BookContentScale, ProgressDatabase, ProgressShelf, ProgressReader };
 `), context);
-const { Book, ProgressDatabase, ProgressShelf, ProgressReader } = context.api;
+const { Book, BookContentProgress, BookContentScale, ProgressDatabase, ProgressShelf, ProgressReader } = context.api;
 const shelf = new ProgressShelf();
 shelf.shelfCoverRenderVersions = new Map();
 shelf.isCompanionLayout = () => false;
@@ -219,6 +221,38 @@ const tests = {
     const before = shelf.shelfBookRenderKey(item, 'list');
     item.totalChapterNum = 287;
     assert.notEqual(shelf.shelfBookRenderKey(item, 'list'), before);
+  },
+  'books synced with BookOrbit show progress by content size': () => {
+    // 封面没有字，第 2 章占全书一大半。
+    const starts = BookContentScale.fromWeights([0, 600, 300, 100]);
+    const item = book('orbit', 4, 1, 4, 10);
+    assert.equal(shelf.getReadProgressValue(item), 37.5, '没确认过口径的书按章等权');
+    const before = shelf.shelfBookRenderKey(item, 'list');
+    BookContentProgress.remember('orbit', starts);
+    assert.equal(shelf.getReadProgressValue(item), 30, '同一进程里直接用起点表');
+    BookContentProgress.write(item, 1);
+    assert.equal(item.getVariable(BookContentProgress.VARIABLE_KEY), '1|0|0.6');
+    assert.notEqual(shelf.shelfBookRenderKey(item, 'list'), before, '口径变了书架卡片要重画');
+    // 另一个进程（桌面卡片）没有起点表，只有书上存的这一份。
+    const elsewhere = book('orbit-card', 4, 1, 4, 10);
+    elsewhere.putVariable(BookContentProgress.VARIABLE_KEY, '1|0|0.6');
+    assert.equal(shelf.getReadProgressValue(elsewhere), 30);
+    elsewhere.durChapterIndex = 2;
+    assert.equal(BookContentProgress.percent(elsewhere), -1, '存的不是当前章就不用');
+    item.durChapterIndex = 3;
+    item.durChapterPos = 9;
+    item.putVariable('readProgressChapterIndex', '3');
+    BookContentProgress.write(item, 3);
+    assert.equal(shelf.getReadProgressValue(item), 100, '读完正好是 100');
+    assert.equal(shelf.shelfReadProgressKey(item), 'readDone');
+    // 关了同步：书上那一份清掉，回到按章等权。
+    BookContentProgress.remember('orbit', []);
+    BookContentProgress.write(item, 3);
+    assert.equal(item.getVariable(BookContentProgress.VARIABLE_KEY), '');
+    const plain = book('plain', 4, 1, 4, 10);
+    const raw = plain.variable;
+    BookContentProgress.write(plain, 1);
+    assert.equal(plain.variable, raw, '其他书不写这个变量');
   },
   'exit during unfinished pagination preserves unknown page count': async () => {
     const item = book('exit', 1, 0, 4);

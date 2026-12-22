@@ -395,6 +395,8 @@ export class ReaderInfoBarContext {
   pageCountPending: boolean = false;
   /** Continuous reading progress from the visible source offset; -1 uses paged progress. */
   chapterProgressRatio: number = -1;
+  /** 本章在全书里的 [起点, 终点]（0..1），见 BookContentProgress；空数组表示各章等权。 */
+  bookSpan: number[] = [];
   /** 横屏双页时一次显示两页。 */
   doublePage: boolean = false;
   /** 停在书封扉页：页眉页脚不显示任何内容。 */
@@ -494,11 +496,16 @@ export class ReaderInfoBarText {
     return Math.max(0, Math.min(100, ((pageIndex + 1) / pageCount) * 100));
   }
 
-  /** 全书进度 = 已读完的章节数 + 当前章内的页进度。 */
+  /** 全书进度 = 已读完的章节数 + 当前章内的页进度；有 bookSpan 时按内容多少折算。 */
   static bookPercent(context: ReaderInfoBarContext): number {
     const chapterCount = Math.max(1, context.chapterCount);
     const chapterIndex = Math.max(0, Math.min(context.chapterIndex, chapterCount - 1));
     const inChapter = ReaderInfoBarText.chapterPercent(context) / 100;
+    if (context.bookSpan.length === 2) {
+      const start = context.bookSpan[0];
+      const end = context.bookSpan[1];
+      return Math.max(0, Math.min(100, (inChapter >= 1 ? end : start + (end - start) * inChapter) * 100));
+    }
     return Math.max(0, Math.min(100, ((chapterIndex + inChapter) / chapterCount) * 100));
   }
 }

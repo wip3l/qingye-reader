@@ -521,8 +521,8 @@ export function bookOrbitProgressFromResponse(body: string): BookOrbitWebProgres
   return progress;
 }
 
-/** 推进度的请求体。服务器按百分数（0..100）记；本应用的章节位置换不成它的文内定位串，只给百分比。 */
+/** 推进度的请求体。服务器按百分数（0..100）记；本应用的章节位置换不成它的文内定位串，只给百分比（留四位小数，长书里不偏页）。 */
 export function bookOrbitProgressBody(fraction: number): string {
   const value = Math.max(0, Math.min(1, Number(fraction) || 0));
-  return JSON.stringify({ 'percentage': Math.round(value * 10000) / 100 });
+  return JSON.stringify({ 'percentage': Math.round(value * 1000000) / 10000 });
 }

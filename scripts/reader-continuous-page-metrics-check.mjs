@@ -47,7 +47,7 @@ vm.runInContext(stripTypeScriptTypes(
   // 双页判定与横屏翻页动画共用 ReaderPageTurnAnimation.wideViewport。
   readEtsModule('core/reader/ReaderPageTurnAnimation.ts').replace(/^export /gm, '') + '\n' +
   readEtsModule('core/reader/ReaderInfoBarModel.ts').replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '') +
-  `\nclass Reader { ${names.map(method).join('\n')} readerFrontPageCount() { return 0; } readerFrontPageSpecFor() { return null; } }\n` +
+  `\nclass Reader { ${names.map(method).join('\n')} readerFrontPageCount() { return 0; } readerBookSpan() { return []; } readerFrontPageSpecFor() { return null; } }\n` +
   'globalThis.Reader = Reader; globalThis.Text = ReaderInfoBarText; globalThis.Item = ReaderInfoItem;'), sandbox);
 async function tick() {
   const jobs = [...timers.values()];

@@ -1,6 +1,7 @@
 import { router } from '@kit.ArkUI';
 import { Book, BookTypeSupport } from '@legado/sourceengine';
 import { appDb } from '../../model/data/AppDatabase';
+import { BookContentProgress } from '../../core/book/BookContentProgress';
 import { LocalBookService } from '../../core/book/LocalBookService';
 import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
@@ -698,6 +699,8 @@ export struct CarHomeBoard {
 
   bookPercent(book: Book): number {
     if (book.totalChapterNum <= 0 || !Book.hasStartedReading(book)) return 0;
+    const contentPercent = BookContentProgress.percent(book);
+    if (contentPercent >= 0) return contentPercent;
     return Math.max(0, Math.min(100, (book.durChapterIndex + 1) * 100 / book.totalChapterNum));
   }
 

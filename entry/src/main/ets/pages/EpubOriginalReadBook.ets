@@ -36,7 +36,7 @@ import { EpubOriginalControls } from '../components/reader/EpubOriginalControls'
 import { ReaderTocPanel, ReaderTocPanelController } from '../components/reader/ReaderTocPanel';
 import { PopupMenuAction } from '../components/common/PopupMenuAction';
 import { ReaderLayoutElementSettingsPanel } from '../components/reader/ReaderLayoutElementSettingsPanel';
-import { ReaderQuickJumpModel } from '../core/reader/ReaderQuickJumpModel';
+import { ReaderQuickJumpModel, ReaderQuickJumpTarget } from '../core/reader/ReaderQuickJumpModel';
 import { ReaderBrightnessSession } from '../utils/ReaderBrightnessSession';
 import { ReaderEyeCareFilter } from '../components/reader/ReaderEyeCareFilter';
 import { ReaderEyeCare } from '../utils/ReaderEyeCare';
@@ -111,8 +111,7 @@ import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule'
 import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
 import { ReaderRemoteProgressCapsule } from '../components/reader/ReaderRemoteProgressCapsule';
 import { BookOrbitProgressSync } from '../opds/BookOrbitProgressSync';
-import { bookOrbitFraction, bookOrbitPosition } from '../opds/BookOrbitSync';
-import { ChapterWordCounts } from '../core/book/ChapterWordCounts';
+import { BookContentProgress } from '../core/book/BookContentProgress';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
 import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
@@ -532,6 +531,8 @@ struct EpubOriginalReadBookPage {
   @State bookOrbitCapsuleVisible: boolean = false;
   @State bookOrbitCapsuleTitle: string = '';
   @State bookOrbitCapsuleDetail: string = '';
+  /** 全书百分比的口径（见 BookContentProgress）确认或变化后加一，页脚和菜单跟着重算。 */
+  @State bookContentScaleRevision: number = 0;
   private bookOrbitSync: BookOrbitProgressSync | null = null;
   private bookOrbitSyncStarted: boolean = false;
   private bookOrbitCapsuleTimer: number = -1;
@@ -1096,10 +1097,9 @@ struct EpubOriginalReadBookPage {
       host.snapshot = (): WatchReaderSnapshot => {
         const pages = this.paged ? Math.max(0, this.pageCount) : 0;
         const page = pages > 0 ? Math.min(pages, this.pageIndex + 1) : 0;
-        const chapterRatio = pages > 0 ? page / pages : 0;
         const snapshot: WatchReaderSnapshot = {
           book: this.title, chapter: this.chapterTitle, page: page, pages: pages,
-          progress: this.chapterCount > 0 ? (this.chapterIndex + chapterRatio) / this.chapterCount : 0
+          progress: this.chapterCount > 0 ? ReaderInfoBarText.bookPercent(this.infoContext()) / 100 : 0
         };
         return snapshot;
       };
@@ -1850,7 +1850,7 @@ struct EpubOriginalReadBookPage {
     let chapter = this.chapterIndex;
     let ratio = -1;
     if (mode === 'percent') {
-      const target = ReaderQuickJumpModel.fromPercent(value, count);
+      const target = this.percentTarget(value);
       chapter = target.chapterIndex;
       ratio = target.chapterRatio;
     } else if (mode === 'page') {
@@ -1876,6 +1876,18 @@ struct EpubOriginalReadBookPage {
     } else {
       this.showChapter(chapter, target, 'fade');
     }
+  }
+
+  /** 全书百分比对应的章节位置，与页脚、菜单显示的百分比同一口径。 */
+  private percentTarget(percent: number): ReaderQuickJumpTarget {
+    return ReaderQuickJumpModel.fromPercent(percent, this.chapters.length,
+      BookContentProgress.startsOf(this.bookUrl, this.chapters.length));
+  }
+
+  /** 这一章在全书里的起止，见 BookContentProgress；空数组表示各章等权。 */
+  private bookSpan(chapterIndex: number): number[] {
+    return this.bookContentScaleRevision >= 0 ?
+      BookContentProgress.span(this.book, chapterIndex, this.chapterCount) : [];
   }
 
   /** 左右箭头的上一章、下一章也算一次跳转。 */
@@ -3019,6 +3031,7 @@ struct EpubOriginalReadBookPage {
     context.chapterTitle = this.chapterTitle;
     context.chapterIndex = this.chapterIndex;
     context.chapterCount = this.chapterCount;
+    context.bookSpan = this.bookSpan(this.chapterIndex);
     context.pageIndex = this.pageIndex;
     context.pageCount = this.pageCount;
     context.timeText = this.infoTimeText;
@@ -3647,31 +3660,24 @@ struct EpubOriginalReadBookPage {
 
   // ---- BookOrbit 书库进度 ----
 
-  /** 本机读到全书的比例（0..1）。口径与普通阅读页相同：读完的章节加本章按页数算的进度，各章按字数折算。 */
-  private bookOrbitLocalFraction(): number {
-    return bookOrbitFraction(this.chapterIndex, ReaderInfoBarText.chapterPercent(this.infoContext()) / 100,
-      this.chapters.length, this.bookOrbitSync ? this.bookOrbitSync.weights : null);
-  }
-
   /** 首页载好后启动一次：从 BookOrbit 书库下载的书去取书库里的进度，更靠后就出提示胶囊。 */
   private async startBookOrbitSync(): Promise<void> {
     const book = this.book;
     const context = this.getUIContext().getHostContext();
     if (!book || !context || this.bookOrbitSyncStarted) return;
     this.bookOrbitSyncStarted = true;
-    const session = await BookOrbitProgressSync.open(context, book);
-    if (!session || !this.alive) return;
-    let weights = ChapterWordCounts.weights(this.bookUrl, this.chapters.length);
-    if (weights.length === 0) {
-      await appDb.getBookChapterCacheDateMap(this.bookUrl);
-      weights = ChapterWordCounts.weights(this.bookUrl, this.chapters.length);
-    }
+    const scale = await BookOrbitProgressSync.prepareScale(context, book, this.chapters);
     if (!this.alive) return;
-    session.weights = weights;
+    if (scale.changed) this.bookContentScaleRevision++;
+    if (!scale.covered) return;
+    const session = await BookOrbitProgressSync.open(context, book, scale);
+    if (!session || !this.alive) return;
     this.bookOrbitSync = session;
-    const remote = await session.begin(this.bookOrbitLocalFraction());
+    const info = this.infoContext();
+    const remote = await session.begin(info.chapterIndex, BookOrbitProgressSync.pageRatio(info),
+      ReaderInfoBarText.chapterPercent(info) / 100);
     if (!remote || !this.alive || this.closing) return;
-    const position = bookOrbitPosition(remote.fraction, this.chapters.length, session.weights);
+    const position = session.positionOf(remote.fraction);
     this.bookOrbitCapsuleTitle = `书库里读到 ${Math.round(remote.fraction * 100)}%`;
     this.bookOrbitCapsuleDetail = `约第 ${position.chapterIndex + 1} 章${remote.device ? ` · ${remote.device}` : ''}`;
     this.bookOrbitCapsuleVisible = true;
@@ -3699,7 +3705,7 @@ struct EpubOriginalReadBookPage {
     const fraction = session ? session.pendingFraction() : -1;
     this.closeBookOrbitCapsule(false);
     if (!session || fraction < 0 || !this.ready || this.chapters.length === 0) return;
-    const position = bookOrbitPosition(fraction, this.chapters.length, session.weights);
+    const position = session.positionOf(fraction);
     // 这是用户要的跳转：之后报回的位置不再当作开书位置，照常保存（见 openedPositionKey）。
     this.navigatedSinceOpen = true;
     if (position.chapterIndex === this.chapterIndex) {
@@ -3723,7 +3729,8 @@ struct EpubOriginalReadBookPage {
   private finishBookOrbitSync(): void {
     const session = this.bookOrbitSync;
     if (!session || !this.ready || this.chapters.length === 0) return;
-    const fraction = this.bookOrbitLocalFraction();
+    const info = this.infoContext();
+    const fraction = session.fractionAt(info.chapterIndex, BookOrbitProgressSync.pageRatio(info));
     const send = (): void => {
       session.finish(fraction).catch((): void => {});
     };
@@ -3839,6 +3846,7 @@ struct EpubOriginalReadBookPage {
       if (positionChanged) latest.putVariable('lastReadTime', `${readTime}`);
       latest.putVariable('readProgressChapterIndex', `${index}`);
       latest.putVariable('readProgressPageCount', `${count}`);
+      BookContentProgress.write(latest, index);
       latest.putVariable(NATIVE_OFFSET_KEY, `${offset}`);
       latest.putVariable(NATIVE_OFFSET_CHAPTER_KEY, `${index}`);
       latest.putVariable(POSITION_KEY, JSON.stringify(saved));
@@ -5116,6 +5124,8 @@ struct EpubOriginalReadBookPage {
         busy: this.jumpBusy || this.loading,
         chapterIndex: this.chapterIndex, chapterCount: this.chapterCount,
         pageIndex: this.pageIndex, pageCount: this.pageCount,
+        bookSpan: this.bookSpan(this.chapterIndex),
+        chapterOfPercent: (percent: number): number => this.percentTarget(percent).chapterIndex,
         paged: this.paged, zoom: this.zoom,
         brightnessValue: this.brightnessValue, lastManualBrightness: this.lastManualBrightness,
         brightnessReady: this.brightnessReady,

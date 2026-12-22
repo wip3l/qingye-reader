@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { Book, BookChapter, ReaderActionMarker } from '@legado/sourceengine';
 import { appDb } from '../../model/data/AppDatabase';
+import { BookContentProgress } from './BookContentProgress';
 import { LocalChapterContentLoader } from './LocalChapterContentLoader';
 import { ReaderImageMarker } from './ReaderImageMarker';
 import { EpubOriginalPosition, EpubOriginalSpot } from './EpubOriginalPosition';
@@ -181,6 +182,7 @@ export class EpubOriginalBackgroundHost implements EpubReadAloudHost {
       latest.putVariable('readStarted', '1');
       latest.putVariable('lastReadTime', `${timestamp}`);
       latest.putVariable('readProgressChapterIndex', `${index}`);
+      BookContentProgress.write(latest, index);
       latest.putVariable(NATIVE_OFFSET_KEY, `${offset}`);
       latest.putVariable(NATIVE_OFFSET_CHAPTER_KEY, `${index}`);
       await appDb.updateBookReadingProgress(book.bookUrl, title, index,

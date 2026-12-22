@@ -12,7 +12,7 @@ function method(name) {
 }
 let timerId = 0, owner = true;
 const timers = new Map(), writes = [];
-const sandbox = vm.createContext({ console, Date, px2vp: n => n / 2,
+const sandbox = vm.createContext({ console, Date, BookContentProgress: { write() {} }, px2vp: n => n / 2,
   LengthMetrics: { vp: n => n }, ScrollAlign: { START: 0 },
   setTimeout: fn => { timers.set(++timerId, fn); return timerId; }, clearTimeout: id => timers.delete(id),
   ReaderProgressCheckpoint: { canWrite: () => owner },

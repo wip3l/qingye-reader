@@ -15,6 +15,7 @@ import { HomeThemeBackdrop } from './HomeThemeBackdrop';
 import { BookCover } from '../book/BookCover';
 import { ReaderReplaceRuleStore } from '../../utils/ReaderReplaceRuleStore';
 import { RecentTtsEntry, RecentTtsStore } from '../../utils/RecentTtsStore';
+import { BookContentProgress } from '../../core/book/BookContentProgress';
 import { LocalBookService } from '../../core/book/LocalBookService';
 import { PrivateShelfStore } from '../../utils/PrivateShelfStore';
 import { SearchExplorePendingBook } from '../../utils/SearchExplorePendingBook';
@@ -876,6 +877,8 @@ export struct ListenTabPage {
 
   novelProgressPercent(book: Book): number {
     if (book.totalChapterNum <= 0) return 0;
+    const contentPercent = BookContentProgress.percent(book);
+    if (contentPercent >= 0) return contentPercent;
     return Math.max(0, Math.min(100, (book.durChapterIndex + 1) * 100 / book.totalChapterNum));
   }
 

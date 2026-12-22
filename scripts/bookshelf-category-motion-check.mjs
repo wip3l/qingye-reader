@@ -18,6 +18,7 @@ const methods = names.map(name => {
   return source.slice(start, source.indexOf('\n  }', start) + 4);
 }).join('\n');
 const context = vm.createContext({
+  BookContentProgress: { VARIABLE_KEY: 'readProgressContentSpan' },
   Date, console, ListScroller: class {}, Scroller: class {}, Curve: { EaseOut: 'ease-out' }, curves: { springMotion: () => 'spring' },
   SHELF_COVER_INITIAL_PREFETCH_COUNT: 16, BiometricAuth: { isAvailable: () => false },
   BookTypeSupport: { isVideo: b => b.type === 'video', isAudio: b => b.type === 'audio', isImage: b => b.type === 'image' },

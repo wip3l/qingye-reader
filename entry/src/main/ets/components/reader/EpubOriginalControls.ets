@@ -13,6 +13,7 @@ import {
   ReaderSettingChipRow, ReaderSettingGroup, ReaderSettingSegmentRow, ReaderSettingStepperItem, ReaderSettingTabStrip
 } from './ReaderSettingGroups';
 import { ReaderQuickJumpModel } from '../../core/reader/ReaderQuickJumpModel';
+import { BookContentScale } from '../../core/reader/BookContentScale';
 import { ReaderPageTurnAnimation } from '../../core/reader/ReaderPageTurnAnimation';
 import { ReaderNightImage } from '../../core/reader/ReaderNightImage';
 import { ReaderHeaderFooterSettings, ReaderTypographyField, ReaderTypographyFieldControl } from './ReaderLayoutSettings';
@@ -68,6 +69,8 @@ export struct EpubOriginalControls {
   @Prop chapterCount: number = 0;
   @Prop pageIndex: number = 0;
   @Prop pageCount: number = 1;
+  /** 本章在全书里的 [起点, 终点]（见 BookContentProgress）；空数组表示各章等权。 */
+  @Prop bookSpan: number[] = [];
   @Prop paged: boolean = true;
   @Prop zoom: number = 100;
   @Prop brightnessValue: number = -1;
@@ -122,6 +125,9 @@ export struct EpubOriginalControls {
   private dayNightLongPressed: boolean = false;
   @BuilderParam tocContent: () => void = this.emptyContent;
   titleOf: (index: number) => string = (index: number): string => `第${index + 1}章`;
+  /** 全书百分比落在第几章，与 bookSpan 同一口径。 */
+  chapterOfPercent: (percent: number) => number = (percent: number): number =>
+    ReaderQuickJumpModel.fromPercent(percent, this.chapterCount).chapterIndex;
   onClose: () => void = (): void => {};
   onPanelChange: (panel: string) => void = (_panel: string): void => {};
   /** 快速跳转松手：mode 为 chapter / percent / page，value 为章节序号、全书百分比或本章页码。 */
@@ -231,11 +237,14 @@ export struct EpubOriginalControls {
     return ReaderQuickJumpModel.normalizeMode(this.readerQuickJumpMode);
   }
 
-  /** 与 ReaderInfoBarText.bookPercent 相同：每章等权，章内按 (页码 + 1) / 页数。 */
+  /** 与 ReaderInfoBarText.bookPercent 相同：章内按 (页码 + 1) / 页数，没有 bookSpan 时每章等权。 */
   private bookPercent(): number {
     const count = Math.max(1, this.chapterCount);
     const pages = Math.max(1, this.pageCount);
     const inChapter = Math.min(1, (Math.max(0, this.pageIndex) + 1) / pages);
+    if (this.bookSpan.length === 2) {
+      return Math.max(0, Math.min(100, BookContentScale.between(this.bookSpan[0], this.bookSpan[1], inChapter) * 100));
+    }
     return Math.max(0, Math.min(100, (Math.max(0, Math.min(this.chapterIndex, count - 1)) + inChapter) / count * 100));
   }
 
@@ -249,7 +258,7 @@ export struct EpubOriginalControls {
   private previewChapter(): number {
     const mode = this.mode();
     if (mode === 'chapter') return Math.max(0, Math.min(this.chapterCount - 1, Math.round(this.sliderValue())));
-    if (mode === 'percent') return ReaderQuickJumpModel.fromPercent(this.sliderValue(), this.chapterCount).chapterIndex;
+    if (mode === 'percent') return this.chapterOfPercent(this.sliderValue());
     return this.chapterIndex;
   }
 

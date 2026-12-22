@@ -1,6 +1,7 @@
 import { Context } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
 import { Book } from '@legado/sourceengine';
+import { BookContentProgress } from '../core/book/BookContentProgress';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { BookCoverCache } from './BookCoverCache';
 import { BookDisplayHelper } from './BookDisplayHelper';
@@ -322,6 +323,8 @@ export class RecentReadCardDataProvider {
     if (book.totalChapterNum <= 0) {
       return -1;
     }
+    const contentPercent = BookContentProgress.percent(book);
+    if (contentPercent >= 0) return Math.round(contentPercent);
     const current = Math.min(book.totalChapterNum, Math.max(1, book.durChapterIndex + 1));
     return Math.max(0, Math.min(100, Math.round(current * 100 / book.totalChapterNum)));
   }

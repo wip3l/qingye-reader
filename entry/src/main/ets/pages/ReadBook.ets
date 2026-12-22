@@ -204,7 +204,7 @@ import { ReaderTtsHoldCapsule } from '../components/reader/ReaderTtsHoldCapsule'
 import { ReaderLinkReturnCapsule } from '../components/reader/ReaderLinkReturnCapsule';
 import { ReaderRemoteProgressCapsule } from '../components/reader/ReaderRemoteProgressCapsule';
 import { BookOrbitProgressSync } from '../opds/BookOrbitProgressSync';
-import { bookOrbitFraction, bookOrbitPosition } from '../opds/BookOrbitSync';
+import { BookContentProgress } from '../core/book/BookContentProgress';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
 import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
@@ -816,6 +816,8 @@ struct ReadBookPage {
   @State bookOrbitCapsuleVisible: boolean = false;
   @State bookOrbitCapsuleTitle: string = '';
   @State bookOrbitCapsuleDetail: string = '';
+  /** 全书百分比的口径（见 BookContentProgress）确认或变化后加一，页脚、菜单和章末卡片跟着重算。 */
+  @State bookContentScaleRevision: number = 0;
   private bookOrbitSync: BookOrbitProgressSync | null = null;
   private bookOrbitSyncBookUrl: string = '';
   private bookOrbitCapsuleTimer: number = -1;
@@ -8028,11 +8030,26 @@ struct ReadBookPage {
       .transition(this.ttsMiniPlayerTransition())
   }
 
-  /** 本机读到全书的比例（0..1），与推给书库、和书库进度比较用的是同一口径。 */
-  bookOrbitLocalFraction(): number {
-    const context = this.getReaderInfoBarContext();
-    return bookOrbitFraction(context.chapterIndex, ReaderInfoBarText.chapterPercent(context) / 100,
-      context.chapterCount, this.bookOrbitSync ? this.bookOrbitSync.weights : null);
+  /** 这一章在全书里的起止，见 BookContentProgress；空数组表示各章等权。 */
+  readerBookSpan(chapterIndex: number): number[] {
+    return this.bookContentScaleRevision >= 0 ?
+      BookContentProgress.span(this.book, chapterIndex, this.chapters.length) : [];
+  }
+
+  /** 全书百分比 → 章节的换算表，与 readerBookSpan 同一口径。 */
+  readerBookStarts(): number[] {
+    return this.bookContentScaleRevision >= 0 ? BookContentProgress.startsOf(this.bookUrl, this.chapters.length) : [];
+  }
+
+  onBookContentScaleChanged(): void {
+    this.bookContentScaleRevision++;
+    if (!this.readerChapterEndEnabled) return;
+    const bookUrl = this.bookUrl;
+    this.runWhenReaderIdle((): void => {
+      if (this.bookUrl !== bookUrl) return;
+      this.readerChapterEndVersion++;
+      this.refreshReaderChapterEndDecorations();
+    }, 1500, (): boolean => this.isReaderPageMotionActive() || this.isReaderContinuousScrollMoving());
   }
 
   /** 首页排好后每本书启动一次：从 BookOrbit 书库下载的书去取书库里的进度，更靠后就出提示胶囊。 */
@@ -8042,19 +8059,18 @@ struct ReadBookPage {
     this.bookOrbitSyncBookUrl = book.bookUrl;
     this.bookOrbitSync = null;
     this.closeBookOrbitCapsule(false);
-    const session = await BookOrbitProgressSync.open(getContext(this), book);
-    if (!session || this.bookUrl !== book.bookUrl) return;
-    let weights = ChapterWordCounts.weights(book.bookUrl, this.chapters.length);
-    if (weights.length === 0) {
-      await AppDatabase.getInstance().getBookChapterCacheDateMap(book.bookUrl);
-      weights = ChapterWordCounts.weights(book.bookUrl, this.chapters.length);
-    }
-    if (this.bookUrl !== book.bookUrl || this.chapters.length === 0) return;
-    session.weights = weights;
+    const scale = await BookOrbitProgressSync.prepareScale(getContext(this), book, this.chapters);
+    if (this.bookUrl !== book.bookUrl) return;
+    if (scale.changed) this.onBookContentScaleChanged();
+    if (!scale.covered) return;
+    const session = await BookOrbitProgressSync.open(getContext(this), book, scale);
+    if (!session || this.bookUrl !== book.bookUrl || this.chapters.length === 0) return;
     this.bookOrbitSync = session;
-    const remote = await session.begin(this.bookOrbitLocalFraction());
+    const info = this.getReaderInfoBarContext();
+    const remote = await session.begin(info.chapterIndex, BookOrbitProgressSync.pageRatio(info),
+      ReaderInfoBarText.chapterPercent(info) / 100);
     if (!remote || this.bookOrbitSync !== session || this.bookUrl !== book.bookUrl) return;
-    const position = bookOrbitPosition(remote.fraction, this.chapters.length, session.weights);
+    const position = session.positionOf(remote.fraction);
     this.bookOrbitCapsuleTitle = `书库里读到 ${Math.round(remote.fraction * 100)}%`;
     this.bookOrbitCapsuleDetail = `约第 ${position.chapterIndex + 1} 章${remote.device ? ` · ${remote.device}` : ''}`;
     this.bookOrbitCapsuleVisible = true;
@@ -8080,11 +8096,12 @@ struct ReadBookPage {
     const fraction = session ? session.pendingFraction() : -1;
     this.closeBookOrbitCapsule(false);
     if (!session || fraction < 0 || this.chapters.length === 0) return;
-    const position = bookOrbitPosition(fraction, this.chapters.length, session.weights);
+    const position = session.positionOf(fraction);
     // 定位失败时 performReaderQuickJump 自己会提示并留在原处。
+    // 书库的比例是它那一页的页尾，取前一个字，落在同一页而不是下一页。
     const jumped = await this.performReaderQuickJump(position.chapterIndex, -1, -1, false, false,
       (source: string): number =>
-        Math.max(0, Math.min(source.length - 1, Math.floor(position.chapterRatio * source.length))));
+        Math.max(0, Math.min(source.length - 1, Math.ceil(position.chapterRatio * source.length) - 1)));
     if (jumped) session.release();
   }
 
@@ -8092,7 +8109,8 @@ struct ReadBookPage {
   finishBookOrbitSync(delayMs: number = 0): void {
     const session = this.bookOrbitSync;
     if (!session || !this.readerInitialPageReady || this.chapters.length === 0) return;
-    const fraction = this.bookOrbitLocalFraction();
+    const info = this.getReaderInfoBarContext();
+    const fraction = session.fractionAt(info.chapterIndex, BookOrbitProgressSync.pageRatio(info));
     const send = (): void => {
       session.finish(fraction).catch((): void => {});
     };
@@ -10915,7 +10933,8 @@ struct ReadBookPage {
     const title = bodyEnd >= 0 && bodyEnd < bodyEntries.length ?
       this.readerBodyTocTitleText(bodyEntries[bodyEnd].title) : this.getChapterTitle(chapterIndex);
     spec.headLabel = ReaderChapterEndText.headLabel(title);
-    spec.percentText = ReaderChapterEndText.bookPercent(chapterIndex, this.chapters.length);
+    spec.percentText = ReaderChapterEndText.bookPercent(chapterIndex, this.chapters.length,
+      this.readerBookSpan(chapterIndex));
     spec.words = this.readerChapterWordCount(chapterIndex, source, title);
     spec.todayMinutes = ReaderChapterEndText.todayMinutes(this.readerTodayReadMs);
     let highlights = 0;
@@ -11050,6 +11069,7 @@ struct ReadBookPage {
     context.author = this.book?.author || '';
     context.chapterCount = this.chapters.length;
     context.chapterIndex = this.clampChapterIndex(this.currentChapterIndex);
+    context.bookSpan = this.readerBookSpan(context.chapterIndex);
     context.chapterTitle = this.getChapterTitle(context.chapterIndex);
     context.pageIndex = this.currentPageIndex;
     context.pageCount = this.isReaderComicModeActive() ? this.readerComicTotalPageCount() : this.contentPages.length;
@@ -11172,6 +11192,7 @@ struct ReadBookPage {
       return context;
     }
     context.chapterIndex = chapterIndex;
+    context.bookSpan = this.readerBookSpan(chapterIndex);
     context.chapterTitle = this.getChapterTitle(chapterIndex);
     context.pageIndex = pageIndex;
     context.chapterProgressRatio = -1;
@@ -15384,13 +15405,12 @@ struct ReadBookPage {
       const info = this.getReaderInfoBarContext();
       const pages = info.pageCountPending ? 0 : Math.max(0, info.pageCount);
       const page = pages > 0 ? Math.min(pages, info.pageIndex + 1) : 0;
-      const chapterRatio = info.chapterProgressRatio >= 0 ? info.chapterProgressRatio : pages > 0 ? page / pages : 0;
       const snapshot: WatchReaderSnapshot = {
         book: info.bookName,
         chapter: info.chapterTitle,
         page: page,
         pages: pages,
-        progress: info.chapterCount > 0 ? (info.chapterIndex + chapterRatio) / info.chapterCount : 0
+        progress: info.chapterCount > 0 ? ReaderInfoBarText.bookPercent(info) / 100 : 0
       };
       return snapshot;
     };
@@ -15441,7 +15461,8 @@ struct ReadBookPage {
   getMenuChapterDisplayIndex(): number {
     if (!this.menuChapterSliderActive || this.readerQuickJumpMode === 'page') return this.currentChapterIndex;
     return this.readerQuickJumpMode === 'percent' ?
-      ReaderQuickJumpModel.fromPercent(this.menuPercentPreview, this.chapters.length).chapterIndex :
+      ReaderQuickJumpModel.fromPercent(this.menuPercentPreview, this.chapters.length,
+        this.readerBookStarts()).chapterIndex :
       this.menuChapterPreviewIndex;
   }
 
@@ -15514,7 +15535,8 @@ struct ReadBookPage {
     const chapterIndex = this.clampChapterIndex(targetIndex);
     const percentMode = this.readerQuickJumpMode === 'percent';
     const ratio = percentMode ?
-      ReaderQuickJumpModel.fromPercent(this.menuPercentPreview, this.chapters.length).chapterRatio : -1;
+      ReaderQuickJumpModel.fromPercent(this.menuPercentPreview, this.chapters.length,
+        this.readerBookStarts()).chapterRatio : -1;
     const samePage = percentMode ? this.isCurrentReaderPaginationComplete() &&
       this.normalizeReaderQuickJumpPageIndex(ReaderQuickJumpModel.pageIndex(ratio, this.contentPages.length)) ===
       this.currentPageIndex : this.currentPageIndex === 0;
@@ -16112,6 +16134,7 @@ struct ReadBookPage {
     if (positionChanged) this.book.putVariable('lastReadTime', `${now}`);
     this.book.putVariable('readProgressChapterIndex', `${chapterIndex}`);
     this.book.putVariable('readProgressPageCount', `${progressPageCount}`);
+    BookContentProgress.write(this.book, chapterIndex);
     if (characterOffset >= 0) {
       this.book.putVariable(READER_PROGRESS_OFFSET_KEY, `${characterOffset}`);
       this.book.putVariable(READER_PROGRESS_OFFSET_CHAPTER_KEY, `${chapterIndex}`);

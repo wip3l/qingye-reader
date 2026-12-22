@@ -1,6 +1,8 @@
 // BookOrbit 书库的地址换算、认书用的文件指纹取样位置、全书进度与章内位置的互换。
 // 都是纯函数，不依赖系统接口，scripts/opds-parser-check.mjs 直接加载校验。
 
+import { BookContentPosition, BookContentScale } from '../core/reader/BookContentScale';
+
 // 接口根地址（https://host/api/v1）。存下来的地址形如 https://host/api/v1/opds（OPDS 账号）或
 // https://host/api/v1/libraries（网页账号），用户新填的是站点地址 https://host。
 export function bookOrbitApiRoot(url: string): string {
@@ -46,75 +48,71 @@ export function bookOrbitHashOffsets(fileSize: number): number[] {
 
 export const BOOK_ORBIT_HASH_BLOCK: number = 1024;
 
-export class BookOrbitPosition {
-  chapterIndex: number = 0;
-  /** 章内位置，0..1。 */
-  chapterRatio: number = 0;
-}
-
-// 每章字数都有时按字数折算，和按页数算进度的阅读器更接近；缺任何一章就各章等权。
-function usableWeights(weights: number[] | null | undefined, chapterCount: number): boolean {
-  if (!weights || weights.length !== chapterCount) return false;
-  for (const weight of weights) {
-    if (!(weight > 0) || !Number.isFinite(weight)) return false;
-  }
-  return true;
-}
-
-function clampUnit(value: number): number {
-  const number = Number(value);
-  if (!Number.isFinite(number) || number <= 0) return 0;
-  return number >= 1 ? 1 : number;
-}
-
-/** 章序 + 章内位置 → 全书读到的比例（0..1）。weights 为各章字数，可以不给。 */
+/**
+ * 章序 + 章内位置 → 全书读到的比例（0..1）。starts 为各章起点表（见 BookContentScale），要和书库同一口径：
+ * 它的网页阅读器按 EPUB 各内文文件的字节数折算，收到只有百分比的进度也按这个口径找位置。
+ * 没有起点表时各章等权，只能大致对上。
+ */
 export function bookOrbitFraction(chapterIndex: number, chapterRatio: number, chapterCount: number,
-  weights: number[] | null = null): number {
-  const count = Math.floor(Number(chapterCount) || 0);
-  if (count <= 0) return 0;
-  const index = Math.max(0, Math.min(count - 1, Math.floor(Number(chapterIndex) || 0)));
-  const ratio = clampUnit(chapterRatio);
-  if (!usableWeights(weights, count)) return clampUnit((index + ratio) / count);
-  const values = weights as number[];
-  let before = 0;
-  let total = 0;
-  for (let i = 0; i < count; i++) {
-    if (i < index) before += values[i];
-    total += values[i];
-  }
-  return clampUnit((before + values[index] * ratio) / total);
+  starts: number[] | null = null): number {
+  return BookContentScale.fraction(starts, chapterCount, chapterIndex, chapterRatio);
 }
 
 /** 全书比例（0..1）→ 章序 + 章内位置，是 bookOrbitFraction 的逆运算。 */
 export function bookOrbitPosition(fraction: number, chapterCount: number,
-  weights: number[] | null = null): BookOrbitPosition {
-  const position = new BookOrbitPosition();
-  const count = Math.floor(Number(chapterCount) || 0);
-  if (count <= 0) return position;
-  const value = clampUnit(fraction);
-  if (!usableWeights(weights, count)) {
-    const scaled = value * count;
-    position.chapterIndex = Math.min(count - 1, Math.floor(scaled));
-    position.chapterRatio = clampUnit(scaled - position.chapterIndex);
-    return position;
-  }
-  const values = weights as number[];
-  let total = 0;
-  for (const weight of values) total += weight;
-  const target = value * total;
-  let passed = 0;
-  for (let i = 0; i < count; i++) {
-    if (target < passed + values[i] || i === count - 1) {
-      position.chapterIndex = i;
-      position.chapterRatio = clampUnit((target - passed) / values[i]);
-      return position;
-    }
-    passed += values[i];
-  }
-  return position;
+  starts: number[] | null = null): BookContentPosition {
+  return BookContentScale.locate(starts, chapterCount, fraction);
 }
 
-/** 服务器进度是否比本机靠后到值得提示：差不到半个百分点的不算，免得同一页来回提示。 */
-export function bookOrbitIsAhead(remoteFraction: number, localFraction: number): boolean {
-  return clampUnit(remoteFraction) - clampUnit(localFraction) > 0.005;
+/**
+ * 推给书库的章内位置取当前页的中间：取页尾的话，一章的最后一页正好等于下一章开头，
+ * 书库那边打开会落到下一章。全书最后一页算读完。
+ */
+export function bookOrbitPageRatio(pageIndex: number, pagesShown: number, pageCount: number,
+  lastChapter: boolean): number {
+  const count = Math.floor(Number(pageCount) || 0);
+  if (count <= 0) return 0;
+  const shown = Math.max(1, Math.floor(Number(pagesShown) || 1));
+  const index = Math.max(0, Math.min(count - 1, Math.floor(Number(pageIndex) || 0)));
+  if (lastChapter && index + shown >= count) return 1;
+  return Math.min(1, (index + Math.min(shown, count - index) / 2) / count);
+}
+
+// 以章为单位的位置：第几章 + 章内比例。长书里一章只占万分之几，只看全书比例会把几章的差别当成没差别。
+function chapterUnits(fraction: number, chapterCount: number, starts: number[] | null): number {
+  const position = BookContentScale.locate(starts, chapterCount, fraction);
+  return position.chapterIndex + position.chapterRatio;
+}
+
+/**
+ * 服务器进度是否比本机靠后到值得提示：靠后半章以上，或全书的半个百分点以上（章很长的书）。
+ * 再小的差别不算，免得同一页来回提示。
+ */
+export function bookOrbitIsAhead(remoteFraction: number, localFraction: number, chapterCount: number,
+  starts: number[] | null = null): boolean {
+  if (!(remoteFraction > localFraction)) return false;
+  return remoteFraction - localFraction > 0.005 ||
+    chapterUnits(remoteFraction, chapterCount, starts) - chapterUnits(localFraction, chapterCount, starts) > 0.5;
+}
+
+/** 两个位置算不算不同：差不到一章的百分之一、也不到全书的万分之五时当成同一处。 */
+export function bookOrbitMoved(fraction: number, other: number, chapterCount: number,
+  starts: number[] | null = null): boolean {
+  return Math.abs(fraction - other) > 0.0005 ||
+    Math.abs(chapterUnits(fraction, chapterCount, starts) - chapterUnits(other, chapterCount, starts)) > 0.01;
+}
+
+/**
+ * 服务器上的进度是不是本机旧版推的：旧版在字数不全（多数书的封面页就没有字）时按章等权，否则按字数折算，
+ * 章内取页尾，和书库的口径不同。换成现在的口径后头一次开书用它认出来，不当成别的设备读到的位置。
+ * pageEndRatio 是本机现在这一页的页尾在章内的比例；weights 是各章字数，没有就给空数组。
+ */
+export function bookOrbitIsLegacyPush(remoteFraction: number, chapterIndex: number, pageEndRatio: number,
+  chapterCount: number, weights: number[]): boolean {
+  if (!(remoteFraction > 0) || chapterCount <= 0) return false;
+  const complete = weights.length === chapterCount && weights.every((weight: number): boolean => weight > 0);
+  const pushed = BookContentScale.fraction(complete ? BookContentScale.fromWeights(weights) : null, chapterCount,
+    chapterIndex, pageEndRatio);
+  // 开书时总页数可能还没排出来，章内比例会差一页左右。
+  return Math.abs(remoteFraction - pushed) <= 0.0002 + 0.15 / chapterCount;
 }

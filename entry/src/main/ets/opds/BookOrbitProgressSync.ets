@@ -2,13 +2,23 @@ import { Context } from '@kit.AbilityKit';
 import fs from '@ohos.file.fs';
 import deviceInfo from '@ohos.deviceInfo';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
-import { Book, digestHashHex } from '@legado/sourceengine';
+import { Book, BookChapter, digestHashHex } from '@legado/sourceengine';
+import { BookContentProgress } from '../core/book/BookContentProgress';
+import { ChapterWordCounts } from '../core/book/ChapterWordCounts';
+import { EpubChapterPlanner } from '../core/book/EpubChapterPlanner';
+import { EpubContentScaleTask } from '../core/concurrency/EpubContentScaleTask';
+import { BookContentPosition, BookContentScale } from '../core/reader/BookContentScale';
+import { ReaderInfoBarContext } from '../core/reader/ReaderInfoBarModel';
+import { AppDatabase } from '../model/data/AppDatabase';
 import { OpdsServerConfig, bookOrbitFileId, bookOrbitSyncServers, opdsUsesWebLogin } from './OpdsModels';
 import { OpdsSettingsStore } from './OpdsSettingsStore';
 import { OpdsSecretStore } from './OpdsSecretStore';
 import { OpdsError } from './OpdsError';
 import { BookOrbitRemoteProgress, BookOrbitSyncClient } from './BookOrbitSyncClient';
-import { BOOK_ORBIT_HASH_BLOCK, bookOrbitHashOffsets, bookOrbitIsAhead } from './BookOrbitSync';
+import {
+  BOOK_ORBIT_HASH_BLOCK, bookOrbitFraction, bookOrbitHashOffsets, bookOrbitIsAhead, bookOrbitIsLegacyPush,
+  bookOrbitMoved, bookOrbitPageRatio, bookOrbitPosition
+} from './BookOrbitSync';
 import { BookOrbitSession } from './BookOrbitSession';
 import { bookOrbitProgressBody, bookOrbitProgressFromResponse, bookOrbitProgressUrl } from './BookOrbitWeb';
 
@@ -72,6 +82,21 @@ class BookOrbitWebChannel implements BookOrbitProgressChannel {
   }
 }
 
+/** 开书时确认的这本书的全书进度口径（见 BookOrbitProgressSync.prepareScale）。 */
+export class BookOrbitScale {
+  /** 这本书和书库同步进度，全书百分比按书库的口径算。 */
+  covered: boolean = false;
+  /** 阅读页显示的百分比要跟着重算。 */
+  changed: boolean = false;
+  /** 换成书库的口径后头一次打开这本书：书库里可能还是旧版推上去的比例。 */
+  first: boolean = false;
+  chapterCount: number = 0;
+  /** 各章起点表（见 BookContentScale）；算不出来时为空，按章等权。 */
+  starts: number[] = [];
+  /** 各章字数，只在认旧版进度时用；没有为空。 */
+  weights: number[] = [];
+}
+
 /**
  * 一本书和 BookOrbit 书库之间的阅读进度同步：开书时取服务器进度，合书时把本机进度推上去。
  * 只管从开了进度同步的 BookOrbit 书库下载的文字类图书。OPDS 账号的书库认书靠下载下来的原文件的指纹，
@@ -87,8 +112,8 @@ export class BookOrbitProgressSync {
   private readonly serverId: string;
   private readonly channel: BookOrbitProgressChannel;
   private readonly deviceId: string;
-  /** 各章字数（见 bookOrbitFraction），开书时定下，这次阅读里取和推用同一份。 */
-  weights: number[] = [];
+  /** 全书进度的口径，开书时定下，这次阅读里取和推用同一份。 */
+  private scale: BookOrbitScale = new BookOrbitScale();
   /** 服务器认不出这本书（文件对不上）：这次阅读里不再推。 */
   private unknownBook: boolean = false;
   /** 开书时本机读到的比例；还没开始为 -1。 */
@@ -141,18 +166,79 @@ export class BookOrbitProgressSync {
     }
   }
 
-  /** 这本书要不要同步；不用同步（不是这类书库的书、没开同步、缺账号或文件）时返回 null。 */
-  static async open(context: Context, book: Book): Promise<BookOrbitProgressSync | null> {
+  /** 和这本书同步进度的书库；不是这类书库下载的文字类图书、没开同步时为空。 */
+  private static async serversOf(context: Context, book: Book): Promise<OpdsServerConfig[]> {
+    if (!book || book.getVariable('storageKind') !== 'opds') return [];
+    const serverId = book.getVariable('opdsServerId') || '';
+    const format = (book.getVariable('localFormat') || '').toLowerCase();
+    if (!serverId || BookOrbitProgressSync.TEXT_FORMATS.indexOf(format) < 0) return [];
+    return bookOrbitSyncServers(await OpdsSettingsStore.loadServers(context), serverId,
+      book.getVariable('opdsAcquisitionUrl') || '');
+  }
+
+  /**
+   * 开书时确认这本书的全书进度按什么口径算，并记进 BookContentProgress：和书库同步的书按内容多少折算
+   * （与书库一致），应用里各处显示的百分比也跟着用它；关了同步的书改回各章等权。
+   * 登录过期、连不上书库不影响口径，免得同一本书的百分比来回变。
+   */
+  static async prepareScale(context: Context, book: Book, chapters: BookChapter[]): Promise<BookOrbitScale> {
+    const scale = new BookOrbitScale();
+    scale.chapterCount = chapters.length;
+    if (chapters.length === 0) return scale;
     try {
-      if (!book || book.getVariable('storageKind') !== 'opds') return null;
-      const serverId = book.getVariable('opdsServerId') || '';
-      if (!serverId) return null;
-      const format = (book.getVariable('localFormat') || '').toLowerCase();
-      if (BookOrbitProgressSync.TEXT_FORMATS.indexOf(format) < 0) return null;
-      const servers = await OpdsSettingsStore.loadServers(context);
-      for (const server of bookOrbitSyncServers(servers, serverId, book.getVariable('opdsAcquisitionUrl') || '')) {
+      const saved = book ? book.getVariable(BookContentProgress.VARIABLE_KEY) : '';
+      scale.covered = (await BookOrbitProgressSync.serversOf(context, book)).length > 0;
+      if (!scale.covered) {
+        scale.changed = !!saved;
+        if (scale.changed) BookContentProgress.remember(book.bookUrl, []);
+        return scale;
+      }
+      scale.first = !saved;
+      if (scale.first) scale.weights = await BookOrbitProgressSync.wordCounts(book, chapters.length);
+      scale.starts = await BookOrbitProgressSync.chapterStarts(book, chapters);
+      BookContentProgress.remember(book.bookUrl, scale.starts);
+      scale.changed = true;
+    } catch (error) {
+      console.warn('[BookOrbit] 确认进度口径失败:', OpdsError.message(error as Object));
+    }
+    return scale;
+  }
+
+  // 由文件拆出来的书按各章所在文件的大小折算，和书库的网页阅读器相同；没有来源文件的（TXT）按字数。
+  private static async chapterStarts(book: Book, chapters: BookChapter[]): Promise<number[]> {
+    const segments: string[][][] = [];
+    let located = true;
+    for (const chapter of chapters) {
+      const parts: string[][] = [];
+      for (const segment of EpubChapterPlanner.decodeSegments(chapter.variable)) {
+        parts.push([segment.path, segment.startId]);
+      }
+      if (parts.length === 0) located = false;
+      segments.push(parts);
+    }
+    const extractRoot = book.getVariable('localExtractRoot') || '';
+    if (located && extractRoot) {
+      const starts = await EpubContentScaleTask.read(extractRoot, segments);
+      if (BookContentScale.usable(starts, chapters.length)) return starts;
+    }
+    return BookContentScale.fromWeights(await BookOrbitProgressSync.wordCounts(book, chapters.length));
+  }
+
+  private static async wordCounts(book: Book, chapterCount: number): Promise<number[]> {
+    const weights = ChapterWordCounts.weights(book.bookUrl, chapterCount);
+    if (weights.length > 0) return weights;
+    await AppDatabase.getInstance().getBookChapterCacheDateMap(book.bookUrl);
+    return ChapterWordCounts.weights(book.bookUrl, chapterCount);
+  }
+
+  /** 这本书要不要同步；不用同步（不是这类书库的书、没开同步、缺账号或文件）时返回 null。 */
+  static async open(context: Context, book: Book, scale: BookOrbitScale): Promise<BookOrbitProgressSync | null> {
+    try {
+      for (const server of await BookOrbitProgressSync.serversOf(context, book)) {
         const session = await BookOrbitProgressSync.openWith(context, book, server);
-        if (session) return session;
+        if (!session) continue;
+        session.scale = scale;
+        return session;
       }
       return null;
     } catch (error) {
@@ -185,13 +271,41 @@ export class BookOrbitProgressSync {
         BookOrbitProgressSync.deviceName(), deviceId), deviceId);
   }
 
+  /** 推给书库的章内位置：页码取当前页的中间（见 bookOrbitPageRatio），滚动阅读取正文位置。 */
+  static pageRatio(context: ReaderInfoBarContext): number {
+    if (context.frontPage) return 0;
+    if (context.chapterProgressRatio >= 0) return Math.min(1, context.chapterProgressRatio);
+    if (context.pageCountPending) return 0;
+    return bookOrbitPageRatio(context.pageIndex, context.doublePage ? 2 : 1, Math.max(1, context.pageCount),
+      context.chapterIndex >= context.chapterCount - 1);
+  }
+
+  /** 章序 + 章内比例换成推给书库、和书库进度比较的全书比例。 */
+  fractionAt(chapterIndex: number, chapterRatio: number): number {
+    return bookOrbitFraction(chapterIndex, chapterRatio, this.scale.chapterCount, this.scale.starts);
+  }
+
+  /** 书库的全书比例在本机目录里的位置。 */
+  positionOf(fraction: number): BookContentPosition {
+    return bookOrbitPosition(fraction, this.scale.chapterCount, this.scale.starts);
+  }
+
   /**
    * 开书：记下本机位置并取服务器进度。别的设备读得更靠后时返回它，由阅读页提示；否则返回 null。
+   * chapterRatio 是推给书库的章内位置，pageEndRatio 是同一页的页尾（只用来认旧版推的进度）。
    */
-  async begin(localFraction: number): Promise<BookOrbitRemoteProgress | null> {
-    this.openFraction = Math.max(0, localFraction);
+  async begin(chapterIndex: number, chapterRatio: number,
+    pageEndRatio: number): Promise<BookOrbitRemoteProgress | null> {
+    this.openFraction = this.fractionAt(chapterIndex, chapterRatio);
     const remote = await this.pull();
-    if (!remote || !bookOrbitIsAhead(remote.fraction, this.openFraction)) return null;
+    if (this.scale.first && bookOrbitIsLegacyPush(this.remoteFraction, chapterIndex, pageEndRatio,
+      this.scale.chapterCount, this.scale.weights)) {
+      // 当作书库里还没有进度：合书时不管翻没翻页都会按现在的口径重推一次。
+      this.remoteFraction = -1;
+      return null;
+    }
+    if (!remote || !bookOrbitIsAhead(remote.fraction, this.openFraction, this.scale.chapterCount,
+      this.scale.starts)) return null;
     this.holdBehind = true;
     return remote;
   }
@@ -212,11 +326,16 @@ export class BookOrbitProgressSync {
    */
   async finish(localFraction: number): Promise<void> {
     if (this.openFraction < 0 || !(localFraction >= 0)) return;
-    const moved = Math.abs(localFraction - this.openFraction) > 0.0005;
-    const ahead = this.pulled && localFraction > this.remoteFraction + 0.0005;
+    const moved = this.moved(localFraction, this.openFraction);
+    const ahead = this.pulled && localFraction > this.remoteFraction &&
+      (this.remoteFraction < 0 || this.moved(localFraction, this.remoteFraction));
     if (!moved && !ahead) return;
     if (this.holdBehind && localFraction <= this.remoteFraction) return;
     await this.push(localFraction);
+  }
+
+  private moved(fraction: number, other: number): boolean {
+    return bookOrbitMoved(fraction, other, this.scale.chapterCount, this.scale.starts);
   }
 
   // 服务器上别的设备留下的进度；没有、认不出这本书、是本机自己推的或请求失败时返回 null。
@@ -238,7 +357,7 @@ export class BookOrbitProgressSync {
   private async push(fraction: number): Promise<boolean> {
     if (this.unknownBook || !(fraction >= 0)) return false;
     if (this.pushing) await this.pushing;
-    if (Math.abs(fraction - this.pushedFraction) < 0.0001) return true;
+    if (Math.abs(fraction - this.pushedFraction) < 0.000001) return true;
     this.pushing = this.pushNow(fraction);
     try {
       return await this.pushing;

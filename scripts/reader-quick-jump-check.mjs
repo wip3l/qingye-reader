@@ -8,7 +8,9 @@ import { loadReaderModules } from './lib/load-reader-modules.mjs';
 const read = file => fs.readFileSync(`${projectRoot}/entry/src/main/ets/${file}`, 'utf8');
 const strip = text => stripTypeScriptTypes(text.replace(/^export /gm, ''), { mode: 'strip' });
 const modelContext = vm.createContext({});
-vm.runInContext(strip(read('core/reader/ReaderQuickJumpModel.ts')) + '\nglobalThis.Model = ReaderQuickJumpModel;', modelContext);
+vm.runInContext(strip(read('core/reader/BookContentScale.ts')) +
+  strip(read('core/reader/ReaderQuickJumpModel.ts').replace(/^import .*;\r?\n/gm, '')) +
+  '\nglobalThis.Model = ReaderQuickJumpModel; globalThis.Scale = BookContentScale;', modelContext);
 const M = modelContext.Model;
 for (const bad of [NaN, Infinity, -Infinity]) assert.equal(M.clampPercent(bad), 0);
 assert.equal(M.normalizeMode('percent'), 'percent');
@@ -34,6 +36,23 @@ for (const count of [1,2,240,10001]) for (const pages of [1,7,25,301]) {
       checked++;
     }
   }
+}
+// 按内容多少折算的书：章长短不一、夹着不占比例的章，页尾百分比同样要能换回原来那一页。
+{
+  const weights = [0, 40, 3000, 0, 12, 90000, 2500, 0];
+  const starts = modelContext.Scale.fromWeights(weights);
+  for (const [chapter, weight] of weights.entries()) {
+    if (weight === 0) continue;
+    for (const pages of [1, 7, 25]) for (let page = 0; page < pages; page++) {
+      const percent = modelContext.Scale.fraction(starts, weights.length, chapter, (page + 1) / pages) * 100;
+      const t = M.fromPercent(percent, weights.length, starts);
+      assert.equal(t.chapterIndex, chapter);
+      assert.equal(M.pageIndex(t.chapterRatio, pages), page);
+      checked++;
+    }
+  }
+  // 起点表和目录对不上（换过目录）时按各章等权。
+  assert.equal(M.fromPercent(62.5, 240, starts).chapterIndex, 149);
 }
 console.log(`PASS: percentage boundaries and ${checked} page round-trips`);
 
@@ -234,7 +253,7 @@ try {
       assert.equal(h.currentChapterIndex,chapter);assert.equal(h.currentPageIndex,expected);
       assert.equal(engine.curPos,expected);assert.equal(h.readerComicPaginationTotalPages,25);
       assert.equal(h.contentPages[expected],I.create(`/data/comic/${expected}.jpg`));
-      assert.equal(Info.bookPercent({chapterIndex:chapter,chapterCount:240,
+      assert.equal(Info.bookPercent({bookSpan:[],chapterIndex:chapter,chapterCount:240,
         pageIndex:expected,pageCount:h.readerComicPaginationTotalPages}),
         (chapter+(expected+1)/25)/240*100);
       assert(!calls.includes('pause-mirror') && !calls.includes('stop-old-speech'));
@@ -277,7 +296,7 @@ function pageMethod(name) {
     'setReaderQuickJumpMode','handleMenuChapterSliderChange','jumpFromMenuSlider','jumpToMenuPage',
     'performReaderMenuPageJump','runReaderMenuJump','rememberReaderJumpOrigin','clearReaderJumpUndo',
     'undoReaderQuickJump','resetMenuChapterPreview','readerQuickJumpPageCount','readerQuickJumpCurrentPageIndex',
-    'getMenuPageDisplayIndex'].map(pageMethod).join('\n')} }\nglobalThis.Controls=Controls;`),context);
+    'getMenuPageDisplayIndex'].map(pageMethod).join('\n')} readerBookStarts() { return []; } }\nglobalThis.Controls=Controls;`),context);
   const h=new context.Controls();
   Object.assign(h,{quickJumpBusy:false,quickJumpSerial:0,showMenu:true,
     readerJumpUndoChapter:-1,readerJumpUndoOffset:-1,readerJumpUndoRatio:-1,readerJumpCapsuleTarget:-1,

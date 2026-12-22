@@ -9,10 +9,14 @@ export class ReaderChapterEndText {
     return match ? `${match[1].replace(/\s+/g, '')} 读完` : '本章读完';
   }
 
-  /** 读完这一章时的全书进度，按章数算，取整；读完最后一章是 100%。 */
-  static bookPercent(chapterIndex: number, chapterCount: number): string {
+  /**
+   * 读完这一章时的全书进度，按章数算，取整；读完最后一章是 100%。
+   * bookSpan 是本章在全书里的 [起点, 终点]（见 BookContentProgress），有的话用终点。
+   */
+  static bookPercent(chapterIndex: number, chapterCount: number, bookSpan: number[] = []): string {
     if (chapterCount <= 0) return '';
-    const percent = Math.max(0, Math.min(100, Math.round((chapterIndex + 1) / chapterCount * 100)));
+    const fraction = bookSpan.length === 2 ? bookSpan[1] : (chapterIndex + 1) / chapterCount;
+    const percent = Math.max(0, Math.min(100, Math.round(fraction * 100)));
     return `全书 ${percent}%`;
   }
 

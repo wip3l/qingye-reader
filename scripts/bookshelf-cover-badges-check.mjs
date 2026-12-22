@@ -110,6 +110,7 @@ const keyMethod = ['shelfBookRenderKey', 'shelfTileWidthKey', 'isCompanionLayout
   assert.ok(keyStart >= 0, name);
   return shelf.slice(keyStart, shelf.indexOf('\n  }', keyStart) + 4);
 }).join('\n');
+context.BookContentProgress = { VARIABLE_KEY: 'readProgressContentSpan' };
 vm.runInContext(compile(`class CoverBadgeRenderKeys { ${keyMethod} } globalThis.keys = new CoverBadgeRenderKeys();`), context);
 context.keys.shelfCoverRenderVersions = new Map();
 const metadata = new Map();

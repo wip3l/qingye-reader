@@ -95,6 +95,7 @@ import { ShelfParchment, ShelfParchmentLook } from '../../utils/ShelfParchment';
 import { ShelfFolderLook, ShelfFolderLooks } from '../../utils/ShelfFolderLook';
 import { ShelfParchmentTones } from '../../utils/ShelfParchmentTones';
 import { shelfParchmentCover, shelfSpineSurface, shelfSpineTitle } from './ShelfCaseSpineArt';
+import { BookContentProgress } from '../../core/book/BookContentProgress';
 import { LocalBookFile, LocalBookScanResult, LocalBookService } from '../../core/book/LocalBookService';
 import { BookChangeSourceDialog } from '../../components/BookChangeSourceDialog';
 import { SystemDialogSession } from '../../utils/SystemDialogSession';
@@ -2773,7 +2774,7 @@ export struct BookshelfPage {
       `read_${book.durChapterTime}_${book.durChapterIndex}_${book.durChapterPos}_` +
       `${book.totalChapterNum}_${book.getVariable('readStarted')}_` +
       `badges_${book.getVariable('shelfHasUpdate')}_${book.origin}_${book.originName}_` +
-      `${progressChapterIndex}_${progressPageCount}_cover_${this.shelfCoverRenderVersions.get(book.bookUrl) || 0}_` +
+      `${progressChapterIndex}_${progressPageCount}_${book.getVariable(BookContentProgress.VARIABLE_KEY)}_cover_${this.shelfCoverRenderVersions.get(book.bookUrl) || 0}_` +
       `stagger_${this.bookshelfCompanionStagger ? '1' : '0'}_shadow_${this.bookshelfCompanionCoverShadow ? '1' : '0'}_` +
       `audio_${this.bookshelfCompanionAudioStyle}_` +
       `frame_${this.bookshelfTileCoverFrame ? '1' : '0'}${this.shelfTileWidthKey()}`;
@@ -20345,6 +20346,9 @@ export struct BookshelfPage {
     if (!Book.hasStartedReading(book)) {
       return 0;
     }
+    // 与 BookOrbit 书库同步进度的书按内容多少折算，和书库显示的一致。
+    const contentPercent = BookContentProgress.percent(book);
+    if (contentPercent >= 0) return Math.floor(contentPercent * 10) / 10;
     const chapterIndex = Math.min(Math.max(book.durChapterIndex, 0), book.totalChapterNum - 1);
     const progressChapterIndex = Number.parseInt(book.getVariable('readProgressChapterIndex'));
     const currentChapterPageCount = Number.parseInt(book.getVariable('readProgressPageCount'));

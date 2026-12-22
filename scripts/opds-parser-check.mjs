@@ -22,7 +22,14 @@ let bookOrbitSyncServers;
 let OpdsServerConfig;
 let orbit;
 let orbitWeb;
+let contentScale;
+let epubScale;
 try {
+  // 全书比例的换算在 core 里，拷到同一个临时目录，导入也改成同目录。
+  for (const [from, name] of [['core/reader/BookContentScale.ts', 'BookContentScale.ts'],
+    ['core/book/EpubContentScale.ts', 'EpubContentScale.ts']]) {
+    fs.copyFileSync(path.join(moduleDir, '..', from), path.join(stagingDir, name));
+  }
   for (const name of ['OpdsXmlParser.ts', 'OpdsModels.ts', 'BookOrbitSync.ts', 'BookOrbitWeb.ts']) {
     let text = fs.readFileSync(path.join(moduleDir, name), 'utf8');
     if (name === 'OpdsXmlParser.ts' || name === 'BookOrbitWeb.ts') {
@@ -32,6 +39,7 @@ try {
       }
       text = rewritten;
     }
+    if (name === 'BookOrbitSync.ts') text = text.replace("'../core/reader/BookContentScale'", "'./BookContentScale.ts'");
     fs.writeFileSync(path.join(stagingDir, name), text);
   }
   const parserUrl = pathToFileURL(path.join(stagingDir, 'OpdsXmlParser.ts')).href;
@@ -47,6 +55,8 @@ try {
   bookOrbitSyncServers = models.bookOrbitSyncServers;
   OpdsServerConfig = models.OpdsServerConfig;
   orbit = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitSync.ts')).href);
+  contentScale = (await import(pathToFileURL(path.join(stagingDir, 'BookContentScale.ts')).href)).BookContentScale;
+  epubScale = (await import(pathToFileURL(path.join(stagingDir, 'EpubContentScale.ts')).href)).EpubContentScale;
   orbitWeb = await import(pathToFileURL(path.join(stagingDir, 'BookOrbitWeb.ts')).href);
 } finally {
   fs.rmSync(stagingDir, { recursive: true, force: true });
@@ -408,28 +418,83 @@ function main() {
   assertEquals(fullOffsets[11], 1024 * 1024 * 1024, 'orbit: 最后一段在 1G 处');
 
   // ---- BookOrbit：全书比例与章内位置互换 ----
-  assertEquals(orbit.bookOrbitFraction(2, 0.5, 10), 0.25, 'orbit: 没有字数时各章等权');
-  assertEquals(orbit.bookOrbitFraction(1, 0.5, 3, [100, 200, 700]), 0.2, 'orbit: 有字数时按字数折算');
-  assertEquals(orbit.bookOrbitFraction(1, 0.5, 3, [100, 0, 700]), 0.5, 'orbit: 缺一章字数就退回等权');
+  const startsOf = (weights) => contentScale.fromWeights(weights);
+  assertEquals(orbit.bookOrbitFraction(2, 0.5, 10), 0.25, 'orbit: 没有起点表时各章等权');
+  assertEquals(orbit.bookOrbitFraction(1, 0.5, 3, startsOf([100, 200, 700])), 0.2, 'orbit: 按内容多少折算');
+  assertEquals(orbit.bookOrbitFraction(1, 0.5, 3, startsOf([0, 200, 800])), 0.1, 'orbit: 封面没有字不影响其他章');
+  assertEquals(startsOf([100, -1, 700]), [], 'orbit: 有一章不知道就没有起点表');
+  assertEquals(startsOf([0, 0]), [], 'orbit: 全是空章没有起点表');
+  assertEquals(orbit.bookOrbitFraction(1, 0.5, 4, startsOf([100, 200, 700])), 0.375, 'orbit: 章数对不上就按等权');
   assertEquals(orbit.bookOrbitFraction(9, 1, 10), 1, 'orbit: 读完是 1');
   assertEquals(orbit.bookOrbitFraction(0, 0, 0), 0, 'orbit: 没有目录时是 0');
   const equal = orbit.bookOrbitPosition(0.25, 10);
   assertEquals([equal.chapterIndex, equal.chapterRatio], [2, 0.5], 'orbit: 等权时由比例找回章内位置');
-  const weighted = orbit.bookOrbitPosition(0.2, 3, [100, 200, 700]);
+  const weighted = orbit.bookOrbitPosition(0.2, 3, startsOf([100, 200, 700]));
   assertEquals([weighted.chapterIndex, Math.round(weighted.chapterRatio * 1000)], [1, 500],
-    'orbit: 按字数由比例找回章内位置');
-  const end = orbit.bookOrbitPosition(1, 3, [100, 200, 700]);
+    'orbit: 按内容由比例找回章内位置');
+  const border = orbit.bookOrbitPosition(0.3, 4, startsOf([100, 200, 0, 700]));
+  assertEquals([border.chapterIndex, border.chapterRatio], [1, 1], 'orbit: 交界处算前一章末尾');
+  const end = orbit.bookOrbitPosition(1, 3, startsOf([100, 200, 700]));
   assertEquals([end.chapterIndex, end.chapterRatio], [2, 1], 'orbit: 读完落在最后一章末尾');
   const endEqual = orbit.bookOrbitPosition(1, 4);
   assertEquals([endEqual.chapterIndex, endEqual.chapterRatio], [3, 1], 'orbit: 等权读完落在最后一章末尾');
+  const uneven = startsOf([5, 900, 31, 0, 2000, 12, 300]);
   for (const fraction of [0, 0.013, 0.37, 0.5, 0.999]) {
-    const position = orbit.bookOrbitPosition(fraction, 7, [5, 900, 31, 40, 2000, 12, 300]);
-    const back = orbit.bookOrbitFraction(position.chapterIndex, position.chapterRatio, 7, [5, 900, 31, 40, 2000, 12, 300]);
+    const position = orbit.bookOrbitPosition(fraction, 7, uneven);
+    const back = orbit.bookOrbitFraction(position.chapterIndex, position.chapterRatio, 7, uneven);
     assertTrue(Math.abs(back - fraction) < 1e-9, `orbit: 比例 ${fraction} 来回换算后变成 ${back}`);
   }
-  assertTrue(orbit.bookOrbitIsAhead(0.62, 0.4), 'orbit: 书库明显靠后要提示');
-  assertTrue(!orbit.bookOrbitIsAhead(0.402, 0.4), 'orbit: 差不到半个百分点不提示');
-  assertTrue(!orbit.bookOrbitIsAhead(0.3, 0.4), 'orbit: 书库靠前不提示');
+
+  // ---- BookOrbit：推给书库的章内位置 ----
+  assertEquals(orbit.bookOrbitPageRatio(0, 1, 1, false), 0.5, 'orbit: 只有一页的章取中间');
+  assertEquals(orbit.bookOrbitPageRatio(9, 1, 10, false), 0.95, 'orbit: 章末一页不落到下一章');
+  assertEquals(orbit.bookOrbitPageRatio(9, 1, 10, true), 1, 'orbit: 全书最后一页算读完');
+  assertEquals(orbit.bookOrbitPageRatio(8, 2, 10, false), 0.9, 'orbit: 双页取两页中间');
+  assertEquals(orbit.bookOrbitPageRatio(0, 1, 0, true), 0, 'orbit: 还没有页数');
+
+  // ---- BookOrbit：要不要提示、算不算动过 ----
+  assertTrue(orbit.bookOrbitIsAhead(0.62, 0.4, 20), 'orbit: 书库明显靠后要提示');
+  assertTrue(!orbit.bookOrbitIsAhead(0.402, 0.4, 20), 'orbit: 差一点不提示');
+  assertTrue(!orbit.bookOrbitIsAhead(0.3, 0.4, 20), 'orbit: 书库靠前不提示');
+  assertTrue(orbit.bookOrbitIsAhead(0.402, 0.4, 700), 'orbit: 长书里不到半个百分点也有一章多，要提示');
+  assertTrue(!orbit.bookOrbitIsAhead(0.4005, 0.4, 700), 'orbit: 长书里差不到半章不提示');
+  assertTrue(orbit.bookOrbitMoved(0.4002, 0.4, 700), 'orbit: 长书里翻了一页多要推');
+  assertTrue(!orbit.bookOrbitMoved(0.400001, 0.4, 700), 'orbit: 同一处不重推');
+
+  // ---- BookOrbit：认出本机旧版推的进度 ----
+  // 旧版：有一章没有字就按章等权，章内取页尾；字数齐全时按字数。
+  assertTrue(orbit.bookOrbitIsLegacyPush(0.4350, 300, 0.6, 691, []), 'orbit: 旧版按章等权推的');
+  assertTrue(orbit.bookOrbitIsLegacyPush(0.4350, 300, 0.6, 691, new Array(691).fill(9).fill(0, 0, 1)),
+    'orbit: 封面没有字时旧版也按章等权');
+  assertTrue(orbit.bookOrbitIsLegacyPush(0.2, 1, 0.5, 3, [100, 200, 700]), 'orbit: 旧版按字数推的');
+  assertTrue(!orbit.bookOrbitIsLegacyPush(0.5038, 300, 0.6, 691, []), 'orbit: 别的位置不是旧版推的');
+  assertTrue(!orbit.bookOrbitIsLegacyPush(-1, 0, 0, 691, []), 'orbit: 书库里没有进度');
+
+  // ---- BookOrbit：EPUB 按内文文件大小折算，要和它网页阅读器的算法一致 ----
+  // 下面是 foliate-js SectionProgress 的算法：不在阅读顺序里（linear="no"）的文件不占比例。
+  const foliate = (files) => {
+    const sizes = files.map((file) => file.linear && file.size > 0 ? file.size : 0);
+    const total = sizes.reduce((a, b) => a + b, 0);
+    return (index, inside) => (sizes.slice(0, index).reduce((a, b) => a + b, 0) + inside * sizes[index]) / total;
+  };
+  const files = [{ path: 'cover', size: 300, linear: true }, { path: 'notes', size: 5000, linear: false },
+    { path: 'a', size: 9000, linear: true }, { path: 'a2', size: 1000, linear: true },
+    { path: 'big', size: 40000, linear: true }, { path: 'last', size: 700, linear: true }];
+  const orbitOf = foliate(files);
+  const scaleFiles = files.map((file) => ({ path: file.path, size: file.linear ? file.size : 0 }));
+  // a2 没有目录条目，并进 a 那一章；big 一个文件里有两章，第二章从文件的四分之一处开始。
+  const starts = epubScale.starts(scaleFiles, [{ path: 'cover', ratio: 0 }, { path: 'a', ratio: 0 },
+    { path: 'big', ratio: 0 }, { path: 'big', ratio: 0.25 }, { path: 'last', ratio: 0 }]);
+  const near = (actual, expected, label) => assertTrue(Math.abs(actual - expected) < 1e-12,
+    `${label}\n    实际: ${actual}\n    期望: ${expected}`);
+  near(orbit.bookOrbitFraction(0, 0.5, 5, starts), orbitOf(0, 0.5), 'epub: 封面');
+  near(orbit.bookOrbitFraction(1, 0.45, 5, starts), orbitOf(2, 0.5), 'epub: 两个文件拼成的一章');
+  near(orbit.bookOrbitFraction(3, 1 / 3, 5, starts), orbitOf(4, 0.5), 'epub: 一个文件里的第二章');
+  near(orbit.bookOrbitFraction(4, 1, 5, starts), 1, 'epub: 读完');
+  const landed = orbit.bookOrbitPosition(orbitOf(4, 0.5), 5, starts);
+  assertEquals([landed.chapterIndex, Math.round(landed.chapterRatio * 1000)], [3, 333], 'epub: 从书库的比例找回位置');
+  assertEquals(epubScale.starts([{ path: 'x', size: 0 }], [{ path: 'x', ratio: 0 }]), [], 'epub: 没有大小就不用');
+  assertEquals(epubScale.starts(scaleFiles, [{ path: 'gone', ratio: 0 }]), [], 'epub: 对不上文件就不用');
 
   // ---- BookOrbit：两种登录方式下的同一个文件 ----
   assertEquals(bookOrbitFileKey('https://b.example/api/v1/opds/7/download?fileId=11&selection=AAA.bbb'),
@@ -615,7 +680,7 @@ function main() {
   const orbitRead = orbitWeb.bookOrbitProgressFromResponse('{"cfi":"epubcfi(/6/4)","percentage":62.5,"textUpdatedAt":"2026-01-01T00:00:00Z"}');
   assertEquals([orbitRead.found, orbitRead.fraction], [true, 0.625], 'web: 百分数换成比例');
   assertEquals(orbitWeb.bookOrbitProgressFromResponse('oops'), null, 'web: 进度内容不对');
-  assertEquals(JSON.parse(orbitWeb.bookOrbitProgressBody(0.123456)), { percentage: 12.35 }, 'web: 推进度按百分数');
+  assertEquals(JSON.parse(orbitWeb.bookOrbitProgressBody(0.123456)), { percentage: 12.3456 }, 'web: 推进度按百分数');
   assertEquals(JSON.parse(orbitWeb.bookOrbitProgressBody(2)), { percentage: 100 }, 'web: 比例封顶');
 }
 
