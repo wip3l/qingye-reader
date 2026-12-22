@@ -27596,6 +27596,7 @@ ${leading}` : leading;
           this.readerV2HeadingHints(this.currentChapterIndex),
           ReaderTitleStyleCodec.decode(this.readerTitleStyleRaw), this.readerCommentDisplay());
         session = ReaderV2Paginator.start(document, snapshot, this.buildReaderV2RegexStyles(document));
+        session.countOnly = true;
         this.readerContinuousMetricsSession = session;
       }
       await ReaderV2Paginator.appendPageAsync(session, valid, (): Promise<void> => this.waitReaderScrollIdleSlot());

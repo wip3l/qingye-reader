@@ -24,7 +24,7 @@ import { ReaderPunctuationMetrics } from './ReaderPunctuationMetrics';
 import { ReaderFrontPage } from './ReaderFrontPage';
 import { ReaderChapterEnd } from './ReaderChapterEnd';
 import { EpubNoteLink } from '../book/EpubNoteLink';
-import { ReaderV2CommentCardLayout } from './ReaderV2CommentCard';
+import { ReaderV2CommentCard, ReaderV2CommentCardLayout } from './ReaderV2CommentCard';
 import { ReaderV2ChapterHeadLayout, ReaderV2ChapterHeadMetrics } from './ReaderV2ChapterHead';
 
 class ReaderV2MeasuredBlock {
@@ -198,9 +198,10 @@ class ReaderV2NativePlan {
   endMeasured: ReaderV2MeasuredBlock | null = null;
 }
 
-/** 原生分页把一页拆成几步排：跨步保留断页结果和已建好的片段，只在这一页的事务里有效。 */
+/** 把一页（滚动阅读是一块正文）拆成几步排：跨步保留断页结果、已建好的片段和热评卡，只在这一页的事务里有效。 */
 class ReaderV2NativeSlice {
   plan: ReaderV2NativePlan | null = null;
+  cards: Map<string, ReaderV2CommentCard> = new Map<string, ReaderV2CommentCard>();
   built: Map<string, ReaderV2BuiltFragment> = new Map<string, ReaderV2BuiltFragment>();
   private deadline: number = 0;
   private progressed: boolean = false;
@@ -406,6 +407,8 @@ export class ReaderV2PaginationSession {
   dryRun: boolean = false;
   /** 原生分页正在分步排的那一页；null 时一步排完。 */
   nativeSlice: ReaderV2NativeSlice | null = null;
+  /** 只要每页从哪断（滚动阅读数页数）：原生量段时每页只试排，页里没有显示内容；照原来的方式排时不起作用。 */
+  countOnly: boolean = false;
   private blockStyles: ReaderV2SpanStyleRange[] = [];
   private blockStylesIndex: number = -1;
 
@@ -547,7 +550,9 @@ export class ReaderV2Paginator {
       ReaderV2Paginator.lineEngine?.enabled()) {
       session.nativeLines = new Map<string, ReaderV2MeasuredLines>();
     }
-    if (session.nativeLines !== null) {
+    // 滚动阅读不断页，量行的段落就是显示的段落，不必交给原生：每段当场排一次，按预算拆步。
+    if (session.nativeLines !== null || (session.continuous && beforeWork !== null &&
+      ReaderV2Paginator.lineEngine?.enabled())) {
       return ReaderV2Paginator.prepareNativePageAsync(session, isCurrent, beforeWork, syncLayout);
     }
     const blockIndex = session.blockIndex;
@@ -640,7 +645,11 @@ export class ReaderV2Paginator {
         } catch (error) {
           ReaderV2Paginator.measured('page', workStartedAt);
           restore();
-          if (error instanceof ReaderV2PendingSlice) continue;
+          if (error instanceof ReaderV2PendingSlice) {
+            // 一块正文要拆十几步，静止时 beforeWork 当场返回：真正让出一次，触摸才插得进来。
+            if (session.continuous) await ReaderV2Paginator.yieldToEventLoop();
+            continue;
+          }
           if (!(error instanceof ReaderV2PendingLines)) throw error as Error;
           requests = (error as ReaderV2PendingLines).requests;
         } finally {
@@ -897,6 +906,11 @@ export class ReaderV2Paginator {
     const draft = ReaderV2Paginator.layoutPageAligned(session, column, columnIndex);
     if (!draft.hasContent) return null;
     const page = draft.page;
+    if (session.countOnly && session.nativeLines) {
+      ReaderV2Paginator.sealPage(session, page);
+      page.startCursor = cursor;
+      return page;
+    }
     const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;
     const y = draft.y;
     ReaderV2Paginator.finalizePageSelection(page);
@@ -932,12 +946,34 @@ export class ReaderV2Paginator {
         page.contentBottomPx, session.continuous ? Number.POSITIVE_INFINITY : column.bottom - page.contentBottomPx);
       if (used > 0 && session.continuous) page.contentBottomPx += used;
     }
+    ReaderV2Paginator.sealPage(session, page);
+    if (!session.continuous) page.startCursor = cursor;
+    return page;
+  }
+
+  private static sealPage(session: ReaderV2PaginationSession, page: ReaderV2PageLayout): void {
     page.sourceStart = session.document.sourceOffsetForDisplay(page.displayStart);
     page.sourceEnd = session.document.sourceOffsetForDisplay(page.displayEnd);
     page.identity = `${session.document.identity}_${session.snapshot.identity}_${session.pageIndex}_` +
       `${page.displayStart}_${page.displayEnd}`;
-    if (!session.continuous) page.startCursor = cursor;
-    return page;
+  }
+
+  /** 热评卡只取决于评论、配置、宽度、尖角位置和列几条热评：拆步重来、试排与正式排共用一张。 */
+  private static cardOf(session: ReaderV2PaginationSession, action: ReaderV2InlineAction, width: number,
+    anchor: number, hotCount: number = -1): ReaderV2CommentCard {
+    const build = (): ReaderV2CommentCard => hotCount < 0 ?
+      ReaderV2CommentCardLayout.build(action, session.snapshot, width, anchor) :
+      ReaderV2CommentCardLayout.build(action, session.snapshot, width, anchor, hotCount);
+    const slice = session.nativeSlice;
+    if (!slice) return build();
+    const key = `${session.blockIndex}|${action.id}|${width}|${anchor}|${hotCount}`;
+    const known = slice.cards.get(key);
+    if (known) return known;
+    slice.yieldIfSpent();
+    const card = build();
+    slice.cards.set(key, card);
+    slice.progress();
+    return card;
   }
 
   /**
@@ -948,7 +984,10 @@ export class ReaderV2Paginator {
    */
   private static layoutPageAligned(session: ReaderV2PaginationSession, column: ReaderV2Rect,
     columnIndex: number): ReaderV2PageDraft {
-    if (session.nativeLines) return ReaderV2Paginator.layoutPageAlignedNative(session, column, columnIndex);
+    if (session.nativeLines) {
+      return session.countOnly ? ReaderV2Paginator.layoutPageBreak(session, column, columnIndex) :
+        ReaderV2Paginator.layoutPageAlignedNative(session, column, columnIndex);
+    }
     const startBlock = session.blockIndex;
     const startLine = session.lineIndex;
     const startPart = session.dropPart;
@@ -1060,6 +1099,17 @@ export class ReaderV2Paginator {
       ReaderV2Paginator.alignPageBottom(draft.page, draft.fragmentActionStarts, column.bottom - draft.y, snapshot);
     }
     return draft;
+  }
+
+  /** 只定这一页从哪断。页底对齐不改变断页位置，不用试。 */
+  private static layoutPageBreak(session: ReaderV2PaginationSession, column: ReaderV2Rect,
+    columnIndex: number): ReaderV2PageDraft {
+    session.dryRun = true;
+    try {
+      return ReaderV2Paginator.layoutPage(session, column, columnIndex);
+    } finally {
+      session.dryRun = false;
+    }
   }
 
   /** 试排：定下这一页从哪断、要不要页底对齐、行距加多少。只读量好的行，不建显示内容。 */
@@ -1223,8 +1273,7 @@ export class ReaderV2Paginator {
             session.blockIndex === session.document.blocks.length - 1;
           const wrapInset = wrapChapter ? ReaderChapterEnd.wrapInsetX(session.snapshot) : 0;
           const cardWidth = session.width - wrapInset * 2;
-          let card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth,
-            anchor >= 0 ? anchor : -1);
+          let card = ReaderV2Paginator.cardOf(session, action, cardWidth, anchor >= 0 ? anchor : -1);
           const top = y + gap + (wrapChapter ? ReaderChapterEnd.wrapPadTop(session.snapshot) : 0);
           if (action.chapter) {
             // 本章说放不下时先少列几条热评，最后只留标题行；还放不下才整块挪到下一页。
@@ -1236,15 +1285,15 @@ export class ReaderV2Paginator {
             let reserved = reserve > 0;
             while (hotCount > 0 && top + card.height > columnBottom - reserve + 0.01) {
               hotCount--;
-              card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth, -1, hotCount);
+              card = ReaderV2Paginator.cardOf(session, action, cardWidth, -1, hotCount);
             }
             if (reserved && top + card.height > columnBottom - reserve + 0.01) {
               reserved = false;
               hotCount = maxHots;
-              card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth, -1, hotCount);
+              card = ReaderV2Paginator.cardOf(session, action, cardWidth, -1, hotCount);
               while (hotCount > 0 && top + card.height > columnBottom + 0.01) {
                 hotCount--;
-                card = ReaderV2CommentCardLayout.build(action, session.snapshot, cardWidth, -1, hotCount);
+                card = ReaderV2Paginator.cardOf(session, action, cardWidth, -1, hotCount);
               }
             }
           }
@@ -1474,7 +1523,9 @@ export class ReaderV2Paginator {
         }
 
         // 试排时段末挂热评卡的那一段照常建：卡片尖角要指向这一段里段评气泡的位置，尖角也算在卡片高度里。
-        const slice = session.dryRun ? null : session.nativeSlice;
+        // 建好的留给正式排接着用。
+        const full = !session.dryRun || (cardsEnabled && !!current.block.trailingCard);
+        const slice = full ? session.nativeSlice : null;
         const builtKey = slice ? `${session.blockIndex}|${session.dropPart}|${fragmentFirstLine}|` +
           `${fragmentLastLine}|${current.stretchPx}|${y}` : '';
         const built = slice?.built.get(builtKey);
@@ -1482,7 +1533,7 @@ export class ReaderV2Paginator {
         const fragment = built ? built.fragment : ReaderV2Paginator.createFragment(session.document, current,
           session.blockIndex, fragmentFirstLine, fragmentLastLine, column.left, y, paragraphLineTop, fragmentBottom,
           session.snapshot, session.currentBlockStyles(), session.width, session.paragraphCache,
-          current.stretchPx, session.dryRun && !(cardsEnabled && !!current.block.trailingCard));
+          current.stretchPx, !full);
         if (!current.block.title) draft.lineGaps += fragmentLastLine - fragmentFirstLine + (joinsText ? 1 : 0);
         const previous = session.blockIndex > 0 ? session.document.blocks[session.blockIndex - 1] : null;
         fragment.fixedGapBefore = startsNewBlock && hasContent &&
@@ -1861,7 +1912,6 @@ export class ReaderV2Paginator {
     return paragraph;
   }
 
-  /** 一个块（或其中一截）交给文字引擎的输入；buildParagraph 与原生排版共用，见 ReaderV2ParagraphSpec。 */
   /** 行距份额只改段落样式的行距（标题不加份额），分段与每段样式都不变。 */
   private static paragraphStyleOf(block: ReaderV2Block, snapshot: ReaderV2LayoutSnapshot,
     textStyle: graphicsText.TextStyle, stretchPx: number): graphicsText.ParagraphStyle {
@@ -1882,6 +1932,7 @@ export class ReaderV2Paginator {
     };
   }
 
+  /** 一个块（或其中一截）交给文字引擎的输入；buildParagraph 与原生排版共用，见 ReaderV2ParagraphSpec。 */
   static paragraphSpec(document: ReaderV2Document, block: ReaderV2Block,
     snapshot: ReaderV2LayoutSnapshot, regexStyles: ReaderV2SpanStyleRange[], width: number,
     sliceStart: number, sliceEnd: number, stretchPx: number = 0,

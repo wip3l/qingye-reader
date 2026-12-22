@@ -111,7 +111,7 @@ struct LabSettingsPage {
       })
       SettingSwitchRow({
         title: '原生排版',
-        description: '翻页阅读时正文分页改用更快的排版方式，翻到下一章、跳转章节更流畅。分页和原来不一样时，关闭即可恢复',
+        description: '正文改用更快的排版方式，翻到下一章、跳转章节和滚动阅读更流畅。排版和原来不一样时，关闭即可恢复',
         isOn: this.nativeLayout,
         showDivider: false,
         onChange: (value: boolean) => { this.saveNativeLayout(value); }

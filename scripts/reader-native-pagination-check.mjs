@@ -15,6 +15,8 @@ const compile = source => stripTypeScriptTypes(source.replace(/^import\s+[\s\S]*
 
 // 等宽假字体：汉字一个字号宽，行高 1.2 倍字号加行距。与 reader-recolor-pagination-check 的假引擎相同，
 // 另外让基线随行内最大字号走，墨迹框比行框各收进一点，好让“取墨迹”和“取行框”的差别能被看出来。
+// 建了多少个段落；让出主线程用的极小段落（yieldToEventLoop 的“国”）不算。
+const work = { paragraphs: 0 };
 class ParagraphBuilder {
   constructor(options) { this.options = options; this.runs = []; }
   pushStyle(style) { this.current = style; }
@@ -23,6 +25,7 @@ class ParagraphBuilder {
   popStyle() {}
   build() {
     const options = this.options, runs = this.runs;
+    if (runs.length !== 1 || runs[0].text !== '国') work.paragraphs++;
     return {
       lines: [], chars: [], width: 0, text: runs.map(run => run.text).join(''), placeholders: [],
       layout(width) { return new Promise(resolve => setTimeout(() => { this.layoutSync(width); resolve(); }, 0)); },
@@ -177,6 +180,47 @@ try {
       `${item.rect.bottom} ${item.glyphX},${item.glyphY}`)
   ].join('\n');
 
+  // 滚动阅读的一块正文：不断页，每段只建一次；预算设 0，每建一个片段或一张卡片就让出。
+  const compareScroll = async (label, makeDocument, snapshot, makeStyles) => {
+    const oldDocument = makeDocument();
+    let before = work.paragraphs;
+    const reference = Paginator.layoutContinuous(oldDocument, snapshot, makeStyles(oldDocument));
+    const referenceWork = work.paragraphs - before;
+    const nextDocument = makeDocument();
+    const stepMs = Paginator.nativeStepMs;
+    let yields = 0;
+    Paginator.lineEngine = engine; Paginator.nativeStepMs = 0;
+    before = work.paragraphs;
+    const calls = engineStats.calls;
+    try {
+      const layout = await Paginator.layoutContinuousAsync(nextDocument, snapshot, makeStyles(nextDocument),
+        undefined, async () => { if (++yields > 20000) throw new Error('sliced scrolling makes no progress'); });
+      assert.equal(pageSignature(layout), pageSignature(reference), `${label}: scrolling layout`);
+    } finally { Paginator.lineEngine = null; Paginator.nativeStepMs = stepMs; }
+    assert.equal(engineStats.calls, calls, `${label}: scrolling does not measure natively`);
+    assert.ok(work.paragraphs - before <= referenceWork,
+      `${label}: scrolling builds nothing twice (${work.paragraphs - before} for ${referenceWork})`);
+    // 单独成页的标题整块排，插图只占位置，都不让出。
+    const sliced = reference.fragments.filter(fragment => !fragment.title && !fragment.imageSource).length;
+    assert.ok(yields >= sliced, `${label}: scrolling yields between fragments (${yields} for ${sliced})`);
+  };
+  // 只数页数：每页的起止与整排相同，不建显示内容（段末挂热评卡的段除外）。
+  const compareCount = async (label, document, snapshot, styles, pages) => {
+    const session = Paginator.start(document, snapshot, styles);
+    session.countOnly = true;
+    Paginator.lineEngine = engine;
+    let fragments = 0;
+    Paginator.onWorkMeasured = stage => { if (stage === 'fragment') fragments++; };
+    try {
+      for (let guard = 0; !session.pageSet.complete && guard < 5000; guard++) {
+        if (await Paginator.appendPageAsync(session) <= 0) break;
+      }
+    } finally { Paginator.lineEngine = null; Paginator.onWorkMeasured = null; }
+    const breaks = list => list.map(page => [page.displayStart, page.displayEnd, page.sourceStart, page.sourceEnd].join(' '));
+    assert.deepEqual(breaks(session.pageSet.pages), breaks(pages), `${label}: counted page breaks`);
+    return fragments;
+  };
+
   const runAsync = async (document, snapshot, styles, native, sliced = false) => {
     Paginator.lineEngine = native ? engine : null;
     const fragments = { count: 0 };
@@ -225,8 +269,12 @@ try {
     if (!engineStats.fail) assert.ok(sliced.fragments <= native.fragments,
       `${label}: slicing rebuilds nothing (${sliced.fragments} for ${native.fragments})`);
     const fragmentCount = pages.reduce((sum, page) => sum + page.fragments.filter(item => !item.card).length, 0);
+    const countDocument = makeDocument();
+    const countBuilt = engineStats.fail ? -1 :
+      await compareCount(label, countDocument, snapshot, makeStyles(countDocument), pages);
+    if (!label.startsWith('split title height')) await compareScroll(label, makeDocument, snapshot, makeStyles);
     const calls = callsAfterNative - before.calls;
-    return { pages: pages.length, fragmentCount, built: native.fragments, oldBuilt: asyncOld.fragments, calls,
+    return { pages: pages.length, fragmentCount, built: native.fragments, oldBuilt: asyncOld.fragments, calls, countBuilt,
       yields: sliced.yields, session: native.session };
   };
 
@@ -258,6 +306,7 @@ try {
     `native requests are batched: ${plain.calls} calls for ${plain.pages} pages`);
   assert.ok(plain.built <= plain.fragmentCount, `each fragment is built once: ${plain.built} for ${plain.fragmentCount}`);
   assert.ok(plain.oldBuilt > plain.built, `the old path builds fragments repeatedly (${plain.oldBuilt})`);
+  assert.equal(plain.countBuilt, 0, 'counting pages builds no display content');
   assert.ok(plain.yields > plain.fragmentCount, `a zero budget yields after every fragment (${plain.yields})`);
   const stretched = plain.session.pageSet.pages.filter(page => page.lineStretchPx !== 0).length;
   assert.ok(stretched >= plain.pages / 2, `page-bottom alignment re-spaces most pages (${stretched}/${plain.pages})`);

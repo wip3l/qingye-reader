@@ -86,13 +86,12 @@ class ReaderV2ShadowState {
   }
 }
 
-/** 分页器各步骤的次数、总耗时与最长一次（调试探针用）。 */
 /**
  * 正文段落的原生排版（libreader_native.so 的 layoutParagraphs）：与 ArkTS ParagraphBuilder 同一个文字引擎、同一个
  * 全局字体集合，输入取自 ReaderV2Paginator.paragraphSpec，在原生后台线程排，排出的行与 ArkTS 逐行相同。
  *
  * install() 把它装成分页器的 lineEngine，实验室“原生排版”开着时翻页分页用它先量段落（见 ReaderV2Paginator
- * 的 prepareNativePageAsync）。调试包（ReaderNativeCompute.shadow）里原生分页每排出一页，再用原来的方式排同一页
+ * 的 prepareNativePageAsync；滚动阅读的正文块走同一条路，但不用原生量段）。调试包（ReaderNativeCompute.shadow）里原生分页每排出一页，再用原来的方式排同一页
  * 比对，日志标签 ReaderLayoutShadow。
  */
 export class ReaderV2NativeLayout {
@@ -243,7 +242,7 @@ export class ReaderV2NativeLayout {
 
   private static queueShadow(session: ReaderV2PaginationSession, page: ReaderV2PageLayout): void {
     ReaderV2NativeLayout.shadowQueue.push(new ReaderV2ShadowItem(session, page.pageIndex,
-      ReaderV2NativeLayout.pageSignature(page)));
+      ReaderV2NativeLayout.signatureFor(session, page)));
     ReaderV2NativeLayout.scheduleShadow();
   }
 
@@ -275,6 +274,7 @@ export class ReaderV2NativeLayout {
       }
       state = new ReaderV2ShadowState(new ReaderV2PaginationSession(session.document, session.snapshot,
         session.regexStyles));
+      state.reference.continuous = session.continuous;
       ReaderV2NativeLayout.shadowStates.set(session, state);
     }
     const reference = state.reference;
@@ -290,7 +290,7 @@ export class ReaderV2NativeLayout {
     }
     const expected = target < reference.pageSet.pages.length ? reference.pageSet.pages[target] : null;
     const actual = item.signature;
-    const wanted = expected ? ReaderV2NativeLayout.pageSignature(expected) : 'missing';
+    const wanted = expected ? ReaderV2NativeLayout.signatureFor(session, expected) : 'missing';
     if (actual === wanted) {
       state.same++;
     } else {
@@ -301,10 +301,17 @@ export class ReaderV2NativeLayout {
     const done = session.pageSet.complete && target === session.pageSet.pages.length - 1;
     if (done || (state.same + state.different) % 10 === 0) {
       hilog.info(0x0000, ReaderV2NativeLayout.SHADOW_TAG,
-        'summary chapter=%{public}d pages=%{public}d same=%{public}d diff=%{public}d complete=%{public}s ' +
-          'referenceMs=%{public}d', session.document.chapterIndex, state.same + state.different, state.same,
+        'summary %{public}s chapter=%{public}d pages=%{public}d same=%{public}d diff=%{public}d complete=%{public}s ' +
+          'referenceMs=%{public}d',
+        session.continuous ? 'scroll' : (session.countOnly ? 'count' : 'page'), session.document.chapterIndex, state.same + state.different, state.same,
         state.different, done ? 'yes' : 'no', state.referenceMs);
     }
+  }
+
+  /** 只数页数的会话没有显示内容，只比断页位置。 */
+  private static signatureFor(session: ReaderV2PaginationSession, page: ReaderV2PageLayout): string {
+    return session.countOnly ? ['break', page.pageIndex, page.displayStart, page.displayEnd, page.sourceStart,
+      page.sourceEnd].join(' ') : ReaderV2NativeLayout.pageSignature(page);
   }
 
   /** 对照会话用原来的方式排一页，返回耗时。 */
