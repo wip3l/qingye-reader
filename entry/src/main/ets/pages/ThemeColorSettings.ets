@@ -1607,6 +1607,7 @@ struct ThemeColorSettingsPage {
       }
       ImmersiveHeaderAction({
         label: this.saving ? '保存中' : (this.fullPreview ? '收起' : '完成'),
+        tint: this.fullPreview ? '' : ThemeRuntime.accentColor(this.appDarkMode),
         actionEnabled: this.editorReady && !this.saving,
         accessibilityLabel: this.fullPreview ? '收起主题预览' : '保存方案并返回主题页',
         onTap: () => {

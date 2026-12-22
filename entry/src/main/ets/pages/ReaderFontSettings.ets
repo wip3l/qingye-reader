@@ -1849,7 +1849,7 @@ export struct ReaderFontSettingsEditor {
   regexRuleEditorActions() {
     ImmersiveHeaderAction({
       label: '保存',
-      tint: ThemeRuntime.buttonColor(this.appDarkMode),
+      tint: ThemeRuntime.accentColor(this.appDarkMode),
       onTap: () => this.saveRegexRuleEditor()
     })
       .margin({ right: AppSpacing.XL })

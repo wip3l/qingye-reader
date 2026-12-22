@@ -215,7 +215,6 @@ struct SyncIssuesPage {
     if (this.issues.length > 0) {
       ImmersiveHeaderAction({
         icon: $r('sys.symbol.trash'),
-        tint: this.accentColor(),
         accessibilityLabel: '清除全部记录',
         onTap: () => this.confirmClearAll()
       })

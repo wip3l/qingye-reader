@@ -220,7 +220,7 @@ struct SyncDevicesPage {
   titleActions() {
     ImmersiveHeaderAction({
       icon: $r('sys.symbol.arrow_clockwise'),
-      tint: this.accentColor(),
+      actionEnabled: !this.loading,
       accessibilityLabel: '刷新设备列表',
       onTap: () => this.loadDevices()
     })

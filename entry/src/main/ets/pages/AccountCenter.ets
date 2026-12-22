@@ -41,7 +41,7 @@ import { AppSpacing } from '../theme/AppSpacing';
 import { DialogStyle } from '../theme/DialogStyle';
 import { SystemDialogSession } from '../utils/SystemDialogSession';
 import { PageScaffold } from '../components/common/PageScaffold';
-import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
+import { ImmersiveHeaderAction } from '../components/ImmersiveHeaderAction';
 import { selectImages } from '../platform/Files';
 import { PlatformInfo } from '../platform/PlatformInfo';
 import { ThemedDialog } from '../utils/ThemedDialog';
@@ -304,14 +304,13 @@ struct AccountCenterPage {
   @Builder
   titleActions() {
     if (this.accountLoggedIn) {
-      ImmersiveBackButton({
-        // 与左侧返回键同用中性色，不跟主题色。
-        icon: $r('sys.symbol.arrow_clockwise'), iconColor: this.primaryTextColor(),
-        iconSize: 21, iconOffsetX: 0, darkMode: this.appDarkMode,
-        buttonSize: 40, containerWidth: 56, startInset: 8, materialScale: 0.83, compactLayout: true,
-        accessibilityLabel: '刷新账号', buttonEnabled: !this.loading,
-        onBack: () => this.refreshAccount()
+      ImmersiveHeaderAction({
+        icon: $r('sys.symbol.arrow_clockwise'),
+        actionEnabled: !this.loading,
+        accessibilityLabel: '刷新账号',
+        onTap: () => { this.refreshAccount(); }
       })
+        .margin({ right: AppSpacing.XL })
     }
   }
 

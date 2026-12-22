@@ -756,7 +756,6 @@ struct ThemeSettingsPage {
     Row({ space: AppSpacing.SM }) {
       ImmersiveHeaderAction({
         icon: $r('sys.symbol.square_and_arrow_down'),
-        tint: this.accentColor(),
         actionEnabled: !this.preparingThemeImport,
         accessibilityLabel: this.preparingThemeImport ? '正在读取主题包' : '导入主题包',
         onTap: () => {

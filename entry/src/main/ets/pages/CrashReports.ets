@@ -123,7 +123,6 @@ struct CrashReportsPage {
     if (this.reports.length > 0) {
       ImmersiveHeaderAction({
         icon: $r('sys.symbol.trash'),
-        tint: this.accentColor(),
         accessibilityLabel: '清除全部崩溃记录',
         onTap: () => this.confirmClearAll()
       })

@@ -7,7 +7,8 @@ import { AppFontSize } from '../theme/AppFontSize';
  * 传 label 时是文字胶囊（批量、选择、保存、点数等），否则是只有图标的圆钮。
  *   ImmersiveHeaderAction({ label: '选择', onTap: () => this.enterSelectionMode() })
  *   ImmersiveHeaderAction({ icon: $r('sys.symbol.trash'), accessibilityLabel: '清除', onTap: ... })
- * 页面自己用 margin 控制和屏幕右边的距离。
+ * 图标按钮用默认的中性色，只有开启、选中时传强调色；“保存”“全选”这类文字按钮传强调色。
+ * 页面自己用 margin 控制和屏幕右边的距离，一般是 AppSpacing.XL，和下面内容的右边缘对齐。
  */
 @Component
 export struct ImmersiveHeaderAction {

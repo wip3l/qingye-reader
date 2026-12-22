@@ -276,6 +276,7 @@ struct TxtTocRuleEditPage {
   pageActions() {
     ImmersiveHeaderAction({
       label: '保存',
+      tint: ThemeRuntime.accentColor(this.darkMode),
       accessibilityLabel: '保存目录规则',
       onTap: () => {
         this.save();

@@ -134,7 +134,7 @@ struct BookshelfCoverBadgeSettingsPage {
   pageActions() {
     ImmersiveHeaderAction({
       label: this.saving ? '保存中' : '完成',
-      tint: ThemeRuntime.buttonColor(this.appDarkMode),
+      tint: ThemeRuntime.accentColor(this.appDarkMode),
       actionEnabled: this.loaded && !this.saving,
       onTap: () => this.saveSettings()
     })

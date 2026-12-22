@@ -2602,8 +2602,9 @@ struct BookSourcePage {
         glowColor: `#40${this.accentColor().substring(1)}`
       }) {
         Stack() {
+          // 与共用的顶栏圆钮 ImmersiveHeaderAction 同字号。
           SymbolGlyph($$.icon)
-            .fontSize(20)
+            .fontSize(22)
             .fontColor([$$.active ? this.accentColor() : this.primaryTextColor()])
         }
         .width('100%')
