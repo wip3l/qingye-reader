@@ -143,7 +143,12 @@ export class ThemeProgressBar {
 
   /** 当前主题这一模式的进度条；主题没给时为 null，调用处照原样画。 */
   static look(dark: boolean): ProgressBarLook | null {
-    const themeId = ThemeRuntime.progressBarThemeId(dark);
+    return ThemeProgressBar.lookOf(ThemeRuntime.progressBarThemeId(dark), dark);
+  }
+
+  /** 指定主题的进度条（主题详情、方案编辑器的预览用，不看当前主题）。 */
+  static lookOf(themeId: string, dark: boolean): ProgressBarLook | null {
+    if (!themeId) return null;
     let source: ThemePackageProgressBar | null = null;
     if (ThemePackRegistry.isPackId(themeId)) {
       const pack = ThemePackRegistry.get(themeId);
@@ -167,7 +172,13 @@ export class ThemeProgressBar {
    * revision 传调用处的 themeRevision（@StorageProp），换主题时才会在重绘里重新取。
    */
   static slider(tier: number, dark: boolean, defaults: ProgressSliderDefaults, revision: number): ProgressSliderModifier {
-    const look = ThemeProgressBar.look(dark);
+    return ThemeProgressBar.sliderOf(ThemeRuntime.progressBarThemeId(dark), tier, dark, defaults, revision);
+  }
+
+  /** 同 slider，但按指定主题的进度条画。 */
+  static sliderOf(themeId: string, tier: number, dark: boolean, defaults: ProgressSliderDefaults,
+    revision: number): ProgressSliderModifier {
+    const look = ThemeProgressBar.lookOf(themeId, dark);
     const key = `${revision}|${tier}|${look ? look.key : ''}|${defaults.thickness}|${String(defaults.trackColor)}|` +
       `${String(defaults.selectedColor)}|${defaults.blockColor}|${defaults.blockBorderColor}|` +
       `${defaults.blockBorderWidth}|${defaults.blockSize}|${defaults.fixedTrack}`;
@@ -207,14 +218,24 @@ export class ThemeProgressBar {
 
   /** 细进度条（Progress）已读段的颜色：主题给了就用（两色时渐变），否则用调用处原来的颜色。 */
   static lineFill(dark: boolean, fallback: ResourceColor): ResourceColor | LinearGradient {
-    const look = ThemeProgressBar.look(dark);
+    return ThemeProgressBar.lineFillOf(ThemeRuntime.progressBarThemeId(dark), dark, fallback);
+  }
+
+  /** 同 lineFill，但按指定主题的进度条取色。 */
+  static lineFillOf(themeId: string, dark: boolean, fallback: ResourceColor): ResourceColor | LinearGradient {
+    const look = ThemeProgressBar.lookOf(themeId, dark);
     if (!look || !look.fill) return fallback;
     return look.fillEnd ? ThemeProgressBar.gradient(look.fill, look.fillEnd) : look.fill;
   }
 
   /** 细进度条未读段的颜色。 */
   static lineRest(dark: boolean, fallback: ResourceColor): ResourceColor {
-    const look = ThemeProgressBar.look(dark);
+    return ThemeProgressBar.lineRestOf(ThemeRuntime.progressBarThemeId(dark), dark, fallback);
+  }
+
+  /** 同 lineRest，但按指定主题的进度条取色。 */
+  static lineRestOf(themeId: string, dark: boolean, fallback: ResourceColor): ResourceColor {
+    const look = ThemeProgressBar.lookOf(themeId, dark);
     return look && look.rest ? look.rest : fallback;
   }
 

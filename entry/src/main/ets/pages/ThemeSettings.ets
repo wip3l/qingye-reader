@@ -2635,6 +2635,7 @@ struct ThemeSettingsPage {
         shelfLayout: this.detailShelfLayout,
         ttsThemeId: this.previewTtsPanelThemeId(entry.theme, entry.customSchemeId),
         homeBackdropThemeId: this.detailBackdropThemeId(entry.theme, entry.customSchemeId),
+        progressBarThemeId: this.detailProgressBarThemeId(entry.theme, entry.customSchemeId),
         topInset: full ? this.statusBarHeight : 0,
         bottomInset: full ? this.navBarHeight : 0
       })
@@ -4087,6 +4088,13 @@ struct ThemeSettingsPage {
       return sources.homeBackdropThemeId;
     }
     return theme.id;
+  }
+
+  /** 实景预览的进度细条跟哪套主题走：自定义方案按这一模式的“书籍素材”来源，同 ThemeRuntime.progressBarThemeId。 */
+  detailProgressBarThemeId(theme: ThemePack, customSchemeId: string): string {
+    const scheme = CustomThemeSchemeStore.find(this.customSchemes, customSchemeId);
+    if (!scheme) return theme.id;
+    return (this.variantDark() ? scheme.settings.customDarkSources : scheme.settings.customLightSources).bookThemeId;
   }
 
   /** 没有封面套装的主题，书架上的书用主题色轮着上色。 */

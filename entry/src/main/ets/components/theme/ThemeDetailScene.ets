@@ -5,6 +5,7 @@ import { ThemeImageCrop, ThemePackageBackdropFill, ThemePackageShelfOrnament } f
 import { ImageFileSize } from '../../utils/ImageFileSize';
 import { ThemeCroppedImage } from './ThemeCroppedImage';
 import { ThemeAssetRegistry } from '../../theme/ThemeAssetRegistry';
+import { ThemeProgressBar } from '../../theme/ThemeProgressBar';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import { HexColor } from '../../utils/HexColor';
 import { AppFontSize } from '../../theme/AppFontSize';
@@ -111,6 +112,10 @@ export struct ThemeDetailScene {
   @Prop ttsThemeId: string = '';
   /** 空串表示不铺首页背景。 */
   @Prop homeBackdropThemeId: string = '';
+  /** 进度细条按哪套主题的进度条取色；空串时用强调色。 */
+  @Prop progressBarThemeId: string = '';
+  /** 编辑器的素材版本：改进度条颜色时主题 ID 不变，靠它重新取色。 */
+  @Prop assetRevision: number = 0;
   /** 书架设置 › 书架背景的实景预览传入；有图或颜色时代替首页背景画在书架画面底下。 */
   @Prop customBackdrop: ShelfBackdropLook = new ShelfBackdropLook();
   /** 全屏预览时让出状态栏和底部小白条。 */
@@ -374,8 +379,20 @@ export struct ThemeDetailScene {
     Progress({ value: percent, total: 100, type: ProgressType.Linear })
       .width('100%')
       .height(3)
-      .color(this.variant().colors.accentColor)
-      .backgroundColor(this.trackColor())
+      .color(this.lineFill())
+      .backgroundColor(this.lineRest())
+  }
+
+  /** 细条的颜色和真实书架一样：主题进度条给了就用（可渐变），否则已读跟强调色。 */
+  lineFill(): ResourceColor | LinearGradient {
+    const accent = this.variant().colors.accentColor;
+    return this.assetRevision >= 0 ?
+      ThemeProgressBar.lineFillOf(this.progressBarThemeId, this.previewDark, accent) : accent;
+  }
+
+  lineRest(): ResourceColor {
+    return this.assetRevision >= 0 ?
+      ThemeProgressBar.lineRestOf(this.progressBarThemeId, this.previewDark, this.trackColor()) : this.trackColor();
   }
 
   progressText(book: SceneBook): string {

@@ -17,6 +17,9 @@ import { BookCover } from '../book/BookCover';
 import { HomeTabBarSettingsStore } from '../../utils/HomeTabBarSettingsStore';
 import { BackdropFillFade } from '../home/BackdropFillLayer';
 import { ThemeDetailScene } from './ThemeDetailScene';
+import { ThemeProgressSample } from './ThemeProgressSample';
+import { ReaderQuickJumpContent } from '../reader/ReaderQuickJumpContent';
+import { ThemeProgressBar } from '../../theme/ThemeProgressBar';
 import { ThemeChapterHeadSampleMetrics, ThemeChapterHeadTitle, ThemeDropCapParagraph } from './ThemeChapterHeadSample';
 import { normalizeChapterHead, ThemePackageChapterHead } from '../../theme/share/ThemePackageFormat';
 import {
@@ -28,6 +31,15 @@ import {
 } from '../../model/reader/ReaderRegexFontRule';
 
 const READER_SAMPLE_BODY = '清晨的薄雾漫过山谷，窗外的树叶还带着昨夜的雨。远处，风把林间的消息，轻轻送到了窗前。';
+
+// 进度条画面：示例书的章数、听书的总秒数，以及书架细条的已读百分比。
+const PROGRESS_CHAPTERS: number = 18;
+const PROGRESS_AUDIO_SECONDS: number = 460;
+const PROGRESS_LINES: number[] = [37, 82, 12, 64, 28, 93, 46, 71, 20];
+// 放得下“书架、听书、阅读页”三块实景的最小高度；再矮（编辑页的小预览、横屏）改成一行一条。
+const PROGRESS_SCENE_MIN_HEIGHT: number = 400;
+const PROGRESS_THREE_ROWS_MIN_HEIGHT: number = 160;
+const PROGRESS_CAPTION_HEIGHT: number = 18;
 
 /** 只读的方案预览；始终使用传入的草稿，不发布全局主题令牌。 */
 @Component
@@ -45,6 +57,8 @@ export struct CustomThemePreview {
   @Prop startupSubtitleSize: number = 0;
   @Prop ttsThemeId: string = '';
   @Prop homeBackdropThemeId: string = '';
+  /** 进度条取自哪套主题：方案这一模式的“书籍素材”来源。 */
+  @Prop progressBarThemeId: string = '';
   @Prop readerSettings: ReaderSettings = new ReaderSettings();
   @Prop useReaderProfile: boolean = false;
   // 书架画面按哪种书架布局画：companion / tile / loose / compact。
@@ -60,6 +74,9 @@ export struct CustomThemePreview {
   // 预览框自己的尺寸：书架实景按真实大小排好再整体缩小，需要知道要填满多大。
   @State boxWidth: number = 0;
   @State boxHeight: number = 0;
+  // 进度条画面里两条进度条拖到的位置（0–100）。
+  @State jumpValue: number = 46;
+  @State playValue: number = 42;
 
   build() {
     Stack() {
@@ -84,6 +101,8 @@ export struct CustomThemePreview {
         this.ttsPreview()
       } else if (this.scene === 'card') {
         this.cardPreview()
+      } else if (this.scene === 'progress') {
+        this.progressPreview()
       } else if (this.scene !== 'explore' && this.scene !== 'mine') {
         this.shelfScene()
       } else {
@@ -139,7 +158,9 @@ export struct CustomThemePreview {
           previewDark: this.previewDark,
           scene: 'shelf',
           shelfLayout: this.shelfLayout,
-          homeBackdropThemeId: this.homeBackdropThemeId
+          homeBackdropThemeId: this.homeBackdropThemeId,
+          progressBarThemeId: this.progressBarThemeId,
+          assetRevision: this.assetRevision
         })
           .width(this.boxWidth / this.shelfSceneScale())
           .height(this.boxHeight / this.shelfSceneScale())
@@ -171,23 +192,30 @@ export struct CustomThemePreview {
       ThemeAssetRegistry.homeBackdropFill(this.homeBackdropThemeId, this.previewDark, this.backdropShelfLayout()) : null;
   }
 
+  /** 首页背景图本身，按素材比例铺满宽度。 */
+  @Builder
+  homeBackdropImage() {
+    if (ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(), this.previewDark,
+      this.backdropShelfLayout())) {
+      ThemeCroppedImage({ src: this.homeBackdrop() ?? '',
+        crop: ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(),
+          this.previewDark, this.backdropShelfLayout()) ?? new ThemeImageCrop() })
+        .width('100%')
+        .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
+    } else {
+      Image(this.homeBackdrop() ?? '')
+        .width('100%')
+        .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
+        .objectFit(ImageFit.Cover)
+        .draggable(false)
+    }
+  }
+
   /** 首页背景：贴顶铺满宽度，和首页一样向下淡成页面底色。 */
   @Builder
   homeBackdropLayer() {
     Stack({ alignContent: Alignment.Top }) {
-      if (ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(), this.previewDark,
-        this.backdropShelfLayout())) {
-        ThemeCroppedImage({ src: this.homeBackdrop() ?? '',
-          crop: ThemeAssetRegistry.imageCrop(ThemeImageSlots.BACKDROP, this.homeBackdrop(),
-            this.previewDark, this.backdropShelfLayout()) ?? new ThemeImageCrop() })
-          .width('100%')
-          .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
-      } else {
-        Image(this.homeBackdrop() as ResourceStr)
-          .width('100%')
-          .aspectRatio(ThemeAssetRegistry.HOME_BACKDROP_ASPECT)
-          .objectFit(ImageFit.Cover)
-      }
+      this.homeBackdropImage()
       Column()
         .width('100%')
         .height('100%')
@@ -873,6 +901,360 @@ export struct CustomThemePreview {
       offsetX: style.textShadowOffsetX,
       offsetY: style.textShadowOffsetY
     };
+  }
+
+  // ---- 进度条画面 ----
+
+  /** 阅读页的浮层按阅读背景的深浅走，浅色方案配深色阅读背景时跳转条也是深色那套。 */
+  readerDark(): boolean {
+    return this.variant().reader.contentTone === 'dark';
+  }
+
+  // 下面几个颜色同阅读页的菜单面板（ReadBook 的 readerPanel*、readerChapterTrackColor）。
+  readerPanelColor(): string {
+    return this.readerDark() ? '#191B1F' : '#FFFFFF';
+  }
+
+  readerPanelTextColor(): string {
+    return this.readerDark() ? '#F2F3F5' : '#202124';
+  }
+
+  readerPanelSubTextColor(): string {
+    return this.readerDark() ? '#BCC1CA' : '#535963';
+  }
+
+  readerTrackColor(): string {
+    return this.readerDark() ? '#2EFFFFFF' : '#1F000000';
+  }
+
+  readerAccentColor(): string {
+    return (this.readerDark() ? this.themePack.dark : this.themePack.light).colors.accentColor;
+  }
+
+  /** 三处用到的层数不一样：书架细条只用颜色，听书加滑块图，阅读页跳转条再加轨道图。 */
+  @Builder
+  progressPreview() {
+    if (this.boxHeight >= PROGRESS_SCENE_MIN_HEIGHT) {
+      Column({ space: AppSpacing.MD }) {
+        this.progressShelfPart()
+        this.progressListenPart()
+        this.progressReaderPart()
+      }
+      .width('100%')
+      .height('100%')
+      .padding(AppSpacing.MD)
+    } else if (this.boxHeight > 0) {
+      this.progressRows()
+    }
+  }
+
+  /** 说明行。颜色在里面按状态取：当参数传进来的切浅深色时不会刷新。 */
+  @Builder
+  progressCaption(place: string, layers: string, onListenPanel: boolean) {
+    Row({ space: AppSpacing.MD }) {
+      Text(place)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(onListenPanel ? this.ttsTextColor() : this.variant().colors.primaryTextColor)
+        .maxFontScale(1.15)
+        .maxLines(1)
+      Text(layers)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(onListenPanel ? this.ttsTextColor() : this.variant().colors.subTextColor)
+        .maxFontScale(1.15)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+        .textAlign(TextAlign.End)
+    }
+    .width('100%')
+    .height(PROGRESS_CAPTION_HEIGHT)
+  }
+
+  partRadius(): number {
+    return Math.max(8, this.themePack.radius.card - AppSpacing.SM);
+  }
+
+  /** 书架那块一行放几本：封面约 66 宽，宽屏多放几本而不是把封面放大。 */
+  progressCoverCount(): number {
+    const inner = this.boxWidth - AppSpacing.MD * 2 - AppSpacing.LG * 2;
+    return Math.max(4, Math.min(PROGRESS_LINES.length, Math.floor((inner + 10) / 76)));
+  }
+
+  progressCoverWidth(): number {
+    const count = this.progressCoverCount();
+    const inner = this.boxWidth - AppSpacing.MD * 2 - AppSpacing.LG * 2;
+    return Math.max(40, Math.min(76, Math.floor((inner - 10 * (count - 1)) / count)));
+  }
+
+  /** 书架那块的高度要算死：底下衬的首页背景按素材比例画，比内容高，不定高会把这块撑开。 */
+  progressShelfHeight(): number {
+    return AppSpacing.MD + PROGRESS_CAPTION_HEIGHT + AppSpacing.MD + Math.ceil(this.progressCoverWidth() * 1.42) +
+      AppSpacing.SM + 3 + AppSpacing.LG;
+  }
+
+  @Builder
+  progressLine(percent: number) {
+    Progress({ value: percent, total: 100, type: ProgressType.Linear })
+      .width('100%')
+      .height(3)
+      .color(this.assetRevision >= 0 ? ThemeProgressBar.lineFillOf(this.progressBarThemeId, this.previewDark,
+        this.variant().colors.accentColor) : this.variant().colors.accentColor)
+      .backgroundColor(ThemeProgressBar.lineRestOf(this.progressBarThemeId, this.previewDark,
+        this.previewDark ? '#2D3138' : '#E8EAED'))
+  }
+
+  @Builder
+  progressShelfPart() {
+    Stack({ alignContent: Alignment.Top }) {
+      // 淡淡衬一层首页背景：盖得太重会看不清细条的未读色。
+      if (!this.homeFill() && this.homeBackdrop()) {
+        Column() {
+          this.homeBackdropImage()
+        }
+        .width('100%')
+        .opacity(0.28)
+        .position({ x: 0, y: 0 })
+      }
+      Column({ space: AppSpacing.MD }) {
+        this.progressCaption('书架、听页', '只用颜色', false)
+        Row() {
+          ForEach(PROGRESS_LINES.slice(0, this.progressCoverCount()), (percent: number, index: number) => {
+            Column({ space: AppSpacing.SM }) {
+              this.coverTile('山野来信', index, this.progressCoverWidth())
+              this.progressLine(percent)
+            }
+            .width(this.progressCoverWidth())
+          }, (_percent: number, index: number) => `progress_cover_${index}_${this.progressCoverWidth()}`)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.SpaceBetween)
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.LG })
+    }
+    .width('100%')
+    .height(this.progressShelfHeight())
+    .borderRadius(this.partRadius())
+    .backgroundColor(this.variant().colors.cardColor)
+    .clip(true)
+  }
+
+  audioTime(seconds: number): string {
+    const total = Math.max(0, Math.round(seconds));
+    return `${Math.floor(total / 60).toString().padStart(2, '0')}:${(total % 60).toString().padStart(2, '0')}`;
+  }
+
+  @Builder
+  progressListenPart() {
+    Stack() {
+      TtsPanelThemeBackground({ themeId: this.ttsThemeId, darkMode: this.previewDark, revision: this.assetRevision })
+      Column() {
+        this.progressCaption('听书、朗读、视频', '颜色和滑块图', true)
+        ThemeProgressSample({
+          themeId: this.progressBarThemeId,
+          dark: this.previewDark,
+          tier: 2,
+          accentColor: this.variant().colors.accentColor,
+          trackColor: this.variant().colors.inputColor,
+          revision: this.assetRevision,
+          value: this.playValue,
+          onValueChange: (value: number): void => {
+            this.playValue = value;
+          }
+        })
+        Row() {
+          Text(this.audioTime(PROGRESS_AUDIO_SECONDS * this.playValue / 100))
+            .fontSize(AppFontSize.MICRO)
+            .fontColor(this.ttsTextColor())
+          Blank()
+          Text(this.audioTime(PROGRESS_AUDIO_SECONDS))
+            .fontSize(AppFontSize.MICRO)
+            .fontColor(this.ttsTextColor())
+        }
+        .width('100%')
+      }
+      .width('calc(100% - 16vp)')
+      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD, bottom: AppSpacing.MD })
+      .backgroundColor(this.glassTint())
+      .backdropBlur(this.themePack.glass.enabled ? this.themePack.glass.panel.blurRadius : 0)
+      .borderRadius(Math.max(8, this.partRadius() - AppSpacing.XS))
+    }
+    .width('100%')
+    .height(104)
+    .borderRadius(this.partRadius())
+    .clip(true)
+  }
+
+  @Builder
+  readerBackdrop(compact: boolean) {
+    ReaderThemeBackground({
+      surfaceColor: this.variant().reader.backgroundColor,
+      backgroundAssetId: this.variant().reader.backgroundAssetId,
+      compact: compact,
+      decorationSignature: `${this.assetRevision}|` +
+        ThemeAssetRegistry.readerDecorationSignature(this.variant().reader.backgroundAssetId)
+    })
+  }
+
+  @Builder
+  progressReaderPart() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      this.readerBackdrop(false)
+      Column({ space: AppSpacing.MD }) {
+        // 说明靠右放：左上角常有主题角饰。
+        Row({ space: AppSpacing.MD }) {
+          Text('阅读页跳转条')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.variant().reader.textColor)
+          Text('颜色、滑块图和轨道图')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.variant().reader.subTextColor)
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        Text('　　' + READER_SAMPLE_BODY)
+          .fontFamily(this.readerBodyFontFamily())
+          .fontSize(AppFontSize.BODY_LARGE)
+          .lineHeight(28)
+          .fontColor(this.variant().reader.textColor)
+          .textAlign(TextAlign.JUSTIFY)
+          .width('100%')
+          .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
+      }
+      .width('100%')
+      .height('100%')
+      .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD })
+      .hitTestBehavior(HitTestMode.None)
+      this.progressReaderPanel()
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .borderRadius(this.partRadius())
+    .clip(true)
+  }
+
+  /** 阅读页的底部菜单面板：上面是真实的跳转条，下面一排按钮只是示意。 */
+  @Builder
+  progressReaderPanel() {
+    Column() {
+      Column() {
+        ReaderQuickJumpContent({
+          mode: 'percent',
+          value: this.jumpValue,
+          chapterCount: PROGRESS_CHAPTERS,
+          currentChapter: Math.min(PROGRESS_CHAPTERS - 1, Math.floor(this.jumpValue / 100 * PROGRESS_CHAPTERS)),
+          valueLabel: `${this.jumpValue.toFixed(1)}% · 全书`,
+          dark: this.readerDark(),
+          textColor: this.readerPanelTextColor(),
+          subTextColor: this.readerPanelSubTextColor(),
+          accentColor: this.readerAccentColor(),
+          trackColor: this.readerTrackColor(),
+          thumbColor: this.readerPanelColor(),
+          progressBarThemeId: this.progressBarThemeId,
+          onChange: (value: number, _mode: SliderChangeMode): void => {
+            this.jumpValue = value;
+          },
+          onStep: (direction: number): void => {
+            this.jumpValue = Math.max(0, Math.min(100, this.jumpValue + direction * 100 / PROGRESS_CHAPTERS));
+          }
+        })
+      }
+      .width('100%')
+      .height(54)
+      Divider()
+        .strokeWidth(0.5)
+        .color(this.readerDark() ? '#26FFFFFF' : '#14000000')
+        .margin({ left: 20, right: 20 })
+      Row() {
+        ForEach([$r('sys.symbol.list_bullet'), $r('sys.symbol.gearshape'), $r('sys.symbol.textformat'),
+          $r('sys.symbol.moon')], (icon: Resource) => {
+          Column() {
+            SymbolGlyph(icon)
+              .fontSize(24)
+              .fontColor([this.readerPanelTextColor()])
+          }
+          .layoutWeight(1)
+        }, (_icon: Resource, index: number) => `progress_menu_${index}`)
+      }
+      .width('100%')
+      .height(52)
+      .hitTestBehavior(HitTestMode.None)
+    }
+    .width('calc(100% - 20vp)')
+    .constraintSize({ maxWidth: 520 })
+    .margin({ bottom: 10 })
+    .borderRadius(28)
+    .backgroundColor(this.readerPanelColor())
+    .shadow({ radius: 20, color: this.readerDark() ? '#66000000' : '#1F000000', offsetX: 0, offsetY: 6 })
+  }
+
+  /**
+   * 编辑页的小预览：一行一条，收矮后只留跳转条和听书。
+   * 这里不接拖动，左右滑留给换画面。
+   */
+  @Builder
+  progressRows() {
+    Stack() {
+      this.readerBackdrop(true)
+      Column({ space: AppSpacing.MD }) {
+        this.progressSampleRow('跳转条', 3)
+        this.progressSampleRow('听书', 2)
+        if (this.boxHeight >= PROGRESS_THREE_ROWS_MIN_HEIGHT) {
+          Row({ space: AppSpacing.LG }) {
+            this.progressRowLabel('书架')
+            ForEach(PROGRESS_LINES.slice(0, 3), (percent: number) => {
+              Column() {
+                this.progressLine(percent)
+              }
+              .layoutWeight(1)
+            }, (percent: number) => `progress_row_line_${percent}`)
+          }
+          .width('100%')
+          .height(44)
+          .padding({ left: AppSpacing.LG, right: AppSpacing.XL })
+          .borderRadius(22)
+          .backgroundColor(this.readerPanelColor())
+        }
+      }
+      .width('100%')
+      .padding({ left: AppSpacing.MD, right: AppSpacing.MD })
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  progressRowLabel(label: string) {
+    Text(label)
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(this.readerPanelSubTextColor())
+      .width(44)
+  }
+
+  @Builder
+  progressSampleRow(label: string, tier: number) {
+    Row() {
+      this.progressRowLabel(label)
+      Column() {
+        ThemeProgressSample({
+          themeId: this.progressBarThemeId,
+          dark: this.readerDark(),
+          tier: tier,
+          accentColor: this.readerAccentColor(),
+          trackColor: this.readerTrackColor(),
+          interactive: false,
+          revision: this.assetRevision,
+          value: tier === 3 ? this.jumpValue : this.playValue
+        })
+      }
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height(44)
+    .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
+    .borderRadius(22)
+    .backgroundColor(this.readerPanelColor())
   }
 
   @Builder

@@ -801,7 +801,7 @@ struct ThemeColorSettingsPage {
 
   /** 每个场景页签能看的预览画面，第一个是切到这个页签时显示的。 */
   sceneChoices(section: string = this.editorSection): string[] {
-    if (section === 'shelf') return ['bookshelf', 'explore', 'mine'];
+    if (section === 'shelf') return ['bookshelf', 'explore', 'mine', 'progress'];
     if (section === 'reader' || section === 'typography') return ['reader'];
     if (section === 'other') return ['tts', 'startup', 'card'];
     return ['mine', 'explore', 'bookshelf'];
@@ -835,6 +835,8 @@ struct ThemeColorSettingsPage {
     if (this.editorSection === 'other' && this.openGroup) {
       this.previewScene = this.otherSceneFor(this.openGroup);
     }
+    // 改过进度条后预览停在进度条画面，换到别的分组时回到书架。
+    if (this.editorSection === 'shelf' && this.previewScene === 'progress') this.previewScene = 'bookshelf';
     // 书架背景只在书架画面看得到，页签顶部背景在发现页最直观。
     if (this.editorSection === 'shelf' && this.openGroup === 'shelfBackdrop') this.previewScene = 'bookshelf';
     if (this.editorSection === 'shelf' && this.openGroup === 'homeBackdrop') this.previewScene = 'explore';
@@ -6889,10 +6891,16 @@ struct ThemeColorSettingsPage {
   async changeProgressBar(change: (bar: ThemePackageProgressBar) => void, notice: string = '', uri: string = '',
     slot: string = ''): Promise<void> {
     if (!(await this.ensureAdvanced())) return;
+    this.showProgressScene();
     const done = await this.runAssetUpload((): Promise<SchemeAssetResult> =>
       SchemeAssetService.updateProgressBar(getContext(this), this.schemeId, this.sourceThemeId('book'), change, uri, slot),
       'book', true, true, notice);
     if (done) this.bumpThemeRevision();
+  }
+
+  /** 改进度条时把上方预览换到进度条画面，改哪一项都能马上看到。 */
+  showProgressScene(): void {
+    if (this.editorSection === 'shelf') this.previewScene = 'progress';
   }
 
   bumpThemeRevision(): void {
@@ -6921,6 +6929,7 @@ struct ThemeColorSettingsPage {
   async resetProgressBar(): Promise<void> {
     const choice = await this.slotMenu('移除进度条设置？颜色、滑块和轨道图都会去掉', '移除', '取消');
     if (choice !== 0) return;
+    this.showProgressScene();
     await this.runAssetClear((): Promise<SchemeAssetResult> =>
       SchemeAssetService.clearProgressBar(getContext(this), this.schemeId), 'book', '', '已移除进度条设置');
     this.bumpThemeRevision();
@@ -6934,6 +6943,7 @@ struct ThemeColorSettingsPage {
       editDark: this.selectedMode === 'dark',
       appDarkMode: this.appDarkMode,
       accentColor: ThemeRuntime.accentColor(this.appDarkMode),
+      schemeAccentColor: this.currentAccentColor(),
       textColor: this.primaryTextColor(),
       subTextColor: this.subTextColor(),
       inputColor: this.inputColor(),
@@ -8394,8 +8404,6 @@ struct ThemeColorSettingsPage {
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.MD })
   }
 
-  static readonly SCENES: string[] = ['bookshelf', 'explore', 'mine', 'reader', 'tts', 'startup', 'card'];
-
   sceneLabel(scene: string): string {
     if (scene === 'explore') return '发现';
     if (scene === 'mine') return '我的';
@@ -8403,6 +8411,7 @@ struct ThemeColorSettingsPage {
     if (scene === 'tts') return '朗读';
     if (scene === 'startup') return '启动';
     if (scene === 'card') return '卡片';
+    if (scene === 'progress') return '进度条';
     return '书架';
   }
 
@@ -8420,7 +8429,7 @@ struct ThemeColorSettingsPage {
   sceneGrid() {
     Column({ space: AppSpacing.XS }) {
       Row({ space: AppSpacing.XS }) {
-        this.sceneCell('书架', 'bookshelf', $r('sys.symbol.bookshelf'))
+        this.shelfSceneCell()
         this.sceneCell('发现', 'explore', $r('sys.symbol.square_grid_2x2'))
         this.sceneCell('我的', 'mine', $r('sys.symbol.person'))
         this.sceneCell('阅读', 'reader', $r('sys.symbol.book_pages'))
@@ -8430,14 +8439,7 @@ struct ThemeColorSettingsPage {
         this.sceneCell('朗读', 'tts', $r('sys.symbol.earphone'))
         this.sceneCell('启动', 'startup', $r('sys.symbol.picture'))
         this.sceneCell('卡片', 'card', $r('sys.symbol.rectangle_3_group'))
-        // 最后一格：看书架时是布局切换，其他画面留空，两行格子等宽对齐。
-        if (this.previewScene === 'bookshelf') {
-          this.shelfLayoutCell()
-        } else {
-          Blank()
-            .layoutWeight(1)
-            .height(52)
-        }
+        this.sceneCell('进度条', 'progress', $r('sys.symbol.slider_horizontal_2'))
       }
       .width('100%')
     }
@@ -8477,35 +8479,40 @@ struct ThemeColorSettingsPage {
     return '陪伴';
   }
 
-  /** 放大预览底部画面格里的布局切换：点开弹出菜单选书架布局。 */
+  /** 画面格里的“书架”：正在看书架时换成当前布局名，再点一次弹出菜单选书架布局。 */
   @Builder
-  shelfLayoutCell() {
+  shelfSceneCell() {
     Column({ space: AppSpacing.XXS }) {
-      SymbolGlyph($r('sys.symbol.square_grid_2x2'))
+      SymbolGlyph($r('sys.symbol.bookshelf'))
         .fontSize(20)
-        .fontColor([this.primaryTextColor()])
+        .fontColor([this.previewScene === 'bookshelf' ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor()])
       Row({ space: 2 }) {
-        Text(this.shelfLayoutLabel(this.previewShelfLayout))
+        Text(this.previewScene === 'bookshelf' ? this.shelfLayoutLabel(this.previewShelfLayout) : '书架')
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.primaryTextColor())
-        SymbolGlyph($r('sys.symbol.chevron_down'))
-          .fontSize(10)
-          .fontColor([this.subTextColor()])
+          .fontColor(this.previewScene === 'bookshelf' ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor())
+        if (this.previewScene === 'bookshelf') {
+          SymbolGlyph($r('sys.symbol.chevron_down'))
+            .fontSize(10)
+            .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+        }
       }
     }
     .layoutWeight(1)
     .height(52)
     .justifyContent(FlexAlign.Center)
     .borderRadius(ThemeRuntime.mediumRadius())
-    .border({ width: 1, color: ThemeRuntime.dividerColor(this.appDarkMode) })
+    .backgroundColor(this.previewScene === 'bookshelf' ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
     .accessibilityGroup(true)
-    .accessibilityText(`书架布局：${this.shelfLayoutLabel(this.previewShelfLayout)}，点按切换`)
+    .accessibilityText(this.previewScene === 'bookshelf' ?
+      `书架场景预览，布局：${this.shelfLayoutLabel(this.previewShelfLayout)}，点按切换布局` : '书架场景预览')
+    .accessibilitySelected(this.previewScene === 'bookshelf')
     .onClick(() => {
-      this.showShelfLayoutMenu = true;
+      if (this.previewScene === 'bookshelf') this.showShelfLayoutMenu = true;
+      else this.previewScene = 'bookshelf';
     })
     .bindPopup(this.showShelfLayoutMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel, (): void => {
       this.shelfLayoutMenuContent()
-    }, Placement.TopRight, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), () => {
+    }, Placement.TopLeft, this.appDarkMode, ThemeRuntime.accentColor(this.appDarkMode), () => {
       this.showShelfLayoutMenu = false;
     }))
   }
@@ -8596,6 +8603,7 @@ struct ThemeColorSettingsPage {
       startupSubtitleSize: this.currentStartupText().subtitleSize,
       ttsThemeId: this.currentSources().ttsPanelThemeId || this.currentSources().readerThemeId,
       homeBackdropThemeId: this.currentSources().homeBackdropThemeId,
+      progressBarThemeId: this.currentSources().bookThemeId,
       readerSettings: this.readerProfile,
       useReaderProfile: this.readerProfileBound,
       shelfLayout: this.previewShelfLayout,

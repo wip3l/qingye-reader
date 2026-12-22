@@ -54,6 +54,8 @@ export struct ProgressBarSchemeEditor {
   @Prop editDark: boolean = false;
   @Prop appDarkMode: boolean = false;
   @Prop accentColor: string = '#007DFF';
+  /** 正在编辑的方案这一模式的强调色：没设已读颜色时进度条跟它走，和应用当前的强调色不是一回事。 */
+  @Prop schemeAccentColor: string = '#007DFF';
   @Prop textColor: string = '#E6000000';
   @Prop subTextColor: string = '#99000000';
   @Prop inputColor: string = '#0D000000';
@@ -93,9 +95,9 @@ export struct ProgressBarSchemeEditor {
     const defaults = new ProgressSliderDefaults();
     defaults.thickness = 4;
     defaults.trackColor = this.editDark ? '#33FFFFFF' : '#1F000000';
-    defaults.selectedColor = this.accentColor;
+    defaults.selectedColor = this.schemeAccentColor;
     defaults.blockColor = '#FFFFFF';
-    defaults.blockBorderColor = this.accentColor;
+    defaults.blockBorderColor = this.schemeAccentColor;
     defaults.blockBorderWidth = 2;
     defaults.blockSize = 18;
     return ThemeProgressBar.sliderFor(this.look(), 3, defaults);
@@ -167,7 +169,7 @@ export struct ProgressBarSchemeEditor {
 
       AdaptiveColorPicker({
         value: this.fillColor(),
-        placeholder: this.editDark && this.bar.fill ? this.bar.fill : this.accentColor,
+        placeholder: this.editDark && this.bar.fill ? this.bar.fill : this.schemeAccentColor,
         appDarkMode: this.appDarkMode,
         accentColor: this.accentColor,
         allowEmpty: true,
@@ -230,7 +232,7 @@ export struct ProgressBarSchemeEditor {
         })
       AdaptiveColorPicker({
         value: this.thumbBorderColor(),
-        placeholder: this.editDark && this.bar.thumbBorder ? this.bar.thumbBorder : this.accentColor,
+        placeholder: this.editDark && this.bar.thumbBorder ? this.bar.thumbBorder : this.schemeAccentColor,
         appDarkMode: this.appDarkMode,
         accentColor: this.accentColor,
         allowEmpty: true,

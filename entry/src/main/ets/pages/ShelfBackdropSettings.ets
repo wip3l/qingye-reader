@@ -260,6 +260,7 @@ struct ShelfBackdropSettingsPage {
         scene: 'shelf',
         shelfLayout: this.previewLayout,
         homeBackdropThemeId: this.previewThemeBackdropId(),
+        progressBarThemeId: ThemeRuntime.progressBarThemeId(this.editDark),
         customBackdrop: this.previewLook()
       })
         .width(ShelfBackdropSettingsPage.PREVIEW_WIDTH / ShelfBackdropSettingsPage.PREVIEW_SCALE)

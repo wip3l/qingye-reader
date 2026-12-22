@@ -26,6 +26,8 @@ export struct ReaderQuickJumpContent {
   /** 收起时只留顶部小横条和进度条；在面板上纵向滑动或点小横条切换。 */
   @Prop expanded: boolean = false;
   @Prop headerHeight: number = 44;
+  /** 主题编辑器的预览传入：按这套主题的进度条画；空串（阅读页）跟当前主题。 */
+  @Prop progressBarThemeId: string = '';
   @StorageProp('themeRevision') themeRevision: number = 0;
   onModeChange: (mode: string) => void = (_mode: string): void => {};
   onChange: (value: number, mode: SliderChangeMode) => void = (_value: number, _mode: SliderChangeMode): void => {};
@@ -121,12 +123,16 @@ export struct ReaderQuickJumpContent {
     defaults.blockBorderColor = this.accentColor;
     defaults.blockBorderWidth = 2;
     defaults.blockSize = 18;
-    return ThemeProgressBar.slider(3, this.dark, defaults, this.themeRevision);
+    return this.progressBarThemeId ?
+      ThemeProgressBar.sliderOf(this.progressBarThemeId, 3, this.dark, defaults, this.themeRevision) :
+      ThemeProgressBar.slider(3, this.dark, defaults, this.themeRevision);
   }
 
   /** 主题给了轨道图时返回样子，否则 null（只画系统轨道）。 */
   private trackLook(): ProgressBarLook | null {
-    const look = this.themeRevision >= 0 ? ThemeProgressBar.look(this.dark) : null;
+    if (this.themeRevision < 0) return null;
+    const look = this.progressBarThemeId ? ThemeProgressBar.lookOf(this.progressBarThemeId, this.dark) :
+      ThemeProgressBar.look(this.dark);
     return look && look.hasTrackImage() ? look : null;
   }
 
