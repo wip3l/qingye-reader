@@ -195,6 +195,10 @@ export class ReaderV2PageCursor {
 export class ReaderV2PageLayout implements ReaderPaginationBoundary {
   /** 排这一页之前的分页光标；只有翻页模式的页有。 */
   startCursor: ReaderV2PageCursor | null = null;
+  /** 只定了断页、还没有显示内容（见 ReaderV2PaginationSession.countOnly）；要画之前先经 ReaderV2PageSet.build 补上。 */
+  deferred: boolean = false;
+  /** 补过一次没成（排不出来，或和断页对不上）：不再重试，阅读页按这一页的文字兜底显示。 */
+  buildFailed: boolean = false;
   pageIndex: number = 0;
   columnIndex: number = 0;
   displayStart: number = 0;
@@ -245,6 +249,8 @@ export class ReaderV2PageSet {
   layoutIdentity: string = '';
   pages: ReaderV2PageLayout[] = [];
   complete: boolean = false;
+  /** 当场补上第 index 页的显示内容并换进 pages，补不了时返回 null；分页会话填入。 */
+  build: ((index: number) => ReaderV2PageLayout | null) | null = null;
 
   pageForDisplayOffset(offset: number): number {
     if (this.pages.length === 0) return 0;

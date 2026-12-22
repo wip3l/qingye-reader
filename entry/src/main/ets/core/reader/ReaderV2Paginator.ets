@@ -407,8 +407,13 @@ export class ReaderV2PaginationSession {
   dryRun: boolean = false;
   /** 原生分页正在分步排的那一页；null 时一步排完。 */
   nativeSlice: ReaderV2NativeSlice | null = null;
-  /** 只要每页从哪断（滚动阅读数页数）：原生量段时每页只试排，页里没有显示内容；照原来的方式排时不起作用。 */
+  /**
+   * 接下来排的页只定断页：滚动阅读数页数，或离打开位置还远、先不急着看的页。原生量段时每页只试排，页里没有显示内容
+   * （ReaderV2PageLayout.deferred），要看时由 fillPageAsync 或 pageSet.build 补上；照原来的方式排时不起作用。
+   */
   countOnly: boolean = false;
+  /** 给哪个会话补页（见 fillPageAsync）；自己就是正式会话时为 null。 */
+  origin: ReaderV2PaginationSession | null = null;
   private blockStyles: ReaderV2SpanStyleRange[] = [];
   private blockStylesIndex: number = -1;
 
@@ -435,6 +440,7 @@ export class ReaderV2PaginationSession {
     this.regexStyles = regexStyles;
     this.pageSet.documentIdentity = document.identity;
     this.pageSet.layoutIdentity = snapshot.identity;
+    this.pageSet.build = (index: number): ReaderV2PageLayout | null => ReaderV2Paginator.buildPage(this, index);
     this.width = snapshot.columnRects.length > 0 ? snapshot.columnRects[0].width() : 0;
     this.chapterHead = ReaderV2ChapterHeadLayout.metrics(snapshot, document.titleBlockCount(), this.width);
     this.titleMarginTopPx = snapshot.titleMarginTopPx + this.chapterHead.extraTopPx;
@@ -794,6 +800,82 @@ export class ReaderV2Paginator {
   }
 
   /**
+   * 给只定了断页的第 index 页补上显示内容，与直接排出来的相同。另开一个会话从这一页的光标排起，不动 session 的光标，
+   * 所以后面的页还在排时也能补。量过的行与 session 共用。
+   */
+  static async fillPageAsync(session: ReaderV2PaginationSession, index: number,
+    isCurrent: () => boolean = (): boolean => true,
+    beforeWork: (() => Promise<void>) | null = null): Promise<boolean> {
+    const side = ReaderV2Paginator.pageSession(session, index);
+    if (!side) return false;
+    side.nativeLines = session.nativeLines;
+    side.nativeSpecs = session.nativeSpecs;
+    side.nativeFailed = session.nativeFailed;
+    const valid = (): boolean => !session.cancelled && isCurrent();
+    await ReaderV2Paginator.appendPageAsync(side, valid, beforeWork);
+    if (!valid()) return false;
+    if (ReaderV2Paginator.adoptBuiltPage(session, index, side)) return true;
+    return ReaderV2Paginator.buildPage(session, index) !== null;
+  }
+
+  /** 当场补上第 index 页（要画这一页了、后台还没补到），照原来的方式同步排；补不了时返回 null。 */
+  static buildPage(session: ReaderV2PaginationSession, index: number): ReaderV2PageLayout | null {
+    const pages = session.pageSet.pages;
+    const page = index >= 0 && index < pages.length ? pages[index] : null;
+    if (!page || !page.deferred) return page;
+    if (page.buildFailed) return null;
+    const startedAt = ReaderV2Paginator.mark();
+    try {
+      const side = ReaderV2Paginator.pageSession(session, index);
+      if (side) {
+        ReaderV2Paginator.appendPages(side, 1);
+        if (ReaderV2Paginator.adoptBuiltPage(session, index, side)) return pages[index];
+      }
+      console.error(`补排的页与断页对不上 chapter=${session.document.chapterIndex} page=${index}`);
+    } catch (error) {
+      console.error(`补排页面失败 chapter=${session.document.chapterIndex} page=${index}:`, error);
+    } finally {
+      ReaderV2Paginator.measured('demand', startedAt);
+    }
+    page.buildFailed = true;
+    return null;
+  }
+
+  private static pageSession(session: ReaderV2PaginationSession, index: number): ReaderV2PaginationSession | null {
+    const pages = session.pageSet.pages;
+    const page = index >= 0 && index < pages.length ? pages[index] : null;
+    const cursor = page && page.deferred ? page.startCursor : null;
+    if (!cursor) return null;
+    const side = new ReaderV2PaginationSession(session.document, session.snapshot, session.regexStyles);
+    side.origin = session;
+    side.blockIndex = cursor.blockIndex;
+    side.lineIndex = cursor.lineIndex;
+    side.dropPart = cursor.dropPart;
+    side.pageIndex = cursor.pageIndex;
+    side.frontDone = cursor.frontDone;
+    return side;
+  }
+
+  /** 补好的页起止与排完后的光标都和断页时一致才换进去。 */
+  private static adoptBuiltPage(session: ReaderV2PaginationSession, index: number,
+    side: ReaderV2PaginationSession): boolean {
+    const pages = session.pageSet.pages;
+    const old = pages[index];
+    // 等后台补的时候已经当场补过了。
+    if (!old.deferred) return true;
+    const page = side.pageSet.pages.length > 0 ? side.pageSet.pages[0] : null;
+    if (!page || page.displayStart !== old.displayStart || page.displayEnd !== old.displayEnd) return false;
+    const next = index + 1 < pages.length ? pages[index + 1].startCursor : null;
+    if (next && !ReaderV2PageCursor.capture(side.blockIndex, side.lineIndex, side.dropPart, side.pageIndex,
+      side.frontDone).same(next)) return false;
+    // 页码索引（ReaderPaginationIndex）已按断页校正过源文偏移，照搬。
+    page.sourceStart = old.sourceStart;
+    page.sourceEnd = old.sourceEnd;
+    pages[index] = page;
+    return true;
+  }
+
+  /**
    * 沿用 source 已排好的页（断页位置、页数），换成 target 的配色：先把旧页整体接过来，再由
    * recolorPageAsync 逐页按新配色重排替换。只用于已排完的章节，两边的正文与排版参数必须相同、只差颜色。
    */
@@ -909,6 +991,11 @@ export class ReaderV2Paginator {
     if (session.countOnly && session.nativeLines) {
       ReaderV2Paginator.sealPage(session, page);
       page.startCursor = cursor;
+      // 试排的片段没有段落，画不了；留着只会被误用。
+      page.deferred = true;
+      page.fragments = [];
+      page.actions = [];
+      page.decorations = [];
       return page;
     }
     const columnBottom = session.continuous ? Number.MAX_SAFE_INTEGER : column.bottom;

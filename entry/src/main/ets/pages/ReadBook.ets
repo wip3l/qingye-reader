@@ -1016,6 +1016,8 @@ struct ReadBookPage {
   private readerContinuousMetricsChapter: number = -1;
   private readerContinuousMetricsSnapshot: ReaderV2LayoutSnapshot | null = null;
   private readerContinuousMetricsSession: ReaderV2PaginationSession | null = null;
+  /** 正在后台补排页面内容的分页（见 fillDeferredReaderPages）。 */
+  private readerDeferredFillSessions: Set<ReaderV2PaginationSession> = new Set<ReaderV2PaginationSession>();
   private readerContinuousMetricsStarts: number[] = [];
   private readerContinuousMetricsEnds: number[] = [];
   private readerContinuousMetricsTimer: number = -1;
@@ -15828,7 +15830,8 @@ struct ReadBookPage {
         let progressed = false;
         do {
           const before = result.pages.length;
-          await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid, true);
+          await this.appendReaderPaginationBatch(result, targetChapter, 1, 8, valid, true, !comic &&
+            sourceOffset >= 0 && ReaderPaginationIndex.farFrom(result, 0, sourceOffset, this.getReaderPageTurnStep() * 2));
           if (!valid()) return false;
           if (result.pages.length <= before) break;
           progressed = true;
@@ -15850,6 +15853,8 @@ struct ReadBookPage {
         if (page < 0) page = result.pages.length - 1;
       }
       page = this.normalizeReaderQuickJumpPageIndex(page);
+      await this.buildReaderTargetPages(result, page, valid);
+      if (!valid()) return false;
       // 比例换来的字符位置落在页中间，朗读等从这页页首开始，与按比例取页时一致。
       const offset = sourceOffset >= 0 && !ratioAsOffset ? Math.min(sourceOffset, source.length) :
         (result.starts[page] || 0);
@@ -15897,6 +15902,7 @@ struct ReadBookPage {
       if (serial !== this.quickJumpSerial || bookUrl !== this.bookUrl || this.currentChapterIndex !== targetChapter ||
         this.contentLoadSerial !== loadSerial + 1 || (!hiddenOwner && !this.readerPageVisible)) return true;
       if (!result.complete) this.scheduleReaderPaginationCompletion(targetChapter, key, result);
+      else this.fillDeferredReaderPages(result, targetChapter, key);
       this.preloadReaderContentLater(720);
       if (!mirrored && hadOwnSpeech) {
         if (resume) {
@@ -24399,9 +24405,12 @@ ${leading}` : leading;
   }
 
   async appendReaderV2PaginationBatch(result: ReaderPaginationResult, chapterIndex: number, maxPages: number,
-    isCurrent: () => boolean = (): boolean => true, syncLayout: boolean = false): Promise<void> {
+    isCurrent: () => boolean = (): boolean => true, syncLayout: boolean = false,
+    breaksOnly: boolean = false): Promise<void> {
     const session = result.v2Session;
     if (!session || result.complete || maxPages <= 0) return;
+    // 正在排的那一页由发起它的调用说了算（appendPageAsync 共用进行中的那次）。
+    if (!session.inFlight) session.countOnly = breaksOnly;
     // 跨章翻页时目标章的分页有意不停（落地前要排完），同章快翻时排队的翻页也可能等着某一页：
     // 这些批次不再在定时器到点时直接抢主线程，而是在动画帧的空闲段里做每次同步排版。
     // 跨章前翻落地后等末页时动画已经结束、画面静止：静止时不出帧，每次让出都要白等满 waitIdle 的超时，
@@ -24448,7 +24457,10 @@ ${leading}` : leading;
   readerV2Page(chapterIndex: number, pageIndex: number, source: string): ReaderV2PageLayout | null {
     const pageSet = this.readerV2PageSet(chapterIndex, source);
     if (!pageSet || pageIndex < 0 || pageIndex >= pageSet.pages.length) return null;
-    const page = pageSet.pages[pageIndex];
+    // 离打开位置远的页起初只定了断页：后台还没补到就要看它时，当场补上。
+    const page = pageSet.pages[pageIndex].deferred && pageSet.build ? pageSet.build(pageIndex) :
+      pageSet.pages[pageIndex];
+    if (!page) return null;
     // 划线填进页对象：常驻页、翻页纹理和选区换算都从这里取页，数据版本没变时只比较一次字符串。
     if (page.annotationStamp !== this.readerAnnotationStamp()) {
       this.decorateReaderV2Page(page, this.readerV2Document(chapterIndex, source), chapterIndex, source, 0);
@@ -28651,6 +28663,7 @@ ${leading}` : leading;
     if (chapterIndex === this.currentChapterIndex && !result.complete) {
       this.scheduleReaderPaginationCompletion(chapterIndex, key, result);
     } else if (result.complete) {
+      this.fillDeferredReaderPages(result, chapterIndex, key);
       this.persistReaderPagination(chapterIndex, key, result);
     }
     return result;
@@ -28667,7 +28680,7 @@ ${leading}` : leading;
 
   async appendReaderPaginationBatch(result: ReaderPaginationResult, chapterIndex: number, maxPages: number,
     timeBudgetMs: number = 8, isCurrent: () => boolean = (): boolean => true,
-    syncLayout: boolean = false): Promise<void> {
+    syncLayout: boolean = false, breaksOnly: boolean = false): Promise<void> {
     if (result.complete || maxPages <= 0) return;
     const batchStartedAt = Date.now();
     const text = result.source || '';
@@ -28680,7 +28693,8 @@ ${leading}` : leading;
       // One native Paragraph page can already consume most of a frame budget on a large tablet. In particular,
       // the previous-chapter preloader requests several pages at once; honouring that count in one callback was
       // enough to trigger THREAD_BLOCK_3S. Every V2 callback produces at most one page and yields before the next.
-      await this.appendReaderV2PaginationBatch(result, chapterIndex, Math.min(1, maxPages), isCurrent, syncLayout);
+      await this.appendReaderV2PaginationBatch(result, chapterIndex, Math.min(1, maxPages), isCurrent, syncLayout,
+        breaksOnly);
       return;
     }
     // Chunked list results (comics, continuous scrolling) are produced whole.
@@ -28688,9 +28702,66 @@ ${leading}` : leading;
     result.complete = true;
   }
 
+  /** 发布或跳转之前补好目标页和前后各一屏的内容（只定过断页的才补）。 */
+  private async buildReaderTargetPages(result: ReaderPaginationResult, pageIndex: number,
+    isCurrent: () => boolean): Promise<void> {
+    const session = result.v2Session;
+    if (!session) return;
+    const span = this.getReaderPageTurnStep();
+    const last = Math.min(session.pageSet.pages.length - 1, pageIndex + span * 2 - 1);
+    const first = Math.max(0, Math.min(last, pageIndex) - span);
+    for (let index = first; index <= last && isCurrent(); index++) {
+      if (session.pageSet.pages[index].deferred) await ReaderV2Paginator.fillPageAsync(session, index, isCurrent);
+    }
+  }
+
+  /**
+   * 后台补上只定了断页的页，从离当前页最近的补起；碰屏幕、翻页时停下。换到别的章也接着补，直到这份分页被换掉。
+   * 没补到就要看的页由 readerV2Page 当场补。
+   */
+  private fillDeferredReaderPages(result: ReaderPaginationResult, chapterIndex: number, key: string): void {
+    const session = result.v2Session;
+    if (!session || this.readerDeferredFillSessions.has(session) ||
+      !session.pageSet.pages.some((page: ReaderV2PageLayout): boolean => page.deferred)) return;
+    this.readerDeferredFillSessions.add(session);
+    const alive = (): boolean => this.readerEntryAlive && !session.cancelled &&
+      this.readerPaginationCache.get(key) === result;
+    const busy = (): boolean => !this.readerPageVisible || this.isReaderPaginationInteractionBusy() ||
+      this.isReaderPageMotionActive();
+    const run = async (): Promise<void> => {
+      while (alive()) {
+        const pending = new Set<number>();
+        session.pageSet.pages.forEach((page: ReaderV2PageLayout, index: number): void => {
+          if (page.deferred && !page.buildFailed) pending.add(index);
+        });
+        if (pending.size === 0) return;
+        // 后面的页还没排完时让它先排：总页数等着用。朗读出声时也放慢，不挤占主线程上的取音频回调。
+        const slow = busy() || !result.complete || (this.isTtsSpeaking && !this.isTtsPaused);
+        const delay = !this.readerPageVisible ? 1000 :
+          (slow ? READER_PAGINATION_BATCH_DELAY_MS : READER_IDLE_PAGINATION_GAP_MS);
+        await new Promise<void>((resolve: () => void): void => { setTimeout(resolve, delay); });
+        if (busy() || !alive()) continue;
+        const near = chapterIndex === this.currentChapterIndex ?
+          this.normalizeReaderSpreadPageIndex(this.currentPageIndex) :
+          (chapterIndex < this.currentChapterIndex ? session.pageSet.pages.length - 1 : 0);
+        const index = this.nearestReaderRecolorPage(pending, near, this.getReaderPageTurnStep());
+        await ReaderV2Paginator.fillPageAsync(session, index, alive, (): Promise<void> =>
+          this.isReaderPageTurnMotionActive() ?
+            ReaderRenderFrame.waitIdle(this.getUIContext(), READER_PAGINATION_MOTION_IDLE_MS) :
+            this.waitReaderScrollIdleSlot());
+      }
+    };
+    run().catch((error: Error): void => {
+      console.warn('后台补排页面内容失败:', error);
+    }).finally((): void => {
+      this.readerDeferredFillSessions.delete(session);
+    });
+  }
+
   scheduleReaderPaginationCompletion(chapterIndex: number, key: string,
     result: ReaderPaginationResult): void {
     if (!result.complete && result.v2Session) this.lookupPersistedReaderPageCount(chapterIndex, key);
+    this.fillDeferredReaderPages(result, chapterIndex, key);
     if (result.complete || (this.readerPaginationScheduledResult === result &&
       this.readerPaginationScheduledSerial === this.readerPaginationWorkSerial)) return;
     const serial = ++this.readerPaginationWorkSerial;
@@ -28755,8 +28826,11 @@ ${leading}` : leading;
           let stalled = false;
           while (restoreTargetPending() && Date.now() - batchStartedAt < burstBudgetMs) {
             const beforePageCount = result.pages.length;
+            // 离存档位置还远的页先只定断页，到了再补眼前几页的内容，其余的发布后在后台补。
+            const breaksOnly = !imageOnlyPagination && ReaderPaginationIndex.farFrom(result, neededIndex,
+              this.readerTypographyRestoreOffset, spread * 2);
             await this.appendReaderPaginationBatch(result, chapterIndex, imageOnlyPagination ? 8 : 4, 24, isCurrent,
-              syncLayout);
+              syncLayout, breaksOnly);
             if (!isCurrent()) { releaseOwner(); return; }
             if (result.pages.length <= beforePageCount) {
               stalled = true;
@@ -28768,6 +28842,12 @@ ${leading}` : leading;
           // 还没排到存档页时隔一段才发布一次：每次发布都整份拷贝页数组、把盖在底下的页面重画一遍，白占主线程。
           // 第一批照发（恢复期点击层要有页才挂上），排到了、排不动了也立即发。
           const reached = !restoreTargetPending();
+          if (reached) {
+            const offset = this.readerTypographyRestoreOffset;
+            const hit = offset >= 0 ? result.ends.findIndex((end: number): boolean => end > offset) : neededIndex;
+            await this.buildReaderTargetPages(result, hit < 0 ? result.pages.length - 1 : hit, isCurrent);
+            if (!isCurrent()) { releaseOwner(); return; }
+          }
           const now = Date.now();
           if (reached || stalled || now - restoreLastPublishedAt >= READER_RESTORE_PUBLISH_INTERVAL_MS) {
             restoreLastPublishedAt = now;
@@ -28777,6 +28857,7 @@ ${leading}` : leading;
                 `pages=${result.pages.length} ms=${now - restoreStartedAt} sync=${syncLayout ? 1 : 0}`);
             }
             this.publishCurrentReaderPagination(result);
+            if (reached) this.fillDeferredReaderPages(result, chapterIndex, key);
           }
         } else {
           // Native layout is asynchronous; style/geometry assembly still runs here. Keep each transaction small
@@ -28826,6 +28907,7 @@ ${leading}` : leading;
         if (result.complete) {
           releaseOwner();
           this.publishCurrentReaderPagination(result);
+          this.fillDeferredReaderPages(result, chapterIndex, key);
           this.persistReaderPagination(chapterIndex, key, result);
           this.updateReaderComicPaginationProgress(chapterIndex, result);
           if (!this.isPageTurning && this.pageTurnQueue.hasPendingForward()) {

@@ -56,6 +56,7 @@ function harness(options={}) {
   };
   const context=vm.createContext({
     ReaderQuickJumpModel:M,ReaderTtsFloatingSession:session,
+    ReaderPaginationIndex:{farFrom:(r,_page,offset,margin)=>r.ends.length>0&&Math.abs(offset-r.ends.at(-1))>margin*10},
     ReaderFrontPageText:{contentPageIndex:(page,front)=>Math.max(0,page-front)},
     HdsFeedback:{showToast:t=>toasts.push(t)},console:{warn(...a){if(process.env.QJ_DEBUG)console.error(...a)}},setTimeout,clearTimeout,
     sleepMs:async()=>{if(options.onYield) options.onYield(h)},
@@ -90,7 +91,14 @@ function harness(options={}) {
       assert.equal(register,false,'preflight must not overwrite visible V2 session');
       calls.push('paginate');return options.paginate ? options.paginate(body) : result;
     },
-    appendReaderPaginationBatch:(r,_chapter,_max,_budget,_valid,syncLayout)=>{
+    getReaderPageTurnStep:()=>options.doublePage?2:1,
+    buildReaderTargetPages:async(r,page)=>{
+      assert.equal(h.content,'original','the target pages are built before the jump commits');
+      assert(page<r.pages.length);h.builtTarget=page;
+    },
+    fillDeferredReaderPages:()=>calls.push('fill-pages'),
+    appendReaderPaginationBatch:(r,_chapter,_max,_budget,_valid,syncLayout,breaksOnly)=>{
+      (h.breaksOnly=h.breaksOnly||[]).push(breaksOnly);
       assert.equal(h.content,'original','incremental pagination must not publish provisional text');
       assert.equal(h.currentChapterIndex,47);
       assert.equal(syncLayout,true,'quick jump lays out in synchronous bursts');
@@ -123,6 +131,9 @@ function harness(options={}) {
   assert(await h.performReaderQuickJump(150,.24));
   assert.equal(h.currentChapterIndex,150);assert.equal(h.currentPageIndex,M.pageIndex(.24,25));
   assert.equal(engine.curIdx,150);assert.equal(h.contentPages.length,7);
+  // 离落点还远的页只定断页，临近落点改回整页排；落点页的内容在提交之前补好。
+  assert.deepEqual(h.breaksOnly,[true,true,true,false,false,false]);
+  assert.equal(h.builtTarget,M.pageIndex(.24,25));
   assert.deepEqual(calls,['fetch','paginate','commit','save','background-pagination']);
   assert.equal(h.quickJumpBusy,false);
 }

@@ -14,6 +14,18 @@ export interface ReaderPaginationIndexState {
 }
 
 export class ReaderPaginationIndex {
+  /**
+   * 接下来要排的那一页离目标超过 margin 页：可以先只定断页，显示内容以后再补。目标有字符位置（targetOffset >= 0）
+   * 就按它算，用已排各页的平均字数折成页数；否则按页码。还没有页时不算远，章首照常排。
+   */
+  static farFrom(state: ReaderPaginationIndexState, targetPage: number, targetOffset: number, margin: number): boolean {
+    const count = state.ends.length;
+    if (count === 0) return false;
+    if (targetOffset < 0) return Math.abs(targetPage - count) > margin;
+    const end = state.ends[count - 1];
+    return Math.abs(targetOffset - end) > margin * Math.max(1, end / count);
+  }
+
   /** Only the previous tail can change when a new measured page is appended. */
   static append(state: ReaderPaginationIndexState, boundaries: ReaderPaginationBoundary[], complete: boolean): void {
     if (state.pages.length > boundaries.length) {

@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 
 const source = fs.readFileSync(new URL('../entry/src/main/ets/pages/ReadBook.ets', import.meta.url), 'utf8');
 function method(name) {
-  const match = new RegExp(`^  (?:async )?${name}\\(`, 'm').exec(source);
+  const match = new RegExp(`^  (?:private )?(?:async )?${name}\\(`, 'm').exec(source);
   assert(match, name);
   return source.slice(match.index, source.indexOf('\n  }', match.index) + 4);
 }
@@ -16,13 +16,14 @@ const context = vm.createContext({ console, Date: { now: () => now },
   READER_IDLE_WORK_RETRY_MS: 48,
   READER_INTERACTIVE_PAGINATION_BATCH_DELAY_MS: 56, READER_PAGINATION_BATCH_DELAY_MS: 64,
   READER_PAGINATION_BUSY_RETRY_DELAY_MS: 48, READER_IDLE_PAGINATION_BURST_MS: 10,
-  READER_IDLE_PAGINATION_GAP_MS: 16, ReaderActionMarker: { has: () => false },
+  READER_IDLE_PAGINATION_GAP_MS: 16, READER_PAGINATION_ASAP_GAP_MS: 1, ReaderActionMarker: { has: () => false },
   CooperativeScheduler: { SLOW_OPERATION_MS: 16 } });
 const names = ['scheduleReaderPaginationCompletion', 'lookupPersistedReaderPageCount', 'isReaderPageMotionActive',
   'getLocalPageTurnTargetPageIndex',
   'canTurnPage', 'isForwardChapterTurnWaitingForPagination', 'runTapPageTurn', 'runSlidePageTurn',
   'runNoAnimationPageTurn', 'cancelManualReaderTurn', 'publishCurrentReaderPagination',
-  'currentReaderV2ChapterSurfaceKeys', 'runWhenReaderIdle', 'persistReaderPagination'];
+  'currentReaderV2ChapterSurfaceKeys', 'runWhenReaderIdle', 'persistReaderPagination',
+  'buildReaderTargetPages', 'fillDeferredReaderPages', 'nearestReaderRecolorPage'];
 // Node preserves `this` in default parameters, while the device crash came from ArkTS's generated default closure.
 // Keep receiver-dependent defaults in the body as well as checking the scheduler's runtime behavior below.
 assert.doesNotMatch(method('runWhenReaderIdle').split('{')[0], /\bthis\./,
@@ -80,7 +81,7 @@ assert.deepEqual(cacheWrites, [['book', 0, 'cache-key', [0], [2]]],
 assert.equal(timers.length, 0);
 
 function harness() {
-  const result = { source: '正文', pages: ['first'], ends: [1], complete: false, v2Session: {} };
+  const result = { source: '正文', pages: ['first'], ends: [1], complete: false, v2Session: { pageSet: { pages: [] } } };
   const reader = new Reader();
   Object.assign(reader, { currentChapterIndex: 0, currentPageIndex: 0, chapters: [{}],
     bookUrl: '', contentPages: ['first'], readerPageVisible: true, readerInitialPageReady: true,
@@ -89,7 +90,7 @@ function harness() {
     pendingRestorePageIndex: -1, readerTypographyRestoreOffset: -1,
     isPageTurning: false, readerPanActive: false, readerTouchActive: false, pageSlideDirection: 0,
     pageTurnAnimating: false, readerRelayoutRepaintPending: false,
-    pageTurnQueue: { hasPendingForward: () => true },
+    pageTurnQueue: { hasPendingForward: () => true }, readerDeferredFillSessions: new Set(), readerEntryAlive: true,
     batches: 0, published: 0, resumed: 0, persisted: 0,
     isReaderImageOnlySource: () => false, isReaderPaginationInteractionBusy: () => true,
     getReaderPageTurnStep: () => 1, armReaderRestoreWatchdog() {},
@@ -208,4 +209,56 @@ const nativeHost = handoff.currentReaderV2ChapterSurfaceKeys(2)[0];
 assert.notEqual(nativeHost, pendingHost, 'the native page must replace the retained loading branch');
 assert.equal(handoff.currentReaderV2ChapterSurfaceKeys(3)[0], nativeHost,
   'later render publications preserve the measured native host');
+
+// 开书跳到第 40 页：离得远的页只定断页，到了先补好眼前几页再发布，其余从近到远在后台补。
+{
+  timers.length = 0;
+  const { reader, result } = harness();
+  const order = [], breaksOnly = [], pages = [];
+  result.pages = []; result.ends = []; result.v2Session.pageSet.pages = pages;
+  context.ReaderPaginationIndex = { farFrom: (state, page, _offset, margin) =>
+    state.ends.length > 0 && Math.abs(page - state.ends.length) > margin };
+  context.ReaderV2Paginator = { yieldToEventLoop: async () => {}, fillPageAsync: async (session, index) => {
+    assert.equal(session, result.v2Session); assert.equal(pages[index].deferred, true, 'a page is filled once');
+    pages[index] = { deferred: false }; order.push(index); return true;
+  } };
+  context.ReaderOpenTrace = { mark() {} };
+  context.READER_RESTORE_SYNC_BURST_MS = 96; context.READER_RESTORE_BATCH_GAP_MS = 4;
+  context.READER_RESTORE_PUBLISH_INTERVAL_MS = 400;
+  Object.assign(reader, { readerInitialPageReady: false, pendingRestorePageIndex: 40, shelfOpenAnimating: false,
+    isReaderPaginationInteractionBusy: () => reader.touching === true, isReaderPageMotionActive: () => false,
+    normalizeReaderSpreadPageIndex: index => index, isReaderPageTurnMotionActive: () => false,
+    waitReaderScrollIdleSlot: async () => {} });
+  reader.appendReaderPaginationBatch = async (_result, _chapter, _max, _budget, _valid, _sync, defer) => {
+    breaksOnly.push(defer); pages.push({ deferred: defer }); result.pages.push('p'); result.ends.push(pages.length);
+    result.complete = pages.length === 45;
+  };
+  let visibleAtPublish = null;
+  reader.publishCurrentReaderPagination = () => {
+    if (visibleAtPublish === null) visibleAtPublish = [39, 40].map(index => pages[index].deferred);
+    reader.currentPageIndex = 40; reader.readerInitialPageReady = true;
+  };
+  const drain = async (until) => {
+    for (let step = 0; step < 400 && !until(); step++) {
+      const next = timers.shift();
+      if (next) await next();
+      for (let tick = 0; tick < 8; tick++) await Promise.resolve();
+    }
+    assert(until(), 'the worker makes progress');
+  };
+  reader.scheduleReaderPaginationCompletion(0, 'key', result);
+  await drain(() => reader.readerInitialPageReady);
+  assert.equal(breaksOnly[0], false, 'the first page is built');
+  assert.equal(breaksOnly.filter(Boolean).length, 37);
+  assert.deepEqual(visibleAtPublish, [false, false], 'the restored page and the one before it are ready to paint');
+  reader.touching = true;
+  const before = order.length;
+  for (let step = 0; step < 6; step++) { await timers.shift()?.(); await Promise.resolve(); await Promise.resolve(); }
+  assert.equal(order.length, before, 'filling waits while the reader is being touched');
+  reader.touching = false;
+  await drain(() => pages.every(page => !page.deferred));
+  assert.deepEqual(order, [...order].sort((a, b) => b - a), 'pages are filled from the current page outwards');
+  assert.equal(order.length, 37);
+  await drain(() => reader.readerDeferredFillSessions.size === 0);
+}
 console.log('PASS: single async pagination owner, starvation avoidance, stale-work rejection, atomic publication, chapter text handoff and pure page queries');

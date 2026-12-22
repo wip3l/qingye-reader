@@ -50,4 +50,14 @@ for (let i = 0; i < 2000; i++) {
   Index.append(large, measured, false);
 }
 assert(reads < 2000 * 12, `incremental index revisited old pages (${reads} reads)`);
+// 离目标还远的页可以先只定断页：按字符位置时用平均每页字数折算，两个方向都算；按页码时直接比。
+const laidOut = { source: '', pages: [], starts: [], ends: [100, 200, 300] };
+assert.equal(Index.farFrom({ ends: [] }, 50, -1, 2), false, 'the first page is always built');
+assert.equal(Index.farFrom(laidOut, 50, -1, 2), true);
+assert.equal(Index.farFrom(laidOut, 5, -1, 2), false, 'pages within the margin are built');
+assert.equal(Index.farFrom(laidOut, 6, -1, 2), true);
+assert.equal(Index.farFrom(laidOut, Number.MAX_SAFE_INTEGER, -1, 2), true, 'jumping to the chapter tail');
+assert.equal(Index.farFrom(laidOut, 0, 501, 2), true, 'the saved offset wins over the page number');
+assert.equal(Index.farFrom(laidOut, 50, 500, 2), false);
+assert.equal(Index.farFrom(laidOut, 0, 50, 2), true, 'pages far behind the target are deferred as well');
 console.log('PASS: incremental pagination offsets, Unicode, whitespace ownership, completion and linear append work');

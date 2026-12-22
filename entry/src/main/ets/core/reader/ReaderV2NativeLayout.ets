@@ -67,11 +67,14 @@ class ReaderV2ShadowItem {
   // 页一排出就记下：阅读页拿到页以后还会改它（页码索引把上一页的源文结尾延到下一页起点、章末卡片按最新数字
   // 原地重建），对照的会话不经过那些步骤。
   signature: string;
+  /** scroll 滚动正文块，count 只定断页，fill 事后补上内容，page 直接排出的页。 */
+  kind: string;
 
-  constructor(session: ReaderV2PaginationSession, pageIndex: number, signature: string) {
+  constructor(session: ReaderV2PaginationSession, pageIndex: number, signature: string, kind: string) {
     this.session = session;
     this.pageIndex = pageIndex;
     this.signature = signature;
+    this.kind = kind;
   }
 }
 
@@ -80,6 +83,7 @@ class ReaderV2ShadowState {
   same: number = 0;
   different: number = 0;
   referenceMs: number = 0;
+  kinds: Map<string, number> = new Map<string, number>();
 
   constructor(reference: ReaderV2PaginationSession) {
     this.reference = reference;
@@ -241,8 +245,9 @@ export class ReaderV2NativeLayout {
   // ---- 影子比对（调试包） ----
 
   private static queueShadow(session: ReaderV2PaginationSession, page: ReaderV2PageLayout): void {
-    ReaderV2NativeLayout.shadowQueue.push(new ReaderV2ShadowItem(session, page.pageIndex,
-      ReaderV2NativeLayout.signatureFor(session, page)));
+    const kind = session.continuous ? 'scroll' : (page.deferred ? 'count' : (session.origin ? 'fill' : 'page'));
+    ReaderV2NativeLayout.shadowQueue.push(new ReaderV2ShadowItem(session.origin ?? session, page.pageIndex,
+      ReaderV2NativeLayout.signatureFor(kind, page), kind));
     ReaderV2NativeLayout.scheduleShadow();
   }
 
@@ -290,7 +295,8 @@ export class ReaderV2NativeLayout {
     }
     const expected = target < reference.pageSet.pages.length ? reference.pageSet.pages[target] : null;
     const actual = item.signature;
-    const wanted = expected ? ReaderV2NativeLayout.signatureFor(session, expected) : 'missing';
+    const wanted = expected ? ReaderV2NativeLayout.signatureFor(item.kind, expected) : 'missing';
+    state.kinds.set(item.kind, (state.kinds.get(item.kind) ?? 0) + 1);
     if (actual === wanted) {
       state.same++;
     } else {
@@ -299,18 +305,18 @@ export class ReaderV2NativeLayout {
         session.document.chapterIndex, target, ReaderV2NativeLayout.firstDifference(wanted, actual));
     }
     const done = session.pageSet.complete && target === session.pageSet.pages.length - 1;
-    if (done || (state.same + state.different) % 10 === 0) {
+    if (done || ReaderV2NativeLayout.shadowQueue.length === 0 || (state.same + state.different) % 10 === 0) {
       hilog.info(0x0000, ReaderV2NativeLayout.SHADOW_TAG,
         'summary %{public}s chapter=%{public}d pages=%{public}d same=%{public}d diff=%{public}d complete=%{public}s ' +
           'referenceMs=%{public}d',
-        session.continuous ? 'scroll' : (session.countOnly ? 'count' : 'page'), session.document.chapterIndex, state.same + state.different, state.same,
-        state.different, done ? 'yes' : 'no', state.referenceMs);
+        Array.from(state.kinds.entries()).map((entry: [string, number]): string => `${entry[0]}:${entry[1]}`).join(','),
+        session.document.chapterIndex, state.same + state.different, state.same, state.different, done ? 'yes' : 'no', state.referenceMs);
     }
   }
 
-  /** 只数页数的会话没有显示内容，只比断页位置。 */
-  private static signatureFor(session: ReaderV2PaginationSession, page: ReaderV2PageLayout): string {
-    return session.countOnly ? ['break', page.pageIndex, page.displayStart, page.displayEnd, page.sourceStart,
+  /** 只定了断页的页没有显示内容，只比断页位置。 */
+  private static signatureFor(kind: string, page: ReaderV2PageLayout): string {
+    return kind === 'count' ? ['break', page.pageIndex, page.displayStart, page.displayEnd, page.sourceStart,
       page.sourceEnd].join(' ') : ReaderV2NativeLayout.pageSignature(page);
   }
 

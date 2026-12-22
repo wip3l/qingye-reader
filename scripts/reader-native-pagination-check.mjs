@@ -220,6 +220,37 @@ try {
     assert.deepEqual(breaks(session.pageSet.pages), breaks(pages), `${label}: counted page breaks`);
     return fragments;
   };
+  // 开书跳到深处：前面的页只定断页，到了目标附近改回整页排，之后把断页的页补上（隔页用后台与当场两种补法，
+  // 后台补的同时后面的页还在排）。补好的页与直接排出来的相同。
+  const compareFill = async (label, document, snapshot, styles, pages) => {
+    const session = Paginator.start(document, snapshot, styles);
+    const stepMs = Paginator.nativeStepMs;
+    Paginator.lineEngine = engine; Paginator.nativeStepMs = 0;
+    let yields = 0;
+    const beforeWork = async () => { if (++yields > 20000) throw new Error('page filling makes no progress'); };
+    const fills = [];
+    let deferred = 0;
+    try {
+      for (let guard = 0; !session.pageSet.complete && guard < 5000; guard++) {
+        const index = session.pageSet.pages.length;
+        session.countOnly = index < Math.ceil(pages.length * 2 / 3);
+        if (await Paginator.appendPageAsync(session, undefined, beforeWork) <= 0) break;
+        if (!session.countOnly) for (let page = 0; page < index; page += 2) {
+          if (session.pageSet.pages[page].deferred) fills.push(Paginator.fillPageAsync(session, page, undefined, beforeWork));
+        }
+      }
+      deferred = session.pageSet.pages.filter(page => page.deferred).length;
+      assert.ok((await Promise.all(fills)).every(Boolean), `${label}: background filling`);
+      for (let index = 0; index < pages.length; index++) {
+        const built = index % 2 === 0 && session.pageSet.pages[index].deferred ?
+          (await Paginator.fillPageAsync(session, index), session.pageSet.pages[index]) : session.pageSet.build(index);
+        assert.equal(built.deferred, false, `${label}: page ${index} is built`);
+        assert.equal(built, session.pageSet.pages[index], `${label}: page ${index} is swapped in`);
+        assert.equal(pageSignature(built), pageSignature(pages[index]), `${label}: filled page ${index}`);
+      }
+    } finally { Paginator.lineEngine = null; Paginator.nativeStepMs = stepMs; }
+    return deferred;
+  };
 
   const runAsync = async (document, snapshot, styles, native, sliced = false) => {
     Paginator.lineEngine = native ? engine : null;
@@ -272,9 +303,12 @@ try {
     const countDocument = makeDocument();
     const countBuilt = engineStats.fail ? -1 :
       await compareCount(label, countDocument, snapshot, makeStyles(countDocument), pages);
+    const fillDocument = makeDocument();
+    const deferred = engineStats.fail ? 0 :
+      await compareFill(label, fillDocument, snapshot, makeStyles(fillDocument), pages);
     if (!label.startsWith('split title height')) await compareScroll(label, makeDocument, snapshot, makeStyles);
     const calls = callsAfterNative - before.calls;
-    return { pages: pages.length, fragmentCount, built: native.fragments, oldBuilt: asyncOld.fragments, calls, countBuilt,
+    return { pages: pages.length, fragmentCount, built: native.fragments, oldBuilt: asyncOld.fragments, calls, countBuilt, deferred,
       yields: sliced.yields, session: native.session };
   };
 
@@ -306,6 +340,7 @@ try {
     `native requests are batched: ${plain.calls} calls for ${plain.pages} pages`);
   assert.ok(plain.built <= plain.fragmentCount, `each fragment is built once: ${plain.built} for ${plain.fragmentCount}`);
   assert.ok(plain.oldBuilt > plain.built, `the old path builds fragments repeatedly (${plain.oldBuilt})`);
+  assert.ok(plain.deferred >= 3, `filling covers deferred pages (${plain.deferred})`);
   assert.equal(plain.countBuilt, 0, 'counting pages builds no display content');
   assert.ok(plain.yields > plain.fragmentCount, `a zero budget yields after every fragment (${plain.yields})`);
   const stretched = plain.session.pageSet.pages.filter(page => page.lineStretchPx !== 0).length;
