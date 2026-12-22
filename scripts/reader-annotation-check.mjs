@@ -2,10 +2,6 @@
 // node --experimental-strip-types scripts/reader-annotation-check.mjs
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { loadReaderModules } from './lib/load-reader-modules.mjs';
 
 const m = await loadReaderModules();
@@ -29,14 +25,8 @@ try {
   const marker = m.ReaderActionMarker.create('注1', 'legado-note://1');
   const withMarker = '正文' + marker + '后面';
   assert.equal(m.EpubOriginalPosition.compactOf(withMarker), '正文注1后面', 'action markers compact to their label');
-} finally {
-  m.cleanup();
-}
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'annotation-check-'));
-try {
-  fs.copyFileSync(new URL('../entry/src/main/ets/model/reader/BookAnnotation.ts', import.meta.url), path.join(dir, 'BookAnnotation.ts'));
-  const { BookAnnotation, BookAnnotationAnchor } = await import(pathToFileURL(path.join(dir, 'BookAnnotation.ts')).href);
+  const { BookAnnotation, BookAnnotationAnchor } = m;
   const web = new BookAnnotation();
   web.quote = '一句话。\n他说';
   web.prefix = '第一段说了';
@@ -50,6 +40,6 @@ try {
   const trimmed = BookAnnotationAnchor.trim('　　x　', 0, 5);
   assert.deepEqual(trimmed, [2, 3], 'trim drops full-width spaces');
 } finally {
-  fs.rmSync(dir, { recursive: true, force: true });
+  m.cleanup();
 }
 console.log('PASS: annotation script compiles; locate and compact resolve map selections across layouts');

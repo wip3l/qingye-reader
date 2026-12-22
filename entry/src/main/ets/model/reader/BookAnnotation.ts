@@ -1,3 +1,5 @@
+import { ReaderInvisibleText } from '../../core/reader/ReaderInvisibleText';
+
 /**
  * 正文划线（可带笔记）。位置记在章节正文（净化、替换后的分页源文本）里，同时存选中原文和前后文，
  * 章节文本变化（改净化规则、重新下载、换源）后按原文重新找位置，见 BookAnnotationAnchor。
@@ -148,7 +150,7 @@ export class BookAnnotationAnchor {
   }
 
   /**
-   * 原样找不到时，去掉空白、零宽字符并统一上下标数字后再找（规则与 EpubOriginalPosition 相同）：
+   * 原样找不到时，去掉空白、不可见字符并统一上下标数字后再找：
    * 文件排版里划的线存的是网页里的文字，段落之间的换行、缩进与应用排版的正文不一样。
    */
   private static resolveCompact(annotation: BookAnnotation, source: string): number[] | null {
@@ -186,7 +188,7 @@ export class BookAnnotationAnchor {
     const source = value || '';
     for (let index = 0; index < source.length; index++) {
       const char = source.charAt(index);
-      if (/\s/.test(char) || char === '\u200B' || char === '\uFEFF' || char === '\u3000') continue;
+      if (/\s/.test(char) || ReaderInvisibleText.isInvisible(char)) continue;
       const superscript = BookAnnotationAnchor.SUPERSCRIPTS.indexOf(char);
       const subscript = BookAnnotationAnchor.SUBSCRIPTS.indexOf(char);
       chars.push(superscript >= 0 ? `${superscript}` : (subscript >= 0 ? `${subscript}` : char));
@@ -212,8 +214,9 @@ export class BookAnnotationAnchor {
   static trim(source: string, start: number, end: number): number[] | null {
     let safeStart = Math.max(0, Math.min(source.length, start));
     let safeEnd = Math.max(safeStart, Math.min(source.length, end));
-    while (safeStart < safeEnd && /[\s\u3000\u200B\uFFFC]/.test(source.charAt(safeStart))) safeStart++;
-    while (safeEnd > safeStart && /[\s\u3000\u200B\uFFFC]/.test(source.charAt(safeEnd - 1))) safeEnd--;
+    const blank = (char: string): boolean => /[\s\uFFFC]/.test(char) || ReaderInvisibleText.isInvisible(char);
+    while (safeStart < safeEnd && blank(source.charAt(safeStart))) safeStart++;
+    while (safeEnd > safeStart && blank(source.charAt(safeEnd - 1))) safeEnd--;
     return safeEnd > safeStart ? [safeStart, safeEnd] : null;
   }
 

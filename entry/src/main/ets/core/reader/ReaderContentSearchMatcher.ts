@@ -1,4 +1,5 @@
 import { ReaderMarkerScan } from '../book/ReaderMarkerScan';
+import { ReaderInvisibleText } from './ReaderInvisibleText';
 
 /** 正文里的一处命中：start/end 是在被查文本里的字符位置，before/text/after 是给结果列表看的摘录。 */
 export class ReaderContentSearchMatch {
@@ -21,7 +22,7 @@ export class ReaderContentSearchMatcher {
   static readonly MAX_QUERY_LENGTH: number = 64;
 
   static normalizeQuery(query: string): string {
-    return (query || '').trim().substring(0, ReaderContentSearchMatcher.MAX_QUERY_LENGTH);
+    return ReaderInvisibleText.strip(query).trim().substring(0, ReaderContentSearchMatcher.MAX_QUERY_LENGTH);
   }
 
   /** 按出现顺序返回 text 里 query 的命中，最多 limit 处。 */
@@ -30,7 +31,10 @@ export class ReaderContentSearchMatcher {
     const needle = ReaderContentSearchMatcher.normalizeQuery(query);
     if (!text || !needle || limit <= 0) return result;
     const markers = ReaderContentSearchMatcher.markerRanges(text);
-    const pattern = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    // 正文里夹着不可见字符时，词中间隔着它们也算命中；摘录里不带它们。
+    const gap = ReaderInvisibleText.has(text) ? `[${ReaderInvisibleText.CHARS}]*` : '';
+    const pattern = new RegExp(needle.split('')
+      .map((char: string): string => char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join(gap), 'gi');
     let markerIndex = 0;
     let ordinal = 0;
     let found = pattern.exec(text);
@@ -47,7 +51,7 @@ export class ReaderContentSearchMatcher {
         match.start = start;
         match.end = end;
         match.ordinal = ordinal++;
-        match.text = found[0];
+        match.text = gap ? ReaderInvisibleText.strip(found[0]) : found[0];
         match.before = ReaderContentSearchMatcher.excerpt(text, markers,
           Math.max(0, start - ReaderContentSearchMatcher.CONTEXT_BEFORE * 3), start, false);
         match.after = ReaderContentSearchMatcher.excerpt(text, markers,
@@ -104,7 +108,8 @@ export class ReaderContentSearchMatcher {
       if (marker[0] < end && marker[1] > end) end = marker[0];
     }
     if (end <= start) return '';
-    const value = ReaderMarkerScan.replace(text.substring(start, end), ' ').replace(/\s+/g, ' ');
+    const value = ReaderInvisibleText.strip(ReaderMarkerScan.replace(text.substring(start, end), ' '))
+      .replace(/\s+/g, ' ');
     if (forward) {
       return value.replace(/^ /, '').substring(0, ReaderContentSearchMatcher.CONTEXT_AFTER);
     }
@@ -113,6 +118,6 @@ export class ReaderContentSearchMatcher {
   }
 
   private static compact(value: string): string {
-    return (value || '').replace(/\s+/g, '');
+    return ReaderInvisibleText.strip(value).replace(/\s+/g, '');
   }
 }

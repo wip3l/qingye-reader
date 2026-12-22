@@ -67,6 +67,20 @@ try {
     equal(matches[0].before, '', '摘录窗口起点落在标记中间时不留下半截标记');
   }
 
+  console.log('夹着不可见字符的正文');
+  {
+    const text = '沈云舒被他\u200C的目光\u200B钉在原地，他的手。';
+    const matches = ReaderContentSearchMatcher.find(text, '他的');
+    equal(matches.length, 2, '词中间隔着不可见字符也算命中');
+    equal(text.substring(matches[0].start, matches[0].end), '他\u200C的', '位置按原文算，含中间的不可见字符');
+    equal(matches[0].text, '他的', '结果里不带不可见字符');
+    equal(matches[0].after, '目光钉在原地，他的手。', '摘录里不带不可见字符');
+    equal(ReaderContentSearchMatcher.find(text, '他\u200C的').length, 2, '从别处粘来的关键字带着不可见字符也能找');
+    equal(ReaderContentSearchMatcher.find('价格\u200B(1.5)', '格(1.').length, 1, '特殊字符照原样匹配');
+    const located = ReaderContentSearchMatcher.locate('标题\n\n　　' + text, '他的', 1, matches[1].before, matches[1].after);
+    equal(located.ordinal, 1, '跳转后找回同一处');
+  }
+
   console.log('跳转后找回同一处');
   {
     const searched = '他说：长剑在此。\n\n她说：长剑不在。\n\n长剑在此。';

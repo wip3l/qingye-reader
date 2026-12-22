@@ -91,7 +91,7 @@ try {
     ReaderEmojiImages: { prepare() {}, get() { return null; } },
     ReaderPunctuationMetrics: { spaceOf() { return null; } }
   });
-  vm.runInContext(['core/reader/ReaderPunctuationSqueeze.ts', 'core/reader/ReaderV2Document.ets',
+  vm.runInContext(['core/reader/ReaderInvisibleText.ts', 'core/reader/ReaderPunctuationSqueeze.ts', 'core/reader/ReaderV2Document.ets',
     'core/reader/ReaderV2LayoutSnapshot.ets', 'core/reader/ReaderCommentEmoji.ets', 'core/reader/ReaderV2CommentCard.ets',
     'core/reader/ReaderV2PageLayout.ets', 'core/reader/ReaderV2ChapterHead.ets', 'core/reader/ReaderV2Paginator.ets']
     .map(file => compile(read(file))).join('\n') + `

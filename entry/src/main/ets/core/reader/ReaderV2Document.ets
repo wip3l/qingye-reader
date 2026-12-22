@@ -1,6 +1,7 @@
 import { ReaderActionData, ReaderActionHot, ReaderActionMarker, ReaderActionMatch } from '@legado/sourceengine';
 import { EpubNoteLink } from '../book/EpubNoteLink';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
+import { ReaderInvisibleText } from './ReaderInvisibleText';
 import { ReaderTitleSplit, ReaderTitleSplitSettings } from './ReaderTitleSplit';
 import { ReaderFrontPageSpec } from './ReaderFrontPage';
 import { ReaderChapterEndSpec } from './ReaderChapterEnd';
@@ -210,8 +211,8 @@ export class ReaderV2Document {
 
   sourceOffsetForDisplay(displayOffset: number): number {
     const target = Math.max(0, Math.min(this.displayText.length, displayOffset));
-    for (const segment of this.offsets) {
-      if (target < segment.displayStart || target > segment.displayEnd) continue;
+    const segment = this.segmentAt(target, true);
+    if (segment) {
       const displayLength = segment.displayEnd - segment.displayStart;
       const sourceLength = segment.sourceEnd - segment.sourceStart;
       if (displayLength <= 0 || sourceLength <= 0) return segment.sourceStart;
@@ -223,8 +224,8 @@ export class ReaderV2Document {
 
   displayOffsetForSource(sourceOffset: number): number {
     const target = Math.max(0, Math.min(this.sourceText.length, sourceOffset));
-    for (const segment of this.offsets) {
-      if (target < segment.sourceStart || target > segment.sourceEnd) continue;
+    const segment = this.segmentAt(target, false);
+    if (segment) {
       const sourceLength = segment.sourceEnd - segment.sourceStart;
       const displayLength = segment.displayEnd - segment.displayStart;
       if (sourceLength <= 0 || displayLength <= 0) return segment.displayStart;
@@ -232,6 +233,23 @@ export class ReaderV2Document {
       return Math.round(segment.displayStart + ratio * displayLength);
     }
     return target >= this.sourceText.length ? this.displayText.length : target;
+  }
+
+  /**
+   * 包含 target 的第一段。各段首尾相接、按位置排好；夹着大量不可见字符的章节会有上千段，用二分找。
+   */
+  private segmentAt(target: number, display: boolean): ReaderV2OffsetSegment | null {
+    let low = 0;
+    let high = this.offsets.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const segment = this.offsets[middle];
+      if ((display ? segment.displayEnd : segment.sourceEnd) < target) low = middle + 1;
+      else high = middle;
+    }
+    if (low >= this.offsets.length) return null;
+    const found = this.offsets[low];
+    return (display ? found.displayStart : found.sourceStart) <= target ? found : null;
   }
 
   plainText(start: number = 0, end: number = this.displayText.length): string {
@@ -379,13 +397,15 @@ export class ReaderV2DocumentParser {
     // Display offsets where a hidden comment entry used to be, to drop the paragraphs it leaves empty.
     const hiddenAt: number[] = [];
     document.chapterIndex = chapterIndex;
-    document.chapterTitle = (chapterTitle || '').trim();
+    // 与标题行的显示文字同一规则，下面按开头比对认标题块。
+    document.chapterTitle = ReaderInvisibleText.visible((chapterTitle || '').trim());
     document.sourceText = ReaderV2DocumentParser.normalizeSource(source || '');
 
     let sourceCursor = 0;
     let displayCursor = 0;
     let actionIndex = 0;
     let display = '';
+    const hasInvisible = ReaderInvisibleText.has(document.sourceText);
     // -2: not searched yet, -1: no further image marker. The marker search is repeated only after the cursor
     // has passed the previous hit, so comment-heavy chapters do not rescan the chapter for every action.
     let nextImageStart = -2;
@@ -401,10 +421,9 @@ export class ReaderV2DocumentParser {
       if (nextImageStart >= 0 && imageSuffix >= 0 && (rawBounds.length < 2 || nextImageStart < rawBounds[0])) {
         const imageEnd = imageSuffix + ReaderImageMarker.SUFFIX.length;
         if (nextImageStart > sourceCursor) {
-          const before = document.sourceText.substring(sourceCursor, nextImageStart);
+          const before = ReaderV2DocumentParser.appendProse(document, sourceCursor, nextImageStart, displayCursor,
+            hasInvisible);
           display += before;
-          document.offsets.push(new ReaderV2OffsetSegment(sourceCursor, nextImageStart,
-            displayCursor, displayCursor + before.length));
           displayCursor += before.length;
         }
         const info = ReaderImageMarker.parse(document.sourceText.substring(nextImageStart, imageEnd));
@@ -430,10 +449,9 @@ export class ReaderV2DocumentParser {
         continue;
       }
       if (rawBounds.length < 2) {
-        const tail = document.sourceText.substring(sourceCursor);
+        const tail = ReaderV2DocumentParser.appendProse(document, sourceCursor, document.sourceText.length,
+          displayCursor, hasInvisible);
         display += tail;
-        document.offsets.push(new ReaderV2OffsetSegment(sourceCursor, document.sourceText.length,
-          displayCursor, displayCursor + tail.length));
         displayCursor += tail.length;
         sourceCursor = document.sourceText.length;
         break;
@@ -442,10 +460,9 @@ export class ReaderV2DocumentParser {
       const absoluteStart = rawBounds[0];
       const absoluteEnd = rawBounds[1];
       if (absoluteStart > sourceCursor) {
-        const before = document.sourceText.substring(sourceCursor, absoluteStart);
+        const before = ReaderV2DocumentParser.appendProse(document, sourceCursor, absoluteStart, displayCursor,
+          hasInvisible);
         display += before;
-        document.offsets.push(new ReaderV2OffsetSegment(sourceCursor, absoluteStart,
-          displayCursor, displayCursor + before.length));
         displayCursor += before.length;
       }
 
@@ -515,6 +532,36 @@ export class ReaderV2DocumentParser {
     }
     document.identity = ReaderV2DocumentParser.hashIdentity(document.sourceText, chapterIndex);
     return document;
+  }
+
+  /**
+   * 源文本 [start, end) 这段正文的显示文字，同时登记偏移。夹在中文里的不可见字符不进显示文字，和去掉的标记一样
+   * 留一段零宽映射，源文本偏移（进度、书签、划线、朗读）不变。
+   */
+  private static appendProse(document: ReaderV2Document, start: number, end: number, displayStart: number,
+    hasInvisible: boolean): string {
+    const source = document.sourceText;
+    const hidden = hasInvisible ? ReaderInvisibleText.hiddenRanges(source, start, end) : [];
+    if (hidden.length === 0) {
+      document.offsets.push(new ReaderV2OffsetSegment(start, end, displayStart, displayStart + end - start));
+      return source.substring(start, end);
+    }
+    let text = '';
+    let cursor = start;
+    for (let index = 0; index <= hidden.length; index += 2) {
+      const last = index >= hidden.length;
+      const plainEnd = last ? end : hidden[index];
+      if (plainEnd > cursor) {
+        const from = displayStart + text.length;
+        text += source.substring(cursor, plainEnd);
+        document.offsets.push(new ReaderV2OffsetSegment(cursor, plainEnd, from, displayStart + text.length));
+      }
+      if (last) break;
+      const at = displayStart + text.length;
+      document.offsets.push(new ReaderV2OffsetSegment(plainEnd, hidden[index + 1], at, at));
+      cursor = hidden[index + 1];
+    }
+    return text;
   }
 
   private static splitTitleBlocks(document: ReaderV2Document, settings: ReaderTitleSplitSettings): void {
@@ -646,7 +693,7 @@ export class ReaderV2DocumentParser {
     for (const image of document.images) images.set(image.displayStart, image);
     const headingLevels = new Map<string, number>();
     for (const heading of headings) {
-      const key = (heading.text || '').replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
+      const key = ReaderInvisibleText.visible(heading.text || '').replace(/^[\s\u3000]+|[\s\u3000]+$/g, '');
       if (key && heading.level > 0 && !headingLevels.has(key)) headingLevels.set(key, heading.level);
     }
     let cursor = 0;

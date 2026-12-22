@@ -176,6 +176,7 @@ try {
   const constants = previewSource.slice(previewSource.indexOf('const SETTINGS_PREVIEW_TITLE'),
     previewSource.indexOf('/** 全尺寸阅读底层'));
   vm.runInContext(compile(read('core/reader/ReaderHorizontalMargin.ts')) + '\n' +
+    compile(read('core/reader/ReaderInvisibleText.ts')) + '\n' +
     compile(read('core/reader/ReaderV2Document.ets')
     .replace(/^import .*;\n/gm, '')) + '\n' +
     compile(read('core/reader/ReaderV2LayoutSnapshot.ets').replace(/^import .*;\n/gm, '')) + '\n' +

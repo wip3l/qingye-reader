@@ -102,7 +102,7 @@ try {
     ReaderEmojiImages: { prepare() {}, get() { return null; } },
     ReaderPunctuationMetrics: { spaceOf() { return null; } }
   });
-  vm.runInContext(['core/reader/ReaderPunctuationSqueeze.ts', 'core/reader/ReaderV2Document.ets',
+  vm.runInContext(['core/reader/ReaderInvisibleText.ts', 'core/reader/ReaderPunctuationSqueeze.ts', 'core/reader/ReaderV2Document.ets',
     'core/reader/ReaderV2LayoutSnapshot.ets', 'core/reader/ReaderCommentEmoji.ets', 'core/reader/ReaderV2CommentCard.ets',
     'core/reader/ReaderV2PageLayout.ets', 'core/reader/ReaderV2ChapterHead.ets', 'core/reader/ReaderV2Paginator.ets']
     .map(file => compile(read(file))).join('\n') + `
@@ -425,13 +425,34 @@ try {
   assert.ok(longResult.pages > 20);
   console.log(`PASS: one-paragraph chapter, ${longResult.pages} pages`);
 
-  // 8. 原生量段失败：这一章改回原来的方式接着排，结果不变。
+  // 8. 汉字之间夹着不可见字符：断页与没有它们时一样，页的源文本位置按原文算。
+  const plainText = body(24);
+  const dirtyText = plainText.split('\n').map((line, index) => index === 0 ? line :
+    line.replace(/([\u4E00-\u9FFF])(?=[\u4E00-\u9FFF])/g, (char, _, at) => at % 5 === 0 ? `${char}\u200C` : char)).join('\n');
+  assert.ok(dirtyText.length > plainText.length + 50);
+  const plainPages = (await compare('without invisible', parse(plainText), snapshotOf())).session.pageSet.pages;
+  const dirtySession = (await compare('with invisible', parse(dirtyText), snapshotOf())).session;
+  const dirtyPages = dirtySession.pageSet.pages;
+  assert.equal(dirtyPages.length, plainPages.length);
+  dirtyPages.forEach((page, index) => {
+    assert.equal(page.displayStart, plainPages[index].displayStart);
+    assert.equal(page.displayEnd, plainPages[index].displayEnd);
+    assert.equal(dirtyText.substring(0, page.sourceStart).replace(/\u200C/g, ''),
+      plainText.substring(0, plainPages[index].sourceStart), `page ${index} source start`);
+    const previous = index > 0 ? dirtyPages[index - 1] : null;
+    if (previous && previous.displayEnd === page.displayStart) {
+      assert.equal(page.sourceStart, previous.sourceEnd, 'a paragraph split across pages stays contiguous');
+    }
+  });
+  console.log(`PASS: invisible characters do not change ${dirtyPages.length} pages`);
+
+  // 9. 原生量段失败：这一章改回原来的方式接着排，结果不变。
   engineStats.fail = true;
   await compare('native failure', parse(body(16)), snapshotOf());
   engineStats.fail = false;
   console.log('PASS: native failure falls back to the old pagination');
 
-  // 9. 开关关着（enabled() 为 false）时不碰原生。
+  // 10. 开关关着（enabled() 为 false）时不碰原生。
   const callsBefore = engineStats.calls;
   Paginator.lineEngine = { enabled: () => false, measure: engine.measure };
   const offSession = Paginator.start(Parser.parse(body(10), 0, '第一章 风起'), snapshotOf());

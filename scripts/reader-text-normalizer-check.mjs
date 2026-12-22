@@ -195,6 +195,16 @@ try {
   equal(O.endOf(pageStarts, pageEnds, 1, 77), 28, '页终点');
   equal(O.endOf([], [], 0, 77), 77, '未分页终点用回退值');
 
+  // ---- 书源夹在段首段末的不可见字符 ----
+  equal(N.normalizeChapterBody('他走了。\u200C\n她没有动。'), '他走了。\u200C\n她没有动。', '句末标点后夹零宽字符时不并段');
+  equal(N.normalizeChapterBody('他走了过来\u200C\n，然后停下。'), '他走了过来\u200C，然后停下。', '没说完的半句照常接上');
+  equal(N.normalizeChapterBody('一段。\n\u200B\n二段。'), '一段。\n\n二段。', '只有零宽字符的行当空行');
+  equal(N.normalizeChapterBody('短行没有标点\n\u200B　　另一段'), '短行没有标点\n\u200B　　另一段', '缩进前夹零宽字符仍视为新段');
+  equal(N.indentChapterBody('\u200B　　一段。\n\u200C二段。', 2), '　　一段。\n　　\u200C二段。', '不缩进两次；其余零宽字符留在原文里');
+  equal(N.normalizeChapterBody('被他\u200C的目光钉住。'), '被他\u200C的目光钉住。', '字中间的零宽字符留在原文里，偏移不变');
+  equal(N.mergeBrokenParagraphs('他走了，\u200C\n\n她没有动。\u200B\n\n天黑了。'), '他走了，\u200C她没有动。\u200B\n\n天黑了。',
+    '智能分段：按看得见的结尾判断');
+
   // 往返：每一页的起点都映射回它自己
   for (let i = 0; i < pageStarts.length; i++) {
     equal(O.pageIndexOf(pageStarts, pageEnds, O.startOf(pageStarts, i), 40), i, `页起点往返 #${i}`);

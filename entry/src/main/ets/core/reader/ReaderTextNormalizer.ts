@@ -1,5 +1,6 @@
 import { ReaderActionMarker } from '@legado/sourceengine';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
+import { ReaderInvisibleText } from './ReaderInvisibleText';
 import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from './ReaderParagraphIndent';
 
 /**
@@ -14,6 +15,9 @@ export class ReaderTextNormalizer {
   /** 宽松比较标题时忽略的标点。 */
   private static readonly TITLE_PUNCTUATION: RegExp =
     /[!-\/:-@\[-`{-~、。，．：；！？…—–―·‧・“”‘’「」『』《》〈〉【】〔〕（）［］｛｝＂＇｀〜～｜／＼]/g;
+  /** 行首的空白，连同夹在其中的不可见字符。只有不可见字符、没有空白时不算，免得白白改动文字偏移。 */
+  private static readonly LEADING_SPACE: RegExp =
+    new RegExp(`^[${ReaderInvisibleText.CHARS}]*\\s[\\s${ReaderInvisibleText.CHARS}]*`);
   /** 首行以标题开头、后面直接接正文时，只有标题够长才剥离，免得“序”“楔子”截掉正文开头。 */
   private static readonly MIN_PREFIX_TITLE_LENGTH: number = 4;
   /** 标题被书源拆成多行时最多拼几行来比较。 */
@@ -21,14 +25,12 @@ export class ReaderTextNormalizer {
 
   static isTrimChar(value: string): boolean {
     return value === ' ' || value === '\t' || value === '\n' || value === '\r' ||
-      value === ' ' || value === '　' || value === '﻿' || value === '​' ||
-      value === '‌' || value === '‍' || value === '⁠';
+      value === '\u00A0' || value === '\u3000' || ReaderInvisibleText.isInvisible(value);
   }
 
   // 分页/分块起点只跳过换行与零宽字符，保留正文按字符数设置生成的段首缩进。
   static isPageStartTrimChar(value: string): boolean {
-    return value === '\n' || value === '\r' || value === '﻿' ||
-      value === '​' || value === '‌' || value === '‍' || value === '⁠';
+    return value === '\n' || value === '\r' || ReaderInvisibleText.isInvisible(value);
   }
 
   static trim(text: string): string {
@@ -41,6 +43,20 @@ export class ReaderTextNormalizer {
     while (end > start && ReaderTextNormalizer.isTrimChar(source.charAt(end - 1))) {
       end--;
     }
+    return source.substring(start, end);
+  }
+
+  /**
+   * 一行里看得见的部分：去掉首尾的空白和不可见字符。书源会在段首段末夹零宽字符，判断空行、句末标点、标题时都用它，
+   * 不然“。”后面多一个零宽字符就会被当成没说完的半句。
+   */
+  private static bareLine(line: string): string {
+    const source = line || '';
+    let start = 0;
+    let end = source.length;
+    const blank = (char: string): boolean => ReaderInvisibleText.isInvisible(char) || char.trim() === '';
+    while (start < end && blank(source.charAt(start))) start++;
+    while (end > start && blank(source.charAt(end - 1))) end--;
     return source.substring(start, end);
   }
 
@@ -78,7 +94,7 @@ export class ReaderTextNormalizer {
     let current = '';
     for (const rawLine of rawLines) {
       const line = rawLine.trim();
-      if (!line) {
+      if (!ReaderTextNormalizer.bareLine(line)) {
         if (current) {
           result.push(current);
           current = '';
@@ -106,8 +122,8 @@ export class ReaderTextNormalizer {
   }
 
   static softLineJoiner(previous: string, next: string): string {
-    const left = (previous || '').trim();
-    const right = (next || '').trim();
+    const left = ReaderTextNormalizer.bareLine(previous);
+    const right = ReaderTextNormalizer.bareLine(next);
     if (!left || !right || /[-‐‑‒–—]$/.test(left)) {
       return '';
     }
@@ -115,8 +131,8 @@ export class ReaderTextNormalizer {
   }
 
   static shouldMergeSoftLine(previous: string, nextRaw: string): boolean {
-    const prev = (previous || '').trim();
-    const next = (nextRaw || '').trim();
+    const prev = ReaderTextNormalizer.bareLine(previous);
+    const next = ReaderTextNormalizer.bareLine(nextRaw);
     if (ReaderActionMarker.has(prev) || ReaderActionMarker.has(next)) {
       return false;
     }
@@ -131,7 +147,7 @@ export class ReaderTextNormalizer {
     if (ReaderTextNormalizer.HEADING_PREFIX.test(prev)) {
       return false;
     }
-    if (/^[　\s]/.test(nextRaw)) {
+    if (ReaderTextNormalizer.LEADING_SPACE.test(nextRaw)) {
       return false;
     }
     if (/^[第卷章节回番外序楔引]\s*[\d一二三四五六七八九十百千万零〇壹贰叁肆伍陆柒捌玖拾]/.test(next)) {
@@ -164,7 +180,7 @@ export class ReaderTextNormalizer {
     let pendingBlank = false;
     for (const rawLine of lines) {
       const line = rawLine.trim();
-      if (!line) {
+      if (!ReaderTextNormalizer.bareLine(line)) {
         pendingBlank = result.length > 0;
         continue;
       }
@@ -180,7 +196,9 @@ export class ReaderTextNormalizer {
     return result.join('\n');
   }
 
-  private static continuesParagraph(previous: string, next: string): boolean {
+  private static continuesParagraph(previousLine: string, nextLine: string): boolean {
+    const previous = ReaderTextNormalizer.bareLine(previousLine);
+    const next = ReaderTextNormalizer.bareLine(nextLine);
     if (ReaderActionMarker.has(previous) || ReaderActionMarker.has(next) ||
       ReaderImageMarker.isMarker(previous) || ReaderImageMarker.isMarker(next)) {
       return false;
@@ -268,8 +286,9 @@ export class ReaderTextNormalizer {
     if (ReaderImageMarker.isMarker(trimmed)) {
       return trimmed;
     }
-    const content = line.replace(/^[　\s]+/g, '');
-    const chars = matcher ? matcher.indentFor(content, indentChars) : indentChars;
+    // 缩进前面夹着不可见字符时也要去掉原来的缩进，不然会缩进两次。
+    const content = line.replace(ReaderTextNormalizer.LEADING_SPACE, '');
+    const chars = matcher ? matcher.indentFor(ReaderTextNormalizer.bareLine(content), indentChars) : indentChars;
     return `${'　'.repeat(ReaderParagraphIndent.normalize(chars))}${content}`;
   }
 

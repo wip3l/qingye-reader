@@ -100,7 +100,7 @@ try {
       FontCollection: { getGlobalInstance: () => ({}) }, ParagraphBuilder
     }
   });
-  vm.runInContext(['core/reader/ReaderPunctuationSqueeze.ts','core/reader/ReaderV2Document.ets','core/reader/ReaderV2LayoutSnapshot.ets',
+  vm.runInContext(['core/reader/ReaderInvisibleText.ts', 'core/reader/ReaderPunctuationSqueeze.ts','core/reader/ReaderV2Document.ets','core/reader/ReaderV2LayoutSnapshot.ets',
     'core/reader/ReaderV2PageLayout.ets','core/reader/ReaderV2ChapterHead.ets','core/reader/ReaderV2Paginator.ets']
     .map(file => compile(read(file))).join('\n') + '\n' + compile(`
     class TitleReader extends ReaderHarness {

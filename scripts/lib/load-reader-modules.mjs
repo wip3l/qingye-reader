@@ -33,6 +33,7 @@ const MODULES = [
   'core/book/Fb2BookParser.ts',
   'core/book/ZipArchiveIndex.ts',
   'core/reader/ReaderMixedPageLayout.ts',
+  'core/reader/ReaderInvisibleText.ts',
   'core/reader/ReaderTextNormalizer.ts',
   'core/reader/ReaderParagraphIndent.ts',
   'core/reader/ReaderPageOffsets.ts',
@@ -50,6 +51,7 @@ const MODULES = [
   'core/reader/ReaderReadingRulerSteps.ts',
   'core/reader/ReaderNamePatterns.ts',
   'core/lan/LanReaderActions.ts',
+  'model/reader/BookAnnotation.ts',
 ];
 
 export async function loadReaderModules() {
