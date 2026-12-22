@@ -6,7 +6,6 @@ import deviceInfo from '@ohos.deviceInfo';
 import util from '@ohos.util';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import zlib from '@ohos.zlib';
-import xml from '@ohos.xml';
 import { appDb } from '../../model/data/AppDatabase';
 import { Book, BookChapter } from '@legado/sourceengine';
 import { ReaderImageMarker } from './ReaderImageMarker';
@@ -14,7 +13,9 @@ import { LocalChapterContentLoader } from './LocalChapterContentLoader';
 import { EpubChapterPlanner, EpubPlannedChapter, EpubTocEntry } from './EpubChapterPlanner';
 import { EpubHtmlConverter } from './EpubHtmlConverter';
 import { EpubSpineFile } from './EpubSpinePlanner';
+import { EpubPackageTask } from '../concurrency/EpubPackageTask';
 import { EpubSpinePlanTask } from '../concurrency/EpubSpinePlanTask';
+import { LocalBookMetadataText } from './LocalBookMetadataText';
 import { LocalBookContentFill } from './LocalBookContentFill';
 import { EpubTextOffsetMap } from './EpubTextOffsetMap';
 import { MobiImportTask } from '../concurrency/MobiImportTask';
@@ -78,20 +79,6 @@ class LocalChapterData {
   imageOnly: boolean = false;
 }
 
-class XmlNodeData {
-  name: string = '';
-  text: string = '';
-  attributes: Record<string, string> = {};
-  children: XmlNodeData[] = [];
-}
-
-class EpubManifestItem {
-  id: string = '';
-  href: string = '';
-  mediaType: string = '';
-  properties: string = '';
-}
-
 class EpubPackageData {
   title: string = '';
   author: string = '';
@@ -112,11 +99,6 @@ class LocalDuplicateCheck {
 class LocalBookMetadata {
   title: string = '';
   author: string = '';
-}
-
-class DecodedLocalText {
-  text: string = '';
-  charset: string = 'utf-8';
 }
 
 class LocalTxtImportResult {
@@ -1620,89 +1602,13 @@ export class LocalBookService {
       LocalBookService.ensureDir(extractRoot);
       await zlib.decompressFile(epubPath, extractRoot);
     }
-    const containerPath = `${extractRoot}/META-INF/container.xml`;
-    const containerText = (await LocalBookService.readTextFile(containerPath, 'utf-8')).text;
-    const container = LocalBookService.parseXml(containerText);
-    const rootfile = LocalBookService.findFirstNode(container, 'rootfile');
-    const opfRelative = rootfile?.attributes['full-path'] || '';
-    if (!opfRelative) {
-      throw new Error('EPUB container.xml 缺少 OPF 路径');
-    }
-    const opfPath = LocalBookService.normalizePath(`${extractRoot}/${opfRelative}`);
-    const opfDir = LocalBookService.parentPath(opfPath);
-    const opfText = (await LocalBookService.readTextFile(opfPath, 'utf-8')).text;
-    const opf = LocalBookService.parseXml(opfText);
+    const info = await EpubPackageTask.read(extractRoot);
     const result = new EpubPackageData();
     result.extractRoot = extractRoot;
-    const metadata = LocalBookService.extractEpubMetadata(opf);
-    result.title = metadata.title;
-    result.author = metadata.author;
-
-    const manifestNodes = LocalBookService.findNodes(opf, 'item');
-    const manifest: Record<string, EpubManifestItem> = {};
-    const manifestItems: EpubManifestItem[] = [];
-    let navItem: EpubManifestItem | null = null;
-    let ncxItem: EpubManifestItem | null = null;
-    for (const node of manifestNodes) {
-      const item = new EpubManifestItem();
-      item.id = node.attributes['id'] || '';
-      item.href = node.attributes['href'] || '';
-      item.mediaType = node.attributes['media-type'] || '';
-      item.properties = node.attributes['properties'] || '';
-      if (item.id) {
-        manifest[item.id] = item;
-        manifestItems.push(item);
-      }
-      if (item.properties.split(/\s+/).includes('nav')) navItem = item;
-      if (item.mediaType === 'application/x-dtbncx+xml') ncxItem = item;
-    }
-
-    const metadataNodes = LocalBookService.findNodes(opf, 'meta');
-    let coverId = '';
-    for (const node of metadataNodes) {
-      if ((node.attributes['name'] || '').toLowerCase() === 'cover') {
-        coverId = node.attributes['content'] || '';
-      }
-    }
-    let coverItem = coverId ? manifest[coverId] : null;
-    if (!coverItem) {
-      for (const item of manifestItems) {
-        if (item.properties.split(/\s+/).includes('cover-image')) {
-          coverItem = item;
-          break;
-        }
-      }
-    }
-    if (coverItem?.href) {
-      result.coverPath = LocalBookService.resolveBookPath(opfDir, coverItem.href);
-    }
-
-    let tocEntries: EpubTocEntry[] = [];
-    if (navItem?.href) {
-      const navPath = LocalBookService.resolveBookPath(opfDir, navItem.href);
-      const navText = (await LocalBookService.readTextFile(navPath, 'utf-8')).text;
-      tocEntries = EpubChapterPlanner.parseNavToc(navText, LocalBookService.parentPath(navPath), extractRoot);
-    }
-    if (tocEntries.length === 0 && ncxItem?.href) {
-      const ncxPath = LocalBookService.resolveBookPath(opfDir, ncxItem.href);
-      const ncxText = (await LocalBookService.readTextFile(ncxPath, 'utf-8')).text;
-      tocEntries = EpubChapterPlanner.parseNcxToc(ncxText, LocalBookService.parentPath(ncxPath), extractRoot);
-    }
-    const spineNodes = LocalBookService.findNodes(opf, 'itemref');
-    const files: EpubSpineFile[] = [];
-    for (const spine of spineNodes) {
-      const idref = spine.attributes['idref'] || '';
-      const item = manifest[idref];
-      if (!item || !item.href) continue;
-      const chapterPath = EpubHtmlConverter.resolvePath(opfDir, item.href, extractRoot);
-      if (!chapterPath || !LocalBookService.exists(chapterPath)) continue;
-      const file = new EpubSpineFile();
-      file.path = chapterPath;
-      file.isImage = item.mediaType.toLowerCase().startsWith('image/');
-      file.nonLinear = (spine.attributes['linear'] || '').toLowerCase() === 'no';
-      files.push(file);
-    }
-    await LocalBookService.planSpineChapters(files, tocEntries, extractRoot, result);
+    result.title = info.title;
+    result.author = info.author;
+    result.coverPath = info.coverPath;
+    await LocalBookService.planSpineChapters(info.files, info.toc, extractRoot, result);
     return result;
   }
 
@@ -1721,9 +1627,10 @@ export class LocalBookService {
     result.author = mobi.author;
     result.coverPath = mobi.coverPath;
     const files: EpubSpineFile[] = [];
-    for (const path of mobi.partPaths) {
+    for (let index = 0; index < mobi.partPaths.length; index++) {
       const file = new EpubSpineFile();
-      file.path = path;
+      file.path = mobi.partPaths[index];
+      file.size = mobi.partSizes[index];
       files.push(file);
     }
     const tocEntries: EpubTocEntry[] = [];
@@ -1791,191 +1698,6 @@ export class LocalBookService {
     }
   }
 
-  private static extractEpubMetadata(opf: XmlNodeData): LocalBookMetadata {
-    const result = new LocalBookMetadata();
-    const metadataRoot = LocalBookService.findFirstNode(opf, 'metadata') || opf;
-    const metaNodes = LocalBookService.findNodes(metadataRoot, 'meta');
-    const mainTitleIds: string[] = [];
-    const authorCreatorIds: string[] = [];
-
-    for (const meta of metaNodes) {
-      const property = (meta.attributes['property'] || meta.attributes['name'] || '').toLowerCase();
-      const refines = (meta.attributes['refines'] || '').replace(/^#/, '');
-      const value = LocalBookService.nodeText(meta) || meta.attributes['content'] || '';
-      if (refines && LocalBookService.epubPropertyIs(property, 'title-type') &&
-        value.trim().toLowerCase() === 'main') {
-        mainTitleIds.push(refines);
-      }
-      if (refines && LocalBookService.epubPropertyIs(property, 'role') &&
-        LocalBookService.isEpubAuthorRole(value)) {
-        authorCreatorIds.push(refines);
-      }
-    }
-
-    const titleNodes = LocalBookService.findNodes(metadataRoot, 'title');
-    let titleNode: XmlNodeData | null = null;
-    for (const node of titleNodes) {
-      if (mainTitleIds.includes(node.attributes['id'] || '')) {
-        titleNode = node;
-        break;
-      }
-    }
-    if (!titleNode && titleNodes.length > 0) {
-      titleNode = titleNodes[0];
-    }
-    result.title = LocalBookService.cleanBookTitle(LocalBookService.nodeText(titleNode));
-    if (!result.title) {
-      result.title = LocalBookService.cleanBookTitle(
-        LocalBookService.findEpubMetaValue(metaNodes, ['title']));
-    }
-
-    const creatorNodes = LocalBookService.findNodes(metadataRoot, 'creator');
-    const authors: string[] = [];
-    let hasExplicitAuthorRole = false;
-    for (const node of creatorNodes) {
-      const id = node.attributes['id'] || '';
-      const role = node.attributes['role'] || '';
-      if (authorCreatorIds.includes(id) || LocalBookService.isEpubAuthorRole(role)) {
-        LocalBookService.appendUniqueMetadataValue(authors,
-          LocalBookService.cleanBookAuthor(LocalBookService.nodeText(node)));
-        hasExplicitAuthorRole = true;
-      }
-    }
-    if (!hasExplicitAuthorRole) {
-      for (const node of creatorNodes) {
-        LocalBookService.appendUniqueMetadataValue(authors,
-          LocalBookService.cleanBookAuthor(LocalBookService.nodeText(node)));
-      }
-    }
-    if (authors.length === 0) {
-      LocalBookService.appendUniqueMetadataValue(authors, LocalBookService.cleanBookAuthor(
-        LocalBookService.findEpubMetaValue(metaNodes, ['creator', 'author'])));
-    }
-    result.author = authors.join('、');
-    return result;
-  }
-
-  private static findEpubMetaValue(nodes: XmlNodeData[], propertyNames: string[]): string {
-    for (const node of nodes) {
-      const property = (node.attributes['property'] || node.attributes['name'] || '').toLowerCase();
-      for (const name of propertyNames) {
-        if (LocalBookService.epubPropertyIs(property, name)) {
-          return LocalBookService.nodeText(node) || node.attributes['content'] || '';
-        }
-      }
-    }
-    return '';
-  }
-
-  private static epubPropertyIs(property: string, expected: string): boolean {
-    const value = property.trim().toLowerCase();
-    const suffix = expected.toLowerCase();
-    return value === suffix || value.endsWith(`:${suffix}`) || value.endsWith(`/${suffix}`);
-  }
-
-  private static isEpubAuthorRole(role: string): boolean {
-    const value = role.trim().toLowerCase();
-    return value === 'aut' || value.endsWith(':aut') || value.endsWith('/aut');
-  }
-
-  private static appendUniqueMetadataValue(target: string[], value: string): void {
-    if (value && !target.includes(value)) {
-      target.push(value);
-    }
-  }
-
-  private static parseXml(text: string): XmlNodeData {
-    const root = new XmlNodeData();
-    root.name = '#document';
-    const stack: XmlNodeData[] = [root];
-    // TextDecoder may preserve a UTF-8 BOM as U+FEFF; XmlPullParser then treats
-    // the XML declaration as a processing instruction outside the document start.
-    const encoded = new util.TextEncoder().encodeInto(text.replace(/^\uFEFF/, ''));
-    const bytes = new ArrayBuffer(encoded.length);
-    new Uint8Array(bytes).set(encoded);
-    const parser = new xml.XmlPullParser(bytes, 'utf-8');
-    parser.parse({
-      supportDoctype: false,
-      ignoreNameSpace: true,
-      tokenValueCallbackFunction: (eventType: xml.EventType, info: xml.ParseInfo): boolean => {
-        if (eventType === xml.EventType.START_TAG) {
-          const node = new XmlNodeData();
-          node.name = LocalBookService.localName(info.getName());
-          stack[stack.length - 1].children.push(node);
-          stack.push(node);
-        } else if (eventType === xml.EventType.TEXT || eventType === xml.EventType.CDSECT) {
-          stack[stack.length - 1].text += info.getText();
-        } else if (eventType === xml.EventType.END_TAG && stack.length > 1) {
-          stack.pop();
-        }
-        return true;
-      },
-      attributeValueCallbackFunction: (name: string, value: string): boolean => {
-        if (stack.length > 1) {
-          stack[stack.length - 1].attributes[LocalBookService.localName(name)] = value;
-        }
-        return true;
-      }
-    });
-    return root;
-  }
-
-  private static findFirstNode(root: XmlNodeData, name: string): XmlNodeData | null {
-    if (root.name === name) return root;
-    for (const child of root.children) {
-      const found = LocalBookService.findFirstNode(child, name);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  private static findNodes(root: XmlNodeData, name: string): XmlNodeData[] {
-    const result: XmlNodeData[] = [];
-    LocalBookService.appendNodes(root, name, result);
-    return result;
-  }
-
-  private static appendNodes(root: XmlNodeData, name: string, target: XmlNodeData[]): void {
-    if (root.name === name) target.push(root);
-    for (const child of root.children) {
-      LocalBookService.appendNodes(child, name, target);
-    }
-  }
-
-  private static nodeText(node: XmlNodeData | null): string {
-    if (!node) return '';
-    let text = node.text;
-    for (const child of node.children) text += ` ${LocalBookService.nodeText(child)}`;
-    return LocalBookService.decodeEntities(text).replace(/\s+/g, ' ').trim();
-  }
-
-  private static decodeEntities(value: string): string {
-    return EpubHtmlConverter.decodeEntities(value);
-  }
-
-  private static async readTextFile(path: string, preferredCharset: string): Promise<DecodedLocalText> {
-    const stat = await fs.stat(path);
-    const file = await fs.open(path, fs.OpenMode.READ_ONLY);
-    try {
-      const buffer = new ArrayBuffer(stat.size);
-      await fs.read(file.fd, buffer, { offset: 0, length: stat.size });
-      const bytes = new Uint8Array(buffer);
-      const charset = preferredCharset || LocalBookService.detectCharset(bytes);
-      let text = '';
-      try {
-        text = util.TextDecoder.create(charset).decodeWithStream(bytes, { stream: false });
-      } catch (e) {
-        text = util.TextDecoder.create('utf-8').decodeWithStream(bytes, { stream: false });
-      }
-      const result = new DecodedLocalText();
-      result.text = text;
-      result.charset = charset;
-      return result;
-    } finally {
-      await fs.close(file);
-    }
-  }
-
   private static detectCharset(bytes: Uint8Array, sampleEndsBeforeFile: boolean = false): string {
     if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) return 'utf-8';
     if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) return 'utf-16le';
@@ -2035,7 +1757,7 @@ export class LocalBookService {
     const stem = LocalBookService.fileStem(path).replace(/\s+/g, ' ').trim();
     const titleMatch = stem.match(/《\s*([^《》]+?)\s*》/);
     if (titleMatch) {
-      result.title = LocalBookService.cleanBookTitle(titleMatch[1]);
+      result.title = LocalBookMetadataText.cleanBookTitle(titleMatch[1]);
     }
 
     const authorLabel = /(?:作\s*者|作者名)\s*[：:]\s*/.exec(stem);
@@ -2044,7 +1766,7 @@ export class LocalBookService {
         const titleText = stem.substring(0, authorLabel.index)
           .replace(/^[\s【\[（(]+/, '')
           .replace(/[\s】\]）)_—·|｜-]+$/, '');
-        result.title = LocalBookService.cleanBookTitle(titleText);
+        result.title = LocalBookMetadataText.cleanBookTitle(titleText);
       }
       let authorText = stem.substring(authorLabel.index + authorLabel[0].length);
       const titleBoundary = authorText.indexOf('《');
@@ -2062,36 +1784,9 @@ export class LocalBookService {
       authorText = authorText.replace(
         /\s*(?:[-—_·|｜]\s*)?(?:精校(?:版)?|校对版?|全本|全集|完结(?:版)?|出版(?:版)?|网络版)\s*$/,
         '');
-      result.author = LocalBookService.cleanBookAuthor(authorText);
+      result.author = LocalBookMetadataText.cleanBookAuthor(authorText);
     }
     return result;
-  }
-
-  private static cleanBookTitle(value: string): string {
-    let text = LocalBookService.normalizeMetadataText(value)
-      .replace(/^书\s*名\s*[：:]\s*/, '')
-      .trim();
-    const wrapped = text.match(/^《\s*([^《》]+?)\s*》$/);
-    if (wrapped) {
-      text = wrapped[1].trim();
-    }
-    return text;
-  }
-
-  private static cleanBookAuthor(value: string): string {
-    return LocalBookService.normalizeMetadataText(value)
-      .replace(/^(?:作\s*者|作者名)\s*[：:]\s*/, '')
-      .replace(/^[\s【\[（(]+/, '')
-      .replace(/[\s】\]）)]+$/, '')
-      .replace(/^[\s_—·|｜]+|[\s_—·|｜]+$/g, '')
-      .trim();
-  }
-
-  private static normalizeMetadataText(value: string): string {
-    return LocalBookService.decodeEntities(value || '')
-      .replace(/[\u0000\u200B-\u200D\u2060\uFEFF]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
   }
 
   /**
@@ -2126,40 +1821,9 @@ export class LocalBookService {
     return index >= 0 ? clean.substring(index + 1) : clean;
   }
 
-  private static resolveBookPath(baseDir: string, relative: string): string {
-    const decoded = decodeURIComponent(LocalBookService.withoutFragment(relative));
-    return LocalBookService.normalizePath(`${baseDir}/${decoded}`);
-  }
-
-  private static normalizePath(path: string): string {
-    const prefix = path.startsWith('/') ? '/' : '';
-    const parts = path.replace(/\\/g, '/').split('/');
-    const normalized: string[] = [];
-    for (const part of parts) {
-      if (!part || part === '.') continue;
-      if (part === '..') {
-        normalized.pop();
-      } else {
-        normalized.push(part);
-      }
-    }
-    return `${prefix}${normalized.join('/')}`;
-  }
-
-  private static parentPath(path: string): string {
-    const normalized = LocalBookService.normalizePath(path);
-    const index = normalized.lastIndexOf('/');
-    return index > 0 ? normalized.substring(0, index) : normalized;
-  }
-
   private static withoutFragment(value: string): string {
     const index = value.indexOf('#');
     return index >= 0 ? value.substring(0, index) : value;
-  }
-
-  private static localName(value: string): string {
-    const index = value.indexOf(':');
-    return (index >= 0 ? value.substring(index + 1) : value).toLowerCase();
   }
 
   private static ensureDir(path: string): void {

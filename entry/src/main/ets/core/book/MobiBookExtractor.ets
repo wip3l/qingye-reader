@@ -17,6 +17,8 @@ export class MobiExtractSummary {
   author: string = '';
   coverPath: string = '';
   partPaths: string[] = [];
+  /** 各正文段文件的字节数，与 partPaths 一一对应。 */
+  partSizes: number[] = [];
   toc: MobiExtractedTocItem[] = [];
 }
 
@@ -56,8 +58,10 @@ function writeMobiFiles(mobi: MobiBook, extractRoot: string): MobiExtractSummary
   for (let i = 0; i < mobi.parts.length; i++) {
     const path = `${extractRoot}/text/part${`${i + 1}`.padStart(5, '0')}.html`;
     const html = `<html><head><meta charset="utf-8"/></head><body>${mobi.parts[i]}</body></html>`;
-    writeFileBytes(path, encoder.encodeInto(html));
+    const bytes = encoder.encodeInto(html);
+    writeFileBytes(path, bytes);
     summary.partPaths.push(path);
+    summary.partSizes.push(bytes.byteLength);
   }
   for (const item of mobi.toc) {
     const entry = new MobiExtractedTocItem();
