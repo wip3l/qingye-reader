@@ -5,6 +5,7 @@
       "name": "素笺",
       "fontFamily": "sans-serif",
       "iconPack": "classic",
+      "free": true,
       "light": {
         "colors": {
           "pageColor": "#F5F3EE",
@@ -71,6 +72,7 @@
       "name": "晨雾",
       "fontFamily": "sans-serif",
       "iconPack": "rounded",
+      "free": true,
       "light": {
         "colors": {
           "pageColor": "#F2F3F7",
@@ -137,6 +139,13 @@
       "name": "简约",
       "fontFamily": "sans-serif",
       "iconPack": "minimal",
+      "free": true,
+      "iconsOnly": true,
+      "noArt": [
+        "folder",
+        "startup",
+        "tts"
+      ],
       "light": {
         "colors": {
           "pageColor": "#FFFFFF",
@@ -203,6 +212,11 @@
       "name": "原默认主题",
       "fontFamily": "sans-serif",
       "iconPack": "classic",
+      "free": true,
+      "noArt": [
+        "folder",
+        "startup"
+      ],
       "light": {
         "colors": {
           "pageColor": "#F7F7F7",
@@ -1061,6 +1075,7 @@
       "name": "星穹御藏",
       "fontFamily": "serif",
       "iconPack": "celestial-vault",
+      "iconsOnly": true,
       "light": {
         "colors": {
           "pageColor": "#F5F0E5",

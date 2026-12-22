@@ -28,6 +28,9 @@ function extract(root) {
   const readSource = (name) => fs.readFileSync(path.join(themeDir, name), 'utf8').replace(/\r\n/g, '\n');
   const registry = readSource('BuiltinThemeRegistry.ets');
   const models = readSource('ThemeModels.ets');
+  const ttsStyles = readSource('TtsPanelThemeStyles.ets');
+  const freeStart = registry.indexOf('static isFree(');
+  const freeBody = registry.substring(freeStart, registry.indexOf('\n  }\n', freeStart));
 
   const constants = (className) => {
     const start = models.indexOf(`export class ${className} {`);
@@ -83,11 +86,21 @@ function extract(root) {
     };
     const radius = /BuiltinThemeRegistry\.radius\(([^)]*)\)/.exec(body);
     const r = radius ? args(radius[1]).map(Number) : [6, 12, 20, 12, 24, 8];
+    // 没有插画、基底主题里只画普通样式的部件；预览据此不写“沿用某主题的插画”。
+    const noArt = [
+      body.includes("theme.book.shelfFolderAssetId = '';") ? 'folder' : '',
+      body.includes('theme.startup.styleId = ThemeIds.PLAIN_DEFAULT;') ? 'startup' : '',
+      new RegExp(`case ${head[1].replace('.', '\\.')}:\\s*return darkMode \\? new TtsPanelThemeStyle\\(''`).test(ttsStyles) ? 'tts' : ''
+    ].filter(Boolean);
     themes.push({
       id: resolve(head[1], themeIds, '主题 ID'),
       name: head[2],
       fontFamily: head[4],
       iconPack: head[5],
+      ...(new RegExp(`${head[1].replace('.', '\\.')}\\b`).test(freeBody) ? { free: true } : {}),
+      // 同 ThemeAssetRegistry.navigationHidesLabels()。
+      ...(['minimal', 'celestial-vault'].includes(head[5]) ? { iconsOnly: true } : {}),
+      ...(noArt.length ? { noArt } : {}),
       light: variant(variants[0]),
       dark: variant(variants[1]),
       radius: { small: r[0], medium: r[1], large: r[2], card: r[3], button: r[4], bubble: r[5] }
@@ -128,8 +141,13 @@ const bubbles = [];
 for (const [app, data] of snapshots) {
   for (const theme of data.themes) {
     const known = themes.find((t) => t.id === theme.id);
-    if (known) known.apps.push(app);
-    else themes.push({ ...theme, apps: [app] });
+    if (known) {
+      known.apps.push(app);
+      // 两个应用里都免费才算免费。
+      if (!theme.free) delete known.free;
+    } else {
+      themes.push({ ...theme, apps: [app] });
+    }
   }
   for (const bubble of data.bubbles) {
     const known = bubbles.find((b) => b.id === bubble.id);

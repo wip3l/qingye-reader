@@ -911,6 +911,11 @@ test('built-in themes are merged across both apps with the apps that ship each o
   assert.ok(data.apps.length >= 1);
   assert.equal(data.themes[0].id, 'plain-default');
   for (const theme of data.themes) assert.ok(theme.apps.length >= 1 && theme.apps.every((app) => data.apps.includes(app)), theme.id);
+  const minimal = data.themes.find((t) => t.id === 'minimal');
+  assert.ok(minimal.free && minimal.iconsOnly, 'the minimal theme is free and its tab bar shows icons only');
+  assert.deepEqual(minimal.noArt, ['folder', 'startup', 'tts']);
+  assert.equal(minimal.light.emphasis.mode, 'highlight');
+  assert.ok(!data.themes.find((t) => t.id === 'classic-blue').free, 'paid themes are not marked free');
   if (data.apps.length === 2) {
     assert.deepEqual(data.themes.find((t) => t.id === 'plain-default').apps, ['oss', 'wanxiang']);
   }

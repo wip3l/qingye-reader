@@ -18,6 +18,12 @@ export interface BaseTheme {
   name: string;
   fontFamily: string;
   iconPack: string;
+  /** 免费主题：导入的人一定有，作基底不会被换掉。 */
+  free?: boolean;
+  /** 底栏只显示图标（包里没给导航图标时沿用）。 */
+  iconsOnly?: boolean;
+  /** 没有插画的部件：分组文件夹、启动封面、听书面板。 */
+  noArt?: ('folder' | 'startup' | 'tts')[];
   light: BaseVariant;
   dark: BaseVariant;
   radius: Record<string, number>;
@@ -28,14 +34,13 @@ export interface BaseTheme {
 export const THEMES: BaseTheme[] = (data as any).themes;
 export const BUBBLES: { id: string; label: string; apps: string[] }[] = (data as any).bubbles;
 export const GENERIC_BUBBLES = ['qq-soft', 'qq-solid', 'capsule', 'paper', 'neon'];
-export const FREE_THEME_ID = 'plain-default';
 /** 不能作基底的主题：曜金藏书、星穹御藏是终身超级会员领取型（应用里的“超级会员专属”分组），不面向主题作者。 */
 export const BASE_EXCLUDED = ['obsidian-archive', 'celestial-vault'];
 
-/** 基底主题下拉：默认主题在前；其余付费主题导入者没有时，应用把基底换回默认主题。只列目标应用（两者通用时两个应用都）内置的主题。 */
+/** 基底主题下拉：默认主题在前；付费主题导入者没有时，应用把基底换回默认主题。只列目标应用（两者通用时两个应用都）内置的主题。 */
 export function baseThemeOptions(): [string, string][] {
   return THEMES.filter((t) => !BASE_EXCLUDED.includes(t.id) && availableInTarget(t.apps))
-    .map((t) => [t.id, t.id === FREE_THEME_ID ? `${t.name}（免费，所有人都能用）` : `${t.name}（导入者需拥有）`] as [string, string]);
+    .map((t) => [t.id, t.free ? `${t.name}（免费，所有人都能用）` : `${t.name}（导入者需拥有）`] as [string, string]);
 }
 
 /** 气泡样式下拉：只列目标应用里有的。 */

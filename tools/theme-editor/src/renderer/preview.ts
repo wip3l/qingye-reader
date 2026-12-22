@@ -55,6 +55,8 @@ function placeholder(label: string, cls = ''): HTMLElement {
 }
 
 const usesBaseArt = (): boolean => baseTheme().id !== 'plain-default';
+/** 基底主题这个部件有自己的插画（简约没有文件夹、启动和听书插画）。 */
+const baseHasArt = (part: 'folder' | 'startup' | 'tts'): boolean => usesBaseArt() && !baseTheme().noArt?.includes(part);
 
 function themeVars(mode: Mode, e: Effective): string {
   const c = e.c;
@@ -249,7 +251,10 @@ function homeScreen(mode: Mode, e: Effective, tab: number, cls: string, backdrop
   s.append(statusBar(luminance(e.c.pageColor) < 0.25));
   s.append(h('div', { class: 'home-body' }, ...content));
   const nav = project().parts.navigation || {};
-  const iconsOnly = nav.labels === 'hidden' && !!nav.bookshelf;
+  // 包里一个导航图标都没给时，底栏整套沿用基底主题，包括要不要文字。
+  const ownNav = Object.entries(nav).some(([key, value]) => key !== 'labels' &&
+    (typeof value === 'string' ? !!value : Object.keys(value || {}).length > 0));
+  const iconsOnly = ownNav ? nav.labels === 'hidden' && !!nav.bookshelf : !!baseTheme().iconsOnly;
   const bar = h('div', { class: `navbar${iconsOnly ? ' icons-only' : ''}`, 'data-sec': 'nav' });
   // 第四个页签排在“我的”前面；包里没给它的图标时应用用基底主题的，这里画默认图标。
   const selectedKey = NAV_TABS[tab][0];
@@ -274,7 +279,7 @@ function folderArt(): HTMLElement {
     return h('img', { class: 'cv', src: assetUrl(ref), alt: '',
       style: cropStyle(useDark ? book.shelfFolderCropDark : book.shelfFolderCrop, ref) });
   }
-  return usesBaseArt() ? placeholder(`沿用「${baseTheme().name}」文件夹`, 'fill') : h('div', { class: 'plain folder' }, h('b', {}, '分组'));
+  return baseHasArt('folder') ? placeholder(`沿用「${baseTheme().name}」文件夹`, 'fill') : h('div', { class: 'plain folder' }, h('b', {}, '分组'));
 }
 
 function shelfHeader(): HTMLElement[] {
@@ -691,7 +696,7 @@ function screenTts(e: Effective): HTMLElement {
   if (e.tts) {
     const art = h('div', { class: 'art' }, h('img', { src: assetUrl(e.tts.artwork), alt: '' }), h('div', { class: 'art-fade' }));
     sheet.append(art, h('div', { class: 'glow' }));
-  } else if (usesBaseArt()) {
+  } else if (baseHasArt('tts')) {
     sheet.append(h('div', { class: 'art' }, placeholder(`沿用「${baseTheme().name}」面板插画`, 'fill')));
   }
   sheet.append(h('div', { class: 'ctl' },
@@ -813,7 +818,8 @@ function screenStartup(e: Effective): HTMLElement {
       s.append(h('div', { class: 'txt' }, e.startup.title ? h('b', {}, e.startup.title) : null, e.startup.subtitle ? h('span', {}, e.startup.subtitle) : null));
     }
   } else {
-    s.append(placeholder(`沿用「${baseTheme().name}」的启动页`, 'fill dark'));
+    s.append(placeholder(usesBaseArt() && !baseHasArt('startup') ? '走系统启动页，没有启动封面' :
+      `沿用「${baseTheme().name}」的启动页`, 'fill dark'));
   }
   void p;
   s.prepend(statusBar(true));
