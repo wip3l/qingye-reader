@@ -53,6 +53,8 @@ export function harness() {
     const statement = sql.prepare(query), keys = statement.columns().map(c => c.name), rows = statement.all(...params);
     let at = -1;
     return { rowCount: rows.length, goToFirstRow: () => { at = 0; return !!rows[at]; }, goToNextRow: () => !!rows[++at],
+      // 同 RDB 的 getRows(maxCount)：从当前行的下一行起取一批，游标停在取到的最后一行。
+      async getRows(max) { const part = rows.slice(at + 1, at + 1 + max); at += part.length; return part.map(row => ({ ...row })); },
       getColumnIndex: n => keys.indexOf(n), getLong: i => Number(rows[at][keys[i]] || 0), getString: i => String(rows[at][keys[i]] || ''), close() {} };
   };
   class Predicates {
