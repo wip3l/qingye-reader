@@ -23309,6 +23309,8 @@ ${leading}` : leading;
     }
     if (event.type === TouchType.Down) {
       this.readerSelectionDismissArmed = false;
+      // 与翻页模式的按下处理一致：吞点按的标志只管设它的那一次触摸，留到下一次会把关掉评论后的第一下点按吞掉。
+      this.suppressReaderTapClick = false;
       this.cancelContinuousReaderSelectionTimer();
       this.stopReaderComicScreenScroll();
       // 列表的触摸滚动已交给外层手势；按下时显式停止上一轮惯性，不能等超过拖动阈值才停。
