@@ -68,6 +68,14 @@ export class ReaderCommentCardSettings {
   static readonly SIZE_MAX: number = 110;
   static readonly SIZE_STEP: number = 2;
   static readonly SIZE_DEFAULT: number = 82;
+  /**
+   * 点开评论用整屏卡片还是半屏面板，单独存一个键："画线时,气泡时"，1 整屏、0 半屏。两种段评样式各记各的，
+   * 换样式时跟着换；段评不显示时按之前那种样式算（热评卡片仍可点开）。
+   */
+  static readonly OPEN_KEY: string = 'readerCommentOpen';
+  static readonly OPEN_DEFAULT: string = '1,0';
+  static readonly OPEN_LABELS: string[] = ['整屏卡片', '半屏面板'];
+  private static openRevision: number = 0;
   private static revision: number = 0;
   private static panelRevision: number = 0;
   private static fontRevision: number = 0;
@@ -173,6 +181,32 @@ export class ReaderCommentCardSettings {
       line ? ReaderCommentCardSettings.ENTRY_LINE : ReaderCommentCardSettings.ENTRY_BUBBLE);
   }
 
+  /** 段评样式是不是画线，不显示时看之前用的那种。 */
+  private static lineEntry(card: string): boolean {
+    const value = Number.parseInt(ReaderCommentCardSettings.normalize(card).split(',')[3], 10);
+    return value === ReaderCommentCardSettings.ENTRY_LINE || value === ReaderCommentCardSettings.ENTRY_OFF_LINE;
+  }
+
+  static normalizeOpen(raw: string): string {
+    const parts = (raw || '').split(',').map((part: string): string => part.trim());
+    const defaults = ReaderCommentCardSettings.OPEN_DEFAULT.split(',');
+    return defaults.map((value: string, index: number): string =>
+      parts[index] === '0' || parts[index] === '1' ? parts[index] : value).join(',');
+  }
+
+  /** 现在的段评样式下，点开评论是不是整屏卡片。card 是 KEY 的值。 */
+  static opensFull(open: string, card: string): boolean {
+    const parts = ReaderCommentCardSettings.normalizeOpen(open).split(',');
+    return parts[ReaderCommentCardSettings.lineEntry(card) ? 0 : 1] === '1';
+  }
+
+  /** 改现在这种段评样式的打开方式，另一种不动。 */
+  static withOpen(open: string, card: string, full: boolean): string {
+    const parts = ReaderCommentCardSettings.normalizeOpen(open).split(',');
+    parts[ReaderCommentCardSettings.lineEntry(card) ? 0 : 1] = full ? '1' : '0';
+    return parts.join(',');
+  }
+
   static chapter(raw: string): number {
     return Number.parseInt(ReaderCommentCardSettings.normalize(raw).split(',')[4], 10);
   }
@@ -233,6 +267,30 @@ export class ReaderCommentCardSettings {
     });
     ReaderCommentCardSettings.writes = write.catch((error: Error): void => {
       console.warn('保存段评画线设置失败:', error);
+    });
+    return write;
+  }
+
+  static async loadOpen(context: Context): Promise<void> {
+    const revision = ReaderCommentCardSettings.openRevision;
+    const store = await preferences.getPreferences(context, ReaderCommentCardSettings.STORE_NAME);
+    const value = await store.get(ReaderCommentCardSettings.OPEN_KEY, ReaderCommentCardSettings.OPEN_DEFAULT);
+    if (revision !== ReaderCommentCardSettings.openRevision) return;
+    AppStorage.setOrCreate(ReaderCommentCardSettings.OPEN_KEY,
+      ReaderCommentCardSettings.normalizeOpen(typeof value === 'string' ? value : ''));
+  }
+
+  static saveOpen(context: Context, value: string): Promise<void> {
+    const next = ReaderCommentCardSettings.normalizeOpen(value);
+    ++ReaderCommentCardSettings.openRevision;
+    AppStorage.setOrCreate(ReaderCommentCardSettings.OPEN_KEY, next);
+    const write = ReaderCommentCardSettings.writes.then(async (): Promise<void> => {
+      const store = await preferences.getPreferences(context, ReaderCommentCardSettings.STORE_NAME);
+      await store.put(ReaderCommentCardSettings.OPEN_KEY, next);
+      await store.flush();
+    });
+    ReaderCommentCardSettings.writes = write.catch((error: Error): void => {
+      console.warn('保存评论打开方式失败:', error);
     });
     return write;
   }

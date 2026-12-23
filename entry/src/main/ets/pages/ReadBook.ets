@@ -209,6 +209,10 @@ import { ReaderRemoteProgressCapsule } from '../components/reader/ReaderRemotePr
 import { BookOrbitProgressSync } from '../opds/BookOrbitProgressSync';
 import { BookContentProgress } from '../core/book/BookContentProgress';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
+import { ReaderCommentCardSource, ReaderCommentCardsScript, ReaderCommentOverlay } from '../components/reader/ReaderCommentOverlay';
+import { ReaderCommentCards, ReaderCommentQuote } from '../core/reader/ReaderCommentCards';
+import { ReaderInvisibleText } from '../core/reader/ReaderInvisibleText';
+import { ReaderCommentCardsReader } from '../core/reader/ReaderCommentCardsReader';
 import { ReaderImageViewerSpec } from '../core/reader/ReaderImageViewerSpec';
 import { ReaderComicImageExport } from '../core/reader/ReaderComicImageExport';
 import { TtsTurnFollow } from '../utils/TtsTurnFollow';
@@ -636,6 +640,16 @@ struct ReadBookPage {
   private readerBodyTocPendingTimerId: number = -1;
   private readerBodyTocHeadOffsetCache: Map<string, number[]> = new Map<string, number[]>();
   @State @Watch('onReaderCommentPanelVisibleChanged') showReaderCommentPanel: boolean = false;
+  /** 半屏面板的显示状态，跟着 showReaderCommentPanel 走；用整屏卡片打开时一直是 false。 */
+  @State @Watch('onReaderCommentSheetChanged') showReaderCommentSheet: boolean = false;
+  /** 这次点开用整屏卡片（设置“评论打开方式”），打开时定下，淡出播完才清掉。 */
+  @State readerCommentOverlay: boolean = false;
+  @State readerCommentOverlayPhase: string = ReaderCommentCardsReader.LOADING;
+  @State readerCommentOverlayMore: number = ReaderCommentCardsReader.MORE_NONE;
+  @State readerCommentOverlayCount: string = '';
+  @State readerCommentQuote: ReaderCommentQuote = new ReaderCommentQuote();
+  private readerCommentCardSource: ReaderCommentCardSource = new ReaderCommentCardSource();
+  private readerCommentCardsReader?: ReaderCommentCardsReader;
   @State readerCommentPanelTitle: string = '段评';
   @State readerCommentPanelUrl: string = '';
   @State readerCommentPanelProgress: number = 0;
@@ -1483,6 +1497,7 @@ struct ReadBookPage {
   @StorageProp('readerCommentCardSize') @Watch('onReadLayoutChanged') readerCommentCardSize: number =
     ReaderCommentCardSettings.SIZE_DEFAULT;
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeightSetting: number = ReaderCommentCardSettings.PANEL_DEFAULT;
+  @StorageProp('readerCommentOpen') readerCommentOpen: string = ReaderCommentCardSettings.OPEN_DEFAULT;
   @StorageLink('readerLightThemeIndex') @Watch('onReaderThemeChanged') readerLightThemeIndex: number = 0;
   @StorageLink('readerDarkThemeIndex') @Watch('onReaderThemeChanged') readerDarkThemeIndex: number = 0;
   @StorageLink('readerLightCustomThemeBackgroundColor') @Watch('onReaderThemeChanged') readerLightCustomThemeBackgroundColor: string = ReaderThemeHelper.LIGHT_CUSTOM_BACKGROUND_COLOR;
@@ -2067,7 +2082,12 @@ struct ReadBookPage {
       return true;
     }
     if (this.showReaderCommentPanel) {
-      this.closeReaderCommentPanel();
+      // 从卡片点开的原网页先回到卡片。
+      if (this.readerCommentOverlayPhase === ReaderCommentCardsReader.PAGE && this.readerCommentCards().cards.length > 0) {
+        this.readerCommentCards().showCards();
+      } else {
+        this.closeReaderCommentPanel();
+      }
       return true;
     }
     if (this.showGlobalTtsCatalog) {
@@ -5649,6 +5669,10 @@ struct ReadBookPage {
         this.readerEyeCalibrationPanel()
       }
 
+      if (this.readerCommentOverlay) {
+        this.readerCommentOverlayLayer()
+      }
+
       if (this.readerAnnotationMode) {
         this.readerAnnotationLayer()
       }
@@ -5701,7 +5725,7 @@ struct ReadBookPage {
         this.restoreReaderKeyboardFocus();
       }
     })
-    .bindSheet($$this.showReaderCommentPanel, this.readerCommentPanel(), this.readerCommentSheetOptions())
+    .bindSheet($$this.showReaderCommentSheet, this.readerCommentPanel(), this.readerCommentSheetOptions())
       if (this.readerThemeRevealSnapshot) {
         // 按切换序号重建：连续点按时换上新截图，旧动画的结束回调按序号作废。
         ForEach([this.readerThemeRevealSerial], (_serial: number) => {
@@ -5869,6 +5893,49 @@ struct ReadBookPage {
     })
     .backgroundColor(this.readerCommentPanelWebBackground())
     .clip(true)
+  }
+
+  /** 点开评论的整屏层。网页照常加载，读得出评论时画成卡片，读不出就把网页放进来。 */
+  @Builder
+  readerCommentOverlayLayer() {
+    ReaderCommentOverlay({
+      visible: this.showReaderCommentPanel,
+      phase: this.readerCommentOverlayPhase,
+      more: this.readerCommentOverlayMore,
+      quote: this.readerCommentQuote.text,
+      quoteFont: this.getBodyReaderFontFamily(),
+      chapterMode: this.readerCommentQuote.chapter,
+      countText: this.readerCommentOverlayCount,
+      canListen: this.readerCommentQuote.chapterIndex === this.currentChapterIndex,
+      dark: this.isReaderThemeDark(),
+      safeTop: Math.max(this.statusBarSafeHeight, this.desktopTitleBarHeight),
+      safeBottom: this.navBarHeight,
+      source: this.readerCommentCardSource,
+      page: (): void => {
+        this.readerCommentOverlayPage()
+      },
+      onClose: (): void => this.closeReaderCommentPanel(),
+      onHidden: (): void => {
+        if (!this.showReaderCommentPanel) this.resetReaderCommentPanelState();
+      },
+      onAction: (action: string): void => this.runReaderCommentQuoteAction(action),
+      onMore: (): void => {
+        this.readerCommentCards().loadMore();
+      },
+      onExpand: (id: number): Promise<boolean> => this.readerCommentCards().expand(id),
+      onOpenPage: (): void => this.readerCommentCards().showPage()
+    })
+      .position({ x: 0, y: 0 })
+      .width('100%')
+      .height('100%')
+  }
+
+  /** 内联评论页自带数据，不需要先在背后加载；轮到显示网页时才挂。 */
+  @Builder
+  readerCommentOverlayPage() {
+    if (!this.readerInlinePageMode || this.readerCommentOverlayPhase === ReaderCommentCardsReader.PAGE) {
+      this.readerCommentPanel()
+    }
   }
 
   @Builder
@@ -8360,10 +8427,11 @@ struct ReadBookPage {
     return result;
   }
 
-  /** 淡出等评论面板落下去再开始，否则全程被面板挡着看不到。 */
+  /** 淡出等评论面板落下去（整屏卡片是淡出）再开始，否则全程被面板挡着看不到。 */
   readerCommentFocusTransition(): TransitionEffect {
     return TransitionEffect.asymmetric(TransitionEffect.OPACITY.animation({ duration: 120 }),
-      TransitionEffect.OPACITY.animation({ duration: 320, delay: 360, curve: Curve.EaseOut }));
+      TransitionEffect.OPACITY.animation({ duration: 320, delay: this.readerCommentOpensFull() ? 140 : 360,
+        curve: Curve.EaseOut }));
   }
 
   @Builder
@@ -15325,7 +15393,15 @@ struct ReadBookPage {
   /** 弹层的 onDisappear 在返回键收起时不一定回调，铺底的清除放在这里：不管怎么关的都会走到。 */
   onReaderCommentPanelVisibleChanged(): void {
     if (!this.showReaderCommentPanel) this.clearReaderCommentFocus();
+    this.showReaderCommentSheet = this.showReaderCommentPanel && !this.readerCommentOverlay;
     this.restoreReaderKeyboardFocus();
+  }
+
+  /** 半屏面板被拖下去或点遮罩收起时，把评论也算作关闭。 */
+  onReaderCommentSheetChanged(): void {
+    if (!this.showReaderCommentSheet && !this.readerCommentOverlay && this.showReaderCommentPanel) {
+      this.showReaderCommentPanel = false;
+    }
   }
 
   restoreReaderKeyboardFocus(): void {
@@ -23504,6 +23580,8 @@ ${leading}` : leading;
       return;
     }
     if (now - this.readerSourceActionOpenedAt < 500) return;
+    // 上一处的整屏卡片还在淡出：它卸载时要清状态、换网页控制器，这时不能再打开一处。
+    if (this.readerCommentOverlay && !this.showReaderCommentPanel) return;
     const action: ReaderActionData | null = ReaderActionMarker.parse(marker);
     if (action && EpubNoteLink.isNote(action.url)) {
       // 本地 EPUB 没有书源，注释在书源判断之前处理。
@@ -23698,6 +23776,8 @@ ${leading}` : leading;
     this.readerCommentPanelLoading = true;
     this.readerCommentPanelError = false;
     this.readerCommentPanelSurface = '';
+    this.prepareReaderCommentOverlay(marker);
+    if (this.readerCommentOverlay) this.readerCommentCards().reset();
     this.showReaderCommentPanel = true;
     const cancelled = (): boolean => serial !== this.readerInlinePageSerial || !this.showReaderCommentPanel ||
       this.book !== book || this.chapters[this.currentChapterIndex]?.url !== chapter.url ||
@@ -23712,11 +23792,13 @@ ${leading}` : leading;
       }
       this.readerInlinePage = page;
       this.readerCommentPanelLoading = false;
+      if (this.readerCommentOverlay) this.readerCommentCards().show(ReaderCommentCards.fromData(page.dataJson));
     } catch (error) {
       if (cancelled()) return;
       this.readerInlinePageError = error instanceof Error ? error.message : '评论页面生成失败';
       HdsFeedback.showToast(this.readerInlinePageError);
       this.readerCommentPanelError = true;
+      if (this.readerCommentOverlay) this.readerCommentCards().showPage();
     } finally {
       if (serial === this.readerInlinePageSerial && cancelled()) this.closeReaderCommentPanel();
     }
@@ -23762,7 +23844,125 @@ ${leading}` : leading;
     this.readerCommentPanelAnchorBottom = markerBottom > 0 ? markerBottom :
       (this.readerCommentPageAreaTop >= 0 ? (this.readerCommentPageAreaTop + this.readerCommentPageAreaHeight) : -1);
     this.readerCommentPanelSurface = '';
+    this.prepareReaderCommentOverlay(marker);
     this.showReaderCommentPanel = true;
+    if (this.readerCommentOverlay) this.readerCommentCards().start();
+  }
+
+  readerCommentOpensFull(): boolean {
+    return ReaderCommentCardSettings.opensFull(this.readerCommentOpen, this.readerCommentCard);
+  }
+
+  /**
+   * 定下这次用不用整屏卡片，并找出点开的是哪段原文。已经开着时（内联页退回网页、重试）外层不变。
+   * 没有入口标记的是书源的自定义按钮，打开的不一定是评论，照旧用半屏面板。
+   */
+  prepareReaderCommentOverlay(marker: string): void {
+    if (this.showReaderCommentPanel) return;
+    const action = marker ? ReaderActionMarker.parse(marker) : null;
+    this.readerCommentOverlay = !!action && this.readerCommentOpensFull() && (NativeCommentPage.isAction(action.url) ||
+      this.isReaderCommentAction(action) || this.isReaderParagraphCommentAction(action));
+    if (!action || !this.readerCommentOverlay) return;
+    this.readerCommentQuote = this.readerCommentQuoteOf(marker, action);
+    this.readerCommentOverlayCount = ReaderCommentCards.countLabel('', action.count || action.label);
+  }
+
+  readerCommentQuoteOf(marker: string, action: ReaderActionData): ReaderCommentQuote {
+    const quote = new ReaderCommentQuote();
+    quote.chapterIndex = this.currentChapterIndex;
+    quote.chapter = ReaderCommentCards.isChapterEntry(action.label, action.title);
+    // 滚动阅读时屏幕上可能有上一章末尾或下一章开头。
+    for (const chapterIndex of [this.currentChapterIndex, this.currentChapterIndex - 1, this.currentChapterIndex + 1]) {
+      const source = chapterIndex >= 0 ? this.readerContinuousSourceOf(chapterIndex) : '';
+      if (!source || !source.includes(marker)) continue;
+      quote.chapterIndex = chapterIndex;
+      const range = quote.chapter ? null : ReaderCommentCards.quoteRange(source, marker);
+      if (range) {
+        quote.start = range[0];
+        quote.end = range[1];
+        quote.text = ReaderInvisibleText.strip(source.substring(range[0], range[1]));
+      }
+      break;
+    }
+    const title = this.getChapterTitle(quote.chapterIndex).trim();
+    if (!quote.text || (title && quote.text.startsWith(title))) {
+      quote.chapter = true;
+      quote.start = -1;
+      quote.end = -1;
+      quote.text = title || this.book?.name || '';
+    }
+    return quote;
+  }
+
+  readerCommentCards(): ReaderCommentCardsReader {
+    if (!this.readerCommentCardsReader) {
+      this.readerCommentCardsReader = new ReaderCommentCardsReader(
+        (): string => ReaderCommentCardsScript.load(getContext(this)),
+        (code: string): Promise<string> => this.readerCommentPanelController.runJavaScript(code),
+        (): void => this.syncReaderCommentCards());
+    }
+    return this.readerCommentCardsReader;
+  }
+
+  syncReaderCommentCards(): void {
+    const reader = this.readerCommentCards();
+    this.readerCommentCardSource.apply(reader.cards);
+    this.readerCommentOverlayPhase = reader.phase;
+    this.readerCommentOverlayMore = reader.more;
+    if (reader.total) this.readerCommentOverlayCount = ReaderCommentCards.countLabel(reader.total, '');
+  }
+
+  /** 原文卡上的操作。划线、摘录留在评论里；要打开面板或开始朗读的先关掉评论。 */
+  runReaderCommentQuoteAction(action: string): void {
+    const quote = this.readerCommentQuote;
+    if (quote.start < 0 || quote.end <= quote.start) return;
+    if (action === 'copy') {
+      this.copyReaderCommentQuote(quote.text);
+      return;
+    }
+    if (action === 'listen') {
+      this.closeReaderCommentPanel();
+      this.listenFromReaderOffset(quote.start);
+      return;
+    }
+    const excerpt = action === 'excerpt';
+    const withNote = action === 'note';
+    if (!withNote) {
+      const kept = this.readerAnnotationRangesFor(quote.chapterIndex, this.readerContinuousSourceOf(quote.chapterIndex))
+        .some((range: BookAnnotationRange): boolean => range.start <= quote.start && range.end >= quote.end &&
+          (!excerpt || range.annotation.excerpt));
+      if (kept) {
+        HdsFeedback.showToast(excerpt ? '这段已经在摘录里' : '这段已经划过线');
+        return;
+      }
+    }
+    if (withNote || (!excerpt && this.readerAnnotationSettings.autoPanel)) this.closeReaderCommentPanel();
+    this.createReaderAnnotation(quote.chapterIndex, quote.start, quote.end, withNote, excerpt).catch((error: Error): void => {
+      console.error('划线失败:', error);
+    });
+  }
+
+  async copyReaderCommentQuote(text: string): Promise<void> {
+    try {
+      await pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, text));
+      HdsFeedback.showToast('已复制');
+    } catch (error) {
+      HdsFeedback.showToast('复制失败，请重试');
+      console.warn('复制段评原文失败:', error);
+    }
+  }
+
+  /** 从本章源文本的某处开始朗读；正在读或暂停着就改到那里接着读。 */
+  listenFromReaderOffset(offset: number): void {
+    HdsFeedback.showToast('从这里开始朗读');
+    if (this.isTtsSpeaking || this.isTtsPaused) {
+      this.restartTtsAtSourceOffset(offset);
+      return;
+    }
+    this.startTtsReadingFromCurrentPosition(true, false, -1, offset).catch((error: Error): void => {
+      console.warn('从段评原文开始朗读失败:', error);
+      this.finishTtsReading();
+    });
   }
 
   loadReaderCommentPanelHtmlIfNeeded(): boolean {
@@ -23797,6 +23997,7 @@ ${leading}` : leading;
         if (ready) {
           this.readerCommentPanelError = false;
           this.readerCommentPanelLoading = false;
+          if (this.readerCommentOverlay) this.readerCommentCards().pageReady();
         } else if (attempt < 60) {
           this.scheduleReaderCommentPanelHostReady(100, attempt + 1);
         } else {
@@ -23813,6 +24014,8 @@ ${leading}` : leading;
     this.readerCommentPanelReadyTimerId = -1;
     this.readerCommentPanelLoading = true;
     this.readerCommentPanelError = true;
+    // 卡片已经读出来时不打断；还没读出来就换成网页那层，那里有错误说明和重试。
+    if (this.readerCommentOverlay && this.readerCommentCards().cards.length === 0) this.readerCommentCards().showPage();
   }
 
   readerInlinePageNeedsRefresh(): boolean {
@@ -23836,6 +24039,7 @@ ${leading}` : leading;
     }
     this.readerCommentPanelLoading = true;
     this.readerCommentPanelError = false;
+    if (this.readerCommentOverlay) this.readerCommentCards().start();
     if (this.readerCommentPanelHtml) {
       this.readerCommentPanelHtmlLoaded = false;
       this.loadReaderCommentPanelHtmlIfNeeded();
@@ -23873,12 +24077,24 @@ ${leading}` : leading;
       clearTimeout(this.readerCommentPanelReadyTimerId);
       this.readerCommentPanelReadyTimerId = -1;
     }
-    // 弹层收起动画期间网页仍挂着，等 onDisappear 再清地址和换控制器，避免收起时闪白。
+    // 弹层收起动画期间网页仍挂着，等 onDisappear（整屏卡片是 onHidden）再清地址和换控制器，避免收起时闪白。
+    this.readerCommentCardsReader?.stop();
     this.showReaderCommentPanel = false;
+    if (!this.readerCommentOverlay) return;
+    // 页面切走等情况下淡出的回调可能不来，过一会儿自己清，否则以后都打不开评论。
+    setTimeout((): void => {
+      if (this.readerCommentOverlay && !this.showReaderCommentPanel) this.resetReaderCommentPanelState();
+    }, 600);
   }
 
   resetReaderCommentPanelState(): void {
     this.clearReaderCommentFocus();
+    if (this.readerCommentOverlay) {
+      this.readerCommentOverlay = false;
+      this.readerCommentCards().reset();
+      this.readerCommentOverlayCount = '';
+      this.readerCommentQuote = new ReaderCommentQuote();
+    }
     this.readerInlinePageSerial++;
     this.readerInlinePageMode = false;
     this.readerInlinePage = new NativeCommentPage();

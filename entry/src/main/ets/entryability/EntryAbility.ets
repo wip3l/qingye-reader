@@ -456,6 +456,12 @@ export default class EntryAbility extends UIAbility {
     ReaderCommentCardSettings.loadLine(this.context).catch((error: Error) => {
       console.warn('恢复段评画线设置失败:', error);
     });
+    if (!AppStorage.has(ReaderCommentCardSettings.OPEN_KEY)) {
+      AppStorage.setOrCreate(ReaderCommentCardSettings.OPEN_KEY, ReaderCommentCardSettings.OPEN_DEFAULT);
+    }
+    ReaderCommentCardSettings.loadOpen(this.context).catch((error: Error) => {
+      console.warn('恢复评论打开方式失败:', error);
+    });
     if (!AppStorage.has(ReaderCommentCardSettings.PANEL_HEIGHT_KEY)) {
       AppStorage.setOrCreate(ReaderCommentCardSettings.PANEL_HEIGHT_KEY, ReaderCommentCardSettings.PANEL_DEFAULT);
     }
