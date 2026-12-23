@@ -8,7 +8,8 @@ import { stripTypeScriptTypes } from 'node:module';
 const source = fs.readFileSync(new URL('../entry/src/main/ets/components/home/BookshelfPage.ets', import.meta.url), 'utf8');
 const names = ['openTileGroupPage', 'leaveTileGroupPage', 'changeTileGroup', 'zoomTileGroup',
   'beginTileGroupCoverWait', 'afterTileGroupCoversReady', 'noteTileGroupCoverMounted', 'applyTileGroupTarget',
-  'mountTileGroupLayer', 'syncTileGroupLayer', 'selectShelfGroup', 'onActiveShelfGroupChanged', 'exitTileGroupPage',
+  'mountTileGroupLayer', 'syncTileGroupLayer', 'selectShelfGroup', 'onShelfLayoutModeChanged',
+  'onActiveShelfGroupChanged', 'exitTileGroupPage',
   'isTileLayout', 'isCompanionLayout', 'isTileGroupPage', 'activeShelfGroupName', 'applyShelfScope', 'refreshShelfTypeTabs',
   'activeShelfTypeTab', 'booksForShelfScope', 'isInShelfView', 'matchesShelfGroup', 'shelfBaseGroupId',
   'tileGroupPageKey', 'tileGroupLayerKey', 'tileGroupLayerName', 'isTileGroupPageKey', 'pageGroupId', 'pageTypeKey',
@@ -317,6 +318,38 @@ shelf.bookshelfLayoutMode = 'companion';
 shelf.activeShelfGroupId = 0;
 assert.equal(shelf.tileGroupLayerGroupId, 0);
 
+// A list layout filtered to a group has no group layer. Going (back) to a tile layout turns that group into a group
+// page, which hides the shelf underneath: without its layer only the backdrop would be left on screen.
+const setLayout = mode => {
+  if (shelf.bookshelfLayoutMode === mode) return;
+  shelf.bookshelfLayoutMode = mode;
+  shelf.onShelfLayoutModeChanged();
+};
+assert.match(source, /@StorageLink\('bookshelfLayoutMode'\) @Watch\('onShelfLayoutModeChanged'\)/);
+const blank = () => shelfHidden() && !groupLayerShown();
+setLayout('list');
+shelf.activeShelfGroupId = 7;
+assert.equal(shelf.tileGroupLayerGroupId, 0);
+setLayout('companion');
+assert.equal(blank(), false, 'switching to a tile layout inside a group shows the group page, not an empty shelf');
+setLayout('list'); setLayout('companion');
+assert.equal(blank(), false);
+
+// Publishing a theme or switching light/dark rebuilds the home tabs, and with them the shelf page. The home page keeps
+// the open group, so the new instance starts inside it and no change is ever reported to onActiveShelfGroupChanged.
+Object.assign(shelf, { tileGroupLayerGroupId: 0, tileGroupPages: new Map(), tileGroupBaseGroupId: 0,
+  tileGroupHasOrigin: false });
+assert.equal(shelf.activeShelfGroupId, 7);
+const appearAt = source.indexOf('  aboutToAppear() {');
+const appear = source.slice(appearAt, source.indexOf('\n  }', appearAt));
+assert.match(appear, /this\.syncTileGroupLayer\(\)/);
+shelf.syncTileGroupLayer();
+assert.equal(blank(), false, 'a shelf page rebuilt inside a group shows that group page, not an empty shelf');
+assert.deepEqual(pageBooks(shelf.tileGroupLayerKey()), ['group-a-audio'], 'with its books in the current category');
+shelf.exitTileGroupPage(); complete(340);
+assert.equal(shelf.activeShelfGroupId, 0);
+assert.equal(shelfHidden(), false);
+
 // Covers never load synchronously from the network: that would download on the UI thread.
 assert.equal(shelf.shelfCoverSyncLoad('file://cover.jpg', true), true);
 assert.equal(shelf.shelfCoverSyncLoad('https://cdn/cover.jpg', true), false);
@@ -337,4 +370,4 @@ assert.match(source, /@Watch\('onShelfCasePageChanged'\) shelfTypeTab/);
 
 const index = fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
 assert.ok(index.includes("AppStorage.setOrCreate('bookshelfGroupBackRequest'"));
-console.log('PASS tile group motion: group page layered over a kept shelf, zoom around the folder, no shelf rebuild, covers ready first, back during opening, stale callbacks, resize, menu switching, restore, layout switch and watchdog');
+console.log('PASS tile group motion: group page layered over a kept shelf, zoom around the folder, no shelf rebuild, covers ready first, back during opening, stale callbacks, resize, menu switching, restore, page rebuild, layout switch and watchdog');

@@ -836,7 +836,7 @@ export struct BookshelfPage {
   /** 替换净化规则载入或改动后加一，书架上按规则净化过的章节名跟着重算。 */
   @State shelfTitleRulesRevision: number = 0;
   @StorageProp('readerReplaceRulesUpdateTime') @Watch('onShelfTitleRulesChanged') shelfTitleRulesUpdateTime: number = 0;
-  @StorageLink('bookshelfLayoutMode') bookshelfLayoutMode: string = 'companion';
+  @StorageLink('bookshelfLayoutMode') @Watch('onShelfLayoutModeChanged') bookshelfLayoutMode: string = 'companion';
   /** 书架设置 › 书架背景改动后加一（ShelfBackdropStore）。 */
   @StorageProp('shelfBackdropRevision') shelfBackdropRevision: number = 0;
   @StorageLink('bookshelfLastReadLeafMode') bookshelfLastReadLeafMode: string = 'adaptive';
@@ -1285,6 +1285,9 @@ export struct BookshelfPage {
     ReaderEyeCare.load(getContext(this));
     this.shelfAppliedSearchKeyword = BookshelfPage.normalizeShelfSearchText(this.shelfSearchKeyword);
     this.reloadDisplaySettings();
+    // 换主题、切深浅色会重建书架页，当前分组由首页留着：停在分组页里重建时没有“分组变了”的通知，要自己挂上分组页那一层，
+    // 不然书架层藏着、分组页又没有，只剩背景。
+    this.syncTileGroupLayer();
     if (!ShelfCaseArrangeStore.isLoaded()) {
       ShelfCaseArrangeStore.load(getContext(this)).then((): void => {
         // 手动的先后、各层与每本书的摆放读到以后重排一遍（没摆过时排出来一样，不必重排）。
@@ -1425,6 +1428,11 @@ export struct BookshelfPage {
   onShelfCasePageChanged(): void {
     this.putBackShelfCaseBook(false);
     this.restoreShelfCasePrePull(true);
+  }
+
+  /** 列表布局里分组只是筛选，没有分组页那一层；换到平铺类布局时同一个分组变成分组页，要当场挂上。 */
+  onShelfLayoutModeChanged(): void {
+    this.syncTileGroupLayer();
   }
 
   onActiveShelfGroupChanged(): void {
@@ -6130,7 +6138,7 @@ export struct BookshelfPage {
     this.tileGroupLayerGroupId = groupId;
   }
 
-  /** 没在开合时，分组页那一层跟着当前分组：启动时恢复到分组页、分组被删等都走这里。 */
+  /** 没在开合时，分组页那一层跟着当前分组：启动时恢复到分组页、书架页重建、换布局、分组被删等都走这里。 */
   syncTileGroupLayer(): void {
     if (this.tileGroupAnimating) return;
     if (this.isTileGroupPage()) {
