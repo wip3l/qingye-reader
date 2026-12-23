@@ -60,7 +60,8 @@ export struct ReaderComicOptionGroup {
             }
             Text(option.label)
               .fontSize(AppFontSize.BODY)
-              .fontColor(this.colors.textColor)
+              .fontColor(this.selected === option.value ?
+                ThemeRuntime.selectedChipTextColor(this.colors.dark, this.colors.textColor) : this.colors.textColor)
               .fontWeight(this.selected === option.value ? FontWeight.Bold : FontWeight.Regular)
               .maxLines(1)
           }
@@ -68,7 +69,7 @@ export struct ReaderComicOptionGroup {
           .height(40)
           .justifyContent(FlexAlign.Center)
           .borderRadius(20)
-          .backgroundColor(this.selected === option.value ? ThemeRuntime.accentSurfaceColor(this.colors.dark) :
+          .backgroundColor(this.selected === option.value ? ThemeRuntime.selectedChipColor(this.colors.dark) :
             (this.colors.dark ? '#14FFFFFF' : '#0D000000'))
           .border({ width: this.selected === option.value ? 1.5 : 0, color: this.colors.accentColor })
           .onClick(() => this.onSelect(option.value))

@@ -510,8 +510,8 @@ assert(themePage.includes('AppIconManager.optionById(this.appIconId).preview') &
   'Current theme summary must display the actual desktop icon without the legacy description');
 assert(runtime.includes('static accentSurfaceColor(darkMode: boolean)'),
   'Theme runtime does not expose a themed selected-surface color');
-// Voice selection now uses a dropdown; speed presets use an accent surface
-// with accent text rather than a solid accent background.
+// Voice selection now uses a dropdown; speed presets use the shared selected chip
+// (accent surface with accent text; solid only when the accent is neutral).
 const ttsVoiceSelector = ttsSettingsPage.match(/  voiceDropdownSelector\(\)[\s\S]*?\n  \}/)?.[0] || '';
 assert(ttsVoiceSelector.includes('.optionFontColor(this.primaryTextColor())') &&
   ttsVoiceSelector.includes('.selectedOptionFontColor(this.accentColor())') &&
@@ -519,8 +519,10 @@ assert(ttsVoiceSelector.includes('.optionFontColor(this.primaryTextColor())') &&
   ttsVoiceSelector.includes('.menuBackgroundColor(ThemeRuntime.dropdownPanelColor(this.appDarkMode))'),
   'TTS voice dropdown must use themed text, selected surfaces and menu background');
 const ttsSpeedChip = ttsSettingsPage.match(/  speedChip\(value: number\)[\s\S]*?\n  \}/)?.[0] || '';
-assert(ttsSpeedChip.includes('.fontColor(Math.abs(this.ttsSpeed - value) < 0.01 ? this.accentColor() : this.primaryTextColor())') &&
-  ttsSpeedChip.includes('.backgroundColor(Math.abs(this.ttsSpeed - value) < 0.01 ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : this.inputColor())'),
+assert(/\.fontColor\(Math\.abs\(this\.ttsSpeed - value\) < 0\.01 \?\s+ThemeRuntime\.selectedChipTextColor\(this\.appDarkMode\) : this\.primaryTextColor\(\)\)/
+  .test(ttsSpeedChip) &&
+  /\.backgroundColor\(Math\.abs\(this\.ttsSpeed - value\) < 0\.01 \? ThemeRuntime\.selectedChipColor\(this\.appDarkMode\) :\s+this\.inputColor\(\)\)/
+    .test(ttsSpeedChip),
   'TTS speed presets must use themed selected and unselected text and surfaces');
 const ttsSpeedStepButton = ttsSettingsPage.match(/  speedStepButton\([^\n]*[\s\S]*?\n  \}/)?.[0] || '';
 assert(ttsSpeedStepButton.includes('fillColor: this.inputColor()') &&
@@ -677,6 +679,34 @@ accents.filter((_, i) => i % 2 === 0).forEach(accent =>
   assert(HexColor.onFill(accent) === '#FFFFFF', `Light accent must keep white text: ${accent}`));
 assert(accents.includes('#EDEDED') && HexColor.onFill('#EDEDED') === '#000000' && HexColor.onFill('#80EDEDED') === '#000000',
   'The near-white dark accent of the minimal theme needs black text');
+
+// 选中小块（ThemeRuntime.selectedChipColor）：内置主题里只有简约的强调色没有色相，要用实心底；其他主题保持淡强调色底。
+const neutralAccents = accents.filter(accent => HexColor.isNeutral(accent));
+assert(neutralAccents.join() === '#111111,#EDEDED', `Only the minimal theme may use solid chips: ${neutralAccents}`);
+assert(['#000000', '#FFFFFF', '#888888', '#2B2622', '#80111111'].every(color => HexColor.isNeutral(color)) &&
+  !HexColor.isNeutral('#4E5D6C'), 'Black, white and gray accents must be neutral; muted blue-gray must not');
+const chipBody = runtime.slice(runtime.indexOf('static selectedChipColor('), runtime.indexOf('static fontFamily('));
+const chipClass = stripTypeScriptTypes(`class ThemeRuntime {
+  static accent = ''; static accentColor() { return ThemeRuntime.accent; }
+  static accentSurfaceColor() { return 'tint'; } static subTextColor() { return 'sub'; }
+  static onFillColor(color) { return HexColor.onFill(color); }
+  ${chipBody} }`);
+const ChipRuntime = new Function('HexColor', `${chipClass}; return ThemeRuntime;`)(HexColor);
+const chipColors = accent => {
+  ChipRuntime.accent = accent;
+  return [ChipRuntime.selectedChipColor(false), ChipRuntime.selectedChipTextColor(false),
+    ChipRuntime.selectedChipSubTextColor(false), ChipRuntime.selectedMenuRowColor(false, '11')].join();
+};
+assert(chipColors('#111111') === '#111111,#FFFFFF,#B8FFFFFF,#1A111111', `Light minimal chip: ${chipColors('#111111')}`);
+assert(chipColors('#EDEDED') === '#EDEDED,#000000,#B8000000,#1AEDEDED', `Dark minimal chip: ${chipColors('#EDEDED')}`);
+assert(chipColors('#007DFF') === 'tint,#007DFF,sub,#11007DFF', `Colored chip must stay tinted: ${chipColors('#007DFF')}`);
+// 选中底换了，文字也得一起换，否则简约主题里是黑底黑字。
+const etsFiles = fs.readdirSync(etsRoot, { recursive: true }).map(String).filter(file => file.endsWith('.ets'));
+for (const file of etsFiles) {
+  const source = fs.readFileSync(path.join(etsRoot, file), 'utf8');
+  if (file.endsWith('ThemeRuntime.ets') || !source.includes('ThemeRuntime.selectedChipColor(this.')) continue;
+  assert(source.includes('ThemeRuntime.selectedChipTextColor(this.'), `Selected chip text is not switched together: ${file}`);
+}
 
 console.log(`Theme framework check passed: ${expectedThemes.length} themes, ` +
   `${backgroundFiles.length} legacy backgrounds, ${readerDecorationFiles.length} responsive ornaments, ` +

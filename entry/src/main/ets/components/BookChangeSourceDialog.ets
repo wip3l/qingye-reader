@@ -1088,10 +1088,12 @@ export struct BookChangeSourceDialog {
           Row({ space: AppSpacing.XS }) {
             Text(option.name)
               .fontSize(AppFontSize.BODY - 1)
-              .fontColor(this.isGroupChipSelected(option.name) ? this.accentColor() : this.primaryTextColor())
+              .fontColor(this.isGroupChipSelected(option.name) ?
+                ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
             Text(`${option.count}`)
               .fontSize(AppFontSize.CAPTION)
-              .fontColor(this.isGroupChipSelected(option.name) ? this.accentColor() : this.subTextColor())
+              .fontColor(this.isGroupChipSelected(option.name) ?
+                ThemeRuntime.selectedChipSubTextColor(this.appDarkMode, this.accentColor()) : this.subTextColor())
           }
           .height(30)
           .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
@@ -1102,7 +1104,8 @@ export struct BookChangeSourceDialog {
               ThemeRuntime.dividerColor(this.appDarkMode)
           })
           .backgroundColor(this.isGroupChipSelected(option.name) ?
-            ThemeRuntime.selectedFillColor(this.appDarkMode) : Color.Transparent)
+            ThemeRuntime.selectedChipColor(this.appDarkMode, ThemeRuntime.selectedFillColor(this.appDarkMode)) :
+            Color.Transparent)
           .accessibilityText(`${option.name}，${option.count} 个书源`)
           .accessibilitySelected(this.isGroupChipSelected(option.name))
           .onClick(() => this.toggleScopeGroup(option.name))
@@ -1129,7 +1132,8 @@ export struct BookChangeSourceDialog {
           ForEach(SearchExploreSettingsStore.CHANGE_SOURCE_FORMS, (form: string) => {
             Text(this.formChipLabel(form))
               .fontSize(AppFontSize.BODY - 1)
-              .fontColor(this.isFormSelected(form) ? this.accentColor() : this.primaryTextColor())
+              .fontColor(this.isFormSelected(form) ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+                this.primaryTextColor())
               .height(30)
               .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
               .borderRadius(15)
@@ -1137,7 +1141,8 @@ export struct BookChangeSourceDialog {
                 width: 1,
                 color: this.isFormSelected(form) ? this.accentColor() : ThemeRuntime.dividerColor(this.appDarkMode)
               })
-              .backgroundColor(this.isFormSelected(form) ? ThemeRuntime.selectedFillColor(this.appDarkMode) :
+              .backgroundColor(this.isFormSelected(form) ?
+                ThemeRuntime.selectedChipColor(this.appDarkMode, ThemeRuntime.selectedFillColor(this.appDarkMode)) :
                 Color.Transparent)
               .accessibilityText(form === this.ownForm() ? `${SourceFormJudge.label(form)}，本书形态，总会搜` :
                 `一起找${SourceFormJudge.label(form)}`)
@@ -1293,11 +1298,14 @@ export struct BookChangeSourceDialog {
     Text(label)
       .fontSize(AppFontSize.BODY)
       .fontWeight(this.scopeMode === mode ? FontWeight.Medium : FontWeight.Normal)
-      .fontColor(this.scopeMode === mode ? this.accentColor() : this.subTextColor())
+      .fontColor(this.scopeMode === mode ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+        this.subTextColor())
       .height(26)
       .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
       .borderRadius(13)
-      .backgroundColor(this.scopeMode === mode ? ThemeRuntime.selectedFillColor(this.appDarkMode) : Color.Transparent)
+      .backgroundColor(this.scopeMode === mode ?
+        ThemeRuntime.selectedChipColor(this.appDarkMode, ThemeRuntime.selectedFillColor(this.appDarkMode)) :
+        Color.Transparent)
       .accessibilitySelected(this.scopeMode === mode)
       .onClick(() => this.selectScopeMode(mode))
   }

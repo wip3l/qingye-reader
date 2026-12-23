@@ -458,7 +458,7 @@ export struct CarExplorePage {
     .height(54 * this.uiScale)
     .padding({ left: 14 * this.uiScale, right: 14 * this.uiScale })
     .borderRadius(ImmersiveMaterialRuntime.POPUP_MENU_RADIUS - ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
-    .backgroundColor(selected() ? this.accentTint('14') : Color.Transparent)
+    .backgroundColor(selected() ? this.selectedMenuRowColor() : Color.Transparent)
     .accessibilitySelected(selected())
     .onClick(action)
   }
@@ -845,9 +845,8 @@ export struct CarExplorePage {
     return parts.join(' · ');
   }
 
-  accentTint(alpha: string): string {
-    const color = this.accentColor();
-    return /^#[0-9A-Fa-f]{6}$/.test(color) ? `#${alpha}${color.substring(1)}` : this.softFillColor();
+  selectedMenuRowColor(): string {
+    return this.themeRevision >= 0 ? ThemeRuntime.selectedMenuRowColor(this.appDarkMode, '14') : '';
   }
 
   primaryTextColor(): string {

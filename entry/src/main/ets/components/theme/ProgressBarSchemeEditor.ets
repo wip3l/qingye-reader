@@ -75,14 +75,15 @@ struct ProgressChipRow {
       ForEach(this.names, (name: string, index: number) => {
         Text(name)
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(index === this.selected ? this.accentColor : this.subTextColor)
+          .fontColor(index === this.selected ? ThemeRuntime.selectedChipTextColor(this.appDarkMode, this.accentColor) :
+            this.subTextColor)
           .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Normal)
           .textAlign(TextAlign.Center)
           .constraintSize({ minWidth: 44 })
           .padding({ left: 8, right: 8 })
           .height(30)
           .borderRadius(15)
-          .backgroundColor(index === this.selected ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) :
+          .backgroundColor(index === this.selected ? ThemeRuntime.selectedChipColor(this.appDarkMode) :
             Color.Transparent)
           .accessibilitySelected(index === this.selected)
           .onClick(() => {
@@ -108,13 +109,14 @@ struct ProgressLayoutSwitch {
   option(layers: boolean, name: string) {
     Text(name)
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(this.layers === layers ? this.accentColor : this.subTextColor)
+      .fontColor(this.layers === layers ? ThemeRuntime.selectedChipTextColor(this.appDarkMode, this.accentColor) :
+        this.subTextColor)
       .fontWeight(this.layers === layers ? FontWeight.Medium : FontWeight.Normal)
       .textAlign(TextAlign.Center)
       .layoutWeight(1)
       .height(34)
       .borderRadius(17)
-      .backgroundColor(this.layers === layers ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+      .backgroundColor(this.layers === layers ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
       .accessibilitySelected(this.layers === layers)
       .onClick(() => {
         if (this.layers !== layers) this.onPick(layers);

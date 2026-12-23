@@ -300,12 +300,12 @@ struct ShelfCustomOrnamentEditPage {
   effectChoice(value: string, label: string) {
     Text(label)
       .fontSize(AppFontSize.BODY)
-      .fontColor(this.effect === value ? ThemeRuntime.accentColor(this.appDarkMode) : this.primaryTextColor())
+      .fontColor(this.effect === value ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
       .height(32)
       .padding({ left: 12, right: 12 })
       .borderRadius(16)
       .textAlign(TextAlign.Center)
-      .backgroundColor(this.effect === value ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+      .backgroundColor(this.effect === value ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
       .border({ width: this.effect === value ? 0 : 1, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
       .accessibilityText(`点一下${label}${this.effect === value ? '，已选' : ''}`)
       .onClick(() => {

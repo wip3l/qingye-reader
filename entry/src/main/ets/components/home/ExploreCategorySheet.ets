@@ -181,7 +181,8 @@ export struct ExploreCategorySheet {
     Text(item.title)
       .fontSize(AppFontSize.BODY)
       .fontWeight(item.key === this.selectedKey ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(item.key === this.selectedKey ? this.accentColor() : this.primaryTextColor())
+      .fontColor(item.key === this.selectedKey ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+        this.primaryTextColor())
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .constraintSize({ maxWidth: 240 })
@@ -246,7 +247,6 @@ export struct ExploreCategorySheet {
   }
 
   selectedChipColor(): string {
-    const color = this.accentColor();
-    return /^#[0-9A-Fa-f]{6}$/.test(color) ? `#26${color.substring(1)}` : color;
+    return ThemeRuntime.selectedChipColor(this.appDarkMode, `#26${this.accentColor().substring(1)}`);
   }
 }

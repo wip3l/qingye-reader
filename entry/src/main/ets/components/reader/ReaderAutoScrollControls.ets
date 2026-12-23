@@ -92,7 +92,10 @@ export struct ReaderAutoScrollSpeedPanel {
   @Prop textColor: string;
   @Prop subTextColor: string;
   @Prop accentColor: string;
-  @Prop accentSurfaceColor: string;
+  /** 选中项的底色、文字和说明文字，见 ThemeRuntime.selectedChipColor()。 */
+  @Prop selectedColor: string;
+  @Prop selectedTextColor: string;
+  @Prop selectedSubTextColor: string;
   @Prop controlColor: string;
   /** READER_AUTO_SCROLL_MODE_*；漫画不显示方式切换。 */
   @Prop mode: string = 'scroll';
@@ -124,14 +127,14 @@ export struct ReaderAutoScrollSpeedPanel {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 6 }) {
         SymbolGlyph(icon).fontSize(15)
-          .fontColor([this.mode === mode ? this.accentColor : this.textColor])
+          .fontColor([this.mode === mode ? this.selectedTextColor : this.textColor])
         Text(label).fontSize(14)
           .fontWeight(this.mode === mode ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.mode === mode ? this.accentColor : this.textColor)
+          .fontColor(this.mode === mode ? this.selectedTextColor : this.textColor)
       }.justifyContent(FlexAlign.Center)
     }
     .layoutWeight(1).height(40).borderRadius(13).padding(0)
-    .backgroundColor(this.mode === mode ? this.accentSurfaceColor : Color.Transparent)
+    .backgroundColor(this.mode === mode ? this.selectedColor : Color.Transparent)
     // 可用状态在 builder 里读：按值传进来的参数不会随状态刷新。
     .enabled(mode !== 'blinds' || this.blindsAvailable).opacity(mode !== 'blinds' || this.blindsAvailable ? 1 : 0.4)
     .accessibilityText(`${label}${this.mode === mode ? '，已选中' : ''}`)
@@ -143,10 +146,10 @@ export struct ReaderAutoScrollSpeedPanel {
     Button({ type: ButtonType.Normal }) {
       Text(label).fontSize(13)
         .fontWeight(this.blindsEffect === effect ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.blindsEffect === effect ? this.accentColor : this.textColor)
+        .fontColor(this.blindsEffect === effect ? this.selectedTextColor : this.textColor)
     }
     .layoutWeight(1).height(34).borderRadius(11).padding(0)
-    .backgroundColor(this.blindsEffect === effect ? this.accentSurfaceColor : Color.Transparent)
+    .backgroundColor(this.blindsEffect === effect ? this.selectedColor : Color.Transparent)
     .accessibilityText(`${label}${this.blindsEffect === effect ? '，已选中' : ''}`)
     .onClick(() => this.onBlindsEffect(effect))
   }
@@ -157,12 +160,13 @@ export struct ReaderAutoScrollSpeedPanel {
       Column({ space: 2 }) {
         Text(title).fontSize(14)
           .fontWeight(this.tapMode === tapMode ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.tapMode === tapMode ? this.accentColor : this.textColor).maxLines(1)
-        Text(sub).fontSize(11).fontColor(this.subTextColor).maxLines(1)
+          .fontColor(this.tapMode === tapMode ? this.selectedTextColor : this.textColor).maxLines(1)
+        Text(sub).fontSize(11)
+          .fontColor(this.tapMode === tapMode ? this.selectedSubTextColor : this.subTextColor).maxLines(1)
       }.justifyContent(FlexAlign.Center)
     }
     .layoutWeight(1).height(50).borderRadius(13).padding(0)
-    .backgroundColor(this.tapMode === tapMode ? this.accentSurfaceColor : Color.Transparent)
+    .backgroundColor(this.tapMode === tapMode ? this.selectedColor : Color.Transparent)
     .accessibilityText(`${title}，${sub}${this.tapMode === tapMode ? '，已选中' : ''}`)
     .onClick(() => this.onTapMode(tapMode))
   }
@@ -240,10 +244,10 @@ export struct ReaderAutoScrollSpeedPanel {
           ForEach([12, 20, 32], (speed: number) => {
             Button({ type: ButtonType.Normal }) {
               Text(`${speed === 12 ? '慢读' : speed === 20 ? '舒适' : '快速'} ${this.comic ? speed / 20 : speed}`)
-                .fontSize(13).fontColor(this.speed === speed ? this.accentColor : this.textColor)
+                .fontSize(13).fontColor(this.speed === speed ? this.selectedTextColor : this.textColor)
             }
             .layoutWeight(1).height(44).borderRadius(16).padding({ left: 4, right: 4 })
-            .backgroundColor(this.speed === speed ? this.accentSurfaceColor : this.controlColor)
+            .backgroundColor(this.speed === speed ? this.selectedColor : this.controlColor)
             .accessibilityText(`${this.comic ? `${speed / 20} 屏` : `${speed} 行`}每分钟${this.speed === speed ? '，已选中' : ''}`)
             .onClick(() => this.onSpeed(speed))
           }, (speed: number): string => `${speed}`)

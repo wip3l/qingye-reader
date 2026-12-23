@@ -2382,9 +2382,10 @@ export struct ReaderFontSettingsEditor {
             .padding({ left: 12, right: 12 })
             .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
             .fontSize(AppFontSize.CAPTION)
-            .fontColor(this.titleSplitContent() === preset[1] ? this.accentColor() : this.primaryTextColor())
+            .fontColor(this.titleSplitContent() === preset[1] ?
+              ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
             .backgroundColor(this.titleSplitContent() === preset[1] ?
-              ThemeRuntime.accentSurfaceColor(this.appDarkMode) : this.inputColor())
+              ThemeRuntime.selectedChipColor(this.appDarkMode) : this.inputColor())
             .accessibilityText(`使用${preset[0]}分段`)
             .onClick(() => this.updateTitleSplit(this.titleStyle.mode, preset[1]))
         }, (preset: string[]) => `${this.titleStyle.mode}_${preset[0]}`)

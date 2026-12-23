@@ -1162,12 +1162,14 @@ struct TtsSettingsPage {
     Stack({ alignContent: Alignment.Center }) {
       Text(`${PlaybackSpeed.label(value)}x`)
         .fontSize(AppFontSize.BODY)
-        .fontColor(Math.abs(this.ttsSpeed - value) < 0.01 ? this.accentColor() : this.primaryTextColor())
+        .fontColor(Math.abs(this.ttsSpeed - value) < 0.01 ?
+          ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
     }
         .layoutWeight(1)
       .height(40)
       .borderRadius(ThemeRuntime.buttonRadius())
-      .backgroundColor(Math.abs(this.ttsSpeed - value) < 0.01 ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : this.inputColor())
+      .backgroundColor(Math.abs(this.ttsSpeed - value) < 0.01 ? ThemeRuntime.selectedChipColor(this.appDarkMode) :
+        this.inputColor())
       .onClick(() => {
         this.applySpeed(value);
       })

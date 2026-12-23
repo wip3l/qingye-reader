@@ -592,18 +592,20 @@ struct ShelfOrnamentSettingsPage {
     Column({ space: 6 }) {
       SymbolGlyph(this.styleSymbol(kind))
         .fontSize(22)
-        .fontColor([this.soundStyle === kind ? ThemeRuntime.accentColor(this.appDarkMode) : this.primaryTextColor()])
+        .fontColor([this.soundStyle === kind ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+          this.primaryTextColor()])
         .symbolEffect(new HierarchicalSymbolEffect(EffectFillStyle.ITERATIVE), this.sounding(kind))
       Text(AmbientSoundStyles.label(kind))
         .fontSize(AppFontSize.BODY)
         .fontWeight(this.soundStyle === kind ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.soundStyle === kind ? ThemeRuntime.accentColor(this.appDarkMode) : this.primaryTextColor())
+        .fontColor(this.soundStyle === kind ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+          this.primaryTextColor())
     }
     .layoutWeight(1)
     .height(72)
     .justifyContent(FlexAlign.Center)
     .borderRadius(16)
-    .backgroundColor(this.soundStyle === kind ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) :
+    .backgroundColor(this.soundStyle === kind ? ThemeRuntime.selectedChipColor(this.appDarkMode) :
       ThemeRuntime.inputColor(this.appDarkMode))
     .border({ width: this.soundStyle === kind ? 1.5 : 0, color: ThemeRuntime.accentColor(this.appDarkMode) })
     .accessibilityText(`${AmbientSoundStyles.label(kind)}${this.soundStyle === kind ? '，已选' : ''}`)
@@ -614,12 +616,12 @@ struct ShelfOrnamentSettingsPage {
   duckChoice(value: string, label: string) {
     Text(label)
       .fontSize(AppFontSize.BODY)
-      .fontColor(this.soundDuck === value ? ThemeRuntime.accentColor(this.appDarkMode) : this.primaryTextColor())
+      .fontColor(this.soundDuck === value ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
       .height(32)
       .padding({ left: 14, right: 14 })
       .borderRadius(16)
       .textAlign(TextAlign.Center)
-      .backgroundColor(this.soundDuck === value ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+      .backgroundColor(this.soundDuck === value ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
       .border({ width: this.soundDuck === value ? 0 : 1, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
       .accessibilityText(`朗读、听书时${label}${this.soundDuck === value ? '，已选' : ''}`)
       .onClick(() => {

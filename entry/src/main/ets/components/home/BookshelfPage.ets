@@ -19472,19 +19472,22 @@ export struct BookshelfPage {
       Span(option.label)
       Span(` ${option.count}`)
         .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.secondaryTextColor())
+        .fontColor(this.isShelfFilterSelected(option.key) ?
+          ThemeRuntime.selectedChipSubTextColor(this.appDarkMode, this.secondaryTextColor()) : this.secondaryTextColor())
         .fontWeight(FontWeight.Regular)
     }
     .fontSize(AppFontSize.BODY)
     .fontWeight(this.isShelfFilterSelected(option.key) ? FontWeight.Medium : FontWeight.Regular)
-    .fontColor(this.isShelfFilterSelected(option.key) ? this.accentColor() : this.primaryTextColor())
+    .fontColor(this.isShelfFilterSelected(option.key) ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+      this.primaryTextColor())
     .maxLines(1)
     .textOverflow({ overflow: TextOverflow.Ellipsis })
     .constraintSize({ maxWidth: 216 })
     .height(32)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
     .borderRadius(16)
-    .backgroundColor(this.isShelfFilterSelected(option.key) ? ThemeRuntime.selectedFillColor(this.appDarkMode) :
+    .backgroundColor(this.isShelfFilterSelected(option.key) ?
+      ThemeRuntime.selectedChipColor(this.appDarkMode, ThemeRuntime.selectedFillColor(this.appDarkMode)) :
       ThemeRuntime.softFillColor(this.appDarkMode))
     .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
     .accessibilityText(`${option.label}，${option.count}本`)
@@ -19516,12 +19519,14 @@ export struct BookshelfPage {
     Text(this.shelfFilterLabel(key))
       .fontSize(AppFontSize.BODY)
       .fontWeight(this.isShelfFilterSelected(key) ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(this.isShelfFilterSelected(key) ? this.accentColor() : this.primaryTextColor())
+      .fontColor(this.isShelfFilterSelected(key) ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+        this.primaryTextColor())
       .maxLines(1)
       .height(32)
       .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
       .borderRadius(16)
-      .backgroundColor(this.isShelfFilterSelected(key) ? ThemeRuntime.selectedFillColor(this.appDarkMode) :
+      .backgroundColor(this.isShelfFilterSelected(key) ?
+        ThemeRuntime.selectedChipColor(this.appDarkMode, ThemeRuntime.selectedFillColor(this.appDarkMode)) :
         ThemeRuntime.softFillColor(this.appDarkMode))
       .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
       .accessibilityText(this.shelfFilterLabel(key))

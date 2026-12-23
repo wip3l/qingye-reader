@@ -64,6 +64,16 @@ export class HexColor {
     return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722 > 0.3 ? '#000000' : '#FFFFFF';
   }
 
+  /** 红绿蓝最多差多少还算黑、白、灰。带一点冷暖的近黑近白也算，低饱和的青灰、墨绿（差 27 以上）不算。 */
+  private static readonly NEUTRAL_CHROMA: number = 16;
+
+  /** 颜色是不是黑、白、灰（看不出色相）。透明度不参与判断。 */
+  static isNeutral(color: string): boolean {
+    const rgb = HexColor.rgb(color);
+    const channels = [1, 3, 5].map((start: number): number => parseInt(rgb.substring(start, start + 2), 16));
+    return Math.max(...channels) - Math.min(...channels) <= HexColor.NEUTRAL_CHROMA;
+  }
+
   private static readonly WITH_HASH: RegExp = /^#[0-9a-fA-F]{6}$/;
   private static readonly WITHOUT_HASH: RegExp = /^[0-9a-fA-F]{6}$/;
 

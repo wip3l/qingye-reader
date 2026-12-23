@@ -30,13 +30,13 @@ export struct PageTurnSoundSettingRows {
   styleChip(style: string, label: string) {
     Text(label)
       .fontSize(AppFontSize.BODY)
-      .fontColor(this.styleName === style ? ThemeRuntime.accentColor(this.appDarkMode) :
+      .fontColor(this.styleName === style ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
         ThemeRuntime.primaryTextColor(this.appDarkMode))
       .fontWeight(this.styleName === style ? FontWeight.Medium : FontWeight.Regular)
       .height(32)
       .padding({ left: 14, right: 14 })
       .borderRadius(16)
-      .backgroundColor(this.styleName === style ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) :
+      .backgroundColor(this.styleName === style ? ThemeRuntime.selectedChipColor(this.appDarkMode) :
         Color.Transparent)
       .border({ width: this.styleName === style ? 0 : 1, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
       .accessibilityText(`翻页音色：${label}`)

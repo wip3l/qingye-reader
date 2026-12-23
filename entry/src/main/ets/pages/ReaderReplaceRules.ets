@@ -1609,16 +1609,17 @@ struct ReaderReplaceRulesPage {
         if (this.draftApplyToTitle) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(14)
-            .fontColor([this.accentColor()])
+            .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
         }
         Text('标题')
           .fontSize(AppFontSize.BODY)
-          .fontColor(this.draftApplyToTitle ? this.accentColor() : this.secondaryTextColor())
+          .fontColor(this.draftApplyToTitle ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+            this.secondaryTextColor())
       }
     }
     .height(36)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
-    .backgroundColor(this.draftApplyToTitle ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : this.inputColor())
+    .backgroundColor(this.draftApplyToTitle ? ThemeRuntime.selectedChipColor(this.appDarkMode) : this.inputColor())
     .borderRadius(18)
     .onClick(() => {
       this.draftApplyToTitle = !this.draftApplyToTitle;
@@ -1633,16 +1634,17 @@ struct ReaderReplaceRulesPage {
         if (this.draftApplyToContent) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(14)
-            .fontColor([this.accentColor()])
+            .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
         }
         Text('正文')
           .fontSize(AppFontSize.BODY)
-          .fontColor(this.draftApplyToContent ? this.accentColor() : this.secondaryTextColor())
+          .fontColor(this.draftApplyToContent ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+            this.secondaryTextColor())
       }
     }
     .height(36)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
-    .backgroundColor(this.draftApplyToContent ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : this.inputColor())
+    .backgroundColor(this.draftApplyToContent ? ThemeRuntime.selectedChipColor(this.appDarkMode) : this.inputColor())
     .borderRadius(18)
     .onClick(() => {
       this.draftApplyToContent = !this.draftApplyToContent;
@@ -1657,16 +1659,17 @@ struct ReaderReplaceRulesPage {
         if (this.draftIsRegex) {
           SymbolGlyph($r('sys.symbol.checkmark'))
             .fontSize(14)
-            .fontColor([this.accentColor()])
+            .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
         }
         Text('使用正则')
           .fontSize(AppFontSize.BODY)
-          .fontColor(this.draftIsRegex ? this.accentColor() : this.secondaryTextColor())
+          .fontColor(this.draftIsRegex ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+            this.secondaryTextColor())
       }
     }
     .height(36)
     .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
-    .backgroundColor(this.draftIsRegex ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : this.inputColor())
+    .backgroundColor(this.draftIsRegex ? ThemeRuntime.selectedChipColor(this.appDarkMode) : this.inputColor())
     .borderRadius(18)
     .onClick(() => {
       this.draftIsRegex = !this.draftIsRegex;

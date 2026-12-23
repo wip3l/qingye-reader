@@ -368,8 +368,7 @@ export struct SettingsPage {
   }
 
   selectedMenuItemColor(): string {
-    const color = this.accentColor();
-    return /^#[0-9A-Fa-f]{6}$/.test(color) ? `#11${color.substring(1)}` : '#11000000';
+    return ThemeRuntime.selectedMenuRowColor(this.appDarkMode, '11');
   }
 
   @Builder

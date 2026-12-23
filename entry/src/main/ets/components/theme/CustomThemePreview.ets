@@ -301,15 +301,26 @@ export struct CustomThemePreview {
       .textOverflow({ overflow: TextOverflow.Ellipsis })
   }
 
+  /** 和应用里的选中小块一致（ThemeRuntime.selectedChipColor），颜色取正在预览的主题。 */
+  activeChipColor(): string {
+    const accent = this.variant().colors.accentColor;
+    return HexColor.isNeutral(accent) ? accent : HexColor.withOpacity(accent, 0.14);
+  }
+
+  activeChipTextColor(): string {
+    const accent = this.variant().colors.accentColor;
+    return HexColor.isNeutral(accent) ? HexColor.onFill(accent) : accent;
+  }
+
   @Builder
   chip(label: string, active: boolean) {
     Text(label)
       .fontFamily(this.themePack.typography.appFontFamily)
       .fontSize(AppFontSize.MICRO)
-      .fontColor(active ? this.variant().colors.accentColor : this.variant().colors.subTextColor)
+      .fontColor(active ? this.activeChipTextColor() : this.variant().colors.subTextColor)
       .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: AppSpacing.XXS, bottom: AppSpacing.XXS })
       .borderRadius(this.themePack.radius.button)
-      .backgroundColor(active ? HexColor.withOpacity(this.variant().colors.accentColor, 0.14) :
+      .backgroundColor(active ? this.activeChipColor() :
         this.variant().colors.cardColor)
   }
 

@@ -1735,8 +1735,8 @@ struct ThemeColorSettingsPage {
       .padding(0)
       .fontSize(AppFontSize.BODY)
       .fontWeight(this.editorSection === section ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(this.editorSection === section ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor())
-      .backgroundColor(this.editorSection === section ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+      .fontColor(this.editorSection === section ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor())
+      .backgroundColor(this.editorSection === section ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
       .borderRadius(ThemeRuntime.mediumRadius())
       .accessibilitySelected(this.editorSection === section)
       .onClick(() => {
@@ -3257,13 +3257,13 @@ struct ThemeColorSettingsPage {
   commentKindChip(label: string, selected: boolean, onTap: () => void) {
     Text(label)
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(selected ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor())
+      .fontColor(selected ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor())
       .fontWeight(selected ? FontWeight.Medium : FontWeight.Normal)
       .textAlign(TextAlign.Center)
       .width(64)
       .height(30)
       .borderRadius(15)
-      .backgroundColor(selected ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+      .backgroundColor(selected ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
       .accessibilitySelected(selected)
       .onClick(onTap)
   }
@@ -8740,16 +8740,16 @@ struct ThemeColorSettingsPage {
     Column({ space: AppSpacing.XXS }) {
       SymbolGlyph(icon)
         .fontSize(20)
-        .fontColor([this.previewScene === scene ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor()])
+        .fontColor([this.previewScene === scene ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor()])
       Text(label)
         .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.previewScene === scene ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor())
+        .fontColor(this.previewScene === scene ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor())
     }
     .layoutWeight(1)
     .height(52)
     .justifyContent(FlexAlign.Center)
     .borderRadius(ThemeRuntime.mediumRadius())
-    .backgroundColor(this.previewScene === scene ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+    .backgroundColor(this.previewScene === scene ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
     .accessibilityText(`${label}场景预览`)
     .accessibilitySelected(this.previewScene === scene)
     .onClick(() => { this.previewScene = scene; })
@@ -8769,15 +8769,15 @@ struct ThemeColorSettingsPage {
     Column({ space: AppSpacing.XXS }) {
       SymbolGlyph($r('sys.symbol.bookshelf'))
         .fontSize(20)
-        .fontColor([this.previewScene === 'bookshelf' ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor()])
+        .fontColor([this.previewScene === 'bookshelf' ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor()])
       Row({ space: 2 }) {
         Text(this.previewScene === 'bookshelf' ? this.shelfLayoutLabel(this.previewShelfLayout) : '书架')
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.previewScene === 'bookshelf' ? ThemeRuntime.accentColor(this.appDarkMode) : this.subTextColor())
+          .fontColor(this.previewScene === 'bookshelf' ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.subTextColor())
         if (this.previewScene === 'bookshelf') {
           SymbolGlyph($r('sys.symbol.chevron_down'))
             .fontSize(10)
-            .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+            .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
         }
       }
     }
@@ -8785,7 +8785,7 @@ struct ThemeColorSettingsPage {
     .height(52)
     .justifyContent(FlexAlign.Center)
     .borderRadius(ThemeRuntime.mediumRadius())
-    .backgroundColor(this.previewScene === 'bookshelf' ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+    .backgroundColor(this.previewScene === 'bookshelf' ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
     .accessibilityGroup(true)
     .accessibilityText(this.previewScene === 'bookshelf' ?
       `书架场景预览，布局：${this.shelfLayoutLabel(this.previewShelfLayout)}，点按切换布局` : '书架场景预览')

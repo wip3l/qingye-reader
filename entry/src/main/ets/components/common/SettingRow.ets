@@ -222,17 +222,17 @@ export struct SettingScopeRow {
             if (this.isOn(value)) {
               SymbolGlyph($r('sys.symbol.checkmark'))
                 .fontSize(14)
-                .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+                .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
             }
             Text(this.labels[index] ?? '')
               .fontSize(AppFontSize.BODY)
-              .fontColor(this.isOn(value) ? ThemeRuntime.accentColor(this.appDarkMode) :
+              .fontColor(this.isOn(value) ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
                 ThemeRuntime.primaryTextColor(this.appDarkMode))
           }
           .height(32)
           .padding({ left: 14, right: 14 })
           .borderRadius(16)
-          .backgroundColor(this.isOn(value) ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+          .backgroundColor(this.isOn(value) ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
           .border({ width: this.isOn(value) ? 0 : 1, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
           .accessibilityText(`${this.title}：${this.labels[index] ?? ''}${this.isOn(value) ? '，已开启' : '，已关闭'}`)
           .onClick(() => this.onToggle(value, !this.isOn(value)))

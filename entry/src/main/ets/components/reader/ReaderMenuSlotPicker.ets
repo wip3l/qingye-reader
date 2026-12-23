@@ -114,10 +114,12 @@ export struct ReaderMenuSlotPicker {
     Column({ space: 6 }) {
       SymbolGlyph(readerMenuSlotBaseIcon(item.id))
         .fontSize(22)
-        .fontColor([item.id === this.selected ? this.accentColor : this.textColor])
+        .fontColor([item.id === this.selected ? ThemeRuntime.selectedChipTextColor(this.dark, this.accentColor) :
+          this.textColor])
       Text(item.name)
         .fontSize(AppFontSize.CAPTION)
-        .fontColor(item.id === this.selected ? this.accentColor : this.textColor)
+        .fontColor(item.id === this.selected ? ThemeRuntime.selectedChipTextColor(this.dark, this.accentColor) :
+          this.textColor)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
@@ -125,7 +127,8 @@ export struct ReaderMenuSlotPicker {
     .height(68)
     .justifyContent(FlexAlign.Center)
     .borderRadius(16)
-    .backgroundColor(item.id === this.selected ? HexColor.withOpacity(this.accentColor, 0.14) :
+    .backgroundColor(item.id === this.selected ?
+      ThemeRuntime.selectedChipColor(this.dark, HexColor.withOpacity(this.accentColor, 0.14)) :
       ThemeRuntime.softFillColor(this.dark))
     .border({ width: 1.5, color: item.id === this.selected ? this.accentColor : Color.Transparent })
     .accessibilityText(item.name)

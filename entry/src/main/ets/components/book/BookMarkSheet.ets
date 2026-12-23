@@ -414,14 +414,14 @@ export struct BookMarkSheet {
       ForEach(this.choices, (name: string) => {
         Text(name)
           .fontSize(AppFontSize.BODY)
-          .fontColor(this.categories.includes(name) ? ThemeRuntime.accentColor(this.darkMode) :
+          .fontColor(this.categories.includes(name) ? ThemeRuntime.selectedChipTextColor(this.darkMode) :
             ThemeRuntime.subTextColor(this.darkMode))
           .height(32)
           .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
           .borderRadius(16)
           .border({ width: 1, color: this.categories.includes(name) ? ThemeRuntime.accentColor(this.darkMode) :
             Color.Transparent })
-          .backgroundColor(this.categories.includes(name) ? ThemeRuntime.accentSurfaceColor(this.darkMode) :
+          .backgroundColor(this.categories.includes(name) ? ThemeRuntime.selectedChipColor(this.darkMode) :
             ThemeRuntime.inputColor(this.darkMode))
           .margin({ right: AppSpacing.MD, bottom: AppSpacing.MD })
           .accessibilityText(`${name}${this.categories.includes(name) ? '，已选' : ''}`)

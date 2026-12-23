@@ -161,10 +161,10 @@ export struct BookReadStatsPanel {
           Text(label)
             .fontSize(AppFontSize.BODY)
             .fontWeight(this.view === index ? FontWeight.Medium : FontWeight.Normal)
-            .fontColor(this.view === index ? this.accent() : this.sub())
+            .fontColor(this.view === index ? ThemeRuntime.selectedChipTextColor(this.darkMode) : this.sub())
             .padding({ left: AppSpacing.LG, right: AppSpacing.LG, top: AppSpacing.XS, bottom: AppSpacing.XS })
             .borderRadius(14)
-            .backgroundColor(this.view === index ? ThemeRuntime.accentSurfaceColor(this.darkMode) :
+            .backgroundColor(this.view === index ? ThemeRuntime.selectedChipColor(this.darkMode) :
               ThemeRuntime.softFillColor(this.darkMode))
             .onClick(() => {
               this.view = index;

@@ -2750,13 +2750,15 @@ struct BookSourcePage {
     Text(label)
       .fontSize(AppFontSize.BODY)
       .fontWeight(this.sourceFilterValue(filterKey) === value ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(this.sourceFilterValue(filterKey) === value ? this.accentColor() : this.primaryTextColor())
+      .fontColor(this.sourceFilterValue(filterKey) === value ?
+        ThemeRuntime.selectedChipTextColor(this.appDarkMode) : this.primaryTextColor())
       .maxLines(1)
       .height(32)
       .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
       .borderRadius(16)
       .backgroundColor(this.sourceFilterValue(filterKey) === value ?
-        ThemeRuntime.selectedFillColor(this.appDarkMode) : ThemeRuntime.softFillColor(this.appDarkMode))
+        ThemeRuntime.selectedChipColor(this.appDarkMode, ThemeRuntime.selectedFillColor(this.appDarkMode)) :
+        ThemeRuntime.softFillColor(this.appDarkMode))
       .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
       .accessibilityText(label)
       .accessibilitySelected(this.sourceFilterValue(filterKey) === value)

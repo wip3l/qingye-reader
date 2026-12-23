@@ -1249,12 +1249,13 @@ struct SearchBookDetailPage {
         ForEach(this.detailTagChoices(), (name: string) => {
           Text(name)
             .fontSize(AppFontSize.BODY)
-            .fontColor(this.detailHasTag(name) ? this.accentColor() : this.secondaryTextColor())
+            .fontColor(this.detailHasTag(name) ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+              this.secondaryTextColor())
             .height(30)
             .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
             .borderRadius(15)
             .border({ width: 1, color: this.detailHasTag(name) ? this.accentColor() : Color.Transparent })
-            .backgroundColor(this.detailHasTag(name) ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) :
+            .backgroundColor(this.detailHasTag(name) ? ThemeRuntime.selectedChipColor(this.appDarkMode) :
               ThemeRuntime.softFillColor(this.appDarkMode))
             .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
             .accessibilityText(`${name}${this.detailHasTag(name) ? '，已选' : ''}`)

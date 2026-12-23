@@ -852,7 +852,8 @@ export struct ReaderHeaderFooterEditor {
   geometryChip(header: boolean, target: number) {
     Text(`${this.geometryShortName(target)} ${this.stepperText(this.geometryField(header, target))}`)
       .fontSize(AppFontSize.BODY)
-      .fontColor(this.geometryTarget === target ? this.accentColor : this.textColor)
+      .fontColor(this.geometryTarget === target ?
+        ThemeRuntime.selectedChipTextColor(this.dark, this.accentColor) : this.textColor)
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
       .textAlign(TextAlign.Center)
@@ -860,7 +861,7 @@ export struct ReaderHeaderFooterEditor {
       .height(34)
       .padding({ left: AppSpacing.XS, right: AppSpacing.XS })
       .borderRadius(9)
-      .backgroundColor(this.geometryTarget === target ? ThemeRuntime.accentSurfaceColor(this.dark) :
+      .backgroundColor(this.geometryTarget === target ? ThemeRuntime.selectedChipColor(this.dark) :
         (this.dark ? '#14FFFFFF' : '#0A000000'))
       .border({ width: 1, color: this.geometryTarget === target ? this.accentColor : Color.Transparent })
       .accessibilityText(`${header ? '页眉' : '页脚'}${this.geometryName(target)}：` +

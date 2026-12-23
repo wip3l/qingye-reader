@@ -265,16 +265,17 @@ export struct DeviceLayoutApplySheet {
       if (on) {
         SymbolGlyph($r('sys.symbol.checkmark'))
           .fontSize(14)
-          .fontColor([ThemeRuntime.accentColor(this.appDarkMode)])
+          .fontColor([ThemeRuntime.selectedChipTextColor(this.appDarkMode)])
       }
       Text(label)
         .fontSize(AppFontSize.BODY)
-        .fontColor(on ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.primaryTextColor(this.appDarkMode))
+        .fontColor(on ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+          ThemeRuntime.primaryTextColor(this.appDarkMode))
     }
     .height(36)
     .padding({ left: AppSpacing.XL, right: AppSpacing.XL })
     .borderRadius(18)
-    .backgroundColor(on ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+    .backgroundColor(on ? ThemeRuntime.selectedChipColor(this.appDarkMode) : Color.Transparent)
     .border({ width: on ? 0 : 1, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
     .accessibilityText(`${label}${on ? '，要换' : '，不换'}`)
     .onClick(() => {

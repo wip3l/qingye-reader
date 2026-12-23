@@ -242,8 +242,8 @@ struct ReadingStatsSharePage {
   @Builder
   infoChoice($$: ReadStatsPosterChoice) {
     Button(`${$$.selected ? '✓ ' : ''}${$$.label}`).fontSize(AppFontSize.CAPTION)
-      .backgroundColor($$.selected ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : ThemeRuntime.inputColor(this.appDarkMode))
-      .fontColor($$.selected ? ThemeRuntime.accentColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode))
+      .backgroundColor($$.selected ? ThemeRuntime.selectedChipColor(this.appDarkMode) : ThemeRuntime.inputColor(this.appDarkMode))
+      .fontColor($$.selected ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) : ThemeRuntime.subTextColor(this.appDarkMode))
       .onClick($$.onSelect)
   }
 

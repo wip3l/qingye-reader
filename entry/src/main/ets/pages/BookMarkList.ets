@@ -587,7 +587,7 @@ struct BookMarkListPage {
   categoryChip(name: string) {
     Text(`# ${name}`)
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(this.categoryFilter === name ? ThemeRuntime.accentColor(this.darkMode) :
+      .fontColor(this.categoryFilter === name ? ThemeRuntime.selectedChipTextColor(this.darkMode) :
         ThemeRuntime.primaryTextColor(this.darkMode))
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -597,7 +597,7 @@ struct BookMarkListPage {
       .borderRadius(16)
       .border({ width: 1, color: this.categoryFilter === name ? ThemeRuntime.accentColor(this.darkMode) :
         Color.Transparent })
-      .backgroundColor(this.categoryFilter === name ? ThemeRuntime.accentSurfaceColor(this.darkMode) :
+      .backgroundColor(this.categoryFilter === name ? ThemeRuntime.selectedChipColor(this.darkMode) :
         ThemeRuntime.cardColor(this.darkMode))
       .accessibilityText(`标签 ${name}`)
       .accessibilitySelected(this.categoryFilter === name)
@@ -776,7 +776,7 @@ struct BookMarkListPage {
   classicCategoryChip(name: string, label: string) {
     Text(label)
       .fontSize(AppFontSize.CAPTION)
-      .fontColor(this.categoryFilter === name ? ThemeRuntime.accentColor(this.darkMode) :
+      .fontColor(this.categoryFilter === name ? ThemeRuntime.selectedChipTextColor(this.darkMode) :
         ThemeRuntime.primaryTextColor(this.darkMode))
       .maxLines(1)
       .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -786,7 +786,7 @@ struct BookMarkListPage {
       .borderRadius(16)
       .border({ width: 1, color: this.categoryFilter === name ? ThemeRuntime.accentColor(this.darkMode) :
         Color.Transparent })
-      .backgroundColor(this.categoryFilter === name ? ThemeRuntime.accentSurfaceColor(this.darkMode) :
+      .backgroundColor(this.categoryFilter === name ? ThemeRuntime.selectedChipColor(this.darkMode) :
         ThemeRuntime.cardColor(this.darkMode))
       .onClick(() => {
         this.categoryFilter = name;

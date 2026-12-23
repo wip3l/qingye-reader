@@ -378,12 +378,12 @@ struct TicketAlbumPage {
         Text(`${status === 0 ? '全部' : BookMarkStatus.label(status)} ${this.statusCount(status)}`)
           .fontSize(AppFontSize.CAPTION)
           .fontWeight(this.statusFilter === status ? FontWeight.Bold : FontWeight.Regular)
-          .fontColor(this.statusFilter === status ? ThemeRuntime.accentColor(this.darkMode) :
+          .fontColor(this.statusFilter === status ? ThemeRuntime.selectedChipTextColor(this.darkMode) :
             ThemeRuntime.subTextColor(this.darkMode))
           .fontFeature('"tnum" 1')
           .padding({ left: 11, right: 11, top: 5, bottom: 5 })
           .borderRadius(14)
-          .backgroundColor(this.statusFilter === status ? ThemeRuntime.accentSurfaceColor(this.darkMode) :
+          .backgroundColor(this.statusFilter === status ? ThemeRuntime.selectedChipColor(this.darkMode) :
             ThemeRuntime.cardColor(this.darkMode))
           .accessibilitySelected(this.statusFilter === status)
           .onClick(() => {

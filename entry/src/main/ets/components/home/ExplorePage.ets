@@ -2623,11 +2623,13 @@ export struct ExplorePage {
     Text(name)
       .fontSize(AppFontSize.BODY)
       .fontWeight(filter.selected === name ? FontWeight.Medium : FontWeight.Regular)
-      .fontColor(filter.selected === name ? this.accentColor() : this.primaryTextColor())
+      .fontColor(filter.selected === name ? ThemeRuntime.selectedChipTextColor(this.appDarkMode) :
+        this.primaryTextColor())
       .height(32)
       .maxLines(1)
       .padding({ left: AppSpacing.LG, right: AppSpacing.LG })
-      .backgroundColor(filter.selected === name ? this.exploreSelectedBackgroundColor() :
+      .backgroundColor(filter.selected === name ?
+        ThemeRuntime.selectedChipColor(this.appDarkMode, this.exploreSelectedBackgroundColor()) :
         ThemeRuntime.softFillColor(this.appDarkMode))
       .borderRadius(16)
       .margin({ right: AppSpacing.SM, bottom: AppSpacing.SM })
@@ -3506,10 +3508,6 @@ export struct ExplorePage {
   }
 
   exploreSelectedBackgroundColor(): string {
-    const color = this.accentColor();
-    if (/^#[0-9A-Fa-f]{6}$/.test(color)) {
-      return `#11${color.substring(1)}`;
-    }
-    return this.appDarkMode ? '#112A6FCC' : '#11007DFF';
+    return ThemeRuntime.selectedMenuRowColor(this.appDarkMode, '11');
   }
 }
