@@ -668,7 +668,8 @@ export class ReaderV2Paginator {
           console.warn(`原生排版失败，这一章改回原来的分页：${(error as Error)?.message ?? error}`);
           session.nativeLines = null;
           session.nativeFailed = true;
-          return ReaderV2Paginator.preparePageAsync(session, isCurrent, beforeWork, syncLayout);
+          // 要在这里等它排完：直接返回的话 finally 先清掉段落缓存，这一页就没法分步排。
+          return await ReaderV2Paginator.preparePageAsync(session, isCurrent, beforeWork, syncLayout);
         }
       }
       restore();

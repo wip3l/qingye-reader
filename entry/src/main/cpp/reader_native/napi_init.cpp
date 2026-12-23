@@ -323,7 +323,8 @@ public:
         if (napi_create_arraybuffer(env, result.size() * sizeof(double), &data, &buffer) != napi_ok ||
             (!result.empty() && !data) ||
             napi_create_typedarray(env, napi_float64_array, result.size(), buffer, 0, &array) != napi_ok) {
-            return MakeError(env, "layoutParagraphs: result allocation failed");
+            // 要抛出来才会变成 reject；返回错误对象会被当成结果，这一批正文就排成零行、整段不见。
+            throw std::runtime_error("layoutParagraphs: result allocation failed");
         }
         if (!result.empty()) std::memcpy(data, result.data(), result.size() * sizeof(double));
         return array;

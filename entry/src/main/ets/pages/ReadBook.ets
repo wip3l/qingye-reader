@@ -29314,6 +29314,11 @@ ${leading}` : leading;
     this.readerPaginationWorkSerial++;
     this.readerPaginationScheduledResult = null;
     this.readerPaginationScheduledSerial = -1;
+    if (!this.isPageTurning && this.pageTurnQueue.hasPendingForward()) {
+      // 章末等那条链排完的向后翻页（见 runPageTurnAnimation）：链停了就没人接着翻，下一次点按会连翻两页。
+      // 等这份分页发布以后再翻。
+      setTimeout(() => this.runQueuedPageTurnLater(), 0);
+    }
   }
 
   /** 页面上的页数和断页是否就是这份分页的。 */

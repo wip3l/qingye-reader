@@ -375,6 +375,22 @@ assert.equal(handoff.currentReaderV2ChapterSurfaceKeys(3)[0], nativeHost,
   turning.assertInStep('turning during a relayout still ends on one page set');
   assert.equal(turning.currentPageIndex, 3);
 
+  // 变成 B 的途中在章末点了下一页，这次翻页在等 B 排完；视口变回 A、B 的链停下后要接着翻，不能留到下一次点按连翻两页。
+  const queued = create();
+  queued.resize('A'); await queued.settle();
+  queued.currentPageIndex = 3;
+  queued.resize('B'); await queued.settle(1);
+  let waiting = true;
+  let resumed = 0;
+  queued.pageTurnQueue = { hasPendingForward: () => waiting, pendingCount: () => waiting ? 1 : 0 };
+  queued.runQueuedPageTurnLater = () => {
+    queued.assertInStep('the queued turn runs on the page set being drawn');
+    waiting = false;
+    resumed++;
+  };
+  queued.resize('A'); await queued.settle();
+  assert.equal(resumed, 1, 'a turn waiting for a superseded layout still runs');
+
   // 换成别的视口的结果即使走到发布这一步，也不能盖掉正在画的那份。
   const guarded = create();
   guarded.resize('A'); await guarded.settle();
