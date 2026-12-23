@@ -1,6 +1,7 @@
 import { ReaderActionData, ReaderActionHot, ReaderActionMarker, ReaderActionMatch } from '@legado/sourceengine';
 import { EpubNoteLink } from '../book/EpubNoteLink';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
+import { ReaderCommentLine, ReaderCommentLineEntry, ReaderCommentLineRange } from './ReaderCommentLine';
 import { ReaderInvisibleText } from './ReaderInvisibleText';
 import { ReaderTitleSplit, ReaderTitleSplitSettings } from './ReaderTitleSplit';
 import { ReaderFrontPageSpec } from './ReaderFrontPage';
@@ -175,6 +176,8 @@ export class ReaderV2Document {
   actions: ReaderV2InlineAction[] = [];
   offsets: ReaderV2OffsetSegment[] = [];
   regexRanges: ReaderV2RegexRange[] = [];
+  /** 段评画线：各评论入口对应的文字与条数，按位置排好；画不画由阅读页按档位决定。没用画线样式时为空。 */
+  commentLines: ReaderCommentLineRange[] = [];
   identity: string = '';
   /** 书封扉页：只给第一章挂上；翻页模式排成第一章之前的一页，滚动阅读排在第一章标题上方一屏。 */
   frontPage: ReaderFrontPageSpec | null = null;
@@ -373,6 +376,11 @@ export class ReaderV2SpeechText {
 export class ReaderV2CommentDisplay {
   /** 段评气泡。关闭后带热评原文的入口只剩卡片（hotCards 开着时），其余段评入口整个去掉。 */
   bubbles: boolean = true;
+  /**
+   * 段评画线，开着时不看 bubbles：入口同样不进显示文字，改记进 document.commentLines。
+   * 章节标题的评论入口没有正文可画，仍显示气泡。
+   */
+  lines: boolean = false;
   /** 是否会画热评卡片。 */
   hotCards: boolean = true;
   /** 本章说入口是否显示（气泡还是卡片由排版决定）。 */
@@ -396,6 +404,7 @@ export class ReaderV2DocumentParser {
     const document = new ReaderV2Document();
     // Display offsets where a hidden comment entry used to be, to drop the paragraphs it leaves empty.
     const hiddenAt: number[] = [];
+    const lined: ReaderCommentLineEntry[] = [];
     document.chapterIndex = chapterIndex;
     // 与标题行的显示文字同一规则，下面按开头比对认标题块。
     document.chapterTitle = ReaderInvisibleText.visible((chapterTitle || '').trim());
@@ -406,6 +415,7 @@ export class ReaderV2DocumentParser {
     let actionIndex = 0;
     let display = '';
     const hasInvisible = ReaderInvisibleText.has(document.sourceText);
+    const titleLine = comments && comments.lines ? ReaderV2DocumentParser.titleLineStart(document) : -1;
     // -2: not searched yet, -1: no further image marker. The marker search is repeated only after the cursor
     // has passed the previous hit, so comment-heavy chapters do not rescan the chapter for every action.
     let nextImageStart = -2;
@@ -491,13 +501,20 @@ export class ReaderV2DocumentParser {
       const labelStart = displayCursor;
       const action = new ReaderV2InlineAction(`action_${chapterIndex}_${actionIndex++}`,
         actionMatch.marker, label, actionMatch.data, labelStart, labelStart + label.length, absoluteStart, absoluteEnd);
+      const underline = !!comments && comments.lines && !actionMatch.data.cardOnly &&
+        ReaderV2DocumentParser.isParagraphComment(action, actionMatch.data) &&
+        !ReaderV2DocumentParser.belongsToTitle(document.sourceText, absoluteStart, titleLine);
       const hidden = actionMatch.data.cardOnly ?
         // 只有热评、没有条数的段落：从不画气泡；不显示热评卡时整个去掉。
         (comments && !comments.hotCards ? ReaderV2DocumentParser.COMMENT_DROP : ReaderV2DocumentParser.COMMENT_CARD_ONLY) :
-        (comments ? ReaderV2DocumentParser.commentHidden(action, actionMatch.data, comments) :
+        (comments ? ReaderV2DocumentParser.commentHidden(action, actionMatch.data, comments, underline) :
           ReaderV2DocumentParser.COMMENT_KEEP);
       if (hidden !== ReaderV2DocumentParser.COMMENT_KEEP) {
         hiddenAt.push(labelStart);
+        if (underline) {
+          lined.push(new ReaderCommentLineEntry(labelStart, labelStart, actionMatch.marker,
+            ReaderCommentLine.countOf(actionMatch.data.label || '')));
+        }
         if (hidden === ReaderV2DocumentParser.COMMENT_CARD_ONLY) {
           // The entry itself takes no room. A zero-width space stands in for it so a paragraph that is only a
           // source hot card still exists as a block; it is plain text, never styled or painted as a bubble.
@@ -505,8 +522,11 @@ export class ReaderV2DocumentParser {
           action.displayEnd = labelStart;
           action.bubbleStart = labelStart;
           document.actions.push(action);
-          display += ReaderV2DocumentParser.HIDDEN_ENTRY;
-          displayCursor += ReaderV2DocumentParser.HIDDEN_ENTRY.length;
+          // 画线的段落本来就有文字，不需要占位：两端对齐时零宽字符也会分到字距。
+          if (!underline || !ReaderV2DocumentParser.hasTextBefore(document.sourceText, absoluteStart)) {
+            display += ReaderV2DocumentParser.HIDDEN_ENTRY;
+            displayCursor += ReaderV2DocumentParser.HIDDEN_ENTRY.length;
+          }
         }
         // Like a dropped marker: progress and TTS offsets continue past it.
         document.offsets.push(new ReaderV2OffsetSegment(absoluteStart, absoluteEnd, labelStart, displayCursor));
@@ -530,6 +550,7 @@ export class ReaderV2DocumentParser {
         !!block.image || block.title || !!block.card || !ReaderV2DocumentParser.CARD_FILLER.test(block.text) ||
           !hiddenAt.some((offset: number): boolean => offset >= block.displayStart && offset <= block.displayEnd));
     }
+    if (lined.length > 0) ReaderV2DocumentParser.assignCommentLines(document, lined);
     document.identity = ReaderV2DocumentParser.hashIdentity(document.sourceText, chapterIndex);
     return document;
   }
@@ -586,18 +607,118 @@ export class ReaderV2DocumentParser {
     document.blocks = blocks;
   }
 
+  /** underline 为真时这个入口改画成线（见 assignCommentLines），气泡一律不显示。 */
   private static commentHidden(action: ReaderV2InlineAction, data: ReaderActionData,
-    comments: ReaderV2CommentDisplay): number {
+    comments: ReaderV2CommentDisplay, underline: boolean): number {
     if (action.note || action.link) return ReaderV2DocumentParser.COMMENT_KEEP;
     if (action.chapter) {
       return comments.chapter ? ReaderV2DocumentParser.COMMENT_KEEP : ReaderV2DocumentParser.COMMENT_DROP;
     }
-    // Other source actions (buttons, links) are not comments and always stay.
-    const comment = !!action.preview || /(?:99\+|\d+)\s*$/.test((data.label || '').trim()) ||
-      /段评|评论|神评|热评/.test(`${data.label || ''}${data.title || ''}`);
-    if (!comment || comments.bubbles) return ReaderV2DocumentParser.COMMENT_KEEP;
+    if (!ReaderV2DocumentParser.isParagraphComment(action, data)) return ReaderV2DocumentParser.COMMENT_KEEP;
+    if (!underline && (comments.bubbles || comments.lines)) return ReaderV2DocumentParser.COMMENT_KEEP;
     return !!action.preview && comments.hotCards ? ReaderV2DocumentParser.COMMENT_CARD_ONLY :
       ReaderV2DocumentParser.COMMENT_DROP;
+  }
+
+  /** 段落评论的入口。注释、书内链接、本章说和其他书源按钮都不是。 */
+  private static isParagraphComment(action: ReaderV2InlineAction, data: ReaderActionData): boolean {
+    if (action.note || action.link || action.chapter) return false;
+    return !!action.preview || /(?:99\+|\d+)\s*$/.test((data.label || '').trim()) ||
+      /段评|评论|神评|热评/.test(`${data.label || ''}${data.title || ''}`);
+  }
+
+  /** 整章各段评论的条数（没写条数为 -1），画线按它排出哪些段落算热门。 */
+  static commentCounts(source: string): number[] {
+    const text = ReaderV2DocumentParser.normalizeSource(source || '');
+    const counts: number[] = [];
+    let match = ReaderActionMarker.findFirst(text, 0);
+    for (let index = 0; match && index < ReaderV2DocumentParser.MAX_ACTIONS_PER_CHAPTER; index++) {
+      const action = new ReaderV2InlineAction('', match.marker, '', match.data, 0, 0, match.start, match.end);
+      if (!match.data.cardOnly && ReaderV2DocumentParser.isParagraphComment(action, match.data)) {
+        counts.push(ReaderCommentLine.countOf(match.data.label || ''));
+      }
+      match = ReaderActionMarker.findFirst(text, match.end);
+    }
+    return counts;
+  }
+
+  /** 章节标题那一行在源文本里的起点，没有标题为 -1。标题前面至多是卷名和它的插图。 */
+  private static titleLineStart(document: ReaderV2Document): number {
+    if (!document.chapterTitle) return -1;
+    const source = document.sourceText;
+    let start = 0;
+    for (let line = 0; line < 8 && start < source.length; line++) {
+      const lineEnd = source.indexOf('\n', start);
+      const end = lineEnd < 0 ? source.length : lineEnd;
+      if (ReaderInvisibleText.visible(source.substring(start, end)).startsWith(document.chapterTitle)) return start;
+      start = end + 1;
+    }
+    return -1;
+  }
+
+  private static lineStartOf(source: string, offset: number): number {
+    return offset <= 0 ? 0 : source.lastIndexOf('\n', offset - 1) + 1;
+  }
+
+  /** 入口前面、同一行里有没有正文。 */
+  private static hasTextBefore(source: string, offset: number): boolean {
+    return !ReaderV2DocumentParser.CARD_FILLER.test(
+      ReaderActionMarker.strip(source.substring(ReaderV2DocumentParser.lineStartOf(source, offset), offset)));
+  }
+
+  /** 入口写在章节标题同一行，或紧跟在标题下面单独一行。 */
+  private static belongsToTitle(source: string, offset: number, titleLine: number): boolean {
+    if (titleLine < 0) return false;
+    let start = ReaderV2DocumentParser.lineStartOf(source, offset);
+    if (start === titleLine) return true;
+    if (ReaderV2DocumentParser.hasTextBefore(source, offset)) return false;
+    while (start > titleLine) {
+      const previous = ReaderV2DocumentParser.lineStartOf(source, start - 1);
+      if (previous === titleLine) return true;
+      if (!ReaderV2DocumentParser.CARD_FILLER.test(source.substring(previous, start - 1))) return false;
+      start = previous;
+    }
+    return false;
+  }
+
+  /**
+   * 把画线的入口换成它评论的那段文字。单独占一行的入口（那一行没有正文，也没有画成热评卡）算上一个正文段的，
+   * 上一段自己已有入口就不再算。
+   */
+  private static assignCommentLines(document: ReaderV2Document, lined: ReaderCommentLineEntry[]): void {
+    const obstacles: ReaderCommentLineEntry[] = [];
+    for (const action of document.actions) {
+      if (action.displayEnd > action.displayStart && !action.note && !action.link) {
+        obstacles.push(new ReaderCommentLineEntry(action.displayStart, action.displayEnd, '', -1, true));
+      }
+    }
+    let linedIndex = 0;
+    let obstacleIndex = 0;
+    for (let index = 0; index < document.blocks.length; index++) {
+      const block = document.blocks[index];
+      const nextStart = index + 1 < document.blocks.length ? document.blocks[index + 1].displayStart :
+        Number.MAX_SAFE_INTEGER;
+      const entries: ReaderCommentLineEntry[] = [];
+      let own = false;
+      while (linedIndex < lined.length && lined[linedIndex].start < nextStart) {
+        const entry = lined[linedIndex++];
+        // 第一段前面单独一行的入口没有可归的正文。
+        if (entry.start < block.displayStart) continue;
+        const inside = entry.start <= block.displayEnd;
+        if (!inside && own) continue;
+        own = own || inside;
+        entries.push(inside ? entry : new ReaderCommentLineEntry(block.displayEnd, block.displayEnd, entry.marker, entry.count));
+      }
+      while (obstacleIndex < obstacles.length && obstacles[obstacleIndex].start < nextStart) {
+        entries.push(obstacles[obstacleIndex++]);
+      }
+      if (entries.length === 0 || block.image || block.title || block.card) continue;
+      entries.sort((left: ReaderCommentLineEntry, right: ReaderCommentLineEntry): number =>
+        left.start - right.start || left.end - right.end);
+      for (const range of ReaderCommentLine.ranges(document.displayText, block.displayStart, block.displayEnd, entries)) {
+        document.commentLines.push(range);
+      }
+    }
   }
 
   /** Characters a card-only paragraph may contain besides its bubble: indentation and the bubble's own padding. */

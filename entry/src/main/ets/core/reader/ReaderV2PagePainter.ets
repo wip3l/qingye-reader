@@ -5,6 +5,7 @@ import { ReaderFontStroke } from './ReaderFontStroke';
 import { ReaderCommentBubblePainter } from './ReaderCommentBubble';
 import { ReaderV2AnnotationPainter } from './ReaderV2AnnotationPainter';
 import { ReaderV2CommentCardPainter } from './ReaderV2CommentCard';
+import { ReaderV2CommentLinePainter } from './ReaderV2CommentLinePainter';
 import { ReaderV2RulingPainter } from './ReaderV2RulingPainter';
 import { ReaderRasterAssets } from './ReaderRasterAssets';
 import { ReaderFrontPage } from './ReaderFrontPage';
@@ -64,6 +65,7 @@ export class ReaderV2PagePainter {
       if (hasAnnotations) ReaderV2AnnotationPainter.paintTextColors(canvas, fragment, page.annotationMarks);
       canvas.restore();
     }
+    ReaderV2CommentLinePainter.paint(canvas, page);
     if (hasAnnotations) ReaderV2AnnotationPainter.paintLines(canvas, page);
   }
 

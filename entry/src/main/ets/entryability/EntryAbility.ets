@@ -7,6 +7,7 @@ import { ComicColorizer } from '@legado/aiengine';
 import { AmbientSound } from '../utils/AmbientSound';
 import { ImmersiveLightSettingsStore } from '../utils/ImmersiveLightSettingsStore';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
+import { ReaderCommentLine } from '../core/reader/ReaderCommentLine';
 import { SmartGripSettingsStore } from '../utils/SmartGripSettingsStore';
 import { ReaderNavIndicatorStore } from '../utils/ReaderNavIndicatorStore';
 import { FootprintSettingsStore } from '../utils/FootprintSettingsStore';
@@ -448,6 +449,12 @@ export default class EntryAbility extends UIAbility {
     }
     ReaderCommentCardSettings.load(this.context).catch((error: Error) => {
       console.warn('恢复热评卡片设置失败:', error);
+    });
+    if (!AppStorage.has(ReaderCommentCardSettings.LINE_KEY)) {
+      AppStorage.setOrCreate(ReaderCommentCardSettings.LINE_KEY, ReaderCommentLine.DEFAULT);
+    }
+    ReaderCommentCardSettings.loadLine(this.context).catch((error: Error) => {
+      console.warn('恢复段评画线设置失败:', error);
     });
     if (!AppStorage.has(ReaderCommentCardSettings.PANEL_HEIGHT_KEY)) {
       AppStorage.setOrCreate(ReaderCommentCardSettings.PANEL_HEIGHT_KEY, ReaderCommentCardSettings.PANEL_DEFAULT);

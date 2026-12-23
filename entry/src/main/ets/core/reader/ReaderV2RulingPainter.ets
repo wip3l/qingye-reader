@@ -5,7 +5,7 @@ import { ReaderTextRulingSpec } from './ReaderTextRuling';
 import { ReaderV2PageFragment, ReaderV2PageLayout, ReaderV2SelectionRun } from './ReaderV2PageLayout';
 
 /** 一行里要画的一段线。 */
-class ReaderRulingSegment {
+export class ReaderRulingSegment {
   left: number = 0;
   right: number = 0;
   y: number = 0;
@@ -25,12 +25,19 @@ export class ReaderV2RulingPainter {
   static paint(canvas: drawing.Canvas, page: ReaderV2PageLayout): void {
     const spec = page.ruling;
     if (!spec) return;
-    const segments: ReaderRulingSegment[] = [];
-    for (const fragment of page.fragments) {
-      ReaderV2RulingPainter.collect(fragment, page, spec, segments);
-    }
+    const segments = ReaderV2RulingPainter.segments(page);
     if (segments.length === 0) return;
     ReaderV2RulingPainter.draw(canvas, spec, segments);
+  }
+
+  /** 这一页要画的全部线段。段评画线也用它避开同一行已有的线。 */
+  static segments(page: ReaderV2PageLayout): ReaderRulingSegment[] {
+    const segments: ReaderRulingSegment[] = [];
+    if (!page.ruling) return segments;
+    for (const fragment of page.fragments) {
+      ReaderV2RulingPainter.collect(fragment, page, page.ruling, segments);
+    }
+    return segments;
   }
 
   private static collect(fragment: ReaderV2PageFragment, page: ReaderV2PageLayout, spec: ReaderTextRulingSpec,

@@ -4,7 +4,10 @@ import { ReaderThemeItem } from '../../utils/ReaderThemeHelper';
 import { ReaderThemeBackground } from '../ReaderThemeBackground';
 import { ImmersiveMaterialSurface } from '../ImmersiveMaterialSurface';
 import { ReaderTypographyPreview, ReaderTypographyPreviewConfig } from './ReaderTypographyPreview';
-import { ReaderV2DocumentParser } from '../../core/reader/ReaderV2Document';
+import { ReaderV2CommentDisplay, ReaderV2DocumentParser } from '../../core/reader/ReaderV2Document';
+import { ReaderCommentLine, ReaderCommentLineSpec } from '../../core/reader/ReaderCommentLine';
+import { ReaderTextRuling } from '../../core/reader/ReaderTextRuling';
+import { ReaderCommentCardSettings } from '../../utils/ReaderCommentCardSettings';
 import { ReaderV2BubbleFrame, ReaderV2Color, ReaderV2SpanStyleRange } from '../../core/reader/ReaderV2Style';
 import { ReaderRegexRuleHits, ReaderRuleMatchSpec } from '../../core/reader/ReaderRegexRuleHits';
 import { ReaderCommentBubbleStyles } from '../../core/reader/ReaderCommentBubble';
@@ -31,6 +34,9 @@ const SETTINGS_PREVIEW_PARAGRAPHS: string[] = [
   '屋外的风又起了。故事还长，而这不过是第一章。'
 ];
 
+/** 段评画线预览用的各段条数：热门、较多、全部三档画出来的段落各不相同。 */
+const SETTINGS_PREVIEW_LINE_COUNTS: number[] = [6, 2, 31, 3, 12, 1, 4];
+
 /** 全尺寸阅读底层；悬浮设置的显隐和滚动都不改变正文视口。 */
 @Component
 export struct ReaderSettingsPreview {
@@ -45,6 +51,8 @@ export struct ReaderSettingsPreview {
   @StorageProp('appDarkMode') appDarkMode: boolean = false;
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
+  @StorageProp('readerCommentCard') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
+  @StorageProp('readerCommentLine') readerCommentLine: string = ReaderCommentLine.DEFAULT;
   @State previewWidth: number = 0;
   @State previewHeight: number = 0;
   @Prop @Watch('onPreviewPageChanged') previewPageIndex: number = 0;
@@ -225,12 +233,26 @@ export struct ReaderSettingsPreview {
     config.viewportHeightVp = Math.max(1, this.previewHeight);
     config.paginated = true;
     config.pageIndex = title.singlePage ? pageIndex : 0;
+    const lined = ReaderCommentCardSettings.entry(this.readerCommentCard) === ReaderCommentCardSettings.ENTRY_LINE;
     const indent = '　'.repeat(this.settings.paragraphIndent);
     const body = SETTINGS_PREVIEW_PARAGRAPHS.map((paragraph: string, index: number): string =>
-      indent + paragraph + ReaderActionMarker.create(index % 2 === 0 ? '12' : '3',
-        'preview:paragraph', '段评示例')).join('\n');
+      indent + paragraph + ReaderActionMarker.create(lined ? `${SETTINGS_PREVIEW_LINE_COUNTS[index] ?? 1}` :
+        (index % 2 === 0 ? '12' : '3'), 'preview:paragraph', '段评示例')).join('\n');
+    const comments = new ReaderV2CommentDisplay();
+    comments.lines = lined;
     config.document = ReaderV2DocumentParser.parse(SETTINGS_PREVIEW_TITLE + '\n' + body,
-      0, SETTINGS_PREVIEW_TITLE, [], title);
+      0, SETTINGS_PREVIEW_TITLE, [], title, comments);
+    if (lined) {
+      const line = ReaderCommentLine.decode(this.readerCommentLine);
+      const spec = new ReaderCommentLineSpec();
+      spec.style = line.style;
+      spec.unitPx = ui.vp2px(1);
+      spec.color = line.color === 'accent' ?
+        ReaderTextRuling.applyOpacity(ReaderV2Color.parse(ThemeRuntime.accentColor(this.appDarkMode), input.textColor), 90) :
+        ReaderTextRuling.applyOpacity(input.textColor, 58);
+      config.commentLine = spec;
+      config.commentLineThreshold = ReaderCommentLine.threshold(line.tier, SETTINGS_PREVIEW_LINE_COUNTS);
+    }
     const titlePlan = ReaderTitleEmphasis.plan(title.emphasis, ThemeRuntime.titleEmphasisTokens(this.appDarkMode),
       this.emphasisContext());
     if (titlePlan) {

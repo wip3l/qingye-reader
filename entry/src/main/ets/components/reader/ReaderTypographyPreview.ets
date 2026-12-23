@@ -4,13 +4,18 @@ import { ReaderV2LayoutInput, ReaderV2LayoutSnapshot } from '../../core/reader/R
 import { ReaderV2Paginator } from '../../core/reader/ReaderV2Paginator';
 import { ReaderV2PageFrameNode } from '../../core/reader/ReaderV2RenderNode';
 import { ReaderV2SpanStyleRange } from '../../core/reader/ReaderV2Style';
-import { ReaderV2PageLayout, ReaderV2RegexBubbleSegment } from '../../core/reader/ReaderV2PageLayout';
+import { ReaderV2CommentLineMark, ReaderV2PageLayout,
+  ReaderV2RegexBubbleSegment } from '../../core/reader/ReaderV2PageLayout';
+import { ReaderCommentLine, ReaderCommentLineSpec } from '../../core/reader/ReaderCommentLine';
 import { ReaderV2RegexBubbleCapImages } from './ReaderV2RegexBubbleCaps';
 
 export class ReaderTypographyPreviewConfig {
   input: ReaderV2LayoutInput = new ReaderV2LayoutInput();
   document: ReaderV2Document = new ReaderV2Document();
   styles: ReaderV2SpanStyleRange[] = [];
+  /** 段评画线的外观，null 不画；commentLineThreshold 是要达到的条数。 */
+  commentLine: ReaderCommentLineSpec | null = null;
+  commentLineThreshold: number = 0;
   fontSizeVp: number = 20;
   viewportHeightVp: number = 720;
   /** Full-screen settings use a real first page; font samples remain continuous. */
@@ -55,12 +60,29 @@ class ReaderTypographyPreviewNode extends ReaderV2PageFrameNode {
     } else {
       layout = ReaderV2Paginator.layoutContinuous(this.config.document, snapshot, this.config.styles);
     }
+    if (layout && this.config.commentLine) {
+      layout.commentLineSpec = this.config.commentLine;
+      layout.commentLines = this.commentLineMarks();
+    }
     this.update(layout ?? null, -1, -1, -1, -1);
     const contentHeight = this.config.paginated ? input.viewportHeightPx :
       (layout ? layout.contentBottomPx + input.marginBottomPx : 0);
     const measuredHeight = Math.max(constraint.minSize.height, Math.min(constraint.maxSize.height, contentHeight));
     this.setMeasuredSize({ width: input.viewportWidthPx, height: measuredHeight });
     this.onLayoutReady(layout, this.context.px2vp(measuredHeight));
+  }
+
+  private commentLineMarks(): ReaderV2CommentLineMark[] {
+    const marks: ReaderV2CommentLineMark[] = [];
+    for (const range of this.config.document.commentLines) {
+      if (!ReaderCommentLine.visible(range.count, this.config.commentLineThreshold)) continue;
+      const mark = new ReaderV2CommentLineMark();
+      mark.displayStart = range.displayStart;
+      mark.displayEnd = range.displayEnd;
+      mark.pieces = [range.displayStart, range.displayEnd];
+      marks.push(mark);
+    }
+    return marks;
   }
 }
 

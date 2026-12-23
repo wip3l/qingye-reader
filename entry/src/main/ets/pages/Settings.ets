@@ -53,6 +53,7 @@ import { CloudFontMenu } from '../account/CloudFontMenu';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderPageTurnSound } from '../utils/ReaderPageTurnSound';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
+import { ReaderCommentLine } from '../core/reader/ReaderCommentLine';
 import { DeviceLayoutService } from '../account/DeviceLayoutService';
 import { ReaderTypographyThemes, TypographyThemeOption } from '../utils/ReaderTypographyThemes';
 import { PlatformInfo } from '../platform/PlatformInfo';
@@ -161,6 +162,7 @@ struct SettingsPage {
   @StorageProp('ttsSpeed') ttsSpeed: number = 1;
   @StorageLink('readerLongPressSelectText') readerLongPressSelectText: boolean = true;
   @StorageLink('readerCommentCard') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
+  @StorageProp('readerCommentLine') readerCommentLine: string = ReaderCommentLine.DEFAULT;
   @StorageProp('readerCommentCardFont') readerCommentCardFont: string = '';
   /** 评论面板高度；拖动滑块时只改本地值，松手才保存。 */
   @StorageProp('readerCommentPanelHeight') readerCommentPanelHeight: number = ReaderCommentCardSettings.PANEL_DEFAULT;
@@ -814,30 +816,36 @@ struct SettingsPage {
     if (this.webParseEnabled) {
       this.sectionTitle('段评')
       Column() {
-        SettingSwitchRow({
-          title: '段评气泡',
-          description: '段落末尾的评论数气泡；关闭后热评卡片仍可点开',
-          isOn: ReaderCommentCardSettings.bubbles(this.readerCommentCard),
-          onChange: (checked: boolean): void => {
-            this.setReaderCommentCard(-1, -1, -1, checked ? 1 : 0, -1);
-          }
-        })
-        this.selectItem('热评卡片', '段评热评显示在段落下方；关闭后热评只算作段评气泡',
+        this.selectItem('段评样式', '段落评论的入口：段末的条数气泡，或在文字下画线；不显示时热评卡片仍可点开',
+          this.commentCardOptions(ReaderCommentCardSettings.ENTRY_LABELS),
+          Math.max(0, ReaderCommentCardSettings.ENTRY_MODES.indexOf(
+            ReaderCommentCardSettings.entry(this.readerCommentCard))), (index: number) => {
+            this.setReaderCommentEntry(ReaderCommentCardSettings.ENTRY_MODES[index] ?? ReaderCommentCardSettings.ENTRY_BUBBLE);
+          }, 'settings_comment_entry_select')
+        if (ReaderCommentCardSettings.entry(this.readerCommentCard) === ReaderCommentCardSettings.ENTRY_LINE) {
+          this.selectItem('画哪些段', '热门是每章评论最多的约四分之一；较多是 5 条以上',
+            this.commentCardOptions(ReaderCommentLine.TIER_LABELS),
+            Math.max(0, ReaderCommentLine.TIERS.indexOf(ReaderCommentLine.decode(this.readerCommentLine).tier)),
+            (index: number) => {
+              this.setReaderCommentLineTier(ReaderCommentLine.TIERS[index] ?? 'hot');
+            }, 'settings_comment_line_tier_select')
+        }
+        this.selectItem('热评卡片', '段评热评显示在段落下方；关闭后热评只算作段评入口',
           this.commentCardOptions(ReaderCommentCardSettings.STYLE_LABELS),
           ReaderCommentCardSettings.style(this.readerCommentCard), (index: number) => {
-            this.setReaderCommentCard(index, -1, -1, -1, -1);
+            this.setReaderCommentCard(index, -1, -1, -1);
           }, 'settings_comment_card_style_select')
         if (ReaderCommentCardSettings.style(this.readerCommentCard) !== ReaderCommentCardSettings.STYLE_OFF) {
           this.selectItem('每页最多', '只限段评热评，书源自带的热评卡总会显示',
             this.commentCardOptions(ReaderCommentCardSettings.MAX_LABELS),
             Math.max(0, ReaderCommentCardSettings.MAX_VALUES.indexOf(
               ReaderCommentCardSettings.maxPerPage(this.readerCommentCard))), (index: number) => {
-              this.setReaderCommentCard(-1, ReaderCommentCardSettings.MAX_VALUES[index] ?? -1, -1, -1, -1);
+              this.setReaderCommentCard(-1, ReaderCommentCardSettings.MAX_VALUES[index] ?? -1, -1, -1);
             }, 'settings_comment_card_max_select')
           this.selectItem('卡片行数', '热评超出时末尾显示省略号',
             this.commentCardOptions(ReaderCommentCardSettings.LINE_LABELS),
             ReaderCommentCardSettings.lines(this.readerCommentCard) - 1, (index: number) => {
-              this.setReaderCommentCard(-1, -1, index + 1, -1, -1);
+              this.setReaderCommentCard(-1, -1, index + 1, -1);
             }, 'settings_comment_card_lines_select')
         }
         if (ReaderCommentCardSettings.style(this.readerCommentCard) !== ReaderCommentCardSettings.STYLE_OFF ||
@@ -848,7 +856,7 @@ struct SettingsPage {
         this.selectItem('本章说', '章末的本章评论入口；选卡片时显示为整宽卡片',
           this.commentCardOptions(ReaderCommentCardSettings.CHAPTER_LABELS),
           ReaderCommentCardSettings.chapter(this.readerCommentCard), (index: number) => {
-            this.setReaderCommentCard(-1, -1, -1, -1, index);
+            this.setReaderCommentCard(-1, -1, -1, index);
           }, 'settings_comment_chapter_select')
         this.commentPanelHeightItem()
       }
@@ -2525,15 +2533,27 @@ struct SettingsPage {
   }
 
   /** 传 -1 的项保持不变。 */
-  setReaderCommentCard(style: number, maxPerPage: number, lines: number, bubbles: number, chapter: number): void {
-    const current = this.readerCommentCard;
-    const next = ReaderCommentCardSettings.encode(
-      style >= 0 ? style : ReaderCommentCardSettings.style(current),
-      maxPerPage >= 0 ? maxPerPage : ReaderCommentCardSettings.maxPerPage(current),
-      lines >= 0 ? lines : ReaderCommentCardSettings.lines(current),
-      bubbles >= 0 ? bubbles === 1 : ReaderCommentCardSettings.bubbles(current),
-      chapter >= 0 ? chapter : ReaderCommentCardSettings.chapter(current));
-    if (next === ReaderCommentCardSettings.normalize(current)) return;
+  setReaderCommentCard(style: number, maxPerPage: number, lines: number, chapter: number): void {
+    this.saveReaderCommentCard(ReaderCommentCardSettings.withCard(this.readerCommentCard, style, maxPerPage, lines,
+      chapter));
+  }
+
+  /** 段评用气泡、画线还是不显示。 */
+  setReaderCommentEntry(entry: number): void {
+    if (ReaderCommentCardSettings.entry(this.readerCommentCard) === entry) return;
+    this.saveReaderCommentCard(ReaderCommentCardSettings.withEntry(this.readerCommentCard, entry));
+  }
+
+  setReaderCommentLineTier(tier: string): void {
+    const settings = ReaderCommentLine.decode(this.readerCommentLine);
+    ReaderCommentCardSettings.saveLine(getContext(this), ReaderCommentLine.encode(tier, settings.style, settings.color))
+      .catch((error: Error) => {
+        console.warn('保存段评画线设置失败:', error);
+      });
+  }
+
+  saveReaderCommentCard(next: string): void {
+    if (next === ReaderCommentCardSettings.normalize(this.readerCommentCard)) return;
     ReaderCommentCardSettings.save(getContext(this), next).catch((error: Error) => {
       console.warn('保存段评显示设置失败:', error);
     });

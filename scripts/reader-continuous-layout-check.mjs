@@ -51,6 +51,7 @@ function fixture() {
     readerContinuousV2Sources: new Map(), readerContinuousV2Controllers: new Map(), readerPageVisible: true,
     readerAnnotations: [], readerAnnotationVersion: 0, readerAnnotationShowNoteDot: false,
     readerTextRulingSpec: () => null,
+    readerCommentLineSpec: () => null,
     sourceText: 'chapter', usesReaderContinuousV2: () => true,
     readerContinuousChapterOf: n => n < 0 ? 0 : n, readerContinuousV2ChunkText: (_index, text) => text,
     readerContinuousV2ChunkStart: index => index * 1800, readerContinuousSourceOf() { return this.sourceText; },

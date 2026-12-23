@@ -45,7 +45,7 @@ export class ReaderMenuSlot {
       hold: '开始并直接调速度', limit: '' },
     { id: ReaderMenuSlot.RULER, name: '阅读尺', group: '听读', tap: '显示或隐藏阅读尺', hold: '打开阅读尺设置',
       limit: '漫画里用不了' },
-    { id: ReaderMenuSlot.COMMENTS, name: '段评', group: '听读', tap: '显示或隐藏段评气泡', hold: '打开段评气泡大小设置',
+    { id: ReaderMenuSlot.COMMENTS, name: '段评', group: '听读', tap: '显示或隐藏段评', hold: '换成小气泡或画线',
       limit: '漫画里用不了' },
     { id: ReaderMenuSlot.BOOKMARK, name: '书签', group: '工具', tap: '给当前页加书签，已加过就删掉', hold: '打开书签列表',
       limit: '漫画里用不了' },

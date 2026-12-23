@@ -158,6 +158,7 @@ import {
 } from '../core/reader/ReaderV2LayoutSnapshot';
 import {
   ReaderV2AnnotationMark,
+  ReaderV2CommentLineMark,
   ReaderV2PageDecoration,
   ReaderV2PageFragment,
   ReaderV2PageLayout,
@@ -165,6 +166,8 @@ import {
   ReaderV2RegexBubbleSegment
 } from '../core/reader/ReaderV2PageLayout';
 import { ReaderV2AnnotationPainter } from '../core/reader/ReaderV2AnnotationPainter';
+import { ReaderCommentFocusRect, ReaderV2CommentLinePainter } from '../core/reader/ReaderV2CommentLinePainter';
+import { ReaderCommentLine, ReaderCommentLineSettings, ReaderCommentLineSpec } from '../core/reader/ReaderCommentLine';
 import { BookAnnotation, BookAnnotationAnchor, BookAnnotationRange,
   BookAnnotationStyles } from '../model/reader/BookAnnotation';
 import { ReaderAnnotationSettings, ReaderAnnotationSettingsStore } from '../utils/ReaderAnnotationSettingsStore';
@@ -445,6 +448,13 @@ class ReaderPagedSourceMemo {
   source: string = '';
 }
 
+/** 一章段评画线的条数界线，源文本或档位变了重新算。 */
+class ReaderCommentLineChapter {
+  source: string = '';
+  tier: string = '';
+  threshold: number = 0;
+}
+
 class ReaderAnnotationChapterRanges {
   source: string = '';
   version: number = -1;
@@ -625,7 +635,7 @@ struct ReadBookPage {
   private readerBodyTocPending: BodyTocState | null = null;
   private readerBodyTocPendingTimerId: number = -1;
   private readerBodyTocHeadOffsetCache: Map<string, number[]> = new Map<string, number[]>();
-  @State @Watch('restoreReaderKeyboardFocus') showReaderCommentPanel: boolean = false;
+  @State @Watch('onReaderCommentPanelVisibleChanged') showReaderCommentPanel: boolean = false;
   @State readerCommentPanelTitle: string = '段评';
   @State readerCommentPanelUrl: string = '';
   @State readerCommentPanelProgress: number = 0;
@@ -646,6 +656,9 @@ struct ReadBookPage {
   @State @Watch('restoreReaderKeyboardFocus') showToc: boolean = false;
   @State bookmarks: Bookmark[] = [];
   @State showBookmarkActionMenu: boolean = false;
+  @State showReaderCommentStyleMenu: boolean = false;
+  @State readerCommentStyleMenuX: number = 0;
+  @State readerCommentStyleMenuY: number = 0;
   /** EPUB 注释：短的在点击处弹出，长的（或带图）改用半模态。 */
   @State showReaderNotePopup: boolean = false;
   @State showReaderNoteSheet: boolean = false;
@@ -1339,6 +1352,16 @@ struct ReadBookPage {
   private readerTextRulingVersion: number = 0;
   private readerTextRulingSpecKey: string = '';
   private readerTextRulingSpecValue: ReaderTextRulingSpec | null = null;
+  // 段评画线：同样随划线填进页对象，版本并在 readerAnnotationStamp 里。段评样式每次取页都要看，按原串记住。
+  private readerCommentEntryRaw: string = '';
+  private readerCommentEntry: number = ReaderCommentCardSettings.ENTRY_BUBBLE;
+  private readerCommentLineSpecKey: string = '';
+  private readerCommentLineSpecValue: ReaderCommentLineSpec | null = null;
+  private readerCommentLineChapters: Map<number, ReaderCommentLineChapter> = new Map<number, ReaderCommentLineChapter>();
+  // 点开评论的那段文字铺一层浅底，评论面板收起后淡去。
+  private readerCommentFocusMarker: string = '';
+  private readerCommentFocusTimerId: number = -1;
+  @State readerCommentFocusVersion: number = 0;
   private readerAnnotationActive: BookAnnotation | null = null;
   @State private readerAnnotationMode: string = '';
   @State private readerAnnotationColor: string = BookAnnotationStyles.DEFAULT_COLOR;
@@ -1452,6 +1475,8 @@ struct ReadBookPage {
   @StorageLink('readerMarginBottom') @Watch('onReadLayoutChanged') readerMarginBottom: number = 18;
   @StorageLink('readerCommentBubbleSize') @Watch('onReadLayoutChanged') readerCommentBubbleSize: number = ReaderCommentBubbleSize.DEFAULT;
   @StorageLink('readerCommentCard') @Watch('onReadLayoutChanged') readerCommentCard: string = ReaderCommentCardSettings.DEFAULT;
+  /** 段评画线的外观（见 ReaderCommentCardSettings.LINE_KEY），改动只重画正文。 */
+  @StorageLink('readerCommentLine') @Watch('onReaderCommentLineChanged') readerCommentLine: string = ReaderCommentLine.DEFAULT;
   /** 热评卡片字体：空串没选过、system、body，或已上传字体的字体名（见 ReaderCommentCardSettings.FONT_KEY）。 */
   @StorageProp('readerCommentCardFont') @Watch('onReaderCommentCardFontChanged') readerCommentCardFont: string = '';
   /** 热评卡片字号，占正文字号的百分比（见 ReaderCommentCardSettings.SIZE_KEY）。 */
@@ -2089,6 +2114,10 @@ struct ReadBookPage {
       this.closeBookmarkActionMenu();
       return true;
     }
+    if (this.showReaderCommentStyleMenu) {
+      this.showReaderCommentStyleMenu = false;
+      return true;
+    }
     if (this.showChangeSourceDialog) {
       this.showChangeSourceDialog = false;
       return true;
@@ -2180,6 +2209,7 @@ struct ReadBookPage {
 
   aboutToDisappear() {
     this.dropPendingReaderBodyToc();
+    this.cancelReaderCommentFocusTimer();
     this.clearLocalRebuildProgress();
     this.closeBookOrbitCapsule(false);
     this.ttsMotionCtl.dispose();
@@ -5306,6 +5336,10 @@ struct ReadBookPage {
             ForEach(this.currentReaderV2SearchOverlayKeys(this.readerSearchPaintVersion), (_searchKey: string) => {
               this.readerCurrentV2SearchOverlay(this.readerSearchPaintVersion)
             }, (searchKey: string) => searchKey)
+            // 点开评论的那段文字：与上面两层一样放在正文宿主外面，收起评论后自己淡出。
+            ForEach(this.currentReaderV2CommentFocusKeys(this.readerCommentFocusVersion), (_commentKey: string) => {
+              this.readerCurrentV2CommentFocus(this.readerCommentFocusVersion)
+            }, (commentKey: string) => commentKey)
             // Native Text supplies selection handles and the system menu, but its line boxes do not exactly match
             // the Paragraph glyph boxes used to paint正文. Paint the range from Paragraph geometry so text stays
             // vertically centered in the blue selection in every page-turn mode.
@@ -5570,6 +5604,18 @@ struct ReadBookPage {
         }, Placement.BottomLeft, this.appDarkMode, this.accentColor(), () => {
           if (this.showBookmarkActionMenu) this.closeBookmarkActionMenu();
         }))
+
+      Column()
+        .width(1)
+        .height(1)
+        .position({ x: this.readerCommentStyleMenuX, y: this.readerCommentStyleMenuY })
+        .hitTestBehavior(HitTestMode.None)
+        .bindPopup(this.showReaderCommentStyleMenu, ImmersiveMaterialRuntime.popupMenuOptions(this.immersiveLightLevel,
+          (): void => {
+            this.readerCommentStyleMenu()
+          }, Placement.Top, this.appDarkMode, this.accentColor(), () => {
+            this.showReaderCommentStyleMenu = false;
+          }))
 
       Column()
         .width(1)
@@ -6345,7 +6391,8 @@ struct ReadBookPage {
     switch (this.readerMenuSlotEffectiveAction()) {
       case ReaderMenuSlot.EYE_CARE: return this.readerEyeCareOn;
       case ReaderMenuSlot.RULER: return this.readerRulerOn;
-      case ReaderMenuSlot.COMMENTS: return ReaderCommentCardSettings.bubbles(this.readerCommentCard);
+      case ReaderMenuSlot.COMMENTS:
+        return ReaderCommentCardSettings.entry(this.readerCommentCard) !== ReaderCommentCardSettings.ENTRY_OFF;
       case ReaderMenuSlot.AUTO_SCROLL: return this.readerAutoScrollActive;
       case ReaderMenuSlot.TEXT_CONVERT: return this.readerTextConvert;
       case ReaderMenuSlot.REPLACE_RULES: return this.readerReplaceBookOn;
@@ -6410,8 +6457,9 @@ struct ReadBookPage {
         this.readerQuickSettingsPage = 0;
         return;
       case ReaderMenuSlot.COMMENTS:
-        this.openTypographySettingsPanel();
-        this.readerTypographySettingsPage = 0;
+        this.readerCommentStyleMenuX = originX >= 0 ? originX : Math.max(1, this.pageViewWidth) * 0.875;
+        this.readerCommentStyleMenuY = (originY >= 0 ? originY : Math.max(1, this.pageViewHeight) - 48) - 28;
+        this.showReaderCommentStyleMenu = true;
         return;
       case ReaderMenuSlot.BOOKMARK:
         this.openReaderTocPanelTab(1);
@@ -6423,6 +6471,46 @@ struct ReadBookPage {
         // 没有第二件事的按钮长按也照点按执行。
         this.runReaderMenuSlotTap(action, originX, originY);
     }
+  }
+
+  saveReaderCommentCard(value: string): void {
+    ReaderCommentCardSettings.save(getContext(this), value).catch((error: Error) => {
+      console.warn('保存段评显示设置失败:', error);
+    });
+  }
+
+  /** 气泡与画线互换会重新排版，停在读到的地方；选的就是现在这种时不动。 */
+  setReaderCommentEntry(entry: number): void {
+    if (ReaderCommentCardSettings.entry(this.readerCommentCard) === entry) return;
+    this.saveReaderCommentCard(ReaderCommentCardSettings.withEntry(this.readerCommentCard, entry));
+  }
+
+  /** 第四格“段评”长按弹出的菜单。 */
+  @Builder
+  readerCommentStyleMenu() {
+    Column() {
+      this.readerCommentStyleMenuItem($r('sys.symbol.ellipsis_bubble'), '小气泡', ReaderCommentCardSettings.ENTRY_BUBBLE)
+      this.readerCommentStyleMenuItem($r('sys.symbol.underline'), '画线', ReaderCommentCardSettings.ENTRY_LINE)
+      Divider()
+        .strokeWidth(0.5)
+        .color(ThemeRuntime.dividerColor(this.appDarkMode))
+        .padding({ left: 12, right: 12 })
+      PopupMenuAction($r('sys.symbol.textformat'), '段评外观…', ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+        this.showReaderCommentStyleMenu = false;
+        this.openTypographySettingsPanel();
+        this.readerTypographySettingsPage = 0;
+      })
+    }
+    .width(180)
+    .padding(ImmersiveMaterialRuntime.POPUP_MENU_PADDING)
+  }
+
+  @Builder
+  readerCommentStyleMenuItem(icon: Resource, label: string, entry: number) {
+    PopupMenuAction(icon, label, ThemeRuntime.primaryTextColor(this.appDarkMode), () => {
+      this.showReaderCommentStyleMenu = false;
+      this.setReaderCommentEntry(entry);
+    }, true, ReaderCommentCardSettings.entry(this.readerCommentCard) === entry ? '✓' : '', this.accentColor())
   }
 
   runReaderMenuSlotTap(action: string, originX: number, originY: number): void {
@@ -6456,15 +6544,11 @@ struct ReadBookPage {
         return;
       }
       case ReaderMenuSlot.COMMENTS: {
-        const current = this.readerCommentCard;
-        const show = !ReaderCommentCardSettings.bubbles(current);
-        const next = ReaderCommentCardSettings.encode(ReaderCommentCardSettings.style(current),
-          ReaderCommentCardSettings.maxPerPage(current), ReaderCommentCardSettings.lines(current), show,
-          ReaderCommentCardSettings.chapter(current));
-        ReaderCommentCardSettings.save(getContext(this), next).catch((error: Error) => {
-          console.warn('保存段评显示设置失败:', error);
-        });
-        HdsFeedback.showToast(show ? '已显示段评气泡' : '已隐藏段评气泡');
+        const next = ReaderCommentCardSettings.toggleEntry(this.readerCommentCard);
+        this.saveReaderCommentCard(next);
+        const entry = ReaderCommentCardSettings.entry(next);
+        HdsFeedback.showToast(entry === ReaderCommentCardSettings.ENTRY_LINE ? '已显示段评画线' :
+          (entry === ReaderCommentCardSettings.ENTRY_BUBBLE ? '已显示段评气泡' : '已隐藏段评'));
         return;
       }
       case ReaderMenuSlot.BOOKMARK:
@@ -8256,6 +8340,78 @@ struct ReadBookPage {
     .width(px2vp(rect.widthPx))
     .height(px2vp(rect.heightPx))
     .backgroundColor(this.readerSearchHighlightColor())
+    .position({ x: px2vp(rect.leftPx), y: px2vp(rect.topPx) })
+    .zIndex(1)
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  currentReaderV2CommentFocusKeys(version: number): string[] {
+    if (!this.readerCommentFocusMarker || !this.shouldUseReaderLayoutV2(this.pagedContentText)) return [];
+    return [`reader_v2_comment_focus_${this.currentChapterIndex}_${this.currentPageIndex}_${version}`];
+  }
+
+  readerV2CommentFocusRects(page: ReaderV2PageLayout | null): ReaderCommentFocusRect[] {
+    const result: ReaderCommentFocusRect[] = [];
+    if (!page || !this.readerCommentFocusMarker) return result;
+    for (const line of page.commentLines) {
+      if (line.marker !== this.readerCommentFocusMarker) continue;
+      result.push(...ReaderV2CommentLinePainter.focusRects(page, line, this.toMeasurePx(3)));
+    }
+    return result;
+  }
+
+  /** 淡出等评论面板落下去再开始，否则全程被面板挡着看不到。 */
+  readerCommentFocusTransition(): TransitionEffect {
+    return TransitionEffect.asymmetric(TransitionEffect.OPACITY.animation({ duration: 120 }),
+      TransitionEffect.OPACITY.animation({ duration: 320, delay: 360, curve: Curve.EaseOut }));
+  }
+
+  @Builder
+  readerCurrentV2CommentFocus(version: number) {
+    Row() {
+      this.readerCurrentV2CommentFocusPage(this.currentPageIndex, version)
+      if (this.isLandscapeDoublePageActive()) {
+        Blank()
+          .width(READER_DOUBLE_PAGE_DIVIDER_WIDTH)
+          .height('100%')
+        this.readerCurrentV2CommentFocusPage(this.currentPageIndex + 1, version)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ top: this.getReaderPageContentTopPadding() })
+    .translate({ x: this.getCurrentPageTurnX(), y: this.getCurrentPageTurnY() + this.bookmarkPullOffsetY })
+    .hitTestBehavior(HitTestMode.None)
+    .transition(this.readerCommentFocusTransition())
+  }
+
+  @Builder
+  readerCurrentV2CommentFocusPage(pageIndex: number, _version: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(this.readerV2CommentFocusRects(
+        this.readerV2Page(this.currentChapterIndex, pageIndex, this.pagedContentText)), (rect: ReaderCommentFocusRect) => {
+        this.readerV2CommentFocusRect(rect)
+      }, (rect: ReaderCommentFocusRect) => rect.key)
+    }
+    .width(this.isLandscapeDoublePageActive() ? this.getReaderPageColumnWidth() : '100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+  }
+
+  @Builder
+  readerV2CommentFocusRect(rect: ReaderCommentFocusRect) {
+    Row() {
+    }
+    .width(px2vp(rect.widthPx))
+    .height(px2vp(rect.heightPx))
+    .borderRadius({
+      topLeft: rect.topLeft ? 4 : 0,
+      topRight: rect.topRight ? 4 : 0,
+      bottomLeft: rect.bottomLeft ? 4 : 0,
+      bottomRight: rect.bottomRight ? 4 : 0
+    })
+    .backgroundColor(this.accentColor())
+    .opacity(this.isReaderThemeDark() ? 0.24 : 0.14)
     .position({ x: px2vp(rect.leftPx), y: px2vp(rect.topPx) })
     .zIndex(1)
     .hitTestBehavior(HitTestMode.None)
@@ -15138,7 +15294,8 @@ struct ReadBookPage {
 
   readerKeyboardHasOverlay(): boolean {
     return this.showMenu || this.shouldPauseReaderAutoScrollForPanel() || this.showReaderActionMenu ||
-      this.showBookmarkActionMenu || this.showTtsVoiceDropdown || this.eyeTurnState.showCalibration ||
+      this.showBookmarkActionMenu || this.showReaderCommentStyleMenu || this.showTtsVoiceDropdown ||
+      this.eyeTurnState.showCalibration ||
       this.showReaderContentSearch || !!this.readerImageViewer || this.keyboardDialogSession.isOpen() ||
       this.hasReaderTextSelection() || !!this.readerAnnotationMode;
   }
@@ -15162,6 +15319,12 @@ struct ReadBookPage {
       this.releaseTtsPanelPrebuild();
     }
     this.applyReaderNavIndicator();
+    this.restoreReaderKeyboardFocus();
+  }
+
+  /** 弹层的 onDisappear 在返回键收起时不一定回调，铺底的清除放在这里：不管怎么关的都会走到。 */
+  onReaderCommentPanelVisibleChanged(): void {
+    if (!this.showReaderCommentPanel) this.clearReaderCommentFocus();
     this.restoreReaderKeyboardFocus();
   }
 
@@ -17598,8 +17761,66 @@ struct ReadBookPage {
     this.readerTextRulingGroup()
 
     ReaderSettingGroup({ title: '段评', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
-      this.readerTypographyField(ReaderTypographyField.COMMENT_BUBBLE_SIZE, false, false, '正文里段评气泡的大小')
+      ReaderSettingSegmentRow({
+        title: '样式',
+        labels: ReaderCommentCardSettings.ENTRY_LABELS,
+        selected: Math.max(0, ReaderCommentCardSettings.ENTRY_MODES.indexOf(
+          ReaderCommentCardSettings.entry(this.readerCommentCard))),
+        dark: this.isReaderThemeDark(),
+        textColor: this.readerPanelTextColor(),
+        subTextColor: this.readerPanelSubTextColor(),
+        onSelect: (index: number): void => this.setReaderCommentEntry(
+          ReaderCommentCardSettings.ENTRY_MODES[index] ?? ReaderCommentCardSettings.ENTRY_BUBBLE)
+      })
+      if (ReaderCommentCardSettings.entry(this.readerCommentCard) === ReaderCommentCardSettings.ENTRY_BUBBLE) {
+        this.readerTypographyField(ReaderTypographyField.COMMENT_BUBBLE_SIZE, false, false, '正文里段评气泡的大小')
+      } else if (ReaderCommentCardSettings.entry(this.readerCommentCard) === ReaderCommentCardSettings.ENTRY_LINE) {
+        this.readerCommentLineRows()
+      }
     }
+  }
+
+  /** 段评画线的外观。改动只重画正文，不重新分页。 */
+  @Builder
+  readerCommentLineRows() {
+    ReaderSettingSegmentRow({
+      title: '画哪些段',
+      labels: ReaderCommentLine.TIER_LABELS,
+      selected: Math.max(0, ReaderCommentLine.TIERS.indexOf(ReaderCommentLine.decode(this.readerCommentLine).tier)),
+      dark: this.isReaderThemeDark(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      onSelect: (index: number): void => this.updateReaderCommentLine((settings: ReaderCommentLineSettings): void => {
+        settings.tier = ReaderCommentLine.TIERS[index] ?? 'hot';
+      })
+    })
+    ReaderSettingSegmentRow({
+      title: '线条',
+      labels: ReaderCommentLine.STYLE_LABELS,
+      selected: Math.max(0, ReaderCommentLine.STYLES.indexOf(ReaderCommentLine.decode(this.readerCommentLine).style)),
+      dark: this.isReaderThemeDark(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      onSelect: (index: number): void => this.updateReaderCommentLine((settings: ReaderCommentLineSettings): void => {
+        settings.style = ReaderCommentLine.STYLES[index] ?? 'dotted';
+      })
+    })
+    ReaderSettingSegmentRow({
+      title: '颜色',
+      labels: ReaderCommentLine.COLOR_LABELS,
+      selected: Math.max(0, ReaderCommentLine.COLORS.indexOf(ReaderCommentLine.decode(this.readerCommentLine).color)),
+      dark: this.isReaderThemeDark(),
+      textColor: this.readerPanelTextColor(),
+      subTextColor: this.readerPanelSubTextColor(),
+      onSelect: (index: number): void => this.updateReaderCommentLine((settings: ReaderCommentLineSettings): void => {
+        settings.color = ReaderCommentLine.COLORS[index] ?? 'text';
+      })
+    })
+    Text(this.readerCommentLineOnRuledPage() ? '点画线的字打开评论。整页开着“文字划线”，段评的线改用强调色，免得分不清' :
+      '点画线的字打开评论；点按会翻页的左右两侧照常翻页')
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(this.readerPanelSubTextColor())
+      .width('100%')
   }
 
   /** 阅读方式 › 阅读尺。只存本机、所有书共用（ReaderReadingRuler）。 */
@@ -23300,6 +23521,7 @@ ${leading}` : leading;
       return;
     }
     const source = this.currentReaderSource();
+    this.focusReaderCommentLine(marker);
     if (action && source) {
       action.url = ReaderInteractionProviderRegistry.expandAction(source, action.url);
     }
@@ -23322,6 +23544,7 @@ ${leading}` : leading;
       return;
     }
     if (!action || !/^https?:\/\//i.test(action.url)) {
+      this.clearReaderCommentFocus();
       HdsFeedback.showToast('书源操作地址无效');
       return;
     }
@@ -23410,6 +23633,7 @@ ${leading}` : leading;
     }
     const runtime = BookSourceStageWebRuntime.get();
     if (!await runtime.waitUntilAvailable(8000)) {
+      this.clearReaderCommentFocus();
       HdsFeedback.showToast('书源脚本运行环境未就绪');
       return;
     }
@@ -23433,6 +23657,7 @@ ${leading}` : leading;
       const result = await runtime.execute(request);
       const target = (result.requestedUrl || '').trim();
       if (!/^https?:\/\//i.test(target)) {
+        this.clearReaderCommentFocus();
         HdsFeedback.showToast('书源操作未返回有效地址');
         this.readerSourceActionOpenedAt = 0;
         return;
@@ -23442,6 +23667,7 @@ ${leading}` : leading;
         result.requestedHtml || '');
     } catch (error) {
       this.readerSourceActionOpenedAt = 0;
+      this.clearReaderCommentFocus();
       const message = error instanceof Error ? error.message : String(error || '');
       // Content cached by an older app version can carry markers whose embedded script was
       // truncated by the old extraction regex. The runtime then fails at parse time; point the
@@ -23650,6 +23876,7 @@ ${leading}` : leading;
   }
 
   resetReaderCommentPanelState(): void {
+    this.clearReaderCommentFocus();
     this.readerInlinePageSerial++;
     this.readerInlinePageMode = false;
     this.readerInlinePage = new NativeCommentPage();
@@ -24374,7 +24601,9 @@ ${leading}` : leading;
   /** 段评气泡、热评卡片、本章说哪些要显示；隐藏的入口解析时就不进正文。 */
   readerCommentDisplay(): ReaderV2CommentDisplay {
     const display = new ReaderV2CommentDisplay();
-    display.bubbles = ReaderCommentCardSettings.bubbles(this.readerCommentCard);
+    const entry = ReaderCommentCardSettings.entry(this.readerCommentCard);
+    display.bubbles = entry === ReaderCommentCardSettings.ENTRY_BUBBLE;
+    display.lines = entry === ReaderCommentCardSettings.ENTRY_LINE;
     display.hotCards = ReaderCommentCardSettings.style(this.readerCommentCard) !== ReaderCommentCardSettings.STYLE_OFF;
     display.chapter = ReaderCommentCardSettings.chapter(this.readerCommentCard) !== ReaderCommentCardSettings.CHAPTER_OFF;
     return display;
@@ -24546,7 +24775,120 @@ ${leading}` : leading;
 
   readerAnnotationStamp(): string {
     return `${this.readerAnnotationVersion}_${this.readerAnnotationShowNoteDot ? 1 : 0}_e${this.readerChapterEndVersion}_` +
-      ReaderTextRuling.stamp(this.readerTextRulingSpec());
+      ReaderTextRuling.stamp(this.readerTextRulingSpec()) +
+      (this.readerCommentLineSpec() ? `_c${this.readerCommentLineSpecKey}` : '');
+  }
+
+  // ---------------------------------------------------------------- 段评画线
+
+  /** 整页都划着线（信纸式的“文字划线”）时，段评的线改用强调色才分得开；只划正则命中的字时不用。 */
+  readerCommentLineOnRuledPage(): boolean {
+    return this.readerTextRuling.enabled && this.readerTextRuling.target === 'all';
+  }
+
+  /** 交给绘制器的段评画线参数，没用画线样式时为 null。 */
+  readerCommentLineSpec(): ReaderCommentLineSpec | null {
+    if (this.readerCommentEntryRaw !== this.readerCommentCard) {
+      this.readerCommentEntryRaw = this.readerCommentCard;
+      this.readerCommentEntry = ReaderCommentCardSettings.entry(this.readerCommentCard);
+    }
+    if (this.readerCommentEntry !== ReaderCommentCardSettings.ENTRY_LINE) return null;
+    const textColor = this.getTextColor();
+    const accent = this.accentColor();
+    const ruled = this.readerCommentLineOnRuledPage();
+    const key = `${this.readerCommentLine}_${ruled ? 1 : 0}_${textColor}_${accent}`;
+    if (key === this.readerCommentLineSpecKey) return this.readerCommentLineSpecValue;
+    const settings = ReaderCommentLine.decode(this.readerCommentLine);
+    const base = ReaderV2Color.parse(textColor, 0xFF202124);
+    const spec = new ReaderCommentLineSpec();
+    spec.style = settings.style;
+    spec.unitPx = this.toMeasurePx(1);
+    spec.color = settings.color === 'accent' || ruled ?
+      ReaderTextRuling.applyOpacity(ReaderV2Color.parse(accent, base), 90) : ReaderTextRuling.applyOpacity(base, 58);
+    this.readerCommentLineSpecKey = key;
+    this.readerCommentLineSpecValue = spec;
+    return spec;
+  }
+
+  onReaderCommentLineChanged(): void {
+    if (this.readerEntryInitializing || !this.readerCommentLineSpec()) return;
+    this.refreshReaderPageDecorations();
+  }
+
+  updateReaderCommentLine(mutate: (settings: ReaderCommentLineSettings) => void): void {
+    const settings = ReaderCommentLine.decode(this.readerCommentLine);
+    mutate(settings);
+    ReaderCommentCardSettings.saveLine(getContext(this),
+      ReaderCommentLine.encode(settings.tier, settings.style, settings.color)).catch((error: Error): void => {
+      console.warn('保存段评画线设置失败:', error);
+    });
+  }
+
+  /** 这一章要达到多少条评论才画线。按整章的条数排，滚动阅读分块、翻页模式整章，画的段落一样。 */
+  readerCommentLineThreshold(chapterIndex: number, source: string): number {
+    const tier = ReaderCommentLine.decode(this.readerCommentLine).tier;
+    const cached = this.readerCommentLineChapters.get(chapterIndex);
+    if (cached && cached.tier === tier && cached.source === source) return cached.threshold;
+    const chapter = new ReaderCommentLineChapter();
+    chapter.source = source;
+    chapter.tier = tier;
+    chapter.threshold = ReaderCommentLine.threshold(tier, tier === 'hot' ? ReaderV2DocumentParser.commentCounts(source) : []);
+    this.readerCommentLineChapters.delete(chapterIndex);
+    this.readerCommentLineChapters.set(chapterIndex, chapter);
+    while (this.readerCommentLineChapters.size > 4) {
+      this.readerCommentLineChapters.delete(this.readerCommentLineChapters.keys().next().value as number);
+    }
+    return chapter.threshold;
+  }
+
+  /** 这一页要画的段评线。own 是自己划的线：重叠的部分只画自己的。 */
+  readerCommentLineMarks(page: ReaderV2PageLayout, document: ReaderV2Document, chapterIndex: number, source: string,
+    own: ReaderV2AnnotationMark[]): ReaderV2CommentLineMark[] {
+    const result: ReaderV2CommentLineMark[] = [];
+    if (document.commentLines.length === 0) return result;
+    const threshold = this.readerCommentLineThreshold(chapterIndex, source);
+    const covered: number[] = [];
+    for (const mark of own) {
+      if (mark.style === 'solid' || mark.style === 'wavy' || mark.style === 'dashed') {
+        covered.push(mark.displayStart, mark.displayEnd);
+      }
+    }
+    for (const range of document.commentLines) {
+      if (range.displayEnd <= page.displayStart || range.displayStart >= page.displayEnd ||
+        !ReaderCommentLine.visible(range.count, threshold)) continue;
+      const mark = new ReaderV2CommentLineMark();
+      mark.displayStart = range.displayStart;
+      mark.displayEnd = range.displayEnd;
+      mark.marker = range.marker;
+      mark.pieces = ReaderCommentLine.subtract(range.displayStart, range.displayEnd, covered);
+      result.push(mark);
+    }
+    return result;
+  }
+
+  /** 点开评论时给那段文字铺底。评论没能打开（脚本失败、断网）时过一会儿自己去掉。 */
+  focusReaderCommentLine(marker: string): void {
+    if (!marker || !this.readerCommentLineSpec()) return;
+    this.cancelReaderCommentFocusTimer();
+    this.readerCommentFocusMarker = marker;
+    this.readerCommentFocusVersion++;
+    this.readerCommentFocusTimerId = setTimeout((): void => {
+      this.readerCommentFocusTimerId = -1;
+      if (!this.showReaderCommentPanel) this.clearReaderCommentFocus();
+    }, 15000);
+  }
+
+  clearReaderCommentFocus(): void {
+    this.cancelReaderCommentFocusTimer();
+    if (!this.readerCommentFocusMarker) return;
+    this.readerCommentFocusMarker = '';
+    this.readerCommentFocusVersion++;
+  }
+
+  cancelReaderCommentFocusTimer(): void {
+    if (this.readerCommentFocusTimerId < 0) return;
+    clearTimeout(this.readerCommentFocusTimerId);
+    this.readerCommentFocusTimerId = -1;
   }
 
   // ---------------------------------------------------------------- 文字划线
@@ -24618,7 +24960,9 @@ ${leading}` : leading;
     // 章末卡片的数字（今天已读、本章划线）跟着这个版本号原地重建。
     if (page.chapterEndMode > 0) this.refreshReaderChapterEndCard(page, chapterIndex, source);
     page.ruling = this.readerTextRulingSpec();
-    if (this.readerAnnotations.length === 0) {
+    page.commentLineSpec = this.readerCommentLineSpec();
+    page.commentLines = [];
+    if (this.readerAnnotations.length === 0 && !page.commentLineSpec) {
       page.annotationMarks = [];
       page.annotationStamp = stamp;
       return;
@@ -24643,6 +24987,9 @@ ${leading}` : leading;
       marks.push(mark);
     }
     page.annotationMarks = marks;
+    if (page.commentLineSpec) {
+      page.commentLines = this.readerCommentLineMarks(page, document, chapterIndex, source, marks);
+    }
     page.annotationStamp = stamp;
   }
 
@@ -27006,11 +27353,26 @@ ${leading}` : leading;
     if (hit.kind === 'action') return hit.marker;
     const annotationId = page ? ReaderV2AnnotationPainter.hitTest(page, xPx, yPx, this.toMeasurePx(10)) : 0;
     if (annotationId > 0) return `${READER_ANNOTATION_MARKER_PREFIX}${annotationId}`;
+    const commentMarker = this.readerCommentLineMarkerAt(page, xPx, yPx, xVp,
+      this.readerRestoreTapAction(xVp, yVp + this.readerV2SurfaceTopOffset()));
+    if (commentMarker) return commentMarker;
     // 页面在窗口里的原点：点按的窗口坐标减去它在页面里的坐标。
     return this.readerV2ImageMarkerAt(page, this.readerV2Document(this.currentChapterIndex, this.pagedContentText),
       xPx, yPx,
       this.readerTapLayerGlobalX + xVp - px2vp(xPx),
       this.readerTapLayerGlobalY + this.readerV2SurfaceTopOffset() + yVp - px2vp(yPx));
+  }
+
+  /**
+   * 点中的段评画线，没点中返回空串。x 是点按层里的横坐标，action 是这里原本的点按动作（2 下一页、3 上一页）。
+   * 有选区时单击先取消选区；自动滚动时单击是暂停或呼出菜单，画线的字占满整行，不能抢。
+   */
+  readerCommentLineMarkerAt(page: ReaderV2PageLayout | null, xPx: number, yPx: number, x: number,
+    action: number): string {
+    if (!page || page.commentLines.length === 0 || this.readerAutoScrollActive || this.hasReaderTextSelection()) return '';
+    const width = Math.max(1, this.pageViewWidth || this.getPageTurnWidth());
+    if (!ReaderCommentLine.tapOpens(x, width, action === 2 || action === 3)) return '';
+    return ReaderV2CommentLinePainter.hitTest(page, xPx, yPx);
   }
 
   /**
@@ -28096,6 +28458,16 @@ ${leading}` : leading;
           (rect: ReaderV2HighlightRect) => {
           this.readerV2SearchHighlightRect(rect)
         }, (rect: ReaderV2HighlightRect) => rect.key)
+        ForEach(this.readerContinuousV2CommentFocusRects(index, text, this.readerCommentFocusVersion),
+          (rect: ReaderCommentFocusRect) => {
+          Stack() {
+            this.readerV2CommentFocusRect(rect)
+          }
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.None)
+          .transition(this.readerCommentFocusTransition())
+        }, (rect: ReaderCommentFocusRect) => rect.key)
         ForEach(this.readerContinuousV2SelectionRects(index, text, this.readerV2SelectionPaintVersion),
           (rect: ReaderV2HighlightRect) => {
           this.readerV2SelectionHighlightRect(rect)
@@ -28133,6 +28505,10 @@ ${leading}` : leading;
     return [];
   }
 
+  readerContinuousV2CommentFocusRects(index: number, text: string, _version: number): ReaderCommentFocusRect[] {
+    return this.readerCommentFocusMarker ? this.readerV2CommentFocusRects(this.readerContinuousV2Layout(index, text)) : [];
+  }
+
   readerContinuousV2ActionAtPoint(globalX: number, globalY: number): string {
     const located = this.readerContinuousV2Locate(globalX, globalY);
     if (located.length < 3) return '';
@@ -28143,6 +28519,9 @@ ${leading}` : leading;
     if (action) return action.marker;
     const annotationId = ReaderV2AnnotationPainter.hitTest(layout, located[1], located[2], this.toMeasurePx(10));
     if (annotationId > 0) return `${READER_ANNOTATION_MARKER_PREFIX}${annotationId}`;
+    const commentMarker = this.readerCommentLineMarkerAt(layout, located[1], located[2],
+      globalX - this.readerTapLayerGlobalX, this.continuousReaderTapAction(globalX, globalY));
+    if (commentMarker) return commentMarker;
     return this.readerV2ImageMarkerAt(layout, this.readerContinuousV2Documents.get(layout.identity), located[1],
       located[2], globalX - px2vp(located[1]), globalY - px2vp(located[2]));
   }

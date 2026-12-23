@@ -6,6 +6,7 @@ import { ReaderCommentBubbleStyle } from './ReaderCommentBubble';
 import { ReaderFontStrokeRun } from './ReaderFontStroke';
 import { ReaderV2CommentCard } from './ReaderV2CommentCard';
 import { ReaderTextRulingSpec } from './ReaderTextRuling';
+import { ReaderCommentLineSpec } from './ReaderCommentLine';
 
 /** Minimal native Text span metadata used by the transparent system-selection layer. */
 export class ReaderV2SelectionRun {
@@ -158,6 +159,16 @@ export class ReaderV2AnnotationMark {
   noteDot: boolean = false;
 }
 
+/** 一段评论落在本页要画的线，偏移与片段 displayStart 同一坐标。 */
+export class ReaderV2CommentLineMark {
+  displayStart: number = 0;
+  displayEnd: number = 0;
+  /** 点到这段文字时打开的评论入口。 */
+  marker: string = '';
+  /** 实际画线的各段（成对的 [开始, 结束)）：去掉了与自己划的线重叠的部分。 */
+  pieces: number[] = [];
+}
+
 export class ReaderV2ActionHitArea {
   actionId: string = '';
   marker: string = '';
@@ -232,6 +243,9 @@ export class ReaderV2PageLayout implements ReaderPaginationBoundary {
   annotationStamp: string = '';
   /** 正文文字划线，与划线一起由阅读页填入（版本并在 annotationStamp 里）；null 为不画。 */
   ruling: ReaderTextRulingSpec | null = null;
+  /** 段评画线，与划线一起由阅读页填入（版本并在 annotationStamp 里）；commentLineSpec 为 null 时不画。 */
+  commentLines: ReaderV2CommentLineMark[] = [];
+  commentLineSpec: ReaderCommentLineSpec | null = null;
 
   actionAt(x: number, y: number, slopX: number, slopY: number): ReaderV2ActionHitArea | null {
     // Later actions win where expanded hit slop overlaps, which matches visual painting order.

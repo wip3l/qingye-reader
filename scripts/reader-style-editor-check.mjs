@@ -176,6 +176,8 @@ try {
   const constants = previewSource.slice(previewSource.indexOf('const SETTINGS_PREVIEW_TITLE'),
     previewSource.indexOf('/** 全尺寸阅读底层'));
   vm.runInContext(compile(read('core/reader/ReaderHorizontalMargin.ts')) + '\n' +
+    compile(read('core/reader/ReaderCommentLine.ts')) + '\n' +
+    compile(read('utils/ReaderCommentCardSettings.ets').replace(/^import .*;\n/gm, '')) + '\n' +
     compile(read('core/reader/ReaderInvisibleText.ts')) + '\n' +
     compile(read('core/reader/ReaderV2Document.ets')
     .replace(/^import .*;\n/gm, '')) + '\n' +
@@ -189,6 +191,7 @@ class PreviewStyleHarness {
     regexFontRulesRaw: '', commentBubbleSize: 100 };
   readerTheme = { backgroundColor: '#FFF8E8', textColor: '#332211' };
   globalFamily = ''; systemFamily = 'device'; darkMode = false; appDarkMode = true;
+  readerCommentCard = ''; readerCommentLine = '';
   previewWidth = 360; previewHeight = 844; revision = 0; previewPageIndex = 0; pageChanges = [];
   previewPager = { changeIndex: (index, animated) => this.pageChanges.push([index, animated]) };
   resolveCustomFamily(family) { return 'registered_' + family; }
