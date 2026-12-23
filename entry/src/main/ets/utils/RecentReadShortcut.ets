@@ -12,6 +12,8 @@ import { ReaderSettingsStore } from './ReaderSettingsStore';
 import { ShelfCoverDecode } from './ShelfCoverDecode';
 
 export const OPEN_BOOK_SHORTCUT_ACTION = 'open_book';
+/** 书架卡片的空白处和标题：回到书架。 */
+export const OPEN_SHELF_SHORTCUT_ACTION = 'open_shelf';
 
 const HOME_PAGE = 'pages/Index';
 const STARTUP_PAGE = 'pages/Startup';
@@ -86,6 +88,17 @@ export class RecentReadShortcut {
     // 正显示着的首页和开着书的页面监听这个值，在这一行里就接走了。
     AppStorage.setOrCreate('launchShortcutNonce', Date.now());
     RecentReadShortcut.routeUnclaimed();
+  }
+
+  /**
+   * 首页在最上层时切到书架页签。正开着书或别的页面就停在原处：点到空白多半不是想关掉它。
+   * 冷启动本来就进书架（带着这个参数启动，不会触发“启动继续阅读”）。
+   */
+  static requestShelf(): void {
+    const appRouter = RecentReadShortcut.appRouter();
+    if (!appRouter || RecentReadShortcut.topPage(appRouter) !== HOME_PAGE) return;
+    AppStorage.setOrCreate('homeTabRequestIndex', 0);
+    AppStorage.setOrCreate('homeTabRequestNonce', (AppStorage.get<number>('homeTabRequestNonce') || 0) + 1);
   }
 
   static consume(): void {

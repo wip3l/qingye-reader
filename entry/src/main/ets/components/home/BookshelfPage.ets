@@ -72,6 +72,7 @@ import { SearchExplorePendingBook } from '../../utils/SearchExplorePendingBook';
 import { BookshelfSortHelper } from '../../utils/BookshelfSortHelper';
 import { ShelfCoverSlots } from '../../utils/ShelfCoverSlots';
 import { ShelfPreload, ShelfSnapshot } from '../../utils/ShelfPreload';
+import { ShelfUpdateBadge } from '../../utils/ShelfUpdateBadge';
 import { RecentReadCarousel } from './RecentReadCarousel';
 import { ShelfReadingNoteCard } from './ShelfReadingNoteCard';
 import { ShelfGreetingEditor } from './ShelfGreetingEditor';
@@ -168,7 +169,6 @@ const SHELF_SWITCH_SECTION_MISSING: number = 5;
 const SHELF_COVER_INITIAL_PREFETCH_COUNT: number = 16;
 const SHELF_COVER_UPDATE_BATCH_MS: number = 48;
 const LATEST_READ_TILE_CACHE_SIZE: number = 6;
-const SHELF_UPDATE_BADGE_VARIABLE: string = 'shelfHasUpdate';
 const SHELF_SEARCH_INPUT_KEY: string = 'bookshelf_search_input';
 /**
  * 分组开合：和隐私书架进出一样整页缩放、交叉淡入淡出。分组页是盖在书架上的独立一层，书架不拆；打开时书架放大到
@@ -1721,6 +1721,7 @@ export struct BookshelfPage {
       }
       this.commitShelfData(loadedBooks, loadedGroups, forceDataSourceReload, false);
       ShelfPreload.remember(storedBooks, loadedGroups, readStartedAt);
+      RecentReadCardUpdater.shelfChanged(getContext(this) as common.UIAbilityContext, loadedBooks);
     } catch (e) {
       if (loadSerial === this.shelfLoadSerial) console.error('加载书籍失败:', e);
     } finally {
@@ -14290,7 +14291,7 @@ export struct BookshelfPage {
   }
 
   hasShelfBookUpdate(book: Book): boolean {
-    return book.getVariable(SHELF_UPDATE_BADGE_VARIABLE) === '1';
+    return ShelfUpdateBadge.has(book);
   }
 
   /** “最近更新”排序用的时间：只有还带更新角标的书才算，读过新章节后归 0，回到按最近阅读排的那一段。 */
@@ -14337,7 +14338,7 @@ export struct BookshelfPage {
   private applyShelfBookUpdateAcknowledgement(bookUrl: string): void {
     const book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
     if (!book || !this.hasShelfBookUpdate(book)) return;
-    book.putVariable(SHELF_UPDATE_BADGE_VARIABLE, '');
+    book.putVariable(ShelfUpdateBadge.VARIABLE, '');
     this.allBooks = this.allBooks.map((item: Book) => item.bookUrl === bookUrl ? book : item);
     this.applyShelfScope();
     this.reloadShelfDataSources(true);
@@ -14350,7 +14351,7 @@ export struct BookshelfPage {
     if (!current || !this.hasShelfBookUpdate(current)) {
       return;
     }
-    current.putVariable(SHELF_UPDATE_BADGE_VARIABLE, '');
+    current.putVariable(ShelfUpdateBadge.VARIABLE, '');
     await db.updateBook(current, false, 'shelf_update_badge_acknowledged');
   }
 
@@ -18104,7 +18105,7 @@ export struct BookshelfPage {
     const acknowledgedAt = this.shelfUpdateAcknowledgedAt.get(refreshedBook.bookUrl) || 0;
     const keepPendingUpdate = hadPendingUpdate && acknowledgedAt === 0;
     const keepNewUpdate = hasNewUpdate && acknowledgedAt < refreshStartedAt;
-    refreshedBook.putVariable(SHELF_UPDATE_BADGE_VARIABLE,
+    refreshedBook.putVariable(ShelfUpdateBadge.VARIABLE,
       keepPendingUpdate || keepNewUpdate ? '1' : '');
     refreshedBook.putVariable(SHELF_REFRESH_ERROR_VARIABLE, '');
     await db.updateBook(refreshedBook);

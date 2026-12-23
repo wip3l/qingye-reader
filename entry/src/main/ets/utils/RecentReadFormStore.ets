@@ -4,6 +4,8 @@ import preferences from '@ohos.data.preferences';
 export class RecentReadFormInfo {
   formId: string = '';
   dimension: number = 3;
+  /** 卡片名（form_config.json 里的 name）；旧版本没存，为空。 */
+  name: string = '';
 }
 
 export class RecentReadFormStore {
@@ -33,6 +35,7 @@ export class RecentReadFormStore {
         const form = new RecentReadFormInfo();
         form.formId = formId;
         form.dimension = RecentReadFormStore.normalizeDimension(item.dimension);
+        form.name = item.name || '';
         forms.push(form);
       }
       return forms;
@@ -41,14 +44,14 @@ export class RecentReadFormStore {
     }
   }
 
-  /** 存过的尺寸，没存过返回 0。 */
-  static async dimensionOf(context: Context, formId: string): Promise<number> {
+  /** 存过的尺寸和卡片名，没存过返回 undefined。 */
+  static async find(context: Context, formId: string): Promise<RecentReadFormInfo | undefined> {
     const forms = await RecentReadFormStore.load(context);
-    const form = forms.find((item: RecentReadFormInfo) => item.formId === formId);
-    return form ? form.dimension : 0;
+    return forms.find((item: RecentReadFormInfo) => item.formId === formId);
   }
 
-  static async save(context: Context, formId: string, dimension: number): Promise<void> {
+  /** name 为空表示这次不知道是哪种卡片，保留原来存的。 */
+  static async save(context: Context, formId: string, dimension: number, name: string = ''): Promise<void> {
     if (!formId) {
       return;
     }
@@ -58,6 +61,7 @@ export class RecentReadFormStore {
     for (const form of forms) {
       if (form.formId === formId) {
         form.dimension = normalizedDimension;
+        if (name) form.name = name;
         updated = true;
         break;
       }
@@ -66,6 +70,7 @@ export class RecentReadFormStore {
       const form = new RecentReadFormInfo();
       form.formId = formId;
       form.dimension = normalizedDimension;
+      form.name = name;
       forms.push(form);
     }
     await RecentReadFormStore.persist(context, forms);

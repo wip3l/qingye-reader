@@ -233,6 +233,23 @@ for (const [pages, options] of [[['pages/Index', 'pages/AudioBook'], {}], [['pag
   assert.deepEqual(phone.calls, []);
   assert.equal(phone.api.isPending(), true);
 }
+// 书架卡片点空白：首页在最上层就切到书架页签；开着书、停在别的页面或还没有页面时什么都不动。
+{
+  const phone = app(['pages/Index']);
+  for (const nonce of [1, 2]) {
+    phone.storage.delete('homeTabRequestIndex');
+    phone.api.requestShelf();
+    assert.deepEqual([phone.storage.get('homeTabRequestIndex'), phone.storage.get('homeTabRequestNonce')], [0, nonce]);
+  }
+  assert.equal(phone.api.isPending(), false);
+  for (const [pages, options] of [[['pages/Index', 'pages/ReadBook'], {}], [['pages/Index', 'pages/Settings'], {}],
+    [['pages/Startup'], {}], [[], { loaded: false }]]) {
+    const other = app(pages, options);
+    other.api.requestShelf();
+    assert.equal(other.storage.has('homeTabRequestNonce'), false);
+    assert.deepEqual([other.calls, other.stack.length], [[], pages.length]);
+  }
+}
 // 启动页打开：替换掉启动页，关书时回首页。
 {
   const phone = app(['pages/Startup']);

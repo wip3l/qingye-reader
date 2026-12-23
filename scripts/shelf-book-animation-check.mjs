@@ -20,7 +20,7 @@ const context = vm.createContext({
   Date: { now: () => now }, console,
   AppStorage: { get: key => storage.get(key), setOrCreate: (key, value) => storage.set(key, value) },
   Curve: { Friction: 'friction', EaseInOut: 'easeInOut' },
-  ReaderTtsFloatingSession: { isActive: () => false }, SHELF_UPDATE_BADGE_VARIABLE: 'shelfUpdateBadge',
+  ReaderTtsFloatingSession: { isActive: () => false }, ShelfUpdateBadge: { VARIABLE: 'shelfHasUpdate', has: book => book.getVariable('shelfHasUpdate') === '1' },
   WatchRemoteBridge: { notifyChanged: () => {} },
   setTimeout: (callback, delay) => { timers.set(++sequence, { callback, at: now + delay }); return sequence; },
   clearTimeout: id => timers.delete(id)

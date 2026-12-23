@@ -29,6 +29,14 @@
       "value": "以封面铺满卡片显示最近在读的书"
     },
     {
+      "name": "shelf_case_form_name",
+      "value": "书架"
+    },
+    {
+      "name": "shelf_case_form_desc",
+      "value": "把最近在读的书摆成一格书柜，点哪本开哪本"
+    },
+    {
       "name": "bookshelf",
       "value": "书架"
     },

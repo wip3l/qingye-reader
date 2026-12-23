@@ -2,17 +2,57 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { formBindingData, formInfo, formProvider } from '@kit.FormKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import fs from '@ohos.file.fs';
+import { Book } from '@legado/sourceengine';
+import { DesktopCardData } from './DesktopCardData';
+import { PrivateShelfStore } from './PrivateShelfStore';
 import {
+  DesktopCardPayload,
   RECENT_READ_FORM_ABILITY,
   RECENT_READ_FORM_MODULE,
   RECENT_READ_FORM_NAMES,
-  RecentReadCardData,
-  RecentReadCardDataProvider
+  SHELF_CARD_FORM_NAME
 } from './RecentReadCardData';
 import { RecentReadFormInfo, RecentReadFormStore } from './RecentReadFormStore';
 import { waitShelfBookMotion } from './ShelfBookMotion';
+import { ShelfCardDataProvider } from './ShelfCardData';
 
 export class RecentReadCardUpdater {
+  /** 书架变了以后等这么久再刷书架卡片：检查更新、批量操作时书架会连着重读好几次。 */
+  private static readonly SHELF_SETTLE_MS: number = 1500;
+  /** 上次核对过的书架内容（ShelfCardDataProvider.signature）：和它一样就不用再刷书架卡片。 */
+  private static shelfSignature: string = '';
+  private static shelfTimer: number = -1;
+
+  /**
+   * 书架重读完调用：桌面上有书架卡片、而且卡片上看得见的内容变了，才刷新它。
+   * 最近阅读卡片只跟阅读有关，由关书等地方调 reload。
+   */
+  static shelfChanged(context: common.UIAbilityContext, books: Book[]): void {
+    if (RecentReadCardUpdater.shelfTimer >= 0) clearTimeout(RecentReadCardUpdater.shelfTimer);
+    RecentReadCardUpdater.shelfTimer = setTimeout((): void => {
+      RecentReadCardUpdater.shelfTimer = -1;
+      RecentReadCardUpdater.refreshShelfCards(context, books).catch((e: Error): void => {
+        console.warn('刷新书架卡片失败:', e);
+      });
+    }, RecentReadCardUpdater.SHELF_SETTLE_MS);
+  }
+
+  private static async refreshShelfCards(context: common.UIAbilityContext, books: Book[]): Promise<void> {
+    const signature = ShelfCardDataProvider.signature(PrivateShelfStore.publicBooks(books));
+    if (signature === RecentReadCardUpdater.shelfSignature) return;
+    await waitShelfBookMotion();
+    // 要问系统：卡片是在卡片进程里添加的，本进程缓存的那份名单里可能还没有。
+    const forms = (await RecentReadCardUpdater.loadKnownForms(context))
+      .filter((form: RecentReadFormInfo): boolean => form.name === SHELF_CARD_FORM_NAME);
+    if (forms.length === 0) {
+      // 以后再添加的卡片由卡片进程自己读最新内容。
+      RecentReadCardUpdater.shelfSignature = signature;
+      return;
+    }
+    const darkMode = context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    for (const form of forms) await RecentReadCardUpdater.updateOne(context, form, darkMode);
+  }
+
   static async reload(context: common.UIAbilityContext): Promise<void> {
     // 关书时也会来刷：读整个书架要占住主线程，等书回到架上再读。
     await waitShelfBookMotion();
@@ -50,8 +90,9 @@ export class RecentReadCardUpdater {
         const form = new RecentReadFormInfo();
         form.formId = runningForm.formId;
         form.dimension = RecentReadCardUpdater.normalizeDimension(runningForm.dimension);
+        form.name = runningForm.formName;
         formMap.set(form.formId, form);
-        await RecentReadFormStore.save(context, form.formId, form.dimension);
+        await RecentReadFormStore.save(context, form.formId, form.dimension, form.name);
       }
     } catch (e) {
       console.info('查询运行中的最近阅读卡片失败，使用已保存的卡片信息:', e);
@@ -65,10 +106,11 @@ export class RecentReadCardUpdater {
     form: RecentReadFormInfo,
     darkMode: boolean
   ): Promise<boolean> {
-    let data: RecentReadCardData | null = null;
+    let data: DesktopCardPayload | null = null;
     try {
-      data = await RecentReadCardDataProvider.load(context, form.dimension, darkMode);
+      data = await DesktopCardData.load(context, form.name, form.dimension, darkMode);
       await formProvider.updateForm(form.formId, RecentReadCardUpdater.bindingData(data));
+      if (form.name === SHELF_CARD_FORM_NAME) RecentReadCardUpdater.shelfSignature = data.orderSignature;
       hilog.info(0x0000, 'recentCard', 'Updater update %{public}s %{public}s', form.formId, data.orderSignature);
       return true;
     } catch (e) {
@@ -114,11 +156,11 @@ export class RecentReadCardUpdater {
     return dimension > 0 ? dimension : 3;
   }
 
-  static bindingData(data: RecentReadCardData): formBindingData.FormBindingData {
+  static bindingData(data: DesktopCardPayload): formBindingData.FormBindingData {
     return formBindingData.createFormBindingData(data);
   }
 
-  static closeFormImages(data: RecentReadCardData): void {
+  static closeFormImages(data: DesktopCardPayload): void {
     const formImages: Record<string, number> = data.formImages;
     const keys = Object.keys(formImages);
     for (const key of keys) {

@@ -172,6 +172,18 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_COMPANION_LAYOUT_MIGRATED: string = 'bookshelfCompanionLayoutMigrated';
   private static cachedSettings: BookshelfDisplaySettings | null = null;
 
+  /** 卡片进程读设置前调用：丢掉本进程的首选项缓存，主应用刚改过的才读得到。主应用里不要调。 */
+  static async dropPreferencesCache(context: Context): Promise<void> {
+    await preferences.removePreferencesFromCache(context, BookshelfDisplaySettingsStore.STORE_NAME);
+  }
+
+  /** 未读样式（number / dot），直接读首选项，桌面卡片用。 */
+  static async loadUnreadBadgeStyle(context: Context): Promise<string> {
+    const store = await preferences.getPreferences(context, BookshelfDisplaySettingsStore.STORE_NAME);
+    return BookshelfDisplaySettingsStore.normalizeUnreadBadgeStyle(await BookshelfDisplaySettingsStore.getString(
+      store, BookshelfDisplaySettingsStore.KEY_UNREAD_BADGE_STYLE, 'number'));
+  }
+
   static async load(context: Context): Promise<BookshelfDisplaySettings> {
     if (BookshelfDisplaySettingsStore.cachedSettings) {
       return BookshelfDisplaySettingsStore.clone(BookshelfDisplaySettingsStore.cachedSettings);

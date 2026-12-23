@@ -16,11 +16,12 @@ function compile(code, globals = {}) {
 }
 const clean = file => read(file).replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
 const Helper = compile(clean('utils/BookshelfSortHelper.ets') + '\nBookshelfSortHelper');
+const Badge = compile(clean('utils/ShelfUpdateBadge.ets') + '\nShelfUpdateBadge');
 const State = compile(clean('utils/BookshelfStateStore.ets') + '\nBookshelfStateStore');
 const shelfFile = 'components/home/BookshelfPage.ets';
 const Shelf = compile(`class Shelf { ${['sortBooks', 'compareTileRootEntry', 'hasShelfBookUpdate', 'shelfUpdateSortTime']
   .map(n => method(shelfFile, n)).join('\n')} }; Shelf`,
-  { BookshelfSortHelper: Helper, SHELF_UPDATE_BADGE_VARIABLE: 'shelfHasUpdate' });
+  { BookshelfSortHelper: Helper, ShelfUpdateBadge: Badge });
 const shelf = new Shelf();
 shelf.compareBookName = (a, b) => a.name.localeCompare(b.name);
 const shelfBook = (name, fields = {}, vars = {}) => ({
@@ -192,7 +193,7 @@ assert.equal(deleted, 2, 'reopening the trial from its detail page hands deletio
 
 // 书架检查更新：没取到目录、书源不存在都算失败（标出原因），不能当成“检查过、没有新章节”写回检查时间。
 const ShelfToc = compile(`class ShelfToc { ${method(shelfFile, 'refreshShelfBookToc')} }; ShelfToc`,
-  { BookshelfSortHelper: Helper, SHELF_UPDATE_BADGE_VARIABLE: 'shelfHasUpdate', SHELF_REFRESH_ERROR_VARIABLE: 'err' });
+  { BookshelfSortHelper: Helper, ShelfUpdateBadge: Badge, SHELF_REFRESH_ERROR_VARIABLE: 'err' });
 const shelfToc = new ShelfToc(); shelfToc.hasShelfBookUpdate = () => false;
 let shelfTocWrites = 0;
 const shelfTocDb = { getBook: async () => shelfBook('serial'), updateBook: async () => { shelfTocWrites++; } };

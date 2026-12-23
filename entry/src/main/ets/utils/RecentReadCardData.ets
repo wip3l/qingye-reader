@@ -20,7 +20,9 @@ import { ReaderReplaceRuleStore } from './ReaderReplaceRuleStore';
 export const RECENT_READ_FORM_NAME = 'RecentReadForm';
 /** 封面卡片与最近阅读卡片共用同一个 FormExtensionAbility 和同一份数据。 */
 export const COVER_READ_FORM_NAME = 'CoverReadForm';
-export const RECENT_READ_FORM_NAMES: string[] = [RECENT_READ_FORM_NAME, COVER_READ_FORM_NAME];
+/** 书架卡片也由这个 FormExtensionAbility 管，数据另算（ShelfCardData）。 */
+export const SHELF_CARD_FORM_NAME = 'ShelfCaseForm';
+export const RECENT_READ_FORM_NAMES: string[] = [RECENT_READ_FORM_NAME, COVER_READ_FORM_NAME, SHELF_CARD_FORM_NAME];
 export const RECENT_READ_FORM_ABILITY = 'RecentReadFormAbility';
 export const RECENT_READ_FORM_MODULE = 'entry';
 export const RECENT_READ_DIMENSION_2_2 = 2;
@@ -31,9 +33,20 @@ export const RECENT_READ_MAX_BOOKS = 5;
 const CARD_BACKGROUND_LIGHT = '#F7F8FA';
 const CARD_BACKGROUND_DARK = '#191B1F';
 
-export class RecentReadCardData {
+/** 各种桌面卡片的数据都有的部分：formImages 里是交给系统的封面文件描述符，发完要关掉。 */
+export class DesktopCardPayload {
   version: number = 0;
   orderSignature: string = '';
+  formImages: Record<string, number> = {};
+}
+
+/** 一本书在卡片上用的封面；themed 表示用的是主题封面，上面没有印书名。 */
+export class DesktopCardCover {
+  raw: ResourceStr = '';
+  themed: boolean = false;
+}
+
+export class RecentReadCardData extends DesktopCardPayload {
   dimension: number = RECENT_READ_DEFAULT_DIMENSION;
   darkMode: boolean = false;
   count: number = 0;
@@ -89,7 +102,6 @@ export class RecentReadCardData {
   book4Time: string = '';
   book4Url: string = '';
   book4Cover: string = '';
-  formImages: Record<string, number> = {};
 }
 
 /** 书在卡片上的展示字段，按下标写入 RecentReadCardData 的 book{N}* 字段。 */
@@ -271,23 +283,7 @@ export class RecentReadCardDataProvider {
     darkMode: boolean,
     coverSettings: CoverGallerySnapshot
   ): Promise<string> {
-    const covers = BookCoverResolver.sourceCovers(book, darkMode, coverSettings);
-    let raw: ResourceStr = covers[0] || '';
-    // 卡片扩展可在主页面尚未初始化时运行，主题从持久化设置读取。
-    try {
-      const themeSettings = await AppThemeSettingsStore.load(context);
-      // 统一封面用主题封面，或这本书没有封面且选了用主题封面兜底。
-      const themeFallback = coverSettings.fallback === 'theme' && covers.length === 0;
-      if ((themeSettings.themeBookCoverEnabled || themeFallback) && !BookDisplayHelper.hasCustomCover(book)) {
-        const theme = themeSettings.themeId === ThemeIds.CUSTOM ?
-          AppThemeSettingsStore.customTheme(themeSettings, darkMode) : BuiltinThemeRegistry.findById(themeSettings.themeId);
-        const themeCovers = ThemeBookCoverSettings.coversForAsset(book, theme.book.coverAssetId, darkMode,
-          coverSettings.coverMode);
-        if (themeCovers.length > 0) raw = themeCovers[0];
-      }
-    } catch (error) {
-      console.warn('加载卡片主题封面设置失败:', error);
-    }
+    const raw = (await RecentReadCardDataProvider.coverOf(context, book, darkMode, coverSettings)).raw;
     if (!raw) {
       return '';
     }
@@ -306,6 +302,33 @@ export class RecentReadCardDataProvider {
     }
   }
 
+  /** 这本书在卡片上用哪张封面，规则与书架一致。 */
+  static async coverOf(context: Context, book: Book, darkMode: boolean,
+    coverSettings: CoverGallerySnapshot): Promise<DesktopCardCover> {
+    const covers = BookCoverResolver.sourceCovers(book, darkMode, coverSettings);
+    const result = new DesktopCardCover();
+    result.raw = covers[0] || '';
+    // 卡片扩展可在主页面尚未初始化时运行，主题从持久化设置读取。
+    try {
+      const themeSettings = await AppThemeSettingsStore.load(context);
+      // 统一封面用主题封面，或这本书没有封面且选了用主题封面兜底。
+      const themeFallback = coverSettings.fallback === 'theme' && covers.length === 0;
+      if ((themeSettings.themeBookCoverEnabled || themeFallback) && !BookDisplayHelper.hasCustomCover(book)) {
+        const theme = themeSettings.themeId === ThemeIds.CUSTOM ?
+          AppThemeSettingsStore.customTheme(themeSettings, darkMode) : BuiltinThemeRegistry.findById(themeSettings.themeId);
+        const themeCovers = ThemeBookCoverSettings.coversForAsset(book, theme.book.coverAssetId, darkMode,
+          coverSettings.coverMode);
+        if (themeCovers.length > 0) {
+          result.raw = themeCovers[0];
+          result.themed = true;
+        }
+      }
+    } catch (error) {
+      console.warn('加载卡片主题封面设置失败:', error);
+    }
+    return result;
+  }
+
   /** 「8/420」，章节数未知时为空串。 */
   private static progressText(book: Book): string {
     if (book.totalChapterNum <= 0) {
@@ -316,7 +339,7 @@ export class RecentReadCardDataProvider {
   }
 
   /** 按章节估算的阅读百分比，未读为 0，章节数未知为 -1（卡片不画进度条）。 */
-  private static progressPercent(book: Book): number {
+  static progressPercent(book: Book): number {
     if (!Book.hasStartedReading(book)) {
       return 0;
     }
@@ -335,7 +358,7 @@ export class RecentReadCardDataProvider {
     return brief || title;
   }
 
-  private static async themeAccentColor(context: Context, darkMode: boolean): Promise<string> {
+  static async themeAccentColor(context: Context, darkMode: boolean): Promise<string> {
     try {
       const settings = await AppThemeSettingsStore.load(context);
       return darkMode ? settings.darkAccentColor : settings.lightAccentColor;

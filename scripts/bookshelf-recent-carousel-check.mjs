@@ -26,10 +26,9 @@ const shelfSource = readEtsModule('components/home/BookshelfPage.ets');
 vm.runInContext([
   'model/data/Book.ts', 'utils/BookshelfCoverBadgeSettings.ts', 'utils/ShelfOrnaments.ets', 'utils/ShelfParchment.ts',
   'utils/ShelfFolderLook.ts', 'utils/AmbientSoundStyles.ets', 'utils/BookshelfDisplaySettingsStore.ets',
-  'utils/BookshelfSortHelper.ets', 'utils/RecentReadCarouselGeometry.ts', 'core/book/ShelfDataSources.ets'
+  'utils/BookshelfSortHelper.ets', 'utils/ShelfUpdateBadge.ets', 'utils/RecentReadCarouselGeometry.ts', 'core/book/ShelfDataSources.ets'
 ].map(file => compile(readEtsModule(file))).join('\n') + compile(`
 ${/^const LATEST_READ_TILE_CACHE_SIZE\b.*$/m.exec(shelfSource)[0]}
-${/^const SHELF_UPDATE_BADGE_VARIABLE\b.*$/m.exec(shelfSource)[0]}
 ${(start => shelfSource.slice(start, shelfSource.indexOf('\n}', start) + 2))(shelfSource.indexOf('class LatestReadTileCacheEntry {'))}
 class RecentShelfHarness {
   latestReadTileCache: LatestReadTileCacheEntry[] = [];

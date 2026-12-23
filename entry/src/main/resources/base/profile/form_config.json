@@ -35,6 +35,25 @@
       "formVisibleNotify": true,
       "updateDuration": 1,
       "scheduledUpdateTime": "06:00"
+    },
+    {
+      "name": "ShelfCaseForm",
+      "displayName": "$string:shelf_case_form_name",
+      "description": "$string:shelf_case_form_desc",
+      "src": "./ets/widgets/ShelfCaseCard.ets",
+      "uiSyntax": "arkts",
+      "isDefault": false,
+      "colorMode": "auto",
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*2",
+        "2*4",
+        "4*4"
+      ],
+      "updateEnabled": true,
+      "formVisibleNotify": true,
+      "updateDuration": 1,
+      "scheduledUpdateTime": "06:00"
     }
   ]
 }
