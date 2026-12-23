@@ -14,22 +14,23 @@ import { WebParseSettingsStore } from '../utils/WebParseSettingsStore';
 import preferences from '@ohos.data.preferences';
 
 export default class RecentReadFormAbility extends FormExtensionAbility {
+  /** 只在本进程内有效：卡片进程空闲约 10 秒就被系统回收，下次刷新是新进程，这里是空的。 */
   private formDimensions: Map<string, number> = new Map();
 
   onAddForm(want: Want): formBindingData.FormBindingData {
     const formId = this.getFormId(want);
     const dimension = this.getDimension(want.parameters);
     this.rememberForm(formId, dimension);
-    this.updateFormLater(formId, dimension);
+    this.updateFormLater(formId);
     return RecentReadCardUpdater.bindingData(
-      RecentReadCardDataProvider.empty(dimension, this.isDarkMode())
+      RecentReadCardDataProvider.empty(dimension || RECENT_READ_DEFAULT_DIMENSION, this.isDarkMode())
     );
   }
 
   onUpdateForm(formId: string, wantParams?: Record<string, Object>): void {
-    const dimension = this.getDimension(wantParams, this.getRememberedDimension(formId));
-    this.rememberForm(formId, dimension);
-    this.updateFormLater(formId, dimension);
+    // 系统定时刷新的参数里没有尺寸，这里多半是 0，留给 resolveDimension 去查。
+    this.rememberForm(formId, this.getDimension(wantParams));
+    this.updateFormLater(formId);
   }
 
   onFormEvent(formId: string, message: string): void {
@@ -39,21 +40,16 @@ export default class RecentReadFormAbility extends FormExtensionAbility {
       hilog.info(0x0000, 'recentCard', 'Ignore form event %{public}s', action);
       return;
     }
-    const dimension = this.getRememberedDimension(formId);
-    this.rememberForm(formId, dimension);
-    this.updateFormLater(formId, dimension, 'event');
+    this.updateFormLater(formId, 'event');
   }
 
   onSizeChanged(formId: string, newDimension: formInfo.FormDimension): void {
-    const dimension = newDimension as number;
-    this.rememberForm(formId, dimension);
-    this.updateFormLater(formId, dimension);
+    this.rememberForm(formId, newDimension as number);
+    this.updateFormLater(formId);
   }
 
   onCastToNormalForm(formId: string): void {
-    const dimension = this.getRememberedDimension(formId);
-    this.rememberForm(formId, dimension);
-    this.updateFormLater(formId, dimension);
+    this.updateFormLater(formId);
   }
 
   onChangeFormVisibility(newStatus: Record<string, number>): void {
@@ -62,9 +58,7 @@ export default class RecentReadFormAbility extends FormExtensionAbility {
       if (newStatus[formId] !== formInfo.VisibilityType.FORM_VISIBLE) {
         continue;
       }
-      const dimension = this.getRememberedDimension(formId);
-      this.rememberForm(formId, dimension);
-      this.updateFormLater(formId, dimension);
+      this.updateFormLater(formId);
     }
   }
 
@@ -75,36 +69,38 @@ export default class RecentReadFormAbility extends FormExtensionAbility {
     });
   }
 
+  /** 只记系统给出的尺寸；不知道（0）就不记，免得把兜底值当成真的存下来。 */
   private rememberForm(formId: string, dimension: number): void {
-    if (!formId) {
+    if (!formId || dimension <= 0) {
       return;
     }
-    const normalizedDimension = this.normalizeDimension(dimension);
-    this.formDimensions.set(formId, normalizedDimension);
-    RecentReadFormStore.save(this.context, formId, normalizedDimension).catch((err: Error) => {
+    this.formDimensions.set(formId, dimension);
+    RecentReadFormStore.save(this.context, formId, dimension).catch((err: Error) => {
       console.error('保存最近阅读卡片信息失败:', err);
     });
   }
 
-  private updateFormLater(formId: string, dimension: number, reason: string = 'lifecycle'): void {
+  private updateFormLater(formId: string, reason: string = 'lifecycle'): void {
     if (!formId) {
       return;
     }
-    this.updateFormNow(formId, dimension, reason).catch((err: Error) => {
+    this.updateFormNow(formId, reason).catch((err: Error) => {
       console.error('更新最近阅读卡片失败:', err);
     });
   }
 
-  private async updateFormNow(formId: string, dimension: number, reason: string): Promise<void> {
+  private async updateFormNow(formId: string, reason: string): Promise<void> {
+    const dimension = await this.resolveDimension(formId);
     const data = await this.buildData(dimension);
     try {
       await formProvider.updateForm(formId, RecentReadCardUpdater.bindingData(data));
       hilog.info(
         0x0000,
         'recentCard',
-        'FormAbility update %{public}s %{public}s %{public}s',
+        'FormAbility update %{public}s %{public}s dimension=%{public}d %{public}s',
         formId,
         reason,
+        dimension,
         data.orderSignature
       );
     } finally {
@@ -138,17 +134,38 @@ export default class RecentReadFormAbility extends FormExtensionAbility {
     return typeof value === 'string' ? value : '';
   }
 
-  private getDimension(params?: Record<string, Object>, fallback: number = RECENT_READ_DEFAULT_DIMENSION): number {
+  /** 参数里带的尺寸，没带返回 0。 */
+  private getDimension(params?: Record<string, Object>): number {
     const value = params?.[formInfo.FormParam.DIMENSION_KEY];
-    return typeof value === 'number' ? this.normalizeDimension(value) : this.normalizeDimension(fallback);
+    return typeof value === 'number' && value > 0 ? value : 0;
   }
 
-  private getRememberedDimension(formId: string): number {
-    return this.normalizeDimension(this.formDimensions.get(formId) || RECENT_READ_DEFAULT_DIMENSION);
-  }
-
-  private normalizeDimension(dimension: number): number {
-    return dimension > 0 ? dimension : RECENT_READ_DEFAULT_DIMENSION;
+  /**
+   * 这张卡片的尺寸：本进程记过的 → 问系统 → 上次存下的 → 默认。
+   * 不能查不到就直接用默认的 2×4：那会把 2×4 的版式画进 2×2、4×4 的卡片里。
+   * 系统排在存储前面，是因为旧版本把兜底的 2×4 存进去过，存储里的值不一定对。
+   */
+  private async resolveDimension(formId: string): Promise<number> {
+    const remembered = this.formDimensions.get(formId) || 0;
+    if (remembered > 0) {
+      return remembered;
+    }
+    try {
+      const running = await formProvider.getPublishedRunningFormInfoById(formId);
+      // 等系统回话的工夫里可能刚收到 onSizeChanged，以它为准。
+      const latest = this.formDimensions.get(formId) || 0;
+      if (latest > 0) {
+        return latest;
+      }
+      if (running.dimension > 0) {
+        this.rememberForm(formId, running.dimension);
+        return running.dimension;
+      }
+    } catch (e) {
+      console.warn('查询最近阅读卡片尺寸失败，改用已保存的尺寸:', e);
+    }
+    const stored = await RecentReadFormStore.dimensionOf(this.context, formId);
+    return this.formDimensions.get(formId) || stored || RECENT_READ_DEFAULT_DIMENSION;
   }
 
   private getEventAction(message: string): string {

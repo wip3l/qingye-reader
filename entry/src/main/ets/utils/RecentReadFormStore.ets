@@ -41,6 +41,13 @@ export class RecentReadFormStore {
     }
   }
 
+  /** 存过的尺寸，没存过返回 0。 */
+  static async dimensionOf(context: Context, formId: string): Promise<number> {
+    const forms = await RecentReadFormStore.load(context);
+    const form = forms.find((item: RecentReadFormInfo) => item.formId === formId);
+    return form ? form.dimension : 0;
+  }
+
   static async save(context: Context, formId: string, dimension: number): Promise<void> {
     if (!formId) {
       return;
