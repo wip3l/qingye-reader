@@ -47,6 +47,8 @@ export interface Field {
   frameStretch?: boolean;
   /** 段评气泡图：上传后弹出文字区与拉伸线对话框，格子里多一个“文字区与拉伸线…”按钮和设置概要。 */
   commentStretch?: boolean;
+  /** 轨道图：上传后自动判断重复还是整条拉长，格子里多一个“铺法…”按钮和设置概要；铺法写在同名加 Stretch 的字段里。 */
+  trackStretch?: boolean;
   when?: (mode: Mode) => boolean;
 }
 
@@ -383,13 +385,13 @@ export const SECTIONS: Section[] = [
       { k: 'progressBar.thumb.size', label: '滑块高度', type: 'range', min: 20, max: 40, step: 1, fallback: 28, resetLabel: '默认' },
       { k: 'progressBar.thumb.lift', label: '按住拖动时', type: 'select', options: [['', '拿起来（放大一点）'], ['false', '不动']] },
       { g: '轨道图（可选，只用在阅读页跳转条）' },
-      { k: 'progressBar.trackImage.fill', label: '已读段', type: 'asset', kinds: ['image'], spec: '能左右无缝拼接的透明底位图，按轨道图高度平铺' },
-      { k: 'progressBar.trackImage.rest', label: '未读段', type: 'asset', kinds: ['image'], spec: '能左右无缝拼接的透明底位图' },
+      { k: 'progressBar.trackImage.fill', label: '已读段', type: 'asset', kinds: ['image'], trackStretch: true, spec: '透明底 PNG / WebP。花边、圆点这类左右能接上的会重复；面包、铅笔这类一整条的会拉长' },
+      { k: 'progressBar.trackImage.rest', label: '未读段', type: 'asset', kinds: ['image'], trackStretch: true, spec: '透明底 PNG / WebP，铺法和已读段各自设置' },
       { k: 'progressBar.trackImage.start', label: '起点饰物', type: 'asset', kinds: ['image'], spec: '透明底小图，压在轨道左端' },
       { k: 'progressBar.trackImage.end', label: '终点饰物', type: 'asset', kinds: ['image'], spec: '透明底小图，压在轨道右端' },
       { k: 'progressBar.trackImage.height', label: '轨道图高度', type: 'range', min: 8, max: 24, step: 1, fallback: 16, resetLabel: '默认' },
-      { k: 'progressBar.trackImage.fillDark', label: '已读段 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
-      { k: 'progressBar.trackImage.restDark', label: '未读段 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.fillDark', label: '已读段 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.restDark', label: '未读段 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, spec: '空着时深色沿用上面那张' },
       { k: 'progressBar.trackImage.startDark', label: '起点饰物 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
       { k: 'progressBar.trackImage.endDark', label: '终点饰物 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' }
     ]

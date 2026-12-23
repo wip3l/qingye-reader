@@ -651,6 +651,10 @@ export function normalizedParts(parts: Json): Json {
         if (part.lift === 'false' || part.lift === false) part.lift = false;
         else delete part.lift;
       }
+      // 铺法跟着图走：图移掉了，它的“整条拉长”设置也不写。
+      for (const name of TRACK_STRETCH_FIELDS) {
+        if (!part[name.slice(0, -'Stretch'.length)]) delete part[name];
+      }
       const meaningful = Object.keys(part).filter((name) => !['size', 'height', 'lift'].includes(name));
       if (!meaningful.length) delete bar[key];
     }
@@ -833,6 +837,9 @@ const OVERRIDE_SETTING_KEYS: string[] = ['customLightPalette', 'customDarkPalett
   'customDarkEmphasis', 'customRadius', 'customLightStartupText', 'customDarkStartupText', 'customAppFontFamily'];
 
 /** 封面一套最多几张、整包最多几个素材：编辑器界面和检查用应用格式层的同一组上限。 */
+/** 轨道图各格“整条拉长”的设置字段；去掉 Stretch 就是图的字段。 */
+const TRACK_STRETCH_FIELDS: string[] = ['fillStretch', 'fillDarkStretch', 'restStretch', 'restDarkStretch'];
+
 export const MAX_COVERS: number = ThemePackageLimits.MAX_COVERS;
 export const MAX_ASSETS: number = ThemePackageLimits.MAX_ASSETS;
 

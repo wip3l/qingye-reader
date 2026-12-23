@@ -326,6 +326,31 @@ test('bookcase ornaments round-trip, fill in defaults and drop items without an 
   assert.equal(files.has('assets/jar.png'), false);
 });
 
+test('progress bar keeps how each track image is laid out, and drops it together with the image', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  theme.parts.progressBar = { trackImage: {
+    fill: 'assets/bread.png', fillStretch: { left: 0.32, right: 0 },
+    rest: 'assets/half.png', restStretch: { left: 0, right: 0.25, repeat: 'round' }, height: 18
+  } };
+  entries['night-garden/theme.json'] = json(theme);
+  entries['night-garden/assets/bread.png'] = png(120, 40);
+  entries['night-garden/assets/half.png'] = png(110, 40);
+  const { project, problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.deepEqual(problems, []);
+  let parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.deepEqual(parts.progressBar, theme.parts.progressBar);
+
+  // 编辑器里改回“重复图案”写空串；移掉图时设置留在字段里也不导出。
+  project.parts.progressBar.trackImage.fillStretch = '';
+  project.parts.progressBar.trackImage.rest = '';
+  parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.deepEqual(parts.progressBar, { trackImage: { fill: 'assets/bread.png', height: 18 } });
+  project.parts.progressBar.trackImage.fill = '';
+  parts = JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts;
+  assert.equal(parts.progressBar, undefined);
+});
+
 test('progress bar drops blank fields, writes lift only when off and disappears when empty', async () => {
   const entries = handWritten();
   const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));

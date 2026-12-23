@@ -6,8 +6,10 @@ import { cssColor, luminance, over, withAlpha } from './colors.ts';
 import { NAV_TABS, EXTRA_NAV_TABS, HUB_NAV_TAB } from './sections.ts';
 import { frameAspect, frameSettingsOf, frameSpanStyle, tintedUrl } from './frameStretch.ts';
 import { commentImageSettingsOf, imageBubble } from './commentStretch.ts';
+import { readTrackStretch, trackLayerStyle } from './trackStretch.ts';
 import {
-  backdropFillFor, bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay, type ThemePackageBackdropFill
+  backdropFillFor, bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay, type ThemePackageBackdropFill,
+  type ThemePackageTrackStretch
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 
 /** 应用自带的纹理素材（BackdropFillLayer），同样按 128 平铺。 */
@@ -708,12 +710,15 @@ function screenTts(e: Effective): HTMLElement {
 }
 
 /** 进度条在当前模式下的样子（同应用 ThemeProgressBar：深色没另给的沿用浅色）；包里没写时为 null。 */
-interface BarLook {
+export interface BarLook {
   thickness: number; rest: string; fill: string; fillEnd: string; shape: string; border: string;
   thumb: string; size: number; trackFill: string; trackRest: string; trackStart: string; trackEnd: string; height: number;
+  /** 有值时那张图整条拉长，null 是左右重复；宽高比用来算两端多宽。 */
+  fillStretch: ThemePackageTrackStretch | null; fillAspect: number;
+  restStretch: ThemePackageTrackStretch | null; restAspect: number;
 }
 
-function barLook(mode: Mode): BarLook | null {
+export function barLook(mode: Mode): BarLook | null {
   const bar = project().parts.progressBar;
   if (!bar || typeof bar !== 'object') return null;
   const t = bar.track || {};
@@ -722,6 +727,8 @@ function barLook(mode: Mode): BarLook | null {
   const dark = mode === 'dark';
   const pick = (light: string | undefined, night: string | undefined): string => (dark && night ? night : light || '');
   const darkFill = dark && !!t.fillDark;
+  const fillKey = dark && im.fillDark ? 'fillDark' : 'fill';
+  const restKey = dark && im.restDark ? 'restDark' : 'rest';
   return {
     thickness: typeof t.thickness === 'number' && t.thickness > 0 ? Math.max(2, Math.min(12, t.thickness)) : 0,
     rest: pick(t.rest, t.restDark),
@@ -731,8 +738,12 @@ function barLook(mode: Mode): BarLook | null {
     border: pick(th.border, th.borderDark),
     thumb: assetUrl(pick(th.image, th.imageDark)),
     size: typeof th.size === 'number' ? Math.max(20, Math.min(40, th.size)) : 28,
-    trackFill: assetUrl(pick(im.fill, im.fillDark)),
-    trackRest: assetUrl(pick(im.rest, im.restDark)),
+    trackFill: assetUrl(im[fillKey]),
+    trackRest: assetUrl(im[restKey]),
+    fillStretch: readTrackStretch(im[`${fillKey}Stretch`]),
+    fillAspect: frameAspect(im[fillKey]),
+    restStretch: readTrackStretch(im[`${restKey}Stretch`]),
+    restAspect: frameAspect(im[restKey]),
     trackStart: assetUrl(pick(im.start, im.startDark)),
     trackEnd: assetUrl(pick(im.end, im.endDark)),
     height: typeof im.height === 'number' ? Math.max(8, Math.min(24, im.height)) : 16
@@ -750,15 +761,22 @@ const BAR_REST = 'color-mix(in srgb, var(--p-rtext) 18%, transparent)';
  * 一条主题进度条。tier 同应用：1 只用颜色与形状，2 再加滑块图，3 再加轨道图。
  * 没有滑块图时按圆形 18px（或胶囊、菱形、方块），轨道从滑块中心开始。
  */
-function themedBar(look: BarLook | null, tier: number, fraction: number, baseThickness = 4): HTMLElement {
+export function themedBar(look: BarLook | null, tier: number, fraction: number, baseThickness = 4): HTMLElement {
   const wrap = h('div', { class: 'pbar' });
   const thumbUrl = tier >= 2 && look ? look.thumb : '';
   const inset = (thumbUrl && look ? look.size : 18) / 2;
   const pct = `${(fraction * 100).toFixed(1)}%`;
   if (tier >= 3 && look && (look.trackFill || look.trackRest)) {
     const lane = h('div', { class: 'lane', style: `left:${inset}px;right:${inset}px;height:${look.height}px;margin-top:${-look.height / 2}px` });
-    if (look.trackRest) lane.append(h('i', { style: `width:100%;background-image:url("${look.trackRest}");background-size:auto ${look.height}px` }));
-    if (look.trackFill) lane.append(h('i', { style: `width:${pct};background-image:url("${look.trackFill}");background-size:auto ${look.height}px` }));
+    // 已读图整条拉长时，未读图只露滑块后面那段，免得圆头底下露出它的方角。
+    if (look.trackRest) {
+      lane.append(h('i', { style: `${trackLayerStyle(look.trackRest, look.restAspect, look.restStretch, look.height)};width:100%` +
+        (look.trackFill && look.fillStretch ? `;clip-path:inset(0 0 0 ${pct})` : '') }));
+    }
+    if (look.trackFill) {
+      lane.append(h('i', { style: `${trackLayerStyle(look.trackFill, look.fillAspect, look.fillStretch, look.height)};width:100%;` +
+        `clip-path:inset(0 ${(100 - fraction * 100).toFixed(1)}% 0 0)` }));
+    }
     wrap.append(lane);
     const endH = Math.round(look.height * 1.25);
     if (look.trackStart) wrap.append(h('img', { class: 'pend', src: look.trackStart, alt: '', style: `height:${endH}px;left:${inset}px;transform:translate(-50%,-50%)` }));

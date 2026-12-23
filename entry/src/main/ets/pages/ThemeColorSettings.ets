@@ -23,7 +23,15 @@ import { BuiltinThemeRegistry } from '../theme/BuiltinThemeRegistry';
 import { InstalledThemePack, InstalledThemePackReader, ThemeImageSlots, ThemePackRegistry } from '../theme/ThemePackRegistry';
 import { AccountSessionStore } from '../account/AccountSessionStore';
 import { StartupCoverImageStore } from '../utils/StartupCoverImageStore';
-import { ReaderSourceItems, SchemeAssetResult, SchemeAssetService, SchemeFontOption } from '../utils/SchemeAssetService';
+import {
+  ProgressBarImageFile,
+  ReaderSourceItems,
+  SchemeAssetResult,
+  SchemeAssetService,
+  SchemeFontOption
+} from '../utils/SchemeAssetService';
+import { ProgressTrackFile } from '../utils/ProgressTrackFile';
+import { ShelfOrnamentImage } from '../utils/ShelfOrnamentImage';
 import { SchemePreviewImageStore } from '../utils/SchemePreviewImageStore';
 import {
   COMMENT_BUBBLE_ORNAMENT_NAMES,
@@ -69,8 +77,14 @@ import {
   ThemePackageBackdropFillPair,
   SHELF_ORNAMENT_MAX,
   ThemePackageShelfOrnament,
+  normalizeProgressBar,
+  PROGRESS_IMAGE_SLOTS,
+  PROGRESS_STRETCH_SLOTS,
+  progressBarImage,
+  setProgressBarImage,
+  setProgressBarStretch,
   ThemePackageProgressBar,
-  setProgressBarImage
+  ThemePackageTrackStretch
 } from '../theme/share/ThemePackageFormat';
 import { ReaderSettingTabStrip } from '../components/reader/ReaderSettingGroups';
 import { BackdropFillEditor } from '../components/theme/BackdropFillEditor';
@@ -130,6 +144,7 @@ import { ReaderParagraphIndent } from '../core/reader/ReaderParagraphIndent';
 import { ThemeCropRequest, ThemeImageCropper } from '../components/theme/ThemeImageCropper';
 import { BubbleFrameStretchRequest, ThemeBubbleFrameStretcher } from '../components/theme/ThemeBubbleFrameStretcher';
 import { CommentImageStretchRequest, ThemeCommentImageStretcher } from '../components/theme/ThemeCommentImageStretcher';
+import { ThemeTrackStretcher, TrackStretchRequest, TrackStretchResult } from '../components/theme/ThemeTrackStretcher';
 import { ThemeBubbleFramePreview } from '../components/theme/ThemeBubbleFramePreview';
 import { ThemeCroppedImage } from '../components/theme/ThemeCroppedImage';
 import { ThemeAssetRegistry } from '../theme/ThemeAssetRegistry';
@@ -398,6 +413,8 @@ struct ThemeColorSettingsPage {
   @State frameStretchVisible: boolean = false;
   @State commentStretchRequest: CommentImageStretchRequest = new CommentImageStretchRequest();
   @State commentStretchVisible: boolean = false;
+  @State trackStretchRequest: TrackStretchRequest = new TrackStretchRequest();
+  @State trackStretchVisible: boolean = false;
   @State checksExpanded: boolean = false;
   // 素材尺寸类建议要读图片，异步算好放这里；颜色类建议随状态即时算。
   @State assetIssues: ThemeEditorIssue[] = [];
@@ -416,6 +433,7 @@ struct ThemeColorSettingsPage {
   private cropResolve: ((result: string) => void) | null = null;
   private frameStretchResolve: ((settings: ThemePackageBubble | null) => void) | null = null;
   private commentStretchResolve: ((settings: ThemePackageCommentBubble | null) => void) | null = null;
+  private trackStretchResolve: ((results: TrackStretchResult[] | null) => void) | null = null;
   // 动图取景交回的显示区域；frameImage 读走后清空。
   private cropArea: ThemeImageCrop | null = null;
   private draftSettings: AppThemeSettings = new AppThemeSettings();
@@ -470,6 +488,10 @@ struct ThemeColorSettingsPage {
       this.finishCommentStretch(null);
       return true;
     }
+    if (this.trackStretchVisible) {
+      this.finishTrackStretch(null);
+      return true;
+    }
     this.handleBack();
     return true;
   }
@@ -506,6 +528,13 @@ struct ThemeColorSettingsPage {
           request: this.commentStretchRequest,
           onDone: (settings: ThemePackageCommentBubble) => this.finishCommentStretch(settings),
           onCancel: () => this.finishCommentStretch(null)
+        })
+      }
+      if (this.trackStretchVisible) {
+        ThemeTrackStretcher({
+          request: this.trackStretchRequest,
+          onDone: (results: TrackStretchResult[]) => this.finishTrackStretch(results),
+          onCancel: () => this.finishTrackStretch(null)
         })
       }
       if (this.deleteParticleBursts.length > 0) {
@@ -6887,13 +6916,13 @@ struct ThemeColorSettingsPage {
     return this.assetRevision >= 0 ? SchemeAssetService.progressBar(this.ownPackageId) : null;
   }
 
-  /** 改进度条；uri、slot 非空时先把图放进那一格。改完重发主题，书架、阅读页的进度条跟着变。 */
-  async changeProgressBar(change: (bar: ThemePackageProgressBar) => void, notice: string = '', uri: string = '',
-    slot: string = ''): Promise<void> {
+  /** 改进度条；images 里的图先放进各自那一格。改完重发主题，书架、阅读页的进度条跟着变。 */
+  async changeProgressBar(change: (bar: ThemePackageProgressBar) => void, notice: string = '',
+    images: ProgressBarImageFile[] = []): Promise<void> {
     if (!(await this.ensureAdvanced())) return;
     this.showProgressScene();
     const done = await this.runAssetUpload((): Promise<SchemeAssetResult> =>
-      SchemeAssetService.updateProgressBar(getContext(this), this.schemeId, this.sourceThemeId('book'), change, uri, slot),
+      SchemeAssetService.updateProgressBar(getContext(this), this.schemeId, this.sourceThemeId('book'), change, images),
       'book', true, true, notice);
     if (done) this.bumpThemeRevision();
   }
@@ -6908,22 +6937,110 @@ struct ThemeColorSettingsPage {
   }
 
   async tapProgressSlot(slot: string, hasOwn: boolean): Promise<void> {
-    const dark = slot.endsWith('Dark');
+    const removeLabel = slot.endsWith('Dark') ? '移除，沿用浅色' : '移除';
+    const strip = PROGRESS_STRETCH_SLOTS.includes(slot);
     if (hasOwn) {
-      const choice = await this.slotMenu('进度条图', '换一张', dark ? '移除，沿用浅色' : '移除');
-      if (choice === 1) {
+      const items = strip ? ['调整铺法', '换一张', removeLabel] : ['换一张', removeLabel];
+      const picked = items[await this.slotMenuItems('进度条图', items)];
+      if (picked === '调整铺法') {
+        await this.adjustProgressTrack(slot);
+        return;
+      }
+      if (picked === removeLabel) {
         await this.changeProgressBar((bar: ThemePackageProgressBar): void => {
           setProgressBarImage(bar, slot, '');
         }, '已移除这张图');
         return;
       }
-      if (choice !== 0) return;
+      if (picked !== '换一张') return;
     }
     if (!(await this.ensureAdvanced())) return;
     const picked = await SchemeAssetService.pickImages(getContext(this), 1);
     if (picked.length === 0) return;
-    await this.changeProgressBar((): void => {
-    }, hasOwn ? '已换图' : '已上传', picked[0], slot);
+    // 轨道图先看一眼该重复还是整条拉长；看不出来（图片坏了）按重复，格式问题由导入那一步提示。
+    const stretch = strip ? await this.suggestTrackStretch(picked[0]) : null;
+    const notice = hasOwn ? '已换图' : '已上传';
+    await this.changeProgressBar((bar: ThemePackageProgressBar): void => {
+      setProgressBarStretch(bar, slot, stretch);
+    }, strip ? `${notice}，按${stretch ? '整条拉长' : '重复图案'}显示` : notice, [new ProgressBarImageFile(slot, picked[0])]);
+  }
+
+  async suggestTrackStretch(uri: string): Promise<ThemePackageTrackStretch | null> {
+    try {
+      const verdict = await ProgressTrackFile.analyse(uri);
+      if (!verdict.stretch) return null;
+      const stretch = new ThemePackageTrackStretch();
+      stretch.left = verdict.left;
+      stretch.right = verdict.right;
+      return stretch;
+    } catch (e) {
+      console.error('判断轨道图铺法失败:', e);
+      return null;
+    }
+  }
+
+  /** 打开铺法页；这一模式自己有图的已读、未读都能在里面切换着调。 */
+  async adjustProgressTrack(slot: string): Promise<void> {
+    if (!(await this.ensureAdvanced())) return;
+    const bar = normalizeProgressBar(this.ownProgressBar());
+    if (!bar || !progressBarImage(bar, slot)) return;
+    const dark = slot.endsWith('Dark');
+    const request = new TrackStretchRequest();
+    request.dark = dark;
+    request.slot = slot;
+    request.slots = (dark ? ['trackFillDark', 'trackRestDark'] : ['trackFill', 'trackRest'])
+      .filter((item: string): boolean => !!progressBarImage(bar, item));
+    request.accentColor = this.currentAccentColor();
+    for (const name of PROGRESS_IMAGE_SLOTS) {
+      for (const item of [name, `${name}Dark`]) {
+        const path = progressBarImage(bar, item);
+        if (path) setProgressBarImage(bar, item, this.ownAssetUri(path));
+      }
+    }
+    request.bar = bar;
+    const results = await new Promise<TrackStretchResult[] | null>(
+      (resolve: (value: TrackStretchResult[] | null) => void) => {
+        this.trackStretchResolve = resolve;
+        this.trackStretchRequest = request;
+        this.trackStretchVisible = true;
+      });
+    if (!results) return;
+    const images = results.filter((item: TrackStretchResult): boolean => !!item.image)
+      .map((item: TrackStretchResult): ProgressBarImageFile => new ProgressBarImageFile(item.slot, item.image));
+    await this.changeProgressBar((target: ThemePackageProgressBar): void => {
+      results.forEach((item: TrackStretchResult): void => setProgressBarStretch(target, item.slot, item.stretch));
+    }, '铺法已更新', images);
+    images.forEach((item: ProgressBarImageFile): void => ShelfOrnamentImage.removeTemp(item.uri));
+  }
+
+  finishTrackStretch(results: TrackStretchResult[] | null): void {
+    const resolve = this.trackStretchResolve;
+    this.trackStretchResolve = null;
+    this.trackStretchVisible = false;
+    if (resolve) resolve(results);
+  }
+
+  /** 去掉这几张轨道图的纯色底，铺法和两端不变。 */
+  async clearTrackBackground(slots: string[]): Promise<void> {
+    if (!(await this.ensureAdvanced())) return;
+    const bar = this.ownProgressBar();
+    const images: ProgressBarImageFile[] = [];
+    try {
+      for (const slot of slots) {
+        const uri = this.ownAssetUri(progressBarImage(bar, slot));
+        const path = uri ? await ProgressTrackFile.clearBackground(getContext(this), uri) : '';
+        if (path) images.push(new ProgressBarImageFile(slot, path));
+      }
+    } catch (e) {
+      console.error('去掉轨道图底色失败:', e);
+    }
+    if (images.length === 0) {
+      HdsFeedback.showToast('没能去掉底色，换一张透明底的图试试');
+      return;
+    }
+    await this.changeProgressBar((_bar: ThemePackageProgressBar): void => {
+    }, '已去掉底色', images);
+    images.forEach((item: ProgressBarImageFile): void => ShelfOrnamentImage.removeTemp(item.uri));
   }
 
   async resetProgressBar(): Promise<void> {
@@ -6954,6 +7071,12 @@ struct ThemeColorSettingsPage {
       },
       onSlotTap: (slot: string, hasOwn: boolean): void => {
         this.tapProgressSlot(slot, hasOwn);
+      },
+      onAdjustTrack: (slot: string): void => {
+        this.adjustProgressTrack(slot);
+      },
+      onClearBackground: (slots: string[]): void => {
+        this.clearTrackBackground(slots);
       },
       onReset: (): void => {
         this.resetProgressBar();

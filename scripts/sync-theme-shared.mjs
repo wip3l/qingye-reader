@@ -13,6 +13,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPOS = { 'io.legado.read': 'legado-harmony', 'io.qingye.modular': 'qingye-plugin-reader' };
 /** 逐个比对的文件。 */
 const FILES = [
+  'entry/src/main/ets/theme/share/ProgressTrackImage.ts',
   'entry/src/main/ets/theme/share/ThemePackageFormat.ts',
   'entry/src/main/ets/theme/share/ZipEntryInspector.ts',
   'scripts/sync-theme-shared.mjs',

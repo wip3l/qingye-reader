@@ -4,8 +4,10 @@ import {
   normalizeProgressBar,
   PROGRESS_IMAGE_SLOTS,
   progressBarImage,
+  progressBarStretch,
   setProgressBarImage,
-  ThemePackageProgressBar
+  ThemePackageProgressBar,
+  ThemePackageTrackStretch
 } from './share/ThemePackageFormat';
 import { ImageFileSize } from '../utils/ImageFileSize';
 import { BuiltinProgressBars } from './BuiltinProgressBars';
@@ -29,6 +31,9 @@ export class ProgressBarLook {
   trackFillWidth: number = 0;
   trackRest: ResourceStr = '';
   trackRestWidth: number = 0;
+  // 有值时那张图整条拉长，没有就按 …Width 左右重复。
+  trackFillStretch: ThemePackageTrackStretch | null = null;
+  trackRestStretch: ThemePackageTrackStretch | null = null;
   trackHeight: number = 16;
   trackStart: ResourceStr = '';
   trackStartWidth: number = 0;
@@ -66,6 +71,8 @@ export class ProgressSliderDefaults {
 
 /** 滑块默认大小（SliderStyle.OutSet），算形状滑块和“拿起”放大时用。 */
 const SYSTEM_BLOCK_SIZE: number = 18;
+/** 轨道图可以是一整条，允许比滑块、两端饰物宽得多。 */
+const TRACK_MAX_ASPECT: number = 60;
 /** 按住拖动时放大的倍数。 */
 const LIFT_SCALE: number = 1.2;
 
@@ -295,8 +302,11 @@ export class ThemeProgressBar {
     look.trackEnd = ThemeProgressBar.image(end);
     look.hasTrackEnd = !!end;
     const endHeight = ThemeProgressBar.endHeight(look);
-    look.trackFillWidth = fill ? source.trackHeight * ThemeProgressBar.aspectOf(fill) : 0;
-    look.trackRestWidth = rest ? source.trackHeight * ThemeProgressBar.aspectOf(rest) : 0;
+    look.trackFillWidth = fill ? source.trackHeight * ThemeProgressBar.aspectOf(fill, TRACK_MAX_ASPECT) : 0;
+    look.trackRestWidth = rest ? source.trackHeight * ThemeProgressBar.aspectOf(rest, TRACK_MAX_ASPECT) : 0;
+    // 拉伸设置跟着图走：深色另给了图就用深色那份。
+    look.trackFillStretch = progressBarStretch(source, dark && source.trackFillDark ? 'trackFillDark' : 'trackFill');
+    look.trackRestStretch = progressBarStretch(source, dark && source.trackRestDark ? 'trackRestDark' : 'trackRest');
     look.trackStartWidth = start ? endHeight * ThemeProgressBar.aspectOf(start) : 0;
     look.trackEndWidth = end ? endHeight * ThemeProgressBar.aspectOf(end) : 0;
     look.key = `${cacheKey}|${look.thickness}|${look.rest}|${look.fill}|${look.fillEnd}|${look.thumbShape}|` +
@@ -316,10 +326,10 @@ export class ThemeProgressBar {
     return resource ? resource : '';
   }
 
-  /** 图片宽高比；读不出来（素材坏了）按 1，夹在 0.25–8 之间免得撑出怪尺寸。 */
-  private static aspectOf(uri: string): number {
+  /** 图片宽高比；读不出来（素材坏了）按 1，夹在 0.25 和 max 之间免得撑出怪尺寸。 */
+  private static aspectOf(uri: string, max: number = 8): number {
     const aspect = BuiltinProgressBars.isMedia(uri) ? BuiltinProgressBars.aspect(uri) : ImageFileSize.aspect(uri);
     if (!(aspect > 0)) return 1;
-    return Math.max(0.25, Math.min(8, aspect));
+    return Math.max(0.25, Math.min(max, aspect));
   }
 }

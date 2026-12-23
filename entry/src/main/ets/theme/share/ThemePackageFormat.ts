@@ -1048,6 +1048,31 @@ export function normalizeShelfOrnamentHeight(value: Object | null | undefined): 
   return Math.round(Math.max(SHELF_ORNAMENT_MIN_HEIGHT, Math.min(SHELF_ORNAMENT_MAX_HEIGHT, value)));
 }
 
+/** 拉长的轨道图两端合起来至少给中间留这么宽（占图宽的比例）。 */
+export const PROGRESS_STRETCH_MIN_MIDDLE: number = 0.02;
+
+/** 已读、未读轨道图“整条拉长”的设置：左右两端保持原样，中间拉到轨道那么长。没有这一项就按高度左右重复。 */
+export class ThemePackageTrackStretch {
+  // 左右两端占图宽的比例；一侧是平的就写 0。
+  left: number = 0;
+  right: number = 0;
+  // 中段整块重复（略微压缩或拉宽到正好铺满），false 是直接拉伸。
+  round: boolean = false;
+}
+
+/** 两端夹到合法范围；不是对象时返回 null（按重复铺）。 */
+export function normalizeTrackStretch(value: ThemePackageTrackStretch | null | undefined): ThemePackageTrackStretch | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const share = (raw: number): number => typeof raw === 'number' && isFinite(raw) ?
+    Math.round(Math.max(0, Math.min(1 - PROGRESS_STRETCH_MIN_MIDDLE, raw)) * 10000) / 10000 : 0;
+  const result = new ThemePackageTrackStretch();
+  result.left = share(value.left);
+  result.right = Math.max(0, Math.min(share(value.right),
+    Math.round((1 - PROGRESS_STRETCH_MIN_MIDDLE - result.left) * 10000) / 10000));
+  result.round = value.round === true;
+  return result;
+}
+
 /**
  * 进度条（包里写在 progressBar，分 track / thumb / trackImage 三块，都可选）。各处按位置取用：
  * 阅读页跳转条三块都用；听书、朗读、视频的播放进度不用轨道图；书架、听页封面下的细进度条只用 track 的颜色。
@@ -1071,11 +1096,16 @@ export class ThemePackageProgressBar {
   thumbSize: number = PROGRESS_THUMB_DEFAULT_SIZE;
   // 按住拖动时滑块放大一点，像被拿起来。
   thumbLift: boolean = true;
-  // trackImage：已读、未读两张可左右无缝拼接的图，按 trackHeight 高度平铺；起点、终点各一个小饰物。
+  // trackImage：已读、未读两张图，按 trackHeight 高度左右重复，或按各自的 …Stretch 整条拉长；起点、终点各一个小饰物。
   trackFill: string = '';
   trackFillDark: string = '';
   trackRest: string = '';
   trackRestDark: string = '';
+  // 跟着各自那张图走：深色没另给图时连同浅色图的设置一起沿用。
+  trackFillStretch: ThemePackageTrackStretch | null = null;
+  trackFillDarkStretch: ThemePackageTrackStretch | null = null;
+  trackRestStretch: ThemePackageTrackStretch | null = null;
+  trackRestDarkStretch: ThemePackageTrackStretch | null = null;
   trackHeight: number = PROGRESS_TRACK_DEFAULT_HEIGHT;
   trackStart: string = '';
   trackStartDark: string = '';
@@ -1150,6 +1180,10 @@ export function normalizeProgressBar(source: ThemePackageProgressBar | null | un
   result.trackFillDark = source.trackFillDark || '';
   result.trackRest = source.trackRest || '';
   result.trackRestDark = source.trackRestDark || '';
+  // 图没了设置也不留；本机旧记录里没有这几项。
+  for (const slot of PROGRESS_STRETCH_SLOTS) {
+    setProgressBarStretch(result, slot, progressBarImage(result, slot) ? progressBarStretch(source, slot) : null);
+  }
   result.trackHeight = normalizeProgressTrackHeight(source.trackHeight);
   result.trackStart = source.trackStart || '';
   result.trackStartDark = source.trackStartDark || '';
@@ -1177,6 +1211,34 @@ export function progressBarAssetRefs(value: ThemePackageProgressBar | null | und
 
 /** 进度条的图片格子（浅色那个字段名，深色在后面加 Dark）。 */
 export const PROGRESS_IMAGE_SLOTS: string[] = ['thumbImage', 'trackFill', 'trackRest', 'trackStart', 'trackEnd'];
+
+/** 能整条拉长的轨道图格子。 */
+export const PROGRESS_STRETCH_SLOTS: string[] = ['trackFill', 'trackFillDark', 'trackRest', 'trackRestDark'];
+
+/** 这一格的图整条拉长的设置；null 是左右重复。 */
+export function progressBarStretch(bar: ThemePackageProgressBar | null | undefined,
+  slot: string): ThemePackageTrackStretch | null {
+  if (!bar) return null;
+  switch (slot) {
+    case 'trackFill': return bar.trackFillStretch || null;
+    case 'trackFillDark': return bar.trackFillDarkStretch || null;
+    case 'trackRest': return bar.trackRestStretch || null;
+    case 'trackRestDark': return bar.trackRestDarkStretch || null;
+    default: return null;
+  }
+}
+
+export function setProgressBarStretch(bar: ThemePackageProgressBar, slot: string,
+  value: ThemePackageTrackStretch | null): void {
+  const stretch = normalizeTrackStretch(value);
+  switch (slot) {
+    case 'trackFill': bar.trackFillStretch = stretch; break;
+    case 'trackFillDark': bar.trackFillDarkStretch = stretch; break;
+    case 'trackRest': bar.trackRestStretch = stretch; break;
+    case 'trackRestDark': bar.trackRestDarkStretch = stretch; break;
+    default: break;
+  }
+}
 
 /** 按字段名取进度条的一张图（slot 可带 Dark 后缀）。 */
 export function progressBarImage(bar: ThemePackageProgressBar | null | undefined, slot: string): string {
@@ -2961,6 +3023,26 @@ function decodeShelfOrnaments(value: Object | null | undefined, manifest: ThemeP
   return result;
 }
 
+function decodeTrackStretch(record: Record<string, Object>, key: string, label: string): ThemePackageTrackStretch | null {
+  const raw = record[key];
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`主题包的 ${label}.${key} 要是对象`);
+  const item = raw as Record<string, Object>;
+  const stretch = new ThemePackageTrackStretch();
+  stretch.left = item['left'] as number;
+  stretch.right = item['right'] as number;
+  stretch.round = item['repeat'] === BubbleFrameRepeat.ROUND;
+  return normalizeTrackStretch(stretch);
+}
+
+function encodeTrackStretch(value: ThemePackageTrackStretch): Record<string, Object> {
+  const record: Record<string, Object> = {};
+  record['left'] = value.left;
+  record['right'] = value.right;
+  if (value.round) record['repeat'] = BubbleFrameRepeat.ROUND;
+  return record;
+}
+
 function decodeProgressBar(value: Object | null | undefined, manifest: ThemePackageManifest): ThemePackageProgressBar | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error('主题包的 parts.progressBar 要是对象');
@@ -3001,6 +3083,11 @@ function decodeProgressBar(value: Object | null | undefined, manifest: ThemePack
   result.trackFillDark = partAssetRef(image, 'fillDark', manifest, kinds, imageLabel);
   result.trackRest = partAssetRef(image, 'rest', manifest, kinds, imageLabel);
   result.trackRestDark = partAssetRef(image, 'restDark', manifest, kinds, imageLabel);
+  // 图没给时设置跟着作废，这里写了也不留。
+  if (result.trackFill) result.trackFillStretch = decodeTrackStretch(image, 'fillStretch', imageLabel);
+  if (result.trackFillDark) result.trackFillDarkStretch = decodeTrackStretch(image, 'fillDarkStretch', imageLabel);
+  if (result.trackRest) result.trackRestStretch = decodeTrackStretch(image, 'restStretch', imageLabel);
+  if (result.trackRestDark) result.trackRestDarkStretch = decodeTrackStretch(image, 'restDarkStretch', imageLabel);
   result.trackHeight = normalizeProgressTrackHeight(image['height']);
   result.trackStart = partAssetRef(image, 'start', manifest, kinds, imageLabel);
   result.trackStartDark = partAssetRef(image, 'startDark', manifest, kinds, imageLabel);
@@ -3039,6 +3126,11 @@ function encodeProgressBar(value: ThemePackageProgressBar): Record<string, Objec
     if (pair[1]) image[pair[0]] = pair[1];
   }
   if (Object.keys(image).length > 0) {
+    const keys: string[] = ['fillStretch', 'fillDarkStretch', 'restStretch', 'restDarkStretch'];
+    PROGRESS_STRETCH_SLOTS.forEach((slot: string, index: number): void => {
+      const stretch = progressBarImage(value, slot) ? normalizeTrackStretch(progressBarStretch(value, slot)) : null;
+      if (stretch) image[keys[index]] = encodeTrackStretch(stretch);
+    });
     image['height'] = normalizeProgressTrackHeight(value.trackHeight);
     record['trackImage'] = image;
   }

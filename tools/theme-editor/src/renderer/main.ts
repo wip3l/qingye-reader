@@ -14,16 +14,19 @@ import {
   MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey, SHELF_ORNAMENT_DEFAULT_HEIGHT, SHELF_ORNAMENT_MAX,
   SHELF_ORNAMENT_MAX_HEIGHT, SHELF_ORNAMENT_MIN_HEIGHT
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
-import { renderScreen, PHONE_H, PHONE_W } from './preview.ts';
+import { barLook, renderScreen, PHONE_H, PHONE_W, themedBar, type BarLook } from './preview.ts';
 import { exportScreenshotBoard } from './snapshot.ts';
 import { editorIssues, sizeWarning, strictIssue, type Issue } from './checks.ts';
-import { alphaOf, contrast, darkDraft, isColor, withAlpha } from './colors.ts';
+import { alphaOf, contrast, cssColor, darkDraft, isColor, withAlpha } from './colors.ts';
 import { baseThemeOptions, baseValue, effective, optionFallbackLabel, themeName } from './tokens.ts';
 import { browserApi } from './browserApi.ts';
 import {
   clearFrameSettings, frameAspect, frameSettingsOf, openFrameStretch, setFrameReadyListener, setTintLive, writeFrameSettings
 } from './frameStretch.ts';
 import { zipDraft } from './draftZip.ts';
+import {
+  openTrackStretch, readTrackStretch, stretchPath, suggestedStretch, trackSummary, trackVerdict, trackWarning, writeTrackStretch
+} from './trackStretch.ts';
 import { clearCommentImageSettings, commentImageSettingsOf, commentOverhangWarning, openCommentStretch, writeCommentImageSettings } from './commentStretch.ts';
 
 interface Result<T> { ok: boolean; value?: T; error?: string }
@@ -514,6 +517,7 @@ function renderField(f: Field): HTMLElement {
   } else if (f.type === 'asset') {
     row.append(renderSlot(f, path, value || '', id));
     if (f.frameStretch && value) row.append(h('div', { class: 'hint frame-summary' }, frameSummary(value, frameOwner(path))));
+    if (f.trackStretch && value) row.append(trackNotes(value, path));
     if (f.commentStretch && value) {
       row.append(h('div', { class: 'hint frame-summary' }, commentSummary(value, frameOwner(path))));
       const warning = commentOverhangWarning(commentImageSettingsOf(getPath(frameOwner(path)), frameAspect(value)).text);
@@ -768,6 +772,7 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
       openCommentDialog(newRef, frameOwner(path));
       return;
     }
+    if (f.trackStretch) { void assignTrack(path, newRef); return; }
     if (!f.frameStretch) { setField(path, newRef); return; }
     commit(() => {
       setPath(path, newRef);
@@ -778,6 +783,7 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
   };
   const actions = h('div', { class: 'acts' });
   if (f.frameStretch && asset) actions.append(h('button', { onclick: () => openFrameDialog(ref, frameOwner(path)) }, '拉伸区域…'));
+  if (f.trackStretch && asset) actions.append(h('button', { onclick: () => openTrackDialog(ref, path, f.label || '轨道图') }, '铺法…'));
   if (f.commentStretch && asset) actions.append(h('button', { onclick: () => openCommentDialog(ref, frameOwner(path)) }, '文字区与拉伸线…'));
   actions.append(h('button', { id, onclick: () => pickFiles(f.kinds || [], false, (files) => ingest(files[0], f, assign)) }, asset ? '替换' : '上传'));
   const library = [...p.assets.values()].filter((a) => (f.kinds || []).includes(a.kind) && a.path !== ref);
@@ -790,6 +796,9 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
       setPath(path, '');
       const bubble = getPath(frameOwner(path));
       if (bubble) clearFrameSettings(bubble);
+    }) : f.trackStretch ? commit(() => {
+      setPath(path, '');
+      setPath(stretchPath(path), '');
     }) : (f.commentStretch ? commit(() => {
       setPath(path, '');
       const comment = getPath(frameOwner(path));
@@ -799,6 +808,61 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
   const slot = h('div', { class: `slot${warning ? ' warned' : ''}` }, assetThumb(asset, ref, f.icon), meta, actions);
   acceptDrop(slot, (files) => ingest(files[0], f, assign));
   return slot;
+}
+
+/** 换轨道图：先看这张图该重复还是整条拉长，连同铺法一起写（撤销一次就都回去）；读不出来时按重复。 */
+async function assignTrack(path: string, ref: string): Promise<void> {
+  const p = project();
+  const stretch = await trackVerdict(assetUrl(ref)).then(suggestedStretch).catch(() => null);
+  // 等图读完的工夫里换了别的主题包，就不写了。
+  if (S.project !== p) return;
+  commit(() => {
+    setPath(path, ref);
+    setPath(stretchPath(path), writeTrackStretch(stretch));
+  });
+}
+
+/** 轨道图格子下面的一行概要，和铺法对不上时的提醒（要等图读完，读完再补上）。 */
+function trackNotes(ref: string, path: string): HTMLElement {
+  const stretch = readTrackStretch(getPath(stretchPath(path)));
+  const asset = project().assets.get(ref);
+  const box = h('div', { class: 'hint frame-summary' }, trackSummary(stretch, asset ? asset.width : 0));
+  const url = assetUrl(ref);
+  if (url) {
+    trackVerdict(url).then((verdict) => {
+      const warning = trackWarning(stretch, verdict);
+      if (warning) box.append(h('div', { class: 'warnline' }, warning));
+    }).catch(() => undefined);
+  }
+  return box;
+}
+
+function openTrackDialog(ref: string, path: string, label: string): void {
+  const mode: Mode = path.endsWith('Dark') ? 'dark' : 'light';
+  const e = effective(mode);
+  const fill = path.includes('.fill');
+  const paper = `background:${cssColor(e.reader.backgroundColor)};--p-rtext:${cssColor(e.reader.textColor)};--p-accent:${cssColor(e.c.accentColor)}`;
+  openTrackStretch(`${label} · ${ref.substring(7)}`,
+    { url: assetUrl(ref), aspect: frameAspect(ref), stretch: readTrackStretch(getPath(stretchPath(path))) }, paper,
+    (draft, fraction) => {
+      const look = barLook(mode) as BarLook;
+      return themedBar(fill ? { ...look, trackFill: draft.url, fillAspect: draft.aspect, fillStretch: draft.stretch } :
+        { ...look, trackRest: draft.url, restAspect: draft.aspect, restStretch: draft.stretch }, 3, fraction);
+    }, modal, (stretch, cleared) => {
+      const p = project();
+      let next = ref;
+      if (cleared) {
+        next = safeAssetPath(ref.substring(7), 'png', (candidate) => p.assets.has(candidate));
+        const made = makeAsset(next, cleared);
+        if (typeof made === 'string') { toast(made, 'error'); return; }
+        p.assets.set(next, made);
+      }
+      commit(() => {
+        setPath(path, next);
+        setPath(stretchPath(path), writeTrackStretch(stretch));
+      });
+      toast(cleared ? '铺法已更新，底色已去掉' : '铺法已更新');
+    });
 }
 
 /** 边框字段所在的那一节：bubble.frame → bubble，bubbleDark.frame → bubbleDark。 */

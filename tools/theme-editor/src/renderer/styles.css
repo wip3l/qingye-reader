@@ -398,6 +398,12 @@ img.ico { background: none; -webkit-mask: none; mask: none; object-fit: contain;
 .fs-side select { border: 1px solid var(--line); background: var(--sunk); border-radius: 6px; padding: 3px 6px; width: 100%; }
 .fs-side h5 { margin: 4px 0 0; font-size: 11px; color: var(--muted); font-weight: 500; letter-spacing: .08em; }
 .fs-warn { font-size: 12px; color: var(--warn); background: var(--warn-soft); border-radius: 6px; padding: 6px 8px; }
+.ts-mid { position: absolute; top: 0; bottom: 0; background: rgba(224, 57, 62, .16); pointer-events: none; }
+.ts-tiles { display: flex; justify-content: center; }
+.ts-tiles img { min-width: 0; flex: 0 1 auto; max-width: 33%; max-height: 90px; }
+.ts-tiles img + img { border-left: 1px dashed rgba(224, 57, 62, .6); }
+.ts-warn { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.ts-bars { display: grid; border-radius: 6px; padding: 4px 12px; }
 .fs-strips { display: grid; gap: 14px; background: #FAF6EE; border-radius: 6px; padding: 12px; color: #2B2A28; font-family: var(--f-display); font-size: 15px; line-height: 1.6; }
 .fs-para { margin: 0; background: #FAF6EE; border-radius: 6px; padding: 8px 12px; color: #2B2A28; font-family: var(--f-display); font-size: 15px; line-height: 2.1; text-indent: 2em; }
 

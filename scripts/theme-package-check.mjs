@@ -877,6 +877,46 @@ test('v2 theme: progress bar decodes colors, thumb and track images, falls back 
   assert.equal(shapeOnly.thumbLift, true);
 });
 
+test('v2 theme: track images can stretch as one piece, each picture with its own ends', () => {
+  const manifest = withAssets(manifestV2(), PARTS_FILES);
+  const decode = json => format.decodeTheme(JSON.stringify({ parts: { progressBar: json, logo: 'assets/logo.svg' } }), manifest).parts;
+  const byPath = parts => format.mapPartsAssetRefs(parts, ref => format.findAsset(manifest, format.assetIdFromRef(ref)).path);
+
+  // 没写就是左右重复，导出也不多出字段。
+  const tiled = byPath(decode({ trackImage: { fill: 'assets/folder.jpg' } }));
+  assert.equal(tiled.progressBar.trackFillStretch, null);
+  assert.deepEqual(format.encodeParts(tiled).progressBar.trackImage, { fill: 'assets/folder.jpg', height: 16 });
+
+  // 已读只有左端、未读只有右端；深色没给图时写了设置也不留；两端加起来至少给中间留 2%。
+  const parts = decode({ trackImage: {
+    fill: 'assets/folder.jpg', fillStretch: { left: 0.32123456, right: 0 }, fillDarkStretch: { left: 0.2, right: 0.2 },
+    rest: 'assets/cover_01.jpg', restStretch: { left: 0.7, right: 0.9, repeat: 'round' },
+    restDark: 'assets/cover_02.jpg', restDarkStretch: {}
+  } });
+  const bar = parts.progressBar;
+  assert.deepEqual({ ...bar.trackFillStretch }, { left: 0.3212, right: 0, round: false });
+  assert.equal(bar.trackFillDarkStretch, null);
+  assert.deepEqual({ ...bar.trackRestStretch }, { left: 0.7, right: 0.28, round: true });
+  assert.deepEqual({ ...bar.trackRestDarkStretch }, { left: 0, right: 0, round: false });
+  const paths = byPath(parts);
+  assert.deepEqual(format.encodeParts(paths).progressBar.trackImage, {
+    fill: 'assets/folder.jpg', fillStretch: { left: 0.3212, right: 0 },
+    rest: 'assets/cover_01.jpg', restStretch: { left: 0.7, right: 0.28, repeat: 'round' },
+    restDark: 'assets/cover_02.jpg', restDarkStretch: { left: 0, right: 0 }, height: 16
+  });
+  const exported = new format.ThemePackageTheme();
+  exported.parts = paths;
+  assert.deepEqual(format.decodeTheme(format.encodeTheme(exported), manifest).parts, parts);
+  assert.throws(() => decode({ trackImage: { fill: 'assets/folder.jpg', fillStretch: 1 } }), /fillStretch/);
+
+  // 应用里存的记录：移掉图后设置跟着去掉；旧记录没有这几个字段。
+  const record = JSON.parse(JSON.stringify(paths.progressBar));
+  format.setProgressBarImage(record, 'trackFill', '');
+  assert.equal(format.normalizeProgressBar(record).trackFillStretch, null);
+  for (const slot of format.PROGRESS_STRETCH_SLOTS) delete record[`${slot}Stretch`];
+  assert.equal(format.normalizeProgressBar(record).trackRestStretch, null);
+});
+
 test('v2 theme: a color backdrop can belong to one mode while the other keeps its picture', () => {
   const manifest = withAssets(manifestV2(), PARTS_FILES);
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;

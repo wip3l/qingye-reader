@@ -89,6 +89,17 @@ export class SchemeFontOption {
 }
 
 /** 一次上传/移除后的结果：方案现在绑定的素材包 ID（空表示没有自己的素材包了）。 */
+/** 要放进进度条某一格的图；slot 是字段名，深色带 Dark。 */
+export class ProgressBarImageFile {
+  slot: string = '';
+  uri: string = '';
+
+  constructor(slot: string, uri: string) {
+    this.slot = slot;
+    this.uri = uri;
+  }
+}
+
 export class SchemeAssetResult {
   packageId: string = '';
   themeId: string = '';
@@ -1613,17 +1624,17 @@ export class SchemeAssetService {
   }
 
   /**
-   * 改进度条：没设过先建一份；uri 非空时把图导进包、放到 slot 那一格（字段名，深色带 Dark）。
+   * 改进度条：没设过先建一份；images 里的图先导进包、放到各自那一格，再按 change 改。
    * 改完什么都没剩就整块去掉。
    */
   static async updateProgressBar(context: Context, schemeId: string, baseTheme: string,
-    change: (bar: ThemePackageProgressBar) => void, uri: string = '', slot: string = ''): Promise<SchemeAssetResult> {
+    change: (bar: ThemePackageProgressBar) => void, images: ProgressBarImageFile[] = []): Promise<SchemeAssetResult> {
     return SchemeAssetService.update(context, schemeId, baseTheme, async (record: ThemePackRecord): Promise<void> => {
       const bar = record.parts.progressBar ? record.parts.progressBar : new ThemePackageProgressBar();
-      if (uri && slot) {
-        const path = await ThemePackStore.importAsset(context, record.packageId, uri, SchemeAssetService.IMAGE,
-          slot.endsWith('Dark') ? '深色进度条图' : '进度条图');
-        setProgressBarImage(bar, slot, path);
+      for (const item of images) {
+        const path = await ThemePackStore.importAsset(context, record.packageId, item.uri, SchemeAssetService.IMAGE,
+          item.slot.endsWith('Dark') ? '深色进度条图' : '进度条图');
+        setProgressBarImage(bar, item.slot, path);
       }
       change(bar);
       record.parts.progressBar = normalizeProgressBar(bar);

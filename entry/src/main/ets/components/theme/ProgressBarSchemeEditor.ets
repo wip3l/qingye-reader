@@ -1,15 +1,16 @@
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
-import { ProgressBarLook, ProgressSliderDefaults, ProgressSliderModifier, ThemeProgressBar } from '../../theme/ThemeProgressBar';
 import {
   PROGRESS_THUMB_SHAPE_NAMES,
   PROGRESS_THUMB_SHAPES,
   progressBarImage,
+  progressBarStretch,
   ThemePackageProgressBar
 } from '../../theme/share/ThemePackageFormat';
+import { ProgressTrackFile } from '../../utils/ProgressTrackFile';
 import { AdaptiveColorPicker } from '../AdaptiveColorPicker';
-import { ProgressTrackImages } from '../common/ProgressTrackImages';
+import { ProgressBarDraftPreview } from './ProgressBarDraftPreview';
 
 const THICKNESS_VALUES: number[] = [0, 3, 5, 8];
 const THICKNESS_NAMES: string[] = ['默认', '细', '中', '粗'];
@@ -27,9 +28,12 @@ class ProgressSlot {
   }
 }
 
-const TRACK_SLOTS: ProgressSlot[] = [
+const TRACK_STRIPS: ProgressSlot[] = [
   new ProgressSlot('trackFill', '已读'),
-  new ProgressSlot('trackRest', '未读'),
+  new ProgressSlot('trackRest', '未读')
+];
+
+const TRACK_ENDS: ProgressSlot[] = [
   new ProgressSlot('trackStart', '起点'),
   new ProgressSlot('trackEnd', '终点')
 ];
@@ -42,16 +46,55 @@ function nearestIndex(values: number[], value: number): number {
   return best;
 }
 
+/** 一行可选的小标签。用组件而不是 @Builder：选中项按值传进 @Builder 不会刷新。 */
+@Component
+struct ProgressChipRow {
+  @Prop label: string = '';
+  @Prop names: string[] = [];
+  @Prop selected: number = 0;
+  @Prop appDarkMode: boolean = false;
+  @Prop accentColor: string = '#007DFF';
+  @Prop subTextColor: string = '#99000000';
+  onPick: (index: number) => void = (_index: number): void => {};
+
+  build() {
+    Row({ space: AppSpacing.XS }) {
+      Text(this.label)
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor)
+        .width(56)
+      ForEach(this.names, (name: string, index: number) => {
+        Text(name)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(index === this.selected ? this.accentColor : this.subTextColor)
+          .fontWeight(index === this.selected ? FontWeight.Medium : FontWeight.Normal)
+          .textAlign(TextAlign.Center)
+          .constraintSize({ minWidth: 44 })
+          .padding({ left: 8, right: 8 })
+          .height(30)
+          .borderRadius(15)
+          .backgroundColor(index === this.selected ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) :
+            Color.Transparent)
+          .accessibilitySelected(index === this.selected)
+          .onClick(() => {
+            if (index !== this.selected) this.onPick(index);
+          })
+      }, (name: string, index: number) => `${index}_${name}`)
+    }
+    .width('100%')
+  }
+}
+
 /**
  * 主题编辑器里的“进度条”一块：上面一条可拖的预览，下面是颜色与形状、滑块图、轨道图三层。
  * 颜色和图按当前编辑的模式写（深色没写的沿用浅色），形状、粗细、大小两种模式共用。只管显示和回调，存哪里由页面定。
  */
 @Component
 export struct ProgressBarSchemeEditor {
-  @Prop bar: ThemePackageProgressBar = new ThemePackageProgressBar();
+  @Prop @Watch('checkBackgrounds') bar: ThemePackageProgressBar = new ThemePackageProgressBar();
   /** 方案里有没有设过进度条（bar 为空白的默认值时为 false）。 */
   @Prop hasBar: boolean = false;
-  @Prop editDark: boolean = false;
+  @Prop @Watch('checkBackgrounds') editDark: boolean = false;
   @Prop appDarkMode: boolean = false;
   @Prop accentColor: string = '#007DFF';
   /** 正在编辑的方案这一模式的强调色：没设已读颜色时进度条跟它走，和应用当前的强调色不是一回事。 */
@@ -60,12 +103,38 @@ export struct ProgressBarSchemeEditor {
   @Prop subTextColor: string = '#99000000';
   @Prop inputColor: string = '#0D000000';
   @Prop dimmed: boolean = false;
-  @State previewValue: number = 46;
+  /** 整条拉长、但带着纯色底的格子：四角会露出底色，提示去掉。 */
+  @State private backgroundSlots: string[] = [];
   mapUri: (path: string) => string = (_path: string): string => '';
   onChange: (change: (bar: ThemePackageProgressBar) => void, notice: string) => void =
     (_change: (bar: ThemePackageProgressBar) => void, _notice: string): void => {};
   onSlotTap: (slot: string, hasOwn: boolean) => void = (_slot: string, _hasOwn: boolean): void => {};
+  /** 调整这张轨道图是重复还是整条拉长。 */
+  onAdjustTrack: (slot: string) => void = (_slot: string): void => {};
+  onClearBackground: (slots: string[]) => void = (_slots: string[]): void => {};
   onReset: () => void = (): void => {};
+
+  aboutToAppear(): void {
+    this.checkBackgrounds();
+  }
+
+  /** 重复的图案铺满轨道，看不出底色，不提示。 */
+  async checkBackgrounds(): Promise<void> {
+    const dark = this.editDark;
+    const bar = this.bar;
+    const found: string[] = [];
+    for (const item of TRACK_STRIPS) {
+      const slot = dark ? `${item.slot}Dark` : item.slot;
+      const uri = progressBarStretch(bar, slot) ? this.mapUri(progressBarImage(bar, slot)) : '';
+      if (!uri) continue;
+      try {
+        if ((await ProgressTrackFile.analyse(uri)).plainBackground) found.push(slot);
+      } catch (_) {
+        // 图片读不出来时格子里本来就是空的，不另外提示。
+      }
+    }
+    if (dark === this.editDark && bar === this.bar) this.backgroundSlots = found;
+  }
 
   private modeSlot(slot: string): string {
     return this.editDark ? `${slot}Dark` : slot;
@@ -80,27 +149,6 @@ export struct ProgressBarSchemeEditor {
     const own = this.ownImage(slot);
     if (own) return this.mapUri(own);
     return this.editDark ? this.mapUri(progressBarImage(this.bar, slot)) : '';
-  }
-
-  private look(): ProgressBarLook | null {
-    return this.hasBar ? ThemeProgressBar.fromSource(this.bar, this.editDark, this.mapUri) : null;
-  }
-
-  private trackLook(): ProgressBarLook | null {
-    const look = this.look();
-    return look && look.hasTrackImage() ? look : null;
-  }
-
-  private previewModifier(): ProgressSliderModifier {
-    const defaults = new ProgressSliderDefaults();
-    defaults.thickness = 4;
-    defaults.trackColor = this.editDark ? '#33FFFFFF' : '#1F000000';
-    defaults.selectedColor = this.schemeAccentColor;
-    defaults.blockColor = '#FFFFFF';
-    defaults.blockBorderColor = this.schemeAccentColor;
-    defaults.blockBorderWidth = 2;
-    defaults.blockSize = 18;
-    return ThemeProgressBar.sliderFor(this.look(), 3, defaults);
   }
 
   private restColor(): string {
@@ -136,36 +184,27 @@ export struct ProgressBarSchemeEditor {
       }
       .width('100%')
 
-      Stack() {
-        if (this.trackLook() !== null) {
-          ProgressTrackImages({
-            look: this.trackLook() as ProgressBarLook,
-            fraction: this.previewValue / 100,
-            inset: ((this.trackLook() as ProgressBarLook).hasThumbImage ?
-              (this.trackLook() as ProgressBarLook).thumbWidth : 18) / 2
-          })
-        }
-        Slider({ value: this.previewValue, min: 0, max: 100, step: 1 })
-          .width('100%')
-          .height(44)
-          .attributeModifier(this.previewModifier())
-          .accessibilityText('进度条预览')
-          .onChange((value: number) => {
-            this.previewValue = value;
-          })
-      }
-      .width('100%')
-      .height(44)
-      .padding({ left: AppSpacing.SM, right: AppSpacing.SM })
-      .borderRadius(ThemeRuntime.mediumRadius())
-      .backgroundColor(this.editDark ? '#1E2124' : '#F7F5F0')
+      ProgressBarDraftPreview({
+        bar: this.bar,
+        hasBar: this.hasBar,
+        dark: this.editDark,
+        accentColor: this.schemeAccentColor,
+        mapUri: (path: string): string => this.mapUri(path)
+      })
 
-      this.chipRow('轨道粗细', THICKNESS_NAMES, nearestIndex(THICKNESS_VALUES, this.bar.thickness),
-        (index: number): void => {
+      ProgressChipRow({
+        label: '轨道粗细',
+        names: THICKNESS_NAMES,
+        selected: nearestIndex(THICKNESS_VALUES, this.bar.thickness),
+        appDarkMode: this.appDarkMode,
+        accentColor: this.accentColor,
+        subTextColor: this.subTextColor,
+        onPick: (index: number): void => {
           this.onChange((bar: ThemePackageProgressBar): void => {
             bar.thickness = THICKNESS_VALUES[index];
           }, '');
-        })
+        }
+      })
 
       AdaptiveColorPicker({
         value: this.fillColor(),
@@ -223,13 +262,19 @@ export struct ProgressBarSchemeEditor {
         }
       })
 
-      this.chipRow('滑块形状', ['系统', ...PROGRESS_THUMB_SHAPE_NAMES],
-        this.bar.thumbShape ? PROGRESS_THUMB_SHAPES.indexOf(this.bar.thumbShape) + 1 : 0,
-        (index: number): void => {
+      ProgressChipRow({
+        label: '滑块形状',
+        names: ['系统', ...PROGRESS_THUMB_SHAPE_NAMES],
+        selected: this.bar.thumbShape ? PROGRESS_THUMB_SHAPES.indexOf(this.bar.thumbShape) + 1 : 0,
+        appDarkMode: this.appDarkMode,
+        accentColor: this.accentColor,
+        subTextColor: this.subTextColor,
+        onPick: (index: number): void => {
           this.onChange((bar: ThemePackageProgressBar): void => {
             bar.thumbShape = index === 0 ? '' : PROGRESS_THUMB_SHAPES[index - 1];
           }, '');
-        })
+        }
+      })
       AdaptiveColorPicker({
         value: this.thumbBorderColor(),
         placeholder: this.editDark && this.bar.thumbBorder ? this.bar.thumbBorder : this.schemeAccentColor,
@@ -250,15 +295,31 @@ export struct ProgressBarSchemeEditor {
       Row({ space: AppSpacing.LG }) {
         this.imageSlot('thumbImage', '滑块图')
         Column({ space: AppSpacing.XS }) {
-          this.chipRow('大小', SIZE_NAMES, nearestIndex(THUMB_SIZES, this.bar.thumbSize), (index: number): void => {
-            this.onChange((bar: ThemePackageProgressBar): void => {
-              bar.thumbSize = THUMB_SIZES[index];
-            }, '');
+          ProgressChipRow({
+            label: '大小',
+            names: SIZE_NAMES,
+            selected: nearestIndex(THUMB_SIZES, this.bar.thumbSize),
+            appDarkMode: this.appDarkMode,
+            accentColor: this.accentColor,
+            subTextColor: this.subTextColor,
+            onPick: (index: number): void => {
+              this.onChange((bar: ThemePackageProgressBar): void => {
+                bar.thumbSize = THUMB_SIZES[index];
+              }, '');
+            }
           })
-          this.chipRow('按住', ['拿起来', '不动'], this.bar.thumbLift ? 0 : 1, (index: number): void => {
-            this.onChange((bar: ThemePackageProgressBar): void => {
-              bar.thumbLift = index === 0;
-            }, '');
+          ProgressChipRow({
+            label: '按住',
+            names: ['拿起来', '不动'],
+            selected: this.bar.thumbLift ? 0 : 1,
+            appDarkMode: this.appDarkMode,
+            accentColor: this.accentColor,
+            subTextColor: this.subTextColor,
+            onPick: (index: number): void => {
+              this.onChange((bar: ThemePackageProgressBar): void => {
+                bar.thumbLift = index === 0;
+              }, '');
+            }
           })
         }
         .layoutWeight(1)
@@ -270,21 +331,51 @@ export struct ProgressBarSchemeEditor {
       Text('轨道图')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor)
+        .width('100%')
         .padding({ top: AppSpacing.XS })
+      ForEach(TRACK_STRIPS, (item: ProgressSlot) => {
+        this.trackStrip(item.slot, item.label)
+      }, (item: ProgressSlot) => `progress_strip_${item.slot}`)
+      if (this.backgroundSlots.length > 0) {
+        Row({ space: AppSpacing.SM }) {
+          Text('图片不透明，四角会露出底色')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.appDarkMode ? '#F4C26B' : '#76500B')
+            .layoutWeight(1)
+          Text('去掉底色')
+            .fontSize(AppFontSize.CAPTION)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.appDarkMode ? '#F4C26B' : '#76500B')
+            .height(32)
+            .onClick(() => this.onClearBackground(this.backgroundSlots.slice()))
+        }
+        .width('100%')
+        .padding({ left: AppSpacing.MD, right: AppSpacing.MD, top: AppSpacing.XS, bottom: AppSpacing.XS })
+        .borderRadius(10)
+        .backgroundColor(this.appDarkMode ? '#2E2614' : '#FDF1D8')
+      }
       Row({ space: AppSpacing.LG }) {
-        ForEach(TRACK_SLOTS, (item: ProgressSlot) => {
+        ForEach(TRACK_ENDS, (item: ProgressSlot) => {
           this.imageSlot(item.slot, item.label)
         }, (item: ProgressSlot) => `progress_slot_${item.slot}`)
       }
       .width('100%')
-      this.chipRow('轨道图高', SIZE_NAMES, nearestIndex(TRACK_HEIGHTS, this.bar.trackHeight), (index: number): void => {
-        this.onChange((bar: ThemePackageProgressBar): void => {
-          bar.trackHeight = TRACK_HEIGHTS[index];
-        }, '');
+      ProgressChipRow({
+        label: '轨道图高',
+        names: SIZE_NAMES,
+        selected: nearestIndex(TRACK_HEIGHTS, this.bar.trackHeight),
+        appDarkMode: this.appDarkMode,
+        accentColor: this.accentColor,
+        subTextColor: this.subTextColor,
+        onPick: (index: number): void => {
+          this.onChange((bar: ThemePackageProgressBar): void => {
+            bar.trackHeight = TRACK_HEIGHTS[index];
+          }, '');
+        }
       })
 
-      Text('滑块图、轨道图用透明底的 PNG 或 WebP；轨道图要能左右无缝拼接。阅读页跳转条三层都用，听书和视频的' +
-        '播放进度不铺轨道图，书架和听页的细进度条只用颜色。')
+      Text('图片用透明底的 PNG 或 WebP。面包、铅笔这类一整条的轨道图用“整条拉长”，花边、圆点这类左右能接上的用“重复图案”。' +
+        '阅读页跳转条三层都用，听书和视频的播放进度不铺轨道图，书架和听页的细进度条只用颜色。')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor)
         .width('100%')
@@ -301,29 +392,64 @@ export struct ProgressBarSchemeEditor {
     .opacity(this.dimmed ? 0.45 : 1)
   }
 
+  private stretchLabel(slot: string): string {
+    if (!this.ownImage(slot)) return this.shownImage(slot) ? '沿用浅色' : '';
+    return progressBarStretch(this.bar, this.modeSlot(slot)) ? '整条拉长' : '重复图案';
+  }
+
+  /** 已读、未读轨道图：一整行宽的格子，右上是当前铺法，点它去调整。slot 是固定值，会变的都在里面现取。 */
   @Builder
-  chipRow(label: string, names: string[], selected: number, onPick: (index: number) => void) {
-    Row({ space: AppSpacing.XS }) {
-      Text(label)
-        .fontSize(AppFontSize.CAPTION)
-        .fontColor(this.subTextColor)
-        .width(56)
-      ForEach(names, (name: string, index: number) => {
-        Text(name)
+  trackStrip(slot: string, label: string) {
+    Column() {
+      Row() {
+        Text(label)
           .fontSize(AppFontSize.CAPTION)
-          .fontColor(index === selected ? this.accentColor : this.subTextColor)
-          .fontWeight(index === selected ? FontWeight.Medium : FontWeight.Normal)
-          .textAlign(TextAlign.Center)
-          .constraintSize({ minWidth: 44 })
-          .padding({ left: 8, right: 8 })
-          .height(30)
-          .borderRadius(15)
-          .backgroundColor(index === selected ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
-          .accessibilitySelected(index === selected)
-          .onClick(() => {
-            if (index !== selected) onPick(index);
-          })
-      }, (name: string, index: number) => `${label}_${index}_${name}`)
+          .fontColor(this.subTextColor)
+          .layoutWeight(1)
+        if (this.stretchLabel(slot)) {
+          Row({ space: 2 }) {
+            Text(this.stretchLabel(slot))
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(this.ownImage(slot) ? this.accentColor : this.subTextColor)
+            if (this.ownImage(slot)) {
+              SymbolGlyph($r('sys.symbol.chevron_right'))
+                .fontSize(12)
+                .fontColor([this.accentColor])
+            }
+          }
+          .height(32)
+          .padding({ left: AppSpacing.MD })
+          .enabled(!!this.ownImage(slot))
+          .accessibilityGroup(true)
+          .accessibilityText(`${label}轨道图铺法，${this.stretchLabel(slot)}`)
+          .onClick(() => this.onAdjustTrack(this.modeSlot(slot)))
+        }
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 32 })
+
+      Stack() {
+        if (this.shownImage(slot)) {
+          Image(this.shownImage(slot))
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Contain)
+            .opacity(this.ownImage(slot) ? 1 : 0.45)
+            .draggable(false)
+        } else {
+          SymbolGlyph($r('sys.symbol.plus'))
+            .fontSize(18)
+            .fontColor([this.subTextColor])
+        }
+      }
+      .width('100%')
+      .height(52)
+      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+      .borderRadius(12)
+      .backgroundColor(this.ownImage(slot) ? this.inputColor : Color.Transparent)
+      .border({ width: this.ownImage(slot) ? 0 : 1.5, color: this.subTextColor, style: BorderStyle.Dashed })
+      .accessibilityText(`${label}轨道图${this.ownImage(slot) ? '，已上传' : '，点按上传'}`)
+      .onClick(() => this.onSlotTap(this.modeSlot(slot), !!this.ownImage(slot)))
     }
     .width('100%')
   }
