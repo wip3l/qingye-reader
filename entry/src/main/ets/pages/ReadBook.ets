@@ -21767,11 +21767,12 @@ ${leading}` : leading;
   }
 
   // 本章分页会话的后台补排链在页面不可见、被别的会话顶掉序号时会静默退出，这里按当前键重新挂上。
+  // 已经排完、只是在等松手或翻页动画结束才发布的也要接上，否则页数一直停在旧视口那份。
   resumeCurrentReaderPaginationCompletion(): void {
     if (!this.pagedContentText || !this.hasPagedReaderArea()) return;
     const key = this.buildReaderPaginationCacheKey(this.currentChapterIndex, this.pagedContentText);
     const result = this.readerPaginationCache.get(key);
-    if (result && !result.complete) {
+    if (result && (!result.complete || !this.isReaderPaginationPublished(result))) {
       this.scheduleReaderPaginationCompletion(this.currentChapterIndex, key, result);
     }
   }
@@ -28697,10 +28698,30 @@ ${leading}` : leading;
     if (chapterIndex === this.currentChapterIndex && !result.complete) {
       this.scheduleReaderPaginationCompletion(chapterIndex, key, result);
     } else if (result.complete) {
+      if (chapterIndex === this.currentChapterIndex) this.stopSupersededReaderPagination(result);
       this.fillDeferredReaderPages(result, chapterIndex, key);
       this.persistReaderPagination(chapterIndex, key, result);
     }
     return result;
+  }
+
+  /**
+   * 本章改用另一份已经排完的分页时，停掉还在给别的视口补排的那条链。小窗、分屏、折叠屏展开时视口常先变成一个
+   * 过渡尺寸又变回来：回来后直接用缓存里排完的那份，不会挂新链去顶掉旧链，旧链排完就把过渡尺寸的断页发布出来。
+   * 停下的那份留在缓存里，视口再变过去时接着排。
+   */
+  private stopSupersededReaderPagination(result: ReaderPaginationResult): void {
+    if (!this.readerPaginationScheduledResult || this.readerPaginationScheduledResult === result) return;
+    this.readerPaginationWorkSerial++;
+    this.readerPaginationScheduledResult = null;
+    this.readerPaginationScheduledSerial = -1;
+  }
+
+  /** 页面上的页数和断页是否就是这份分页的。 */
+  private isReaderPaginationPublished(result: ReaderPaginationResult): boolean {
+    return result.ends.length === 0 || (!this.readerPagedBoundaryPlaceholder &&
+      result.ends.length === this.contentPageEnds.length &&
+      result.ends.every((end: number, index: number): boolean => end === this.contentPageEnds[index]));
   }
 
   createIncrementalReaderPagination(source: string, chapterIndex: number,
@@ -28796,8 +28817,9 @@ ${leading}` : leading;
     result: ReaderPaginationResult): void {
     if (!result.complete && result.v2Session) this.lookupPersistedReaderPageCount(chapterIndex, key);
     this.fillDeferredReaderPages(result, chapterIndex, key);
-    if (result.complete || (this.readerPaginationScheduledResult === result &&
-      this.readerPaginationScheduledSerial === this.readerPaginationWorkSerial)) return;
+    if ((result.complete && this.isReaderPaginationPublished(result)) ||
+      (this.readerPaginationScheduledResult === result &&
+        this.readerPaginationScheduledSerial === this.readerPaginationWorkSerial)) return;
     const serial = ++this.readerPaginationWorkSerial;
     this.readerPaginationScheduledResult = result;
     this.readerPaginationScheduledSerial = serial;
@@ -29112,8 +29134,19 @@ ${leading}` : leading;
 
   publishCurrentReaderPagination(result: ReaderPaginationResult): void {
     if (this.currentChapterIndex < 0 || this.pagedContentText !== result.source) return;
+    // 正文按当前视口和排版去缓存里取页（readerV2Page），发布的页数必须出自同一份分页：两份混用时前几页画得正常，
+    // 页数多出来的部分取不到排版，会在章末之后用纯文本把旧断页的正文再放一遍。
+    const drawn = this.readerPaginationCache.get(
+      this.buildReaderPaginationCacheKey(this.currentChapterIndex, result.source));
+    if (drawn && drawn !== result) return;
     const keepVisibleReaderReady = this.readerInitialPageReady &&
       this.displayPageChapterIndex === this.currentChapterIndex && this.contentPages.length > 0;
+    if (keepVisibleReaderReady && result.complete && result.pages.length > 0 &&
+      this.currentPageIndex >= result.pages.length &&
+      this.pendingRestorePageIndex < 0 && this.readerTypographyRestoreOffset < 0) {
+      // 重排期间在旧分页里翻到了新分页没有的页码：按那页页首的字符位置换过来。
+      this.readerTypographyRestoreOffset = this.getCurrentPageStartOffset();
+    }
     const pendingRestore = this.pendingRestorePageIndex;
     const secondaryPageIndex = this.currentPageIndex + 1;
     const shouldRefreshCompletedSpread = this.isLandscapeDoublePageActive() &&
@@ -29151,24 +29184,28 @@ ${leading}` : leading;
       if (restoredPendingPosition || restoredTypographyPosition) this.scheduleReaderComicScrollRestore();
     }
     this.scheduleTtsFocusSyncAfterPagination();
-    if (this.readerRelayoutRepaintPending && (result.complete || restoredTypographyPosition)) {
-      this.readerRelayoutRepaintPending = false;
-      // 页面宿主在重新排版的那一刻就按新版式重新挂载了，但新的分页会话当时往往还没排到当前页，
-      // 挂上去的是纯文本兜底：只按旧分页的文字量铺开（字号变小时只占半屏），也没有强调气泡。
-      // "有没有原生页面"这个判断读的是普通缓存，不会随缓存填充自动重算；宿主的 key 只含章节、页码
-      // 和代数，页码没变就一直停在兜底上，直到下一次翻页。当前页排出来后换一个代数，重新挂载一次。
-      // 翻页动画进行中不处理，动画落定时页码变化本来就会重新挂载。
-      if (!this.isReaderContinuousScrollSurfaceActive() && !this.isPageTurning && !this.pageTurnAnimating &&
-        this.pageSlideDirection === 0) {
-        this.readerV2SurfaceGeneration++;
-        this.forceCurrentReaderPageRender();
-        this.refreshCurrentReaderV2RetainedPages(true);
-      }
-    }
+    if (result.complete || restoredTypographyPosition) this.repaintReaderAfterRelayout();
     if (restoredPendingPosition && !this.isPageTurning && this.pageTurnQueue.pendingCount() > 0) {
       // A queued physical tap may have arrived while the previous chapter's authoritative tail was rebuilding.
       // Resume it only after the pending index has resolved, so one tap remains one page turn.
       setTimeout(() => this.runQueuedPageTurnLater(), 0);
+    }
+  }
+
+  /** 重新排版后当前页排出来了：把挂着纯文本兜底的页面宿主换成正式排版。 */
+  private repaintReaderAfterRelayout(): void {
+    if (!this.readerRelayoutRepaintPending) return;
+    this.readerRelayoutRepaintPending = false;
+    // 页面宿主在重新排版的那一刻就按新版式重新挂载了，但新的分页会话当时往往还没排到当前页，
+    // 挂上去的是纯文本兜底：只按旧分页的文字量铺开（字号变小时只占半屏），也没有强调气泡。
+    // "有没有原生页面"这个判断读的是普通缓存，不会随缓存填充自动重算；宿主的 key 只含章节、页码
+    // 和代数，页码没变就一直停在兜底上，直到下一次翻页。当前页排出来后换一个代数，重新挂载一次。
+    // 翻页动画进行中不处理，动画落定时页码变化本来就会重新挂载。
+    if (!this.isReaderContinuousScrollSurfaceActive() && !this.isPageTurning && !this.pageTurnAnimating &&
+      this.pageSlideDirection === 0) {
+      this.readerV2SurfaceGeneration++;
+      this.forceCurrentReaderPageRender();
+      this.refreshCurrentReaderV2RetainedPages(true);
     }
   }
 
@@ -29549,6 +29586,8 @@ ${leading}` : leading;
     if (!initialPageWasReady && this.readerInitialPageReady && this.bookUrl) {
       ReaderOpenTrace.finish(this.bookUrl);
     }
+    // 视口变过去又变回来：等着重挂的那份没排完就不用了，直接用这份排完的。
+    if (result.complete) this.repaintReaderAfterRelayout();
     this.syncReaderComicPageDataSource();
     this.scheduleReaderComicScrollRestore();
     this.scheduleTtsFocusSyncAfterPagination();
