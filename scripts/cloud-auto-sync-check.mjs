@@ -100,6 +100,9 @@ function fixture(settings = {}) {
     // Custom theme sync has its own rules (CloudThemeSync); here it only has to stay out of the way.
     CloudThemeSync: { KIND: 'THEME', clearRemote() {}, sync: async () => {}, recordUploaded: async () => {},
       cleanupStaging() {} },
+    // Shelf ornaments likewise (CloudOrnamentSync).
+    CloudOrnamentSync: { KIND: 'ORNAMENT', sync: async () => {}, recordUploaded: async () => {},
+      cleanupStaging() {} },
     CloudThemeChange: { listen() {} },
     CloudSyncIssueStore: { KIND_FILE: 'file', create: (kind, key, title, message) => ({ kind, key, title, message }),
       record: async (_ctx, _userId, issues) => { log.issues.push(...issues); } },

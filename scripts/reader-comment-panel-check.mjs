@@ -265,6 +265,8 @@ function inlineHarness() {
     'retryReaderCommentPanelLoad'].map(method).join(',')}})`, {mode:'strip'}),context);
   Object.assign(page, { book:{bookUrl:'book'}, chapters:[{url:'chapter'}], currentChapterIndex:0,
     readerInlinePageSerial:0, currentReaderSource:()=>({bookSourceUrl:'source'}),
+    // 这里只测半屏面板；整屏卡片不开。
+    readerCommentOverlay:false, prepareReaderCommentOverlay() {},
     closeReaderCommentPanel() { this.readerInlinePageSerial++; this.showReaderCommentPanel=false; },
     openReaderCommentPanel(url) { this.remote=url; this.readerInlinePageMode=false; } });
   return {page,calls,toasts,open:()=>page.openReaderInlinePage({bookSourceUrl:'source'},{url:'action'},'marker')};
