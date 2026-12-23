@@ -33,6 +33,13 @@ function harness() {
     setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {}, AccountApiError: ApiError,
     ReadStatsDevice: { renew: async () => { device = 'renewed-' + (renewals.length + 1); return device; } },
+    // 各设备排版不在这里检查：本机没有要上传的排版，云端的那份已经拉过。
+    ReaderDeviceLayouts: { ENTITY_TYPE: 'reader_layout', parse: () => null },
+    DeviceLayoutService: { ownForUpload: async () => null },
+    DeviceLayoutStore: { deviceRenewed: async () => {}, syncStarted: async () => {}, pendingDeletes: async () => [],
+      syncFinished: async () => {}, pulled: async () => true, receive: async () => true, forget: async () => {},
+      confirmUploaded: async () => {}, ownRemoved: async () => {},
+      own: async () => ({ contentKey: '', removedKey: '' }) },
     AccountSessionStore: { load: async () => {}, isLoggedIn: () => true,
       account: () => ({ userId: user }), token: () => token },
     CloudSyncSettingsStore: { STATUS_SYNCING: 'syncing', STATUS_SYNCED: 'synced', STATUS_ERROR: 'error',

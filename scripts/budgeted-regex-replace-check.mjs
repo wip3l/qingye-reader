@@ -99,9 +99,13 @@ assert(new BudgetedRegexReplace('山', 'g', false).replace(pureChinese, '川', D
 // 5. 接线检查：正文净化必须走预算替换，不能退回到整段原生 replace。
 const preprocessor = fs.readFileSync(
   path.join(root, 'entry/src/main/ets/core/concurrency/ReaderContentPreprocessor.ets'), 'utf8');
-assert(preprocessor.includes('new BudgetedRegexReplace(') && preprocessor.includes('taskDeadline'),
-  'ReaderContentPreprocessor 未使用带预算的分段替换');
-assert(!/segment\.replace\(/.test(preprocessor),
-  'ReaderContentPreprocessor 仍对整段正文直接调用原生 replace，会再次卡死主线程');
+const ruleRunner = fs.readFileSync(
+  path.join(root, 'entry/src/main/ets/core/concurrency/RegexRuleRunner.ets'), 'utf8');
+assert(preprocessor.includes('RegexRuleRunner.run(') && preprocessor.includes('taskDeadline'),
+  'ReaderContentPreprocessor 未经 RegexRuleRunner 做带预算的分段替换');
+assert(ruleRunner.includes('new BudgetedRegexReplace('), 'RegexRuleRunner 未使用带预算的分段替换');
+for (const [name, text] of [['ReaderContentPreprocessor', preprocessor], ['RegexRuleRunner', ruleRunner]]) {
+  assert(!/segment\.replace\(|part\.replace\(/.test(text), `${name} 仍对整段正文直接调用原生 replace，会再次卡死主线程`);
+}
 
 console.log(`Budgeted regex replace check passed: ${assertions} assertions.`);

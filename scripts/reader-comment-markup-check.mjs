@@ -217,6 +217,12 @@ const ruleContext = vm.createContext({
 });
 vm.runInContext(compile(fs.readFileSync(`${projectRoot}/entry/src/main/ets/core/book/ReaderMarkerScan.ts`, 'utf8')
   .replace(/^export /gm, '')) + '\nglobalThis.ReaderMarkerScan = ReaderMarkerScan;', ruleContext);
+// 正则规则经 RegexRuleRunner 执行；这里不传 regexMode，走它的 ArkTS 路径（上面的 BudgetedRegexReplace 替身）。
+ruleContext.NativeRegex = { MODE_OFF: 0, MODE_NATIVE: 1, MODE_SHADOW: 2 };
+ruleContext.hilog = { info() {}, warn() {} };
+vm.runInContext(compile(fs.readFileSync(`${projectRoot}/entry/src/main/ets/core/concurrency/RegexRuleRunner.ets`, 'utf8')
+  .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '')) +
+  '\nglobalThis.RegexRuleRunner = RegexRuleRunner; globalThis.RegexShadowTally = RegexShadowTally;', ruleContext);
 vm.runInContext(compile(preprocessor.slice(taskStart, taskEnd + 2)) +
   '\nglobalThis.applyRules = applyReaderRulesInTask;', ruleContext);
 const m = label => Marker.create(label, 'https://a.example/x', '段评');

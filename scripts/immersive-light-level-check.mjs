@@ -190,7 +190,7 @@ test('each UI material consumer subscribes directly and passes the reactive ligh
         // The subscribed field may have any name (e.g. `light`); calls must pass that reactive field.
         const field = /@Storage(?:Prop|Link)\('immersiveLightLevel'\)\s+(\w+)/.exec(body)?.[1];
         assert.ok(field, url.pathname);
-        const calls = [...body.matchAll(/ImmersiveMaterialRuntime\.(?:materialStyle|materialLevel|selectMenuModifier|popupMenuOptions|contextMenuOptions|applySheetMaterial)\(([^\n]*)/g)];
+        const calls = [...body.matchAll(/ImmersiveMaterialRuntime\.(?:materialStyle|materialLevel|selectMenuModifier|popupMenuOptions|contextMenuOptions|applySheetMaterial)\(\s*([^\n]*)/g)];
         for (const call of calls) assert.ok(call[1].startsWith(`this.${field}`), `${url.pathname}: ${call[1]}`);
       }
     }
