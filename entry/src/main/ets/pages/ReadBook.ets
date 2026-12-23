@@ -846,7 +846,8 @@ struct ReadBookPage {
   /** 全书百分比的口径（见 BookContentProgress）确认或变化后加一，页脚、菜单和章末卡片跟着重算。 */
   @State bookContentScaleRevision: number = 0;
   private bookOrbitSync: BookOrbitProgressSync | null = null;
-  private bookOrbitSyncBookUrl: string = '';
+  /** 这个会话是按哪本书、多少章建的，见 startBookOrbitSync。 */
+  private bookOrbitSyncKey: string = '';
   private bookOrbitCapsuleTimer: number = -1;
   /** 点书内链接跳走后的“返回原处”胶囊：只记第一次跳走前的位置，翻满 3 页或点 × 收起。 */
   @State readerLinkReturnVisible: boolean = false;
@@ -8213,16 +8214,19 @@ struct ReadBookPage {
   /** 首页排好后每本书启动一次：从 BookOrbit 书库下载的书去取书库里的进度，更靠后就出提示胶囊。 */
   async startBookOrbitSync(): Promise<void> {
     const book = this.book;
-    if (!book || this.bookOrbitSyncBookUrl === book.bookUrl) return;
-    this.bookOrbitSyncBookUrl = book.bookUrl;
+    if (!book) return;
+    // 在书里换 TXT 目录规则或编码会重新分章：书没换，但口径和会话都是按原来的章数算的，要重建，不然推上去的比例是错的。
+    const key = `${this.chapters.length}|${book.bookUrl}`;
+    if (this.bookOrbitSyncKey === key) return;
+    this.bookOrbitSyncKey = key;
     this.bookOrbitSync = null;
     this.closeBookOrbitCapsule(false);
     const scale = await BookOrbitProgressSync.prepareScale(getContext(this), book, this.chapters);
-    if (this.bookUrl !== book.bookUrl) return;
+    if (this.bookUrl !== book.bookUrl || this.bookOrbitSyncKey !== key) return;
     if (scale.changed) this.onBookContentScaleChanged();
     if (!scale.covered) return;
     const session = await BookOrbitProgressSync.open(getContext(this), book, scale);
-    if (!session || this.bookUrl !== book.bookUrl || this.chapters.length === 0) return;
+    if (!session || this.bookUrl !== book.bookUrl || this.bookOrbitSyncKey !== key || this.chapters.length === 0) return;
     this.bookOrbitSync = session;
     const info = this.getReaderInfoBarContext();
     const remote = await session.begin(info.chapterIndex, BookOrbitProgressSync.pageRatio(info),

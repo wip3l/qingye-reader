@@ -88,7 +88,7 @@ export class BookOrbitScale {
   covered: boolean = false;
   /** 阅读页显示的百分比要跟着重算。 */
   changed: boolean = false;
-  /** 换成书库的口径后头一次打开这本书：书库里可能还是旧版推上去的比例。 */
+  /** 本机读过、换成书库的口径后头一次打开这本书：书库里可能还是旧版推上去的比例。 */
   first: boolean = false;
   chapterCount: number = 0;
   /** 各章起点表（见 BookContentScale）；算不出来时为空，按章等权。 */
@@ -185,6 +185,8 @@ export class BookOrbitProgressSync {
     const scale = new BookOrbitScale();
     scale.chapterCount = chapters.length;
     if (chapters.length === 0) return scale;
+    // 要在第一个 await 之前取：读者一翻页，刚下载的书也算读过了。
+    const readBefore = Book.hasStartedReading(book);
     try {
       const saved = book ? book.getVariable(BookContentProgress.VARIABLE_KEY) : '';
       scale.covered = (await BookOrbitProgressSync.serversOf(context, book)).length > 0;
@@ -193,7 +195,8 @@ export class BookOrbitProgressSync {
         if (scale.changed) BookContentProgress.remember(book.bookUrl, []);
         return scale;
       }
-      scale.first = !saved;
+      // 刚下载、本机还没读过的书，本机旧版没推过，书库里的进度都是别处读到的，不能当成旧版的忽略掉。
+      scale.first = !saved && readBefore;
       if (scale.first) scale.weights = await BookOrbitProgressSync.wordCounts(book, chapters.length);
       scale.starts = await BookOrbitProgressSync.chapterStarts(book, chapters);
       BookContentProgress.remember(book.bookUrl, scale.starts);
@@ -298,7 +301,8 @@ export class BookOrbitProgressSync {
     pageEndRatio: number): Promise<BookOrbitRemoteProgress | null> {
     this.openFraction = this.fractionAt(chapterIndex, chapterRatio);
     const remote = await this.pull();
-    if (this.scale.first && bookOrbitIsLegacyPush(this.remoteFraction, chapterIndex, pageEndRatio,
+    // 书库记了设备号、又不是本机的（本机的 pull 返回 null），是别的设备读到的，也不用认。
+    if (this.scale.first && !remote?.deviceId && bookOrbitIsLegacyPush(this.remoteFraction, chapterIndex, pageEndRatio,
       this.scale.chapterCount, this.scale.weights)) {
       // 当作书库里还没有进度：合书时不管翻没翻页都会按现在的口径重推一次。
       this.remoteFraction = -1;
