@@ -1,6 +1,7 @@
 import { BookCoverResolver } from '../utils/BookCoverResolver';
 import image from '@ohos.multimedia.image';
 import { HomeRoute } from '../utils/HomeRoute';
+import { RecentReadShortcut } from '../utils/RecentReadShortcut';
 import { ShelfCoverLocator } from '../utils/ShelfCoverLocator';
 import { AudioSheetTransition, AUDIO_SHEET_ENTER_DURATION, AUDIO_SHEET_EXIT_DURATION } from '../utils/AudioSheetTransition';
 import { ThemeBookCoverSettings } from '../utils/ThemeBookCoverSettings';
@@ -91,6 +92,7 @@ struct AudioBookPage {
   // 加密的书源封面解密完成后递增，读取它的封面会重新取到本地文件地址。
   @StorageProp('sourceCoverRevision') sourceCoverRevision: number = 0;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageLink('launchShortcutNonce') @Watch('openPendingShortcut') launchShortcutNonce: number = 0;
   @StorageLink('themeRevision') themeRevision: number = 0;
   @StorageLink('appLightAccentColor') appLightAccentColor: string = '#007DFF';
   @StorageLink('appDarkAccentColor') appDarkAccentColor: string = '#4E9BFF';
@@ -136,6 +138,8 @@ struct AudioBookPage {
   private openedWithShelfAnimation: boolean = false;
   private openedFromShortcut: boolean = false;
   private shortcutReplacedPreviousPage: boolean = false;
+  /** 从桌面卡片进来、系统正在播打开应用的动画：进场不播转场。 */
+  private shortcutEnteredDirectly: boolean = false;
   private closing: boolean = false;
   private playback: RemoteAudioPlayback = RemoteAudioPlayback.get();
   private playbackListener: RemoteAudioPlaybackListener = new AudioBookPlaybackListener(
@@ -208,6 +212,7 @@ struct AudioBookPage {
     this.openedWithShelfAnimation = params?.['shelfBookOpening'] === 'true';
     this.openedFromShortcut = params?.['shortcutEntry'] === 'true';
     this.shortcutReplacedPreviousPage = params?.['shortcutReplace'] === 'true';
+    this.shortcutEnteredDirectly = params?.['shortcutDirect'] === 'true';
     // 听书页按播放器进出（见 pageTransition），下面那一页不动；书架那套整页 0 时长转场到这里就不再需要。
     AudioSheetTransition.attach();
     AppStorage.setOrCreate<boolean>('shelfReaderDirectTransition', false);
@@ -228,6 +233,7 @@ struct AudioBookPage {
     if (this.book && this.playback.bookUrl === this.book.bookUrl) this.claimMediaCommands();
     this.restoreSleepTimerUi();
     this.refreshVoiceSource();
+    this.openPendingShortcut();
   }
 
   onPageHide(): void {
@@ -283,9 +289,13 @@ struct AudioBookPage {
     this.ownEngine = ReadBookEngine.forkSession(this.book.bookUrl);
   }
 
-  /** 从底部滑上来、向底部滑下去，与左上角向下箭头的关闭含义一致；所有入口都一样。 */
+  /** 从底部滑上来、向底部滑下去，与左上角向下箭头的关闭含义一致；只有从桌面卡片进来时直接就位。 */
   pageTransition() {
-    PageTransitionEnter({ type: RouteType.Push, duration: AUDIO_SHEET_ENTER_DURATION, curve: Curve.FastOutSlowIn })
+    PageTransitionEnter({
+      type: RouteType.Push,
+      duration: this.shortcutEnteredDirectly ? 0 : AUDIO_SHEET_ENTER_DURATION,
+      curve: Curve.FastOutSlowIn
+    })
       .slide(SlideEffect.Bottom)
     PageTransitionExit({ type: RouteType.Pop, duration: AUDIO_SHEET_EXIT_DURATION, curve: Curve.FastOutLinearIn })
       .slide(SlideEffect.Bottom)
@@ -1438,17 +1448,7 @@ struct AudioBookPage {
     // 交给首页盖着，刷新画好再揭开（Index.shelfReturnBackdrop）。截图与保存进度并行。
     const returnToShelf = this.openedWithShelfAnimation && !(this.openedFromShortcut && this.shortcutReplacedPreviousPage);
     const backdropTask: Promise<image.PixelMap | null> = returnToShelf ? ShelfCoverLocator.backdrop() : Promise.resolve(null);
-    await this.saveProgressNow(true);
-    // 只看是不是这本书在播。页面还没加载完就被关掉时章节号还是默认值，按章节比对会误判成没在播，
-    // 把播放和系统媒体控件一起停掉。
-    const keepPlaying = !!this.bookUrl && this.playback.bookUrl === this.bookUrl && !!this.playback.mediaUrl &&
-      this.playback.state !== 'idle' && this.playback.state !== 'error' && this.playback.state !== 'completed';
-    if (keepPlaying) {
-      this.detachContentEngine();
-      this.publishFloatingSession();
-    } else {
-      await this.stopAudioPlayback();
-    }
+    await this.leavePlayback();
     const backdrop = await backdropTask;
     if (this.openedWithShelfAnimation) {
       AppStorage.setOrCreate('shelfBookCloseAnimationUrl', this.bookUrl);
@@ -1466,6 +1466,36 @@ struct AudioBookPage {
       this.closing = false;
       console.error('退出听书页失败:', error);
     }
+  }
+
+  /** 离开这一页前：存进度，正在播的留在后台接着播，没在播的停掉。 */
+  private async leavePlayback(): Promise<void> {
+    await this.saveProgressNow(true);
+    // 只看是不是这本书在播。页面还没加载完就被关掉时章节号还是默认值，按章节比对会误判成没在播，
+    // 把播放和系统媒体控件一起停掉。
+    const keepPlaying = !!this.bookUrl && this.playback.bookUrl === this.bookUrl && !!this.playback.mediaUrl &&
+      this.playback.state !== 'idle' && this.playback.state !== 'error' && this.playback.state !== 'completed';
+    if (keepPlaying) {
+      this.detachContentEngine();
+      this.publishFloatingSession();
+    } else {
+      await this.stopAudioPlayback();
+    }
+  }
+
+  /** 停在听书页时点了桌面卡片：就是这本书便留在原处；是别的书，按关掉这一页处理后换过去。 */
+  async openPendingShortcut(): Promise<void> {
+    if (!this.pageVisible || this.closing || !RecentReadShortcut.isPending()) return;
+    if (RecentReadShortcut.takeIfOpen([this.bookUrl, this.book ? this.book.bookUrl : ''])) return;
+    this.closing = true;
+    let opened = false;
+    try {
+      await this.leavePlayback();
+      opened = await RecentReadShortcut.openPending(true);
+    } catch (error) {
+      console.error('从听书页打开别的书失败:', error);
+    }
+    if (!opened) this.closing = false;
   }
 
   async stopAudioPlayback(): Promise<void> {

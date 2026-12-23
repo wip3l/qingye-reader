@@ -564,6 +564,8 @@ struct EpubOriginalReadBookPage {
   private saveTask: Promise<void> = Promise.resolve();
   private owner: string = `epub-original-${Date.now()}-${Math.random()}`;
   private shortcutReplace: boolean = false;
+  /** 从桌面卡片进来、系统正在播打开应用的动画：进场不播转场。 */
+  private shortcutDirect: boolean = false;
   private closing: boolean = false;
   private recentReadCardReloadAt: number = 0;
   private switching: boolean = false;
@@ -685,6 +687,7 @@ struct EpubOriginalReadBookPage {
     const params = this.getUIContext().getRouter().getParams() as Record<string, string>;
     this.bookUrl = params?.['bookUrl'] || '';
     this.shortcutReplace = params?.['shortcutEntry'] === 'true' && params?.['shortcutReplace'] === 'true';
+    this.shortcutDirect = params?.['shortcutDirect'] === 'true';
     // 这之前不能有 await：第一帧就要缩在书架封面上。
     this.openedWithShelfAnimation = params?.['shelfBookOpening'] === 'true';
     this.shelfSharedCoverId = params?.['shelfSharedCoverId'] || '';
@@ -4086,6 +4089,7 @@ struct EpubOriginalReadBookPage {
 
   private onShortcut(): void {
     if (this.alive && this.visible && RecentReadShortcut.isPending()) {
+      if (RecentReadShortcut.takeIfOpen([this.bookUrl])) return;
       this.saveProgress(true).then((): Promise<boolean> => RecentReadShortcut.openPending(true))
         .catch((error: Error): void => { console.warn('[EpubOriginal] shortcut failed:', error); });
     }
@@ -4097,7 +4101,12 @@ struct EpubOriginalReadBookPage {
     // 朗读不停（关掉后在后台接着念），只撤掉高亮，关书截图里不带它。
     if (this.readAloud?.active()) this.ttsClearFocus();
     if (this.shortcutReplace) {
+      const shortcutSnapshot = this.captureReaderOpenSnapshot();
+      const shortcutSnapshotChapter = this.chapterIndex;
+      const shortcutSnapshotIdentity = this.readerOpenSnapshotIdentity();
       try { await this.saveProgress(); } catch (error) { console.warn('[EpubOriginal] exit save failed:', error); }
+      this.storeReaderOpenSnapshot(shortcutSnapshot, shortcutSnapshotChapter, shortcutSnapshotIdentity);
+      await ReaderOpenSnapshotStore.waitCapture(shortcutSnapshot);
       HomeRoute.replaceWithHome(this.getUIContext().getRouter())
         .catch((): void => { this.getUIContext().getRouter().back(); });
       return;
@@ -4192,6 +4201,8 @@ struct EpubOriginalReadBookPage {
     if (this.openedWithShelfAnimation || AppStorage.get<boolean>('shelfReaderDirectTransition') === true) {
       PageTransitionEnter({ type: RouteType.Push, duration: 0 })
       PageTransitionExit({ type: RouteType.Pop, duration: 0 })
+    } else if (this.shortcutDirect) {
+      PageTransitionEnter({ type: RouteType.Push, duration: 0 })
     }
   }
 
@@ -4316,13 +4327,13 @@ struct EpubOriginalReadBookPage {
     setTimeout((): void => { backdrop.release().catch((): void => {}); }, 120);
   }
 
-  /** 取书架交来的上一页的图：是这本书、且确实在做翻开动画才用。 */
+  /** 取书架或桌面卡片交来的上一页的图：是这本书、且确实在做翻开动画（或由卡片直接打开）才用。 */
   private takeShelfOpeningPageSnapshot(): void {
     const pixelMap = AppStorage.get<image.PixelMap | null>(SHELF_OPENING_PAGE_SNAPSHOT_KEY) || null;
     const meta = AppStorage.get<string>(`${SHELF_OPENING_PAGE_SNAPSHOT_KEY}Meta`) || '';
     AppStorage.setOrCreate<image.PixelMap | null>(SHELF_OPENING_PAGE_SNAPSHOT_KEY, null);
     AppStorage.setOrCreate<string>(`${SHELF_OPENING_PAGE_SNAPSHOT_KEY}Meta`, '');
-    if (!pixelMap || !this.shelfOpenAnimating) return;
+    if (!pixelMap || !(this.shelfOpenAnimating || this.shortcutDirect)) return;
     const separator = meta.indexOf('\n');
     if (separator < 0 || meta.substring(0, separator) !== this.bookUrl) return;
     const identity = meta.substring(separator + 1);

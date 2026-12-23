@@ -278,9 +278,11 @@ struct Index {
   onPageShow(): void {
     // 书架重新可见：之后新建的封面恢复同步解码（关书落地时卡片重建不闪空图）。
     ShelfCoverDecode.setCovered(false);
+    // 在后台就被卡片打开的书盖住了：那时没有 onPageHide，这里按从那一页返回算。
+    if (RecentReadShortcut.takeHomeCovered()) this.homeHiddenByRoute = true;
     this.shortcutRoutingActive = true;
-    // 从后台被桌面卡片/快捷方式唤起时，onNewWant 先于 onPageShow 写入 launchShortcutNonce，
-    // 那时页面仍处于隐藏状态，@Watch 会把请求忽略掉，所以页面重新可见时要再检查一次。
+    // 后台来的请求通常在页面露出来之前就已跳走（RecentReadShortcut.routeUnclaimed）；
+    // 那时没跳成的（拿不到路由等），页面重新可见时在这里补上。
     this.openPendingShortcut();
     hilog.info(0x0000, 'testTag', 'StartupTrace Index onPageShow %{public}d', Date.now());
     this.syncHomeSystemBars();
@@ -776,10 +778,11 @@ struct Index {
     return false;
   }
 
-  openGlobalTtsPanel(): void {
+  openGlobalTtsPanel(atOnce: boolean = false): void {
     if (!this.globalTtsActive) return;
     this.preloadTtsPanelArtwork();
-    this.globalTtsMotionCtl.open();
+    if (atOnce) this.globalTtsMotionCtl.openAtOnce();
+    else this.globalTtsMotionCtl.open();
   }
 
   /** 伴生条往上拖、面板往下拉：只在静止时接（收着或完全展开）。 */
@@ -810,15 +813,17 @@ struct Index {
     }
   }
 
-  /** 通知栏媒体控件点进来、首页在最上层时，直接打开这里的听书面板，不再另开一个听书页叠在上面。 */
+  /** 通知栏媒体控件、桌面卡片点进来，首页在最上层时，直接打开这里的听书面板，不再另开一个听书页叠在上面。 */
   onGlobalTtsPanelRequest(): void {
+    const atOnce = AppStorage.get<boolean>('globalTtsPanelAtOnce') === true;
+    AppStorage.setOrCreate('globalTtsPanelAtOnce', false);
     if (this.globalTtsPanelRequest <= 0 || !this.globalTtsActive) return;
     this.showGlobalTtsCatalog = false;
     if (this.carLayoutActive()) {
       this.openCarListen();
       return;
     }
-    if (!this.globalTtsMotion.open) this.openGlobalTtsPanel();
+    if (!this.globalTtsMotion.open) this.openGlobalTtsPanel(atOnce);
   }
 
   closeGlobalTtsPanel(): void {
@@ -1066,6 +1071,10 @@ struct Index {
       // 听书页从底部盖上来、再收下去，首页垫在下面不动。
       PageTransitionExit({ type: RouteType.Push, duration: AUDIO_SHEET_ENTER_DURATION }).opacity(1)
       PageTransitionEnter({ type: RouteType.Pop, duration: AUDIO_SHEET_EXIT_DURATION }).opacity(1)
+    }
+    if (RecentReadShortcut.isHomeCovered()) {
+      // 从桌面卡片打开的书直接就位（写在最后，盖过上面的退出转场）；返回时的转场不变。
+      PageTransitionExit({ type: RouteType.Push, duration: 0 })
     }
   }
 

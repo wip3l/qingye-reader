@@ -152,6 +152,25 @@ export class TtsPanelMotionController {
     });
   }
 
+  /** 不播动画直接停在展开状态：系统正在播打开应用的动画，再叠一段展开会抢同一批帧。收起照旧有动画。 */
+  openAtOnce(): void {
+    this.serial++;
+    this.clearStepInTimer();
+    this.clearSettleTimer();
+    this.clearCloseTimer();
+    this.animating = false;
+    this.dragging = false;
+    this.applyHeroMeasurement();
+    const state = this.getState();
+    state.open = true;
+    state.progress = 1;
+    state.shown = true;
+    state.resting = true;
+    state.settled = true;
+    state.stepIn = true;
+    state.sourceFade = 0;
+  }
+
   /** 收起；velocity 是松手时的手速（每秒进度，向下为负），点按、返回键时为 0。onClosed 在面板藏起后调用。 */
   close(velocity: number = 0, onClosed?: () => void): void {
     const state = this.getState();

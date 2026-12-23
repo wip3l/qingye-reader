@@ -139,7 +139,7 @@ export class ReadingContinuation {
         `这台设备上没有${name}的书源，请先导入书源`);
       return;
     }
-    RecentReadShortcut.requestBook(book.bookUrl);
+    RecentReadShortcut.requestBook(book.bookUrl, true);
   }
 
   /**

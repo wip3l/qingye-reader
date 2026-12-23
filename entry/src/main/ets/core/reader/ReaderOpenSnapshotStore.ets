@@ -91,6 +91,30 @@ export class ReaderOpenSnapshotStore {
   }
 
   /**
+   * 同步取内存里这本书的图，没有或窗口尺寸、深浅、主题不符返回 null。不核对章节：点桌面卡片的那一刻还没查书库，
+   * 查到后由 open 核对。
+   */
+  static peek(bookUrl: string, widthPx: number, heightPx: number, dark: boolean,
+    themeRevision: number): ReaderOpenSnapshot | null {
+    const pixelMap = ReaderOpenSnapshotStore.decoded.get(bookUrl);
+    const known = ReaderOpenSnapshotStore.metas.get(bookUrl);
+    if (!pixelMap || !known) return null;
+    const meta = ReaderOpenSnapshotStore.usable(bookUrl, known.chapterIndex, widthPx, heightPx, dark, themeRevision);
+    return meta ? new ReaderOpenSnapshot(meta, pixelMap) : null;
+  }
+
+  /** 页面马上要被换掉（没有转场动画）时先等图截完，最多等 waitMs。 */
+  static waitCapture(capture: Promise<image.PixelMap | null>, waitMs: number = 120): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      const timer = setTimeout(resolve, waitMs);
+      capture.then((): void => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+  }
+
+  /**
    * 取这本书的图：内存里有就立刻给，否则从文件解码，最多等 waitMs（超时返回 null，解码完的图留在内存里下次用）。
    * 条件不符返回 null。
    */

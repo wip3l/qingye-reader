@@ -1691,6 +1691,8 @@ struct ReadBookPage {
   private detachedReaderEngineReady: Promise<void> | null = null;
   private openedFromShortcut: boolean = false;
   private shortcutReplacedPreviousPage: boolean = false;
+  /** 从桌面卡片进来、系统正在播打开应用的动画：进场不播转场。 */
+  private shortcutEnteredDirectly: boolean = false;
   private shortcutRoutingActive: boolean = false;
   private readerEntryInitializing: boolean = true;
   private readerSettingsReloadSerial: number = 0;
@@ -1847,6 +1849,7 @@ struct ReadBookPage {
     this.readerPendingAnnotationJumpId = Math.max(0, Math.floor(Number(params?.['annotationId']) || 0));
     this.openedFromShortcut = !!params && params['shortcutEntry'] === 'true';
     this.shortcutReplacedPreviousPage = !!params && params['shortcutReplace'] === 'true';
+    this.shortcutEnteredDirectly = !!params && params['shortcutDirect'] === 'true';
     if (params && params['bookUrl']) {
       this.bookUrl = params['bookUrl'];
       // 要先有 bookUrl 才能核对是不是这本书的图。
@@ -2440,6 +2443,7 @@ struct ReadBookPage {
     if (!RecentReadShortcut.isPending()) {
       return;
     }
+    if (RecentReadShortcut.takeIfOpen([this.bookUrl, this.book ? this.book.bookUrl : ''])) return;
     this.saveReadingProgress(true).catch((error: Error) => {
       console.warn('快捷入口切换前保存进度失败:', error);
     });
@@ -2620,7 +2624,8 @@ struct ReadBookPage {
           params: {
             bookUrl: this.book.bookUrl,
             chapterIndex: '',
-            shelfBookOpening: this.openedWithShelfAnimation ? 'true' : 'false'
+            shelfBookOpening: this.openedWithShelfAnimation ? 'true' : 'false',
+            shortcutReplace: this.shortcutReplacedPreviousPage ? 'true' : 'false'
           }
         });
         return;
@@ -5183,6 +5188,8 @@ struct ReadBookPage {
     if (this.openedWithShelfAnimation || AppStorage.get<boolean>('shelfReaderDirectTransition') === true) {
       PageTransitionEnter({ type: RouteType.Push, duration: 0 })
       PageTransitionExit({ type: RouteType.Pop, duration: 0 })
+    } else if (this.shortcutEnteredDirectly) {
+      PageTransitionEnter({ type: RouteType.Push, duration: 0 })
     }
   }
 
@@ -28221,13 +28228,13 @@ ${leading}` : leading;
     this.beginShelfOpeningNextFrame();
   }
 
-  /** 取书架交来的上一页的图：是这本书、且确实在做翻开动画才用。 */
+  /** 取书架或桌面卡片交来的上一页的图：是这本书、且确实在做翻开动画（或由卡片直接打开）才用。 */
   takeShelfOpeningPageSnapshot(): void {
     const pixelMap = AppStorage.get<image.PixelMap | null>(SHELF_OPENING_PAGE_SNAPSHOT_KEY) || null;
     const meta = AppStorage.get<string>(`${SHELF_OPENING_PAGE_SNAPSHOT_KEY}Meta`) || '';
     AppStorage.setOrCreate<image.PixelMap | null>(SHELF_OPENING_PAGE_SNAPSHOT_KEY, null);
     AppStorage.setOrCreate<string>(`${SHELF_OPENING_PAGE_SNAPSHOT_KEY}Meta`, '');
-    if (!pixelMap || !this.shelfOpenAnimating) return;
+    if (!pixelMap || !(this.shelfOpenAnimating || this.shortcutEnteredDirectly)) return;
     const separator = meta.indexOf('\n');
     if (separator < 0 || meta.substring(0, separator) !== this.bookUrl) return;
     const identity = meta.substring(separator + 1);
@@ -28500,6 +28507,9 @@ ${leading}` : leading;
     this.clearReaderPagedProgressSaveTimer();
     this.hideReaderPanels();
     if (this.openedFromShortcut) {
+      // 常从卡片打开的书只走这里：也把这一页存下来，下次点卡片第一帧就能盖上它。
+      const shortcutSnapshot = this.captureReaderOpenSnapshot();
+      this.storeReaderOpenSnapshot(shortcutSnapshot, this.currentChapterIndex, this.readerOpenSnapshotIdentity());
       this.finishBookOrbitSync();
       this.readerExitProgressSaved = true;
       this.saveReadingProgress(true).then(() => {
@@ -28510,6 +28520,7 @@ ${leading}` : leading;
       });
       try {
         if (this.shortcutReplacedPreviousPage) {
+          await ReaderOpenSnapshotStore.waitCapture(shortcutSnapshot);
           await HomeRoute.replaceWithHome(this.getUIContext().getRouter());
         } else {
           router.back();

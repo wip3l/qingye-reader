@@ -167,6 +167,8 @@ export default class EntryAbility extends UIAbility {
     AppStorage.setOrCreate('appCacheDir', this.context.cacheDir);
     AppStorage.setOrCreate('appFilesDir', this.context.filesDir);
     AppIntentActions.install(this.context);
+    RecentReadShortcut.install(this.context, (): window.Window | null =>
+      this.mainWindowStage ? this.mainWindowStage.getMainWindowSync() : null);
     try { MimoStore.load(); } catch (_) {}
     // 把多角色朗读的开关状态发布到 AppStorage，朗读设置和播放面板打开时就能读到。
     CastVoiceStore.enabled();

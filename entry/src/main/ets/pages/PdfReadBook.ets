@@ -196,6 +196,8 @@ struct PdfReadBookPage {
   private saveTask: Promise<void> = Promise.resolve();
   private owner: string = `pdf-${Date.now()}-${Math.random()}`;
   private shortcutReplace: boolean = false;
+  /** 从桌面卡片进来、系统正在播打开应用的动画：进场不播转场。 */
+  private shortcutDirect: boolean = false;
   private closing: boolean = false;
   private recentReadCardReloadAt: number = 0;
   // Shelf cover-open animation, the same motion as the text reader (see ReadBook.prepareShelfOpening).
@@ -262,6 +264,7 @@ struct PdfReadBookPage {
     const params = this.getUIContext().getRouter().getParams() as Record<string, string>;
     this.bookUrl = params?.['bookUrl'] || '';
     this.shortcutReplace = params?.['shortcutEntry'] === 'true' && params?.['shortcutReplace'] === 'true';
+    this.shortcutDirect = params?.['shortcutDirect'] === 'true';
     // No await before this point: the first frame must already be scaled down onto the shelf cover.
     this.openedWithShelfAnimation = params?.['shelfBookOpening'] === 'true';
     this.shelfSharedCoverId = params?.['shelfSharedCoverId'] || '';
@@ -743,6 +746,7 @@ struct PdfReadBookPage {
 
   private onShortcut(): void {
     if (this.alive && this.visible && RecentReadShortcut.isPending()) {
+      if (RecentReadShortcut.takeIfOpen([this.bookUrl])) return;
       this.saveProgress(true).then((): Promise<boolean> => RecentReadShortcut.openPending(true))
         .catch((error: Error): void => { console.warn('[PDF] shortcut failed:', error); });
     }
@@ -752,7 +756,11 @@ struct PdfReadBookPage {
     if (this.closing) return;
     this.closing = true;
     if (this.shortcutReplace) {
+      const shortcutSnapshot = this.captureReaderOpenSnapshot();
+      const shortcutSnapshotIdentity = this.readerOpenSnapshotIdentity();
       try { await this.saveProgress(); } catch (error) { console.warn('[PDF] exit save failed:', error); }
+      this.storeReaderOpenSnapshot(shortcutSnapshot, 0, shortcutSnapshotIdentity);
+      await ReaderOpenSnapshotStore.waitCapture(shortcutSnapshot);
       HomeRoute.replaceWithHome(this.getUIContext().getRouter()).catch((): void => { this.getUIContext().getRouter().back(); });
       return;
     }
@@ -798,6 +806,8 @@ struct PdfReadBookPage {
     if (this.openedWithShelfAnimation || AppStorage.get<boolean>('shelfReaderDirectTransition') === true) {
       PageTransitionEnter({ type: RouteType.Push, duration: 0 })
       PageTransitionExit({ type: RouteType.Pop, duration: 0 })
+    } else if (this.shortcutDirect) {
+      PageTransitionEnter({ type: RouteType.Push, duration: 0 })
     }
   }
 
@@ -924,13 +934,13 @@ struct PdfReadBookPage {
     setTimeout((): void => { backdrop.release().catch((): void => {}); }, 120);
   }
 
-  /** 取书架交来的上一页的图：是这本书、且确实在做翻开动画才用。 */
+  /** 取书架或桌面卡片交来的上一页的图：是这本书、且确实在做翻开动画（或由卡片直接打开）才用。 */
   private takeShelfOpeningPageSnapshot(): void {
     const pixelMap = AppStorage.get<image.PixelMap | null>(SHELF_OPENING_PAGE_SNAPSHOT_KEY) || null;
     const meta = AppStorage.get<string>(`${SHELF_OPENING_PAGE_SNAPSHOT_KEY}Meta`) || '';
     AppStorage.setOrCreate<image.PixelMap | null>(SHELF_OPENING_PAGE_SNAPSHOT_KEY, null);
     AppStorage.setOrCreate<string>(`${SHELF_OPENING_PAGE_SNAPSHOT_KEY}Meta`, '');
-    if (!pixelMap || !this.shelfOpenAnimating) return;
+    if (!pixelMap || !(this.shelfOpenAnimating || this.shortcutDirect)) return;
     const separator = meta.indexOf('\n');
     if (separator < 0 || meta.substring(0, separator) !== this.bookUrl) return;
     const identity = meta.substring(separator + 1);

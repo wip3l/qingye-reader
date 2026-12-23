@@ -8,6 +8,8 @@ import { AppDatabase } from '../model/data/AppDatabase';
 import { ReadBookEngine } from '../core/book/ReadBookEngine';
 import { WebBookService } from '../core/book/WebBookService';
 import { HdsFeedback } from '../utils/HdsFeedback';
+import { HomeRoute } from '../utils/HomeRoute';
+import { RecentReadShortcut } from '../utils/RecentReadShortcut';
 import { ReaderHaptics } from '../utils/ReaderHaptics';
 import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { syncSystemBars } from '../utils/SystemBars';
@@ -90,6 +92,8 @@ interface VideoPlayerParams {
   bookUrl?: string;
   chapterIndex?: string;
   shelfBookOpening?: string;
+  shortcutReplace?: string;
+  shortcutDirect?: string;
 }
 
 /** 选集列表的数据源：集数可能上千，用懒加载避免一次创建全部条目。 */
@@ -193,6 +197,7 @@ struct VideoPlayerPage {
   @StorageProp('statusBarHeight') statusBarHeight: number = 0;
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   @StorageLink('appDarkMode') appDarkMode: boolean = false;
+  @StorageLink('launchShortcutNonce') @Watch('openPendingShortcut') launchShortcutNonce: number = 0;
   @StorageProp('themeRevision') themeRevision: number = 0;
   @StorageLink('videoDisplayMode') displayMode: string = 'contain';
   @StorageLink('videoPrefetchMode') prefetchMode: string = 'buffer';
@@ -340,6 +345,10 @@ struct VideoPlayerPage {
   private manualLandscapeRequested: boolean = false;
   // 从书架带开书动画进来时，书架那层“正在打开书籍”要等这里通知才会收起，否则返回后一直转圈。
   private openedWithShelfAnimation: boolean = false;
+  /** 由桌面卡片等入口换掉了原来的页面，下面可能没有首页，返回时要回到首页。 */
+  private shortcutReplacedPage: boolean = false;
+  /** 从桌面卡片进来、系统正在播打开应用的动画：进场不播转场。 */
+  private shortcutEnteredDirectly: boolean = false;
   private openedBookUrl: string = '';
   // 当前这一集的书源请求头，转为听视频时一起交过去。
   private videoHeaders: Record<string, string> = {};
@@ -358,6 +367,8 @@ struct VideoPlayerPage {
     const requestedIndex = params && params.chapterIndex !== undefined && params.chapterIndex !== '' ?
       Number(params.chapterIndex) : -1;
     this.openedWithShelfAnimation = !!params && params.shelfBookOpening === 'true';
+    this.shortcutReplacedPage = !!params && params.shortcutReplace === 'true';
+    this.shortcutEnteredDirectly = !!params && params.shortcutDirect === 'true';
     this.openedBookUrl = bookUrl;
     // 视频出声前先让朗读/听书暂停，离开播放页时再接着播；等视频开播后再停就晚了，见 suspendForOtherAudio。
     // 正在听的就是这部剧时不暂停：加载完由 takeOverListening 接过位置，声音一直放到画面接上。
@@ -403,6 +414,22 @@ struct VideoPlayerPage {
         try { attempt.controller.onActive(); } catch (_) {}
       }
     }
+    this.openPendingShortcut();
+  }
+
+  /** 停在播放页时点了桌面卡片：就是这部剧便留在原处，是别的书就换过去（进度和播放在离开时收尾）。 */
+  openPendingShortcut(): void {
+    if (!this.playerPageVisible || !RecentReadShortcut.isPending()) return;
+    if (RecentReadShortcut.takeIfOpen([this.openedBookUrl, this.book ? this.book.bookUrl : ''])) return;
+    RecentReadShortcut.openPending(true).catch((error: Error): void => {
+      console.error('[VideoPlayer] open shortcut failed:', error.message);
+    });
+  }
+
+  pageTransition() {
+    if (this.shortcutEnteredDirectly) {
+      PageTransitionEnter({ type: RouteType.Push, duration: 0 })
+    }
   }
 
   onPageHide(): void {
@@ -447,6 +474,11 @@ struct VideoPlayerPage {
       return true;
     }
     this.requestShelfCloseAnimation();
+    if (this.shortcutReplacedPage) {
+      const appRouter = this.getUIContext().getRouter();
+      HomeRoute.replaceWithHome(appRouter).catch((): void => { appRouter.back(); });
+      return true;
+    }
     return false;
   }
 
