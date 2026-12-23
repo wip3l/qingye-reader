@@ -48,7 +48,7 @@ function copyBar(source: ThemePackageProgressBar): ThemePackageProgressBar {
 
 /** 一行二选一。用组件而不是 @Builder：选中状态按值传进 @Builder 不会刷新。 */
 @Component
-struct TrackOptionRow {
+export struct TrackOptionRow {
   @Prop label: string = '';
   @Prop first: string = '';
   @Prop second: string = '';

@@ -351,6 +351,34 @@ test('progress bar keeps how each track image is laid out, and drops it together
   assert.equal(parts.progressBar, undefined);
 });
 
+test('single-track layout is written only while it applies, with ends that follow the dark upper layer', async () => {
+  const entries = handWritten();
+  const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));
+  theme.parts.progressBar = { trackImage: {
+    fill: 'assets/bread.png', layout: 'layers', layersStretch: { left: 0.06, right: 0.08 }, under: true, height: 18
+  } };
+  entries['night-garden/theme.json'] = json(theme);
+  entries['night-garden/assets/bread.png'] = png(1500, 100);
+  const { project, problems } = await io.loadProject(io.readZip(zipSync(entries)));
+  assert.deepEqual(problems, []);
+  const exported = async () => JSON.parse(strFromU8((await io.exportFiles(project)).get('theme.json'))).parts.progressBar;
+  assert.deepEqual(await exported(), theme.parts.progressBar);
+
+  // 编辑器下拉写的是字符串；没有深色上层时深色两端不写。
+  const image = project.parts.progressBar.trackImage;
+  Object.assign(image, { under: 'true', layersDarkStretch: { left: 0.2, right: 0.2 } });
+  assert.deepEqual(await exported(), theme.parts.progressBar);
+  image.under = '';
+  image.layersStretch = '';
+  assert.deepEqual(await exported(), { trackImage: { fill: 'assets/bread.png', layout: 'layers', height: 18 } });
+
+  // 左右拼接不留单轨道的几项；图都移掉就整节不写。
+  Object.assign(image, { layout: 'split', under: 'true', layersStretch: { left: 0.1, right: 0.1 } });
+  assert.deepEqual(await exported(), { trackImage: { fill: 'assets/bread.png', height: 18 } });
+  Object.assign(image, { layout: 'layers', fill: '' });
+  assert.equal(await exported(), undefined);
+});
+
 test('progress bar drops blank fields, writes lift only when off and disappears when empty', async () => {
   const entries = handWritten();
   const theme = JSON.parse(strFromU8(entries['night-garden/theme.json']));

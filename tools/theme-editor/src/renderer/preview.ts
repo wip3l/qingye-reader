@@ -6,7 +6,9 @@ import { cssColor, luminance, over, withAlpha } from './colors.ts';
 import { NAV_TABS, EXTRA_NAV_TABS, HUB_NAV_TAB } from './sections.ts';
 import { frameAspect, frameSettingsOf, frameSpanStyle, tintedUrl } from './frameStretch.ts';
 import { commentImageSettingsOf, imageBubble } from './commentStretch.ts';
+import { PROGRESS_LAYOUT_LAYERS } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { readTrackStretch, trackLayerStyle } from './trackStretch.ts';
+import { readEnds } from './trackEnds.ts';
 import {
   backdropFillFor, bookShelfFrameFor, commentBubbleHasImage, normalizeShelfBackdropDisplay, type ThemePackageBackdropFill,
   type ThemePackageTrackStretch
@@ -716,6 +718,17 @@ export interface BarLook {
   /** 有值时那张图整条拉长，null 是左右重复；宽高比用来算两端多宽。 */
   fillStretch: ThemePackageTrackStretch | null; fillAspect: number;
   restStretch: ThemePackageTrackStretch | null; restAspect: number;
+  /** 单轨道：两层用同一份两端叠着；under 时滑块左边也垫着下层，restFaded 是没给下层、拿上层褪色变淡。 */
+  layers: boolean; under: boolean; restFaded: boolean;
+}
+
+/** 单轨道：两层对齐到同一大小、同一两端，没给下层时用褪色的上层。 */
+export function layeredLook(look: BarLook, ends: ThemePackageTrackStretch): BarLook {
+  const faded = !!look.trackFill && !look.trackRest;
+  return {
+    ...look, layers: true, restFaded: faded, fillStretch: ends, restStretch: ends,
+    trackRest: faded ? look.trackFill : look.trackRest, restAspect: look.trackFill ? look.fillAspect : look.restAspect
+  };
 }
 
 export function barLook(mode: Mode): BarLook | null {
@@ -729,7 +742,7 @@ export function barLook(mode: Mode): BarLook | null {
   const darkFill = dark && !!t.fillDark;
   const fillKey = dark && im.fillDark ? 'fillDark' : 'fill';
   const restKey = dark && im.restDark ? 'restDark' : 'rest';
-  return {
+  const look: BarLook = {
     thickness: typeof t.thickness === 'number' && t.thickness > 0 ? Math.max(2, Math.min(12, t.thickness)) : 0,
     rest: pick(t.rest, t.restDark),
     fill: darkFill ? t.fillDark : t.fill || '',
@@ -746,8 +759,11 @@ export function barLook(mode: Mode): BarLook | null {
     restAspect: frameAspect(im[restKey]),
     trackStart: assetUrl(pick(im.start, im.startDark)),
     trackEnd: assetUrl(pick(im.end, im.endDark)),
-    height: typeof im.height === 'number' ? Math.max(8, Math.min(24, im.height)) : 16
+    height: typeof im.height === 'number' ? Math.max(8, Math.min(24, im.height)) : 16,
+    layers: false, under: im.under === true || im.under === 'true', restFaded: false
   };
+  if (im.layout !== PROGRESS_LAYOUT_LAYERS || (!look.trackFill && !look.trackRest)) return look;
+  return layeredLook(look, readEnds(im[`${fillKey === 'fillDark' ? 'layersDark' : 'layers'}Stretch`]));
 }
 
 function barFill(look: BarLook | null): string {
@@ -768,10 +784,12 @@ export function themedBar(look: BarLook | null, tier: number, fraction: number, 
   const pct = `${(fraction * 100).toFixed(1)}%`;
   if (tier >= 3 && look && (look.trackFill || look.trackRest)) {
     const lane = h('div', { class: 'lane', style: `left:${inset}px;right:${inset}px;height:${look.height}px;margin-top:${-look.height / 2}px` });
-    // 已读图整条拉长时，未读图只露滑块后面那段，免得圆头底下露出它的方角。
+    // 已读图整条拉长时，未读图只露滑块后面那段，免得圆头底下露出它的方角；单轨道要求垫着时从头铺。
     if (look.trackRest) {
+      const behind = look.layers && look.under;
       lane.append(h('i', { style: `${trackLayerStyle(look.trackRest, look.restAspect, look.restStretch, look.height)};width:100%` +
-        (look.trackFill && look.fillStretch ? `;clip-path:inset(0 0 0 ${pct})` : '') }));
+        (look.trackFill && look.fillStretch && !behind ? `;clip-path:inset(0 0 0 ${pct})` : '') +
+        (look.restFaded ? ';filter:grayscale(1);opacity:.38' : '') }));
     }
     if (look.trackFill) {
       lane.append(h('i', { style: `${trackLayerStyle(look.trackFill, look.fillAspect, look.fillStretch, look.height)};width:100%;` +

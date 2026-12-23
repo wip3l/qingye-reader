@@ -12,6 +12,7 @@ import {
   PROGRESS_THUMB_SHAPES
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
 import { getPath, type Mode } from './state.ts';
+import { layersShown, layoutOptions } from './trackEnds.ts';
 
 export interface Field {
   /** 分组标题行。 */
@@ -49,6 +50,8 @@ export interface Field {
   commentStretch?: boolean;
   /** 轨道图：上传后自动判断重复还是整条拉长，格子里多一个“铺法…”按钮和设置概要；铺法写在同名加 Stretch 的字段里。 */
   trackStretch?: boolean;
+  /** 轨道图的铺法下拉：换到单轨道时顺便把两端找好。 */
+  trackLayout?: boolean;
   when?: (mode: Mode) => boolean;
 }
 
@@ -385,13 +388,25 @@ export const SECTIONS: Section[] = [
       { k: 'progressBar.thumb.size', label: '滑块高度', type: 'range', min: 20, max: 40, step: 1, fallback: 28, resetLabel: '默认' },
       { k: 'progressBar.thumb.lift', label: '按住拖动时', type: 'select', options: [['', '拿起来（放大一点）'], ['false', '不动']] },
       { g: '轨道图（可选，只用在阅读页跳转条）' },
-      { k: 'progressBar.trackImage.fill', label: '已读段', type: 'asset', kinds: ['image'], trackStretch: true, spec: '透明底 PNG / WebP。花边、圆点这类左右能接上的会重复；面包、铅笔这类一整条的会拉长' },
-      { k: 'progressBar.trackImage.rest', label: '未读段', type: 'asset', kinds: ['image'], trackStretch: true, spec: '透明底 PNG / WebP，铺法和已读段各自设置' },
+      { k: 'progressBar.trackImage.layout', label: '铺法', type: 'select', trackLayout: true, options: layoutOptions,
+        hint: '单轨道：两张图画成一样大的细长条，上下叠着，滑块左边露上层、右边露下层。左右拼接：两张图各铺各的，适合花边，以及一左一右的两半图' },
+      { k: 'progressBar.trackImage.fill', label: '上层 · 已读', type: 'asset', kinds: ['image'], trackStretch: true, when: layersShown,
+        spec: '透明底 PNG / WebP，整条画完，约 15:1（比如 1500×100）' },
+      { k: 'progressBar.trackImage.rest', label: '下层 · 未读', type: 'asset', kinds: ['image'], trackStretch: true, when: layersShown,
+        spec: '和上层画成一样大；空着时用上层去掉颜色、变淡' },
+      { k: 'progressBar.trackImage.under', label: '滑块左边', type: 'select', options: [['', '只看上层'], ['true', '叠在下层上']], when: layersShown,
+        hint: '上层有透明的地方、要透出下层时选“叠在下层上”，比如玻璃管里的液体' },
+      { k: 'progressBar.trackImage.fill', label: '已读段', type: 'asset', kinds: ['image'], trackStretch: true, when: () => !layersShown(),
+        spec: '透明底 PNG / WebP。花边、圆点这类左右能接上的会重复；一左一右的半截图会拉长' },
+      { k: 'progressBar.trackImage.rest', label: '未读段', type: 'asset', kinds: ['image'], trackStretch: true, when: () => !layersShown(),
+        spec: '透明底 PNG / WebP，铺法和已读段各自设置' },
       { k: 'progressBar.trackImage.start', label: '起点饰物', type: 'asset', kinds: ['image'], spec: '透明底小图，压在轨道左端' },
       { k: 'progressBar.trackImage.end', label: '终点饰物', type: 'asset', kinds: ['image'], spec: '透明底小图，压在轨道右端' },
       { k: 'progressBar.trackImage.height', label: '轨道图高度', type: 'range', min: 8, max: 24, step: 1, fallback: 16, resetLabel: '默认' },
-      { k: 'progressBar.trackImage.fillDark', label: '已读段 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, spec: '空着时深色沿用上面那张' },
-      { k: 'progressBar.trackImage.restDark', label: '未读段 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.fillDark', label: '上层 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, when: layersShown, spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.restDark', label: '下层 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, when: layersShown, spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.fillDark', label: '已读段 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, when: () => !layersShown(), spec: '空着时深色沿用上面那张' },
+      { k: 'progressBar.trackImage.restDark', label: '未读段 · 深色（可选）', type: 'asset', kinds: ['image'], trackStretch: true, when: () => !layersShown(), spec: '空着时深色沿用上面那张' },
       { k: 'progressBar.trackImage.startDark', label: '起点饰物 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' },
       { k: 'progressBar.trackImage.endDark', label: '终点饰物 · 深色（可选）', type: 'asset', kinds: ['image'], spec: '空着时深色沿用上面那张' }
     ]
@@ -512,6 +527,10 @@ export function sectionOfPath(path: string): string {
 /** 各个素材槽位，用于“素材库”里列出谁引用了它。 */
 export function assetFields(): { field: Field; section: Section }[] {
   const out: { field: Field; section: Section }[] = [];
-  for (const s of SECTIONS) for (const f of s.fields) if (f.type === 'asset' || f.type === 'covers') out.push({ field: f, section: s });
+  for (const s of SECTIONS) for (const f of s.fields) {
+    // 轨道图同一格按铺法有两种叫法，只算当前显示的那个。
+    if (f.trackStretch && f.when && !f.when('light')) continue;
+    if (f.type === 'asset' || f.type === 'covers') out.push({ field: f, section: s });
+  }
   return out;
 }

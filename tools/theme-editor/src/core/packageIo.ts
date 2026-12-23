@@ -11,7 +11,7 @@
 import { unzipSync, zipSync, strToU8, strFromU8 } from 'fflate';
 import type { Zippable } from 'fflate';
 import {
-  QYTHEME_ASSET_PREFIX, ThemePackageAsset, ThemePackageAssetKinds, ThemePackageFeatures, ThemePackageLimits,
+  PROGRESS_LAYOUT_LAYERS, QYTHEME_ASSET_PREFIX, ThemePackageAsset, ThemePackageAssetKinds, ThemePackageFeatures, ThemePackageLimits,
   ThemePackageManifest, ThemePackageTheme, IMAGE_SETTING_KEYS, assetPathExtension, checkSvgSource, decodeManifest,
   bubbleDarkDifference, bubbleFor, commentBubbleIsEmpty, titleBubbleDarkDifference, titleBubbleFor, decodeTheme, encodeBubble, encodeParts, findAssetByPath, isValidPackageId, kindForExtension, mapPartsAssetRefs, maxAssetsFor, assetFeaturesFor, maxBytesForKind,
   packThemeId, partsUseBitmapCapOrShelfFrame, partsUseNavigationPartial, partsUseColorAlpha, settingsUseColorAlpha, partsUseBubbleFrameFeature, replaceOwnPackIdWithSelf, sniffAssetExtension, tooManyAssetsMessage,
@@ -654,6 +654,16 @@ export function normalizedParts(parts: Json): Json {
       // 铺法跟着图走：图移掉了，它的“整条拉长”设置也不写。
       for (const name of TRACK_STRETCH_FIELDS) {
         if (!part[name.slice(0, -'Stretch'.length)]) delete part[name];
+      }
+      if (key === 'trackImage') {
+        // 单轨道的几项只在单轨道、并且真有已读或未读图时才写；深色两端跟着深色上层走。
+        const images = ['fill', 'fillDark', 'rest', 'restDark'].some((name) => !!part[name]);
+        if (part.layout !== PROGRESS_LAYOUT_LAYERS || !images) {
+          for (const name of ['layout', 'under', 'layersStretch', 'layersDarkStretch']) delete part[name];
+        }
+        if (part.under === 'true' || part.under === true) part.under = true;
+        else delete part.under;
+        if (!part.fillDark) delete part.layersDarkStretch;
       }
       const meaningful = Object.keys(part).filter((name) => !['size', 'height', 'lift'].includes(name));
       if (!meaningful.length) delete bar[key];

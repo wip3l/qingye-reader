@@ -4,12 +4,15 @@ import { ThemeRuntime } from '../../theme/ThemeRuntime';
 import {
   PROGRESS_THUMB_SHAPE_NAMES,
   PROGRESS_THUMB_SHAPES,
+  progressBarHasTrackImage,
   progressBarImage,
+  progressBarLayersStretch,
   progressBarStretch,
   ThemePackageProgressBar
 } from '../../theme/share/ThemePackageFormat';
 import { ProgressTrackFile } from '../../utils/ProgressTrackFile';
 import { AdaptiveColorPicker } from '../AdaptiveColorPicker';
+import { TRACK_FADED_OPACITY, trackLayerFilter } from '../common/ProgressTrackImages';
 import { ProgressBarDraftPreview } from './ProgressBarDraftPreview';
 
 const THICKNESS_VALUES: number[] = [0, 3, 5, 8];
@@ -31,6 +34,12 @@ class ProgressSlot {
 const TRACK_STRIPS: ProgressSlot[] = [
   new ProgressSlot('trackFill', '已读'),
   new ProgressSlot('trackRest', '未读')
+];
+
+/** 单轨道时同样两格图换个叫法。 */
+const TRACK_LAYERS: ProgressSlot[] = [
+  new ProgressSlot('trackFill', '上层 · 已读'),
+  new ProgressSlot('trackRest', '下层 · 未读')
 ];
 
 const TRACK_ENDS: ProgressSlot[] = [
@@ -85,6 +94,45 @@ struct ProgressChipRow {
   }
 }
 
+/** 轨道图的两种铺法：单轨道（两层叠放）与左右拼接。 */
+@Component
+struct ProgressLayoutSwitch {
+  @Prop layers: boolean = true;
+  @Prop appDarkMode: boolean = false;
+  @Prop accentColor: string = '#007DFF';
+  @Prop subTextColor: string = '#99000000';
+  @Prop inputColor: string = '#0D000000';
+  onPick: (layers: boolean) => void = (_layers: boolean): void => {};
+
+  @Builder
+  option(layers: boolean, name: string) {
+    Text(name)
+      .fontSize(AppFontSize.CAPTION)
+      .fontColor(this.layers === layers ? this.accentColor : this.subTextColor)
+      .fontWeight(this.layers === layers ? FontWeight.Medium : FontWeight.Normal)
+      .textAlign(TextAlign.Center)
+      .layoutWeight(1)
+      .height(34)
+      .borderRadius(17)
+      .backgroundColor(this.layers === layers ? ThemeRuntime.accentSurfaceColor(this.appDarkMode) : Color.Transparent)
+      .accessibilitySelected(this.layers === layers)
+      .onClick(() => {
+        if (this.layers !== layers) this.onPick(layers);
+      })
+  }
+
+  build() {
+    Row() {
+      this.option(true, '单轨道')
+      this.option(false, '左右拼接')
+    }
+    .width('100%')
+    .padding(2)
+    .borderRadius(19)
+    .backgroundColor(this.inputColor)
+  }
+}
+
 /**
  * 主题编辑器里的“进度条”一块：上面一条可拖的预览，下面是颜色与形状、滑块图、轨道图三层。
  * 颜色和图按当前编辑的模式写（深色没写的沿用浅色），形状、粗细、大小两种模式共用。只管显示和回调，存哪里由页面定。
@@ -103,12 +151,22 @@ export struct ProgressBarSchemeEditor {
   @Prop subTextColor: string = '#99000000';
   @Prop inputColor: string = '#0D000000';
   @Prop dimmed: boolean = false;
+  /** 还没传轨道图时点选的铺法；null 是没点过，第一张图传进来后看图决定。 */
+  @State private pickedLayers: boolean | null = null;
+  /** 单轨道的两端和自动找的一致。 */
+  @State private endsAuto: boolean = true;
   /** 整条拉长、但带着纯色底的格子：四角会露出底色，提示去掉。 */
   @State private backgroundSlots: string[] = [];
   mapUri: (path: string) => string = (_path: string): string => '';
   onChange: (change: (bar: ThemePackageProgressBar) => void, notice: string) => void =
     (_change: (bar: ThemePackageProgressBar) => void, _notice: string): void => {};
-  onSlotTap: (slot: string, hasOwn: boolean) => void = (_slot: string, _hasOwn: boolean): void => {};
+  /** layers：用户选定的铺法（true 单轨道），null 是还没选过。 */
+  onSlotTap: (slot: string, hasOwn: boolean, layers: boolean | null) => void =
+    (_slot: string, _hasOwn: boolean, _layers: boolean | null): void => {};
+  /** 已经有轨道图时换铺法。 */
+  onLayersChange: (layers: boolean) => void = (_layers: boolean): void => {};
+  /** 单轨道：调整这一模式两层共用的两端。 */
+  onAdjustEnds: () => void = (): void => {};
   /** 调整这张轨道图是重复还是整条拉长。 */
   onAdjustTrack: (slot: string) => void = (_slot: string): void => {};
   onClearBackground: (slots: string[]) => void = (_slots: string[]): void => {};
@@ -118,14 +176,14 @@ export struct ProgressBarSchemeEditor {
     this.checkBackgrounds();
   }
 
-  /** 重复的图案铺满轨道，看不出底色，不提示。 */
+  /** 重复的图案铺满轨道，看不出底色，不提示。顺带看单轨道的两端是不是自动找的那份。 */
   async checkBackgrounds(): Promise<void> {
     const dark = this.editDark;
     const bar = this.bar;
     const found: string[] = [];
     for (const item of TRACK_STRIPS) {
       const slot = dark ? `${item.slot}Dark` : item.slot;
-      const uri = progressBarStretch(bar, slot) ? this.mapUri(progressBarImage(bar, slot)) : '';
+      const uri = bar.trackLayers || progressBarStretch(bar, slot) ? this.mapUri(progressBarImage(bar, slot)) : '';
       if (!uri) continue;
       try {
         if ((await ProgressTrackFile.analyse(uri)).plainBackground) found.push(slot);
@@ -133,7 +191,44 @@ export struct ProgressBarSchemeEditor {
         // 图片读不出来时格子里本来就是空的，不另外提示。
       }
     }
-    if (dark === this.editDark && bar === this.bar) this.backgroundSlots = found;
+    let auto = true;
+    const upper = bar.trackLayers ? this.mapUri(progressBarImage(bar, dark ? 'trackFillDark' : 'trackFill')) : '';
+    if (upper) {
+      const lower = (dark ? bar.trackRestDark : '') || bar.trackRest;
+      const ends = progressBarLayersStretch(bar, dark);
+      try {
+        const suggested = await ProgressTrackFile.sharedEnds(upper, lower ? this.mapUri(lower) : '');
+        auto = suggested.left === ends.left && suggested.right === ends.right;
+      } catch (_) {
+        // 同上，读不出来就不标“手动”。
+      }
+    }
+    if (dark === this.editDark && bar === this.bar) {
+      this.backgroundSlots = found;
+      this.endsAuto = auto;
+    }
+  }
+
+  /** 当前显示哪种铺法；一张图都没有时默认单轨道。 */
+  private layersShown(): boolean {
+    return progressBarHasTrackImage(this.bar) ? this.bar.trackLayers : this.pickedLayers !== false;
+  }
+
+  /** 单轨道里没传下层，这一格显示的是褪色的上层。 */
+  private fadedLower(slot: string): boolean {
+    return slot === 'trackRest' && !this.bar.trackRest && !(this.editDark && this.bar.trackRestDark) &&
+      !!this.shownImage('trackFill');
+  }
+
+  private layerNote(slot: string): string {
+    if (this.fadedLower(slot)) return '没传，用上层变淡';
+    return !this.ownImage(slot) && this.shownImage(slot) ? '沿用浅色' : '';
+  }
+
+  private endsLabel(): string {
+    if (!this.ownImage('trackFill')) return '沿用浅色';
+    const ends = progressBarLayersStretch(this.bar, this.editDark);
+    return `${this.endsAuto ? '自动' : '手动'} · 左 ${Math.round(ends.left * 100)}% · 右 ${Math.round(ends.right * 100)}%`;
   }
 
   private modeSlot(slot: string): string {
@@ -333,9 +428,42 @@ export struct ProgressBarSchemeEditor {
         .fontColor(this.subTextColor)
         .width('100%')
         .padding({ top: AppSpacing.XS })
-      ForEach(TRACK_STRIPS, (item: ProgressSlot) => {
-        this.trackStrip(item.slot, item.label)
-      }, (item: ProgressSlot) => `progress_strip_${item.slot}`)
+      ProgressLayoutSwitch({
+        layers: this.layersShown(),
+        appDarkMode: this.appDarkMode,
+        accentColor: this.accentColor,
+        subTextColor: this.subTextColor,
+        inputColor: this.inputColor,
+        onPick: (layers: boolean): void => {
+          if (progressBarHasTrackImage(this.bar)) this.onLayersChange(layers);
+          else this.pickedLayers = layers;
+        }
+      })
+      if (this.layersShown()) {
+        ForEach(TRACK_LAYERS, (item: ProgressSlot) => {
+          this.trackLayer(item.slot, item.label)
+        }, (item: ProgressSlot) => `progress_layer_${item.slot}`)
+        ProgressChipRow({
+          label: '滑块左边',
+          names: ['只看上层', '叠在下层上'],
+          selected: this.bar.trackUnder ? 1 : 0,
+          appDarkMode: this.appDarkMode,
+          accentColor: this.accentColor,
+          subTextColor: this.subTextColor,
+          onPick: (index: number): void => {
+            this.onChange((bar: ThemePackageProgressBar): void => {
+              bar.trackUnder = index === 1;
+            }, '');
+          }
+        })
+        if (this.shownImage('trackFill')) {
+          this.endsRow()
+        }
+      } else {
+        ForEach(TRACK_STRIPS, (item: ProgressSlot) => {
+          this.trackStrip(item.slot, item.label)
+        }, (item: ProgressSlot) => `progress_strip_${item.slot}`)
+      }
       if (this.backgroundSlots.length > 0) {
         Row({ space: AppSpacing.SM }) {
           Text('图片不透明，四角会露出底色')
@@ -374,7 +502,10 @@ export struct ProgressBarSchemeEditor {
         }
       })
 
-      Text('图片用透明底的 PNG 或 WebP。面包、铅笔这类一整条的轨道图用“整条拉长”，花边、圆点这类左右能接上的用“重复图案”。' +
+      Text((this.layersShown() ?
+        '单轨道：两张图画成一样大的细长条，约 15:1（比如 1500×100），透明底的 PNG 或 WebP。只传上层也可以。' :
+        '左右拼接：两张图各铺各的，适合花边，以及一左一右的两半图。花边、圆点这类左右能接上的用“重复图案”，' +
+        '半截的图用“整条拉长”。图片用透明底的 PNG 或 WebP。') +
         '阅读页跳转条三层都用，听书和视频的播放进度不铺轨道图，书架和听页的细进度条只用颜色。')
         .fontSize(AppFontSize.CAPTION)
         .fontColor(this.subTextColor)
@@ -449,7 +580,83 @@ export struct ProgressBarSchemeEditor {
       .backgroundColor(this.ownImage(slot) ? this.inputColor : Color.Transparent)
       .border({ width: this.ownImage(slot) ? 0 : 1.5, color: this.subTextColor, style: BorderStyle.Dashed })
       .accessibilityText(`${label}轨道图${this.ownImage(slot) ? '，已上传' : '，点按上传'}`)
-      .onClick(() => this.onSlotTap(this.modeSlot(slot), !!this.ownImage(slot)))
+      .onClick(() => this.tapSlot(slot))
+    }
+    .width('100%')
+  }
+
+  private tapSlot(slot: string): void {
+    this.onSlotTap(this.modeSlot(slot), !!this.ownImage(slot),
+      progressBarHasTrackImage(this.bar) ? this.bar.trackLayers : this.pickedLayers);
+  }
+
+  /** 单轨道的一层：整行宽的格子，点它换图。没传下层时格子里是褪色的上层。 */
+  @Builder
+  trackLayer(slot: string, label: string) {
+    Column() {
+      Row() {
+        Text(label)
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor)
+          .layoutWeight(1)
+        Text(this.layerNote(slot))
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor)
+      }
+      .width('100%')
+      .constraintSize({ minHeight: 28 })
+
+      Stack() {
+        if (this.shownImage(slot) || this.fadedLower(slot)) {
+          Image(this.fadedLower(slot) ? this.shownImage('trackFill') : this.shownImage(slot))
+            .width('100%')
+            .height('100%')
+            .objectFit(ImageFit.Contain)
+            .colorFilter(trackLayerFilter(this.fadedLower(slot)))
+            .opacity(this.fadedLower(slot) ? TRACK_FADED_OPACITY : (this.ownImage(slot) ? 1 : 0.45))
+            .draggable(false)
+        } else {
+          SymbolGlyph($r('sys.symbol.plus'))
+            .fontSize(18)
+            .fontColor([this.subTextColor])
+        }
+      }
+      .width('100%')
+      .height(48)
+      .padding({ left: 10, right: 10, top: 7, bottom: 7 })
+      .borderRadius(12)
+      .backgroundColor(this.ownImage(slot) ? this.inputColor : Color.Transparent)
+      .border({ width: this.ownImage(slot) ? 0 : 1.5, color: this.subTextColor, style: BorderStyle.Dashed })
+      .accessibilityText(`${label}轨道图${this.ownImage(slot) ? '，已上传' : '，点按上传'}`)
+      .onClick(() => this.tapSlot(slot))
+    }
+    .width('100%')
+  }
+
+  /** 单轨道的两端：平时是自动找好的，点进去能手调；深色没有自己的上层时跟浅色走。 */
+  @Builder
+  endsRow() {
+    Row({ space: AppSpacing.XS }) {
+      Text('两端')
+        .fontSize(AppFontSize.CAPTION)
+        .fontColor(this.subTextColor)
+        .width(56)
+      Row({ space: 2 }) {
+        Text(this.endsLabel())
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.ownImage('trackFill') ? this.accentColor : this.subTextColor)
+        if (this.ownImage('trackFill')) {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(12)
+            .fontColor([this.accentColor])
+        }
+      }
+      .height(30)
+      .padding({ left: 8, right: 8 })
+      .enabled(!!this.ownImage('trackFill'))
+      .accessibilityGroup(true)
+      .accessibilityText(`轨道图两端，${this.endsLabel()}`)
+      .onClick(() => this.onAdjustEnds())
     }
     .width('100%')
   }
@@ -483,6 +690,6 @@ export struct ProgressBarSchemeEditor {
     }
     .accessibilityGroup(true)
     .accessibilityText(`${label}${this.ownImage(slot) ? '，已上传' : '，点按上传'}`)
-    .onClick(() => this.onSlotTap(this.modeSlot(slot), !!this.ownImage(slot)))
+    .onClick(() => this.tapSlot(slot))
   }
 }

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { projectRoot } from './lib/ets-module-staging.mjs';
 
-const { analyseTrackImage, clearPlainBackground, trackStretchPieces } = await import(pathToFileURL(
+const { analyseTrackImage, clearPlainBackground, isWholeTrackImage, sharedTrackEnds, trackStretchPieces } = await import(pathToFileURL(
   path.join(projectRoot, 'entry', 'src', 'main', 'ets', 'theme', 'share', 'ProgressTrackImage.ts')).href);
 
 /** 按坐标给颜色画一张图；paint 返回 [r, g, b, a]。 */
@@ -58,6 +58,21 @@ test('one-piece pictures stretch, and flat sides keep no end', () => {
   const soft = draw(600, 60, (x, y) => (x < 40 || x >= 560) && y < 25 ? CLEAR : [200, 100, 40, 128]);
   const multiplied = Uint8Array.from(soft, (value, i) => i % 4 === 3 ? value : Math.round(value * soft[i - i % 4 + 3] / 255));
   assert.deepEqual(analyseTrackImage(soft, 600, 60).left, analyseTrackImage(multiplied, 600, 60, true).left);
+});
+
+test('single-track layers share one pair of ends', () => {
+  const whole = analyseTrackImage(bar(900, 60, true, true, CLEAR), 900, 60);
+  const half = analyseTrackImage(bar(240, 100, true, false, CLEAR), 240, 100);
+  assert.deepEqual([isWholeTrackImage(whole), isWholeTrackImage(half), isWholeTrackImage(analyseTrackImage(new Uint8Array(0), 0, 0))],
+    [true, false, false]);
+
+  // 两层取宽的那个；从头到尾渐变的一层看着“两端很长”，不当端头。
+  assert.deepEqual(sharedTrackEnds([{ left: 0.06, right: 0.02 }, { left: 0.04, right: 0.1 }], 15), [0.06, 0.1]);
+  assert.deepEqual(sharedTrackEnds([{ left: 0.3, right: 0.2 }, { left: 0.05, right: 0.06 }], 15), [0.05, 0.06]);
+  assert.deepEqual(sharedTrackEnds([{ left: 0.3, right: 0.2 }], 5), [0.3, 0.2]);
+  assert.deepEqual(sharedTrackEnds([], 0), [0, 0]);
+  const gradient = analyseTrackImage(draw(900, 60, (x) => [x * 255 / 900, 80, 255 - x * 255 / 900, 255]), 900, 60);
+  assert.deepEqual(sharedTrackEnds([gradient, whole], 15), [whole.left, whole.right]);
 });
 
 test('broken input never throws', () => {

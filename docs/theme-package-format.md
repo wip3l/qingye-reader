@@ -204,6 +204,9 @@ my-theme/
 | `thumb.lift` | 按住拖动时滑块放大一点，默认 `true`。 |
 | `trackImage.fill` / `rest`（及 `Dark`） | 已读段、未读段的图，透明底位图。不写铺法时按 `height` 高度左右重复，图要能无缝拼接。 |
 | `trackImage.fillStretch` / `restStretch` / `fillDarkStretch` / `restDarkStretch` | 可选：同名那张图不重复，整条拉到轨道那么长，适合一根面包、一支铅笔这样的图。写法见下。 |
+| `trackImage.layout` | 可选：写 `layers` 是单轨道，已读、未读两张整条图上下叠着；不写是左右拼接，两张图各铺各的。 |
+| `trackImage.layersStretch` / `layersDarkStretch` | 单轨道时两层共用的左右两端，写法同 `fillStretch`。见下。 |
+| `trackImage.under` | 单轨道时写 `true`：滑块左边也垫着未读图。默认 `false`，只露已读图。 |
 | `trackImage.start` / `end`（及 `Dark`） | 压在轨道两端的小饰物，高度比轨道图略高。 |
 | `trackImage.height` | 轨道图高度（vp），8–24，默认 16。 |
 
@@ -220,6 +223,19 @@ my-theme/
 - 已读图整条拉长时，未读图只画滑块后面那一段；已读图重复时，未读图从头铺、垫在已读图下面。
 - 深色另给了图就用深色那份设置，没给图时连同浅色的设置一起沿用。对应的图没写时设置不起作用。
 - 不认这几个字段的应用版本会忽略它们，仍按重复画。
+
+单轨道把两张图画成一样大的细长条（约 15:1，比如 1500×100），上下叠着，滑块左边露已读图、右边露未读图：
+
+```json
+"trackImage": { "layout": "layers", "fill": "assets/bread-cream.png", "rest": "assets/bread.png",
+                "layersStretch": { "left": 0.06, "right": 0.08 }, "height": 18 }
+```
+
+- 两层都用 `layersStretch` 这一份两端，整条拉到轨道那么长，不重复；没写就整张一起拉。两张图大小不同时，未读图按已读图的大小对齐。
+- 只写 `fill` 也可以：未读那层用已读图去掉颜色、变淡来画。
+- `under` 写 `true` 时未读图从头铺、一直垫在已读图下面，适合玻璃管里的液体这类已读图有透明处的情况。
+- 深色有自己的 `fillDark` 时用 `layersDarkStretch`，没有时连同浅色的 `layersStretch` 一起沿用。
+- 单轨道时 `fillStretch`、`restStretch` 这几项不起作用。不认 `layout` 的应用版本会忽略它，按左右拼接画。
 
 各处按位置取用：阅读页跳转条（菜单栏和快速跳转）三块都用；听书、有声书面板、视频的播放进度用颜色和滑块图，不铺轨道图（视频叠在画面上，未读段颜色和粗细保持原样）；书架、听页封面下的细进度条只用已读、未读颜色。给了图用图，没给图用颜色，颜色也没给就和原来一样跟强调色；深色没另给的沿用浅色。手势、点按跳转、无障碍仍是系统滑块的。自定义方案按这一模式“书籍”来源的主题取进度条。
 

@@ -3,7 +3,13 @@ import { image } from '@kit.ImageKit';
 import { Context } from '@kit.AbilityKit';
 import { ImageFileSize } from './ImageFileSize';
 import { ShelfOrnamentImage } from './ShelfOrnamentImage';
-import { analyseTrackImage, clearPlainBackground, TrackImageVerdict } from '../theme/share/ProgressTrackImage';
+import {
+  analyseTrackImage,
+  clearPlainBackground,
+  sharedTrackEnds,
+  TrackImageVerdict
+} from '../theme/share/ProgressTrackImage';
+import { normalizeTrackStretch, ThemePackageTrackStretch } from '../theme/share/ThemePackageFormat';
 
 /** 判断铺法时解码的最长边，再大结论也一样。 */
 const ANALYSIS_SIDE: number = 960;
@@ -32,6 +38,19 @@ export class ProgressTrackFile {
     if (ProgressTrackFile.verdicts.size >= CACHE_LIMIT) ProgressTrackFile.verdicts.clear();
     ProgressTrackFile.verdicts.set(uri, verdict);
     return verdict;
+  }
+
+  /** 单轨道两层共用的两端：两张都看，没有的那层给空串。读不出来时抛错。 */
+  static async sharedEnds(upper: string, lower: string): Promise<ThemePackageTrackStretch> {
+    const verdicts: TrackImageVerdict[] = [];
+    for (const uri of [upper, lower]) {
+      if (uri) verdicts.push(await ProgressTrackFile.analyse(uri));
+    }
+    const ends = sharedTrackEnds(verdicts, ImageFileSize.aspect(upper || lower));
+    const result = new ThemePackageTrackStretch();
+    result.left = ends[0];
+    result.right = ends[1];
+    return normalizeTrackStretch(result) || result;
   }
 
   /** 去掉四角连进来的纯色底，存成缓存目录里的 PNG 并返回路径；四角不是同一种颜色时返回空串。 */

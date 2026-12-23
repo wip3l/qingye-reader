@@ -4,6 +4,7 @@ import {
   normalizeProgressBar,
   PROGRESS_IMAGE_SLOTS,
   progressBarImage,
+  progressBarLayersStretch,
   progressBarStretch,
   setProgressBarImage,
   ThemePackageProgressBar,
@@ -34,6 +35,10 @@ export class ProgressBarLook {
   // 有值时那张图整条拉长，没有就按 …Width 左右重复。
   trackFillStretch: ThemePackageTrackStretch | null = null;
   trackRestStretch: ThemePackageTrackStretch | null = null;
+  // 单轨道：两张图一样大、上下叠着；trackUnder 时滑块左边也垫着未读那张，trackRestFaded 表示未读那张是已读图褪色来的。
+  trackLayers: boolean = false;
+  trackUnder: boolean = false;
+  trackRestFaded: boolean = false;
   trackHeight: number = 16;
   trackStart: ResourceStr = '';
   trackStartWidth: number = 0;
@@ -307,6 +312,18 @@ export class ThemeProgressBar {
     // 拉伸设置跟着图走：深色另给了图就用深色那份。
     look.trackFillStretch = progressBarStretch(source, dark && source.trackFillDark ? 'trackFillDark' : 'trackFill');
     look.trackRestStretch = progressBarStretch(source, dark && source.trackRestDark ? 'trackRestDark' : 'trackRest');
+    if (source.trackLayers) {
+      look.trackLayers = true;
+      look.trackUnder = source.trackUnder;
+      look.trackFillStretch = progressBarLayersStretch(source, dark);
+      look.trackRestStretch = look.trackFillStretch;
+      if (fill) look.trackRestWidth = look.trackFillWidth;
+      if (fill && !rest) {
+        look.trackRest = look.trackFill;
+        look.hasTrackRest = true;
+        look.trackRestFaded = true;
+      }
+    }
     look.trackStartWidth = start ? endHeight * ThemeProgressBar.aspectOf(start) : 0;
     look.trackEndWidth = end ? endHeight * ThemeProgressBar.aspectOf(end) : 0;
     look.key = `${cacheKey}|${look.thickness}|${look.rest}|${look.fill}|${look.fillEnd}|${look.thumbShape}|` +

@@ -3,6 +3,27 @@ import { ProgressBarLook, ThemeProgressBar } from '../../theme/ThemeProgressBar'
 import { trackStretchPieces, TrackStretchPiece } from '../../theme/share/ProgressTrackImage';
 import { ThemePackageTrackStretch } from '../../theme/share/ThemePackageFormat';
 
+/** 单轨道没给未读图时，把已读图去掉颜色、变淡到这么多当未读图。 */
+export const TRACK_FADED_OPACITY: number = 0.38;
+
+const TRACK_GRAY_FILTER: ColorFilter = new ColorFilter([
+  0.3, 0.59, 0.11, 0, 0,
+  0.3, 0.59, 0.11, 0, 0,
+  0.3, 0.59, 0.11, 0, 0,
+  0, 0, 0, 1, 0
+]);
+const TRACK_PLAIN_FILTER: ColorFilter = new ColorFilter([
+  1, 0, 0, 0, 0,
+  0, 1, 0, 0, 0,
+  0, 0, 1, 0, 0,
+  0, 0, 0, 1, 0
+]);
+
+/** 褪色那层的去色。通用属性 grayscale(1) 实测只去掉一半颜色，所以用颜色矩阵。 */
+export function trackLayerFilter(faded: boolean): ColorFilter {
+  return faded ? TRACK_GRAY_FILTER : TRACK_PLAIN_FILTER;
+}
+
 /** 铺满整条轨道的一张图：按高度左右重复，或两端保持原样、中间拉长。长度不随进度变，露出多少由外面裁。 */
 @Component
 struct ProgressTrackStrip {
@@ -12,6 +33,8 @@ struct ProgressTrackStrip {
   @Prop @Watch('cut') lane: number = 0;
   @Prop laneHeight: number = 0;
   @Prop @Watch('cut') stretch: ThemePackageTrackStretch | null = null;
+  /** 单轨道里拿已读图去掉颜色、变淡来当未读图。 */
+  @Prop faded: boolean = false;
   @State private pieces: TrackStretchPiece[] = [];
   @State private slots: number[] = [];
 
@@ -44,6 +67,7 @@ struct ProgressTrackStrip {
               .height(this.laneHeight)
               .objectFit(ImageFit.Fill)
               .interpolation(ImageInterpolation.Medium)
+              .colorFilter(trackLayerFilter(this.faded))
               .draggable(false)
               .position({ x: this.piece(index).imageX - this.piece(index).x, y: 0 })
           }
@@ -55,6 +79,9 @@ struct ProgressTrackStrip {
       }
       .width(this.lane)
       .height(this.laneHeight)
+      // 相邻两块有一像素重叠，要先合成一整条再变淡，不然接缝处会深一道。
+      .renderGroup(this.faded)
+      .opacity(this.faded ? TRACK_FADED_OPACITY : 1)
     } else {
       Row()
         .width(this.lane)
@@ -67,7 +94,7 @@ struct ProgressTrackStrip {
 
 /**
  * 主题进度条的轨道图（C 层）：铺在系统 Slider 底下，Slider 自己的轨道设成透明只管手势。
- * 已读段、未读段各按轨道高度左右重复或整条拉长，起点、终点的小饰物压在两端。inset 是滑块半宽，系统轨道从这里开始。
+ * 已读段、未读段各按轨道高度左右重复或整条拉长，单轨道时两张整条图叠在一起、按进度露上层或下层；起点、终点的小饰物压在两端。inset 是滑块半宽，系统轨道从这里开始。
  */
 @Component
 export struct ProgressTrackImages {
@@ -83,9 +110,10 @@ export struct ProgressTrackImages {
 
   /**
    * 未读图从哪里开始露出来。已读图是循环图案时从头铺，垫在已读图下面；已读图整条拉长时只露滑块后面那段，
-   * 不然两端是圆头的已读图底下会露出未读图的方角。
+   * 不然两端是圆头的已读图底下会露出未读图的方角。单轨道同样只露后面，除非主题要求一直垫着。
    */
   private restFrom(): number {
+    if (this.look.trackLayers && this.look.trackUnder) return 0;
     return this.look.hasTrackFill && this.look.trackFillStretch ? this.readWidth() : 0;
   }
 
@@ -99,7 +127,8 @@ export struct ProgressTrackImages {
               natural: this.look.trackRestWidth,
               lane: this.lane,
               laneHeight: this.look.trackHeight,
-              stretch: this.look.trackRestStretch
+              stretch: this.look.trackRestStretch,
+              faded: this.look.trackRestFaded
             })
               .clipShape(new RectShape({ width: this.lane - this.restFrom(), height: this.look.trackHeight })
                 .offset({ x: this.restFrom(), y: 0 }))

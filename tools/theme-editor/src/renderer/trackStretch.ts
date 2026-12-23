@@ -67,7 +67,7 @@ export function suggestedStretch(verdict: TrackImageVerdict): ThemePackageTrackS
 }
 
 /** 去掉纯色底，返回 PNG 字节；四角不是同一种颜色时返回 null。 */
-async function clearedPng(url: string): Promise<Uint8Array | null> {
+export async function clearedTrackPng(url: string): Promise<Uint8Array | null> {
   const img = await loadImage(url);
   const { canvas, ctx, data } = drawPixels(img, Math.min(1, CLEARED_HEIGHT / Math.max(1, img.naturalHeight)));
   if (!clearPlainBackground(new Uint8Array(data.data.buffer), data.width, data.height)) return null;
@@ -192,7 +192,7 @@ export function openTrackStretch(title: string, source: TrackDraft, paper: strin
     const clearButton = h('button', { class: 'tb small', type: 'button', onclick: async () => {
       clearButton.setAttribute('disabled', '');
       try {
-        const bytes = await clearedPng(draft.url);
+        const bytes = await clearedTrackPng(draft.url);
         if (!bytes) { toast('这张图的底色不是单一颜色，去不掉', 'error'); return; }
         const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
         const [next, nextVerdict] = await Promise.all([loadImage(url), trackVerdict(url)]);

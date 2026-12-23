@@ -9,6 +9,8 @@ const ANALYSIS_MAX_WIDTH: number = 480;
 const STRETCH_MIN_ASPECT: number = 1.8;
 /** 找到的两端各多留一点，圆头收尾的那段弧线不会被拉长。 */
 const END_MARGIN: number = 0.02;
+/** 单轨道自动找两端时，一端超过图高的这么多倍就不算：那是从头到尾的渐变色，不是端头。 */
+const SHARED_END_MAX_HEIGHTS: number = 2.4;
 /** 中段平铺时最多切这么多块。 */
 const MAX_MIDDLE_PIECES: number = 64;
 
@@ -181,6 +183,27 @@ export function analyseTrackImage(pixels: Uint8Array, width: number, height: num
   verdict.left = from > 0 ? from / w + END_MARGIN : 0;
   verdict.right = to < w - 1 ? (w - 1 - to) / w + END_MARGIN : 0;
   return verdict;
+}
+
+/** 两头都收口的整条图：第一次传这样的图默认用单轨道。花边（重复）和只有一头的半截图不是。 */
+export function isWholeTrackImage(verdict: TrackImageVerdict): boolean {
+  return verdict.stretch && verdict.left > 0 && verdict.right > 0;
+}
+
+/**
+ * 单轨道两层共用的左右两端 [左, 右]：两层各自找到的取宽的那个，端头才不会有一层被拉变形。
+ * aspect 是叠放后的宽高比（按上层），下层会按上层的大小对齐。
+ */
+export function sharedTrackEnds(verdicts: TrackImageVerdict[], aspect: number): number[] {
+  const longest = SHARED_END_MAX_HEIGHTS / Math.max(0.01, aspect);
+  const usable = (share: number): number => share > longest ? 0 : share;
+  let left = 0;
+  let right = 0;
+  for (const verdict of verdicts) {
+    left = Math.max(left, usable(verdict.left));
+    right = Math.max(right, usable(verdict.right));
+  }
+  return [left, right];
 }
 
 /**

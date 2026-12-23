@@ -11,10 +11,11 @@ import {
 } from './sections.ts';
 import { APP_LABEL, TARGET_CHOICES, setTargetApp, targetApp, targetIncludes, type TargetApp } from './target.ts';
 import {
-  MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey, SHELF_ORNAMENT_DEFAULT_HEIGHT, SHELF_ORNAMENT_MAX,
+  MAX_NAVIGATION_PLUGIN_ICONS, isNavigationPluginKey, PROGRESS_LAYOUT_LAYERS, SHELF_ORNAMENT_DEFAULT_HEIGHT, SHELF_ORNAMENT_MAX,
   SHELF_ORNAMENT_MAX_HEIGHT, SHELF_ORNAMENT_MIN_HEIGHT
 } from '../../../../entry/src/main/ets/theme/share/ThemePackageFormat.ts';
-import { barLook, renderScreen, PHONE_H, PHONE_W, themedBar, type BarLook } from './preview.ts';
+import { isWholeTrackImage } from '../../../../entry/src/main/ets/theme/share/ProgressTrackImage.ts';
+import { barLook, layeredLook, renderScreen, PHONE_H, PHONE_W, themedBar, type BarLook } from './preview.ts';
 import { exportScreenshotBoard } from './snapshot.ts';
 import { editorIssues, sizeWarning, strictIssue, type Issue } from './checks.ts';
 import { alphaOf, contrast, cssColor, darkDraft, isColor, withAlpha } from './colors.ts';
@@ -27,6 +28,7 @@ import { zipDraft } from './draftZip.ts';
 import {
   openTrackStretch, readTrackStretch, stretchPath, suggestedStretch, trackSummary, trackVerdict, trackWarning, writeTrackStretch
 } from './trackStretch.ts';
+import { endsFor, endsNotes, endsPath, hasTrackImages, layersShown, LAYOUT_SPLIT, openTrackEnds, refindEnds } from './trackEnds.ts';
 import { clearCommentImageSettings, commentImageSettingsOf, commentOverhangWarning, openCommentStretch, writeCommentImageSettings } from './commentStretch.ts';
 
 interface Result<T> { ok: boolean; value?: T; error?: string }
@@ -495,10 +497,16 @@ function renderField(f: Field): HTMLElement {
     row.append(input);
   } else if (f.type === 'select') {
     const options = [...(typeof f.options === 'function' ? f.options() : (f.options || []))];
+    // 开关写成下拉时，包里存的是 true/false，选项值是字符串；有轨道图却没写铺法的包是左右拼接。
+    const current = f.trackLayout && hasTrackImages() && !layersShown() ? LAYOUT_SPLIT :
+      (typeof value === 'boolean' ? String(value) : value || '');
     // 打开的包里是下拉不提供的值（例如不能作基底的主题、目标应用里没有的主题）时照样显示出来，问题条会说明。
-    if (value && !options.some(([v]) => v === value)) options.unshift([value, optionFallbackLabel(value)]);
-    row.append(h('select', { id, onchange: (event: Event) => setField(key, (event.target as HTMLSelectElement).value) },
-      ...options.map(([v, label]) => h('option', { value: v, selected: (value || '') === v }, label))));
+    if (current && !options.some(([v]) => v === current)) options.unshift([current, optionFallbackLabel(current)]);
+    row.append(h('select', { id, onchange: (event: Event) => {
+      const next = (event.target as HTMLSelectElement).value;
+      if (f.trackLayout) void setTrackLayout(path, next);
+      else setField(key, next);
+    } }, ...options.map(([v, label]) => h('option', { value: v, selected: current === v }, label))));
   } else if (f.type === 'color') {
     row.append(renderColor(f, path, value || '', id));
   } else if (f.type === 'range') {
@@ -783,7 +791,8 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
   };
   const actions = h('div', { class: 'acts' });
   if (f.frameStretch && asset) actions.append(h('button', { onclick: () => openFrameDialog(ref, frameOwner(path)) }, '拉伸区域…'));
-  if (f.trackStretch && asset) actions.append(h('button', { onclick: () => openTrackDialog(ref, path, f.label || '轨道图') }, '铺法…'));
+  if (f.trackStretch && asset && !layersShown()) actions.append(h('button', { onclick: () => openTrackDialog(ref, path, f.label || '轨道图') }, '铺法…'));
+  if (f.trackStretch && asset && layersShown() && path.includes('.fill')) actions.append(h('button', { onclick: () => openEndsDialog(path.endsWith('Dark')) }, '两端位置…'));
   if (f.commentStretch && asset) actions.append(h('button', { onclick: () => openCommentDialog(ref, frameOwner(path)) }, '文字区与拉伸线…'));
   actions.append(h('button', { id, onclick: () => pickFiles(f.kinds || [], false, (files) => ingest(files[0], f, assign)) }, asset ? '替换' : '上传'));
   const library = [...p.assets.values()].filter((a) => (f.kinds || []).includes(a.kind) && a.path !== ref);
@@ -796,10 +805,7 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
       setPath(path, '');
       const bubble = getPath(frameOwner(path));
       if (bubble) clearFrameSettings(bubble);
-    }) : f.trackStretch ? commit(() => {
-      setPath(path, '');
-      setPath(stretchPath(path), '');
-    }) : (f.commentStretch ? commit(() => {
+    }) : f.trackStretch ? void removeTrack(path) : (f.commentStretch ? commit(() => {
       setPath(path, '');
       const comment = getPath(frameOwner(path));
       if (comment) clearCommentImageSettings(comment);
@@ -810,22 +816,101 @@ function renderSlot(f: Field, path: string, ref: string, id: string, setter?: (r
   return slot;
 }
 
+const TRACK_LAYOUT = 'progressBar.trackImage.layout';
+
 /** 换轨道图：先看这张图该重复还是整条拉长，连同铺法一起写（撤销一次就都回去）；读不出来时按重复。 */
 async function assignTrack(path: string, ref: string): Promise<void> {
   const p = project();
-  const stretch = await trackVerdict(assetUrl(ref)).then(suggestedStretch).catch(() => null);
+  const verdict = await trackVerdict(assetUrl(ref)).catch(() => null);
+  const layout = getPath(TRACK_LAYOUT);
+  // 第一张轨道图、铺法又没选过时看图定：两头都收口的整条图用单轨道，花边和半截图左右拼接。
+  const single = hasTrackImages() || layout ? layersShown() : !!verdict && isWholeTrackImage(verdict);
+  const dark = path.endsWith('Dark');
+  const next = { name: path.substring(path.lastIndexOf('.') + 1), ref };
+  const ends = single ? await endsFor(dark, next) : null;
+  // 深色有自己的上层、下层沿用浅色时，换浅色下层也影响深色的两端。
+  const night = single && !dark ? await refindEnds(true, next) : null;
   // 等图读完的工夫里换了别的主题包，就不写了。
   if (S.project !== p) return;
   commit(() => {
     setPath(path, ref);
-    setPath(stretchPath(path), writeTrackStretch(stretch));
+    setPath(stretchPath(path), writeTrackStretch(verdict ? suggestedStretch(verdict) : null));
+    setPath(TRACK_LAYOUT, single ? PROGRESS_LAYOUT_LAYERS : LAYOUT_SPLIT);
+    // 换了图，原来的两端就不对了；左右拼接时先清掉，切到单轨道再重新找。
+    setPath(endsPath(dark), writeTrackStretch(ends));
+    if (night) setPath(endsPath(true), writeTrackStretch(night));
   });
+}
+
+/** 移除轨道图：铺法一起清掉；单轨道的两端没手动调过的话按剩下的图重新找。 */
+async function removeTrack(path: string): Promise<void> {
+  const p = project();
+  const next = { name: path.substring(path.lastIndexOf('.') + 1), ref: '' };
+  const found = await Promise.all([refindEnds(false, next), refindEnds(true, next)]);
+  if (S.project !== p) return;
+  commit(() => {
+    setPath(path, '');
+    setPath(stretchPath(path), '');
+    found.forEach((ends, index) => { if (ends) setPath(endsPath(index === 1), writeTrackStretch(ends)); });
+  });
+}
+
+/** 换铺法；第一次换到单轨道时顺便把两端找好。 */
+async function setTrackLayout(path: string, layout: string): Promise<void> {
+  const p = project();
+  const found = await Promise.all([false, true].map((dark) =>
+    layout === PROGRESS_LAYOUT_LAYERS && !getPath(endsPath(dark)) ? endsFor(dark) : null));
+  if (S.project !== p) return;
+  commit(() => {
+    setPath(path, layout);
+    found.forEach((ends, index) => { if (ends) setPath(endsPath(index === 1), writeTrackStretch(ends)); });
+  });
+}
+
+/** 单轨道的“两端位置”：两层一起调，去过底色的图存成新素材。 */
+function openEndsDialog(dark: boolean): void {
+  const mode: Mode = dark ? 'dark' : 'light';
+  const image = 'progressBar.trackImage';
+  openTrackEnds(`两端位置${dark ? ' · 深色' : ''}`, dark, barPaper(mode),
+    (draft, fraction) => themedBar(layeredLook({ ...(barLook(mode) as BarLook), trackFill: draft.upper, fillAspect: draft.aspect,
+      trackRest: draft.lower }, draft.ends), 3, fraction),
+    modal, (ends, cleared) => {
+      const p = project();
+      const changes: [string, string][] = [];
+      for (const [bytes, name] of [[cleared.upper, dark ? 'fillDark' : 'fill'],
+        [cleared.lower, dark && getPath(`${image}.restDark`) ? 'restDark' : 'rest']] as [Uint8Array | null, string][]) {
+        if (!bytes) continue;
+        const next = safeAssetPath(getPath(`${image}.${name}`).substring(7), 'png', (candidate) => p.assets.has(candidate));
+        const made = makeAsset(next, bytes);
+        if (typeof made === 'string') { toast(made, 'error'); return; }
+        p.assets.set(next, made);
+        changes.push([`${image}.${name}`, next]);
+      }
+      commit(() => {
+        for (const [path, ref] of changes) setPath(path, ref);
+        setPath(endsPath(dark), writeTrackStretch(ends));
+      });
+      toast(changes.length ? '两端已更新，底色已去掉' : '两端已更新');
+    });
+}
+
+/** 对话框里跳转条小样的纸色、字色和强调色。 */
+function barPaper(mode: Mode): string {
+  const e = effective(mode);
+  return `background:${cssColor(e.reader.backgroundColor)};--p-rtext:${cssColor(e.reader.textColor)};--p-accent:${cssColor(e.c.accentColor)}`;
 }
 
 /** 轨道图格子下面的一行概要，和铺法对不上时的提醒（要等图读完，读完再补上）。 */
 function trackNotes(ref: string, path: string): HTMLElement {
-  const stretch = readTrackStretch(getPath(stretchPath(path)));
   const asset = project().assets.get(ref);
+  if (layersShown()) {
+    const notes = path.includes('.fill') ? endsNotes(path.endsWith('Dark'), asset ? asset.width : 0) : h('div', { class: 'hint frame-summary' });
+    trackVerdict(assetUrl(ref)).then((verdict) => {
+      if (verdict.plainBackground) notes.append(h('div', { class: 'warnline' }, '图片不透明，四角会露出底色；点上层的“两端位置…”可以去掉'));
+    }).catch(() => undefined);
+    return notes;
+  }
+  const stretch = readTrackStretch(getPath(stretchPath(path)));
   const box = h('div', { class: 'hint frame-summary' }, trackSummary(stretch, asset ? asset.width : 0));
   const url = assetUrl(ref);
   if (url) {
@@ -839,9 +924,8 @@ function trackNotes(ref: string, path: string): HTMLElement {
 
 function openTrackDialog(ref: string, path: string, label: string): void {
   const mode: Mode = path.endsWith('Dark') ? 'dark' : 'light';
-  const e = effective(mode);
   const fill = path.includes('.fill');
-  const paper = `background:${cssColor(e.reader.backgroundColor)};--p-rtext:${cssColor(e.reader.textColor)};--p-accent:${cssColor(e.c.accentColor)}`;
+  const paper = barPaper(mode);
   openTrackStretch(`${label} · ${ref.substring(7)}`,
     { url: assetUrl(ref), aspect: frameAspect(ref), stretch: readTrackStretch(getPath(stretchPath(path))) }, paper,
     (draft, fraction) => {

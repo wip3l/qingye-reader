@@ -917,6 +917,50 @@ test('v2 theme: track images can stretch as one piece, each picture with its own
   assert.equal(format.normalizeProgressBar(record).trackRestStretch, null);
 });
 
+test('v2 theme: single-track layers share their ends and survive a round trip', () => {
+  const manifest = withAssets(manifestV2(), PARTS_FILES);
+  const decode = json => format.decodeTheme(JSON.stringify({ parts: { progressBar: { trackImage: json }, logo: 'assets/logo.svg' } }), manifest).parts;
+  const byPath = parts => format.mapPartsAssetRefs(parts, ref => format.findAsset(manifest, format.assetIdFromRef(ref)).path);
+  const encoded = parts => format.encodeParts(parts).progressBar.trackImage;
+
+  // 只传上层；深色没有自己的上层时，深色两端不留。
+  const full = {
+    fill: 'assets/folder.jpg', layout: 'layers', layersStretch: { left: 0.06, right: 0.08, repeat: 'round' }, under: true, height: 16
+  };
+  const parts = decode({ ...full, layersDarkStretch: { left: 0.2, right: 0.2 } });
+  const bar = parts.progressBar;
+  assert.deepEqual([bar.trackLayers, bar.trackUnder, bar.trackLayersDarkStretch], [true, true, null]);
+  assert.deepEqual({ ...format.progressBarLayersStretch(bar, true) }, { left: 0.06, right: 0.08, round: true });
+  const paths = byPath(parts);
+  assert.deepEqual(encoded(paths), full);
+  const exported = new format.ThemePackageTheme();
+  exported.parts = paths;
+  assert.deepEqual(format.decodeTheme(format.encodeTheme(exported), manifest).parts, parts);
+
+  // 深色有自己的上层就用深色的两端；各图自己的拉长设置留着，切回左右拼接时还在。
+  const night = byPath(decode({ ...full, fillStretch: { left: 0.1, right: 0 }, fillDark: 'assets/cover_01.jpg',
+    layersDarkStretch: { left: 0.2, right: 0.1 } }));
+  assert.equal(format.progressBarLayersStretch(night.progressBar, true).left, 0.2);
+  assert.equal(format.progressBarLayersStretch(night.progressBar, false).left, 0.06);
+  assert.deepEqual(encoded(night).fillStretch, { left: 0.1, right: 0 });
+
+  // 没写两端就整张一起拉；不认的 layout、没有轨道图都当左右拼接，导出不多出字段。
+  const bare = decode({ fill: 'assets/folder.jpg', layout: 'layers' }).progressBar;
+  assert.deepEqual({ ...format.progressBarLayersStretch(bare, false) }, { left: 0, right: 0, round: false });
+  const other = byPath(decode({ fill: 'assets/folder.jpg', layout: 'stack', under: true, layersStretch: { left: 0.1, right: 0.1 } }));
+  assert.equal(other.progressBar.trackLayers, false);
+  assert.deepEqual(encoded(other), { fill: 'assets/folder.jpg', height: 16 });
+  assert.equal(decode({ start: 'assets/folder.jpg', layout: 'layers' }).progressBar.trackLayers, false);
+
+  // 应用里存的记录：图全移掉后回到左右拼接；旧记录没有这几个字段。
+  const record = JSON.parse(JSON.stringify({ ...paths.progressBar, fill: '#112233' }));
+  format.setProgressBarImage(record, 'trackFill', '');
+  assert.equal(format.normalizeProgressBar(record).trackLayers, false);
+  const old = JSON.parse(JSON.stringify(paths.progressBar));
+  for (const key of ['trackLayers', 'trackUnder', 'trackLayersStretch', 'trackLayersDarkStretch']) delete old[key];
+  assert.deepEqual([format.normalizeProgressBar(old).trackLayers, format.normalizeProgressBar(old).trackUnder], [false, false]);
+});
+
 test('v2 theme: a color backdrop can belong to one mode while the other keeps its picture', () => {
   const manifest = withAssets(manifestV2(), PARTS_FILES);
   const decode = json => format.decodeTheme(JSON.stringify({ parts: json }), manifest).parts;

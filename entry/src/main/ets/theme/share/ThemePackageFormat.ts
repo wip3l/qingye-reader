@@ -1106,6 +1106,13 @@ export class ThemePackageProgressBar {
   trackFillDarkStretch: ThemePackageTrackStretch | null = null;
   trackRestStretch: ThemePackageTrackStretch | null = null;
   trackRestDarkStretch: ThemePackageTrackStretch | null = null;
+  // 单轨道：两张图都是一整条、上下叠在一起，滑块左边露已读那张、右边露未读那张；没给未读图时用已读图褪色变淡。
+  // 两层共用一份两端（浅色、深色各一份，深色跟着深色的已读图走），上面各图自己的 …Stretch 不起作用。
+  trackLayers: boolean = false;
+  trackLayersStretch: ThemePackageTrackStretch | null = null;
+  trackLayersDarkStretch: ThemePackageTrackStretch | null = null;
+  // 单轨道时滑块左边也垫着未读那张（玻璃管里的液体），默认只露已读那张。
+  trackUnder: boolean = false;
   trackHeight: number = PROGRESS_TRACK_DEFAULT_HEIGHT;
   trackStart: string = '';
   trackStartDark: string = '';
@@ -1184,6 +1191,13 @@ export function normalizeProgressBar(source: ThemePackageProgressBar | null | un
   for (const slot of PROGRESS_STRETCH_SLOTS) {
     setProgressBarStretch(result, slot, progressBarImage(result, slot) ? progressBarStretch(source, slot) : null);
   }
+  // 切到左右拼接时单轨道的设置也留着，切回来还在；导出只在单轨道时写。
+  if (progressBarHasTrackImage(result)) {
+    result.trackLayers = source.trackLayers === true;
+    result.trackUnder = source.trackUnder === true;
+    result.trackLayersStretch = normalizeTrackStretch(source.trackLayersStretch);
+    result.trackLayersDarkStretch = result.trackFillDark ? normalizeTrackStretch(source.trackLayersDarkStretch) : null;
+  }
   result.trackHeight = normalizeProgressTrackHeight(source.trackHeight);
   result.trackStart = source.trackStart || '';
   result.trackStartDark = source.trackStartDark || '';
@@ -1201,6 +1215,23 @@ export function progressBarIsEmpty(value: ThemePackageProgressBar | null | undef
     !value.trackStart && !value.trackStartDark && !value.trackEnd && !value.trackEndDark;
 }
 
+/** 有没有已读、未读轨道图（不分浅深）。 */
+export function progressBarHasTrackImage(value: ThemePackageProgressBar | null | undefined): boolean {
+  return !!value && PROGRESS_STRETCH_SLOTS.some((slot: string): boolean => !!progressBarImage(value, slot));
+}
+
+/** 单轨道时这一模式两层共用的两端；没写过两端就整张一起拉。 */
+export function progressBarLayersStretch(bar: ThemePackageProgressBar, dark: boolean): ThemePackageTrackStretch {
+  return normalizeTrackStretch(dark && bar.trackFillDark ? bar.trackLayersDarkStretch : bar.trackLayersStretch) ||
+    new ThemePackageTrackStretch();
+}
+
+export function setProgressBarLayersStretch(bar: ThemePackageProgressBar, dark: boolean,
+  value: ThemePackageTrackStretch | null): void {
+  if (dark) bar.trackLayersDarkStretch = normalizeTrackStretch(value);
+  else bar.trackLayersStretch = normalizeTrackStretch(value);
+}
+
 /** 这块进度条用到的全部素材引用。 */
 export function progressBarAssetRefs(value: ThemePackageProgressBar | null | undefined): string[] {
   if (!value) return [];
@@ -1211,6 +1242,9 @@ export function progressBarAssetRefs(value: ThemePackageProgressBar | null | und
 
 /** 进度条的图片格子（浅色那个字段名，深色在后面加 Dark）。 */
 export const PROGRESS_IMAGE_SLOTS: string[] = ['thumbImage', 'trackFill', 'trackRest', 'trackStart', 'trackEnd'];
+
+/** 包里 trackImage.layout 的取值：单轨道（两层叠放）。不写是左右拼接。 */
+export const PROGRESS_LAYOUT_LAYERS: string = 'layers';
 
 /** 能整条拉长的轨道图格子。 */
 export const PROGRESS_STRETCH_SLOTS: string[] = ['trackFill', 'trackFillDark', 'trackRest', 'trackRestDark'];
@@ -3088,6 +3122,12 @@ function decodeProgressBar(value: Object | null | undefined, manifest: ThemePack
   if (result.trackFillDark) result.trackFillDarkStretch = decodeTrackStretch(image, 'fillDarkStretch', imageLabel);
   if (result.trackRest) result.trackRestStretch = decodeTrackStretch(image, 'restStretch', imageLabel);
   if (result.trackRestDark) result.trackRestDarkStretch = decodeTrackStretch(image, 'restDarkStretch', imageLabel);
+  if (stringField(image, 'layout') === PROGRESS_LAYOUT_LAYERS && progressBarHasTrackImage(result)) {
+    result.trackLayers = true;
+    result.trackUnder = image['under'] === true;
+    result.trackLayersStretch = decodeTrackStretch(image, 'layersStretch', imageLabel);
+    if (result.trackFillDark) result.trackLayersDarkStretch = decodeTrackStretch(image, 'layersDarkStretch', imageLabel);
+  }
   result.trackHeight = normalizeProgressTrackHeight(image['height']);
   result.trackStart = partAssetRef(image, 'start', manifest, kinds, imageLabel);
   result.trackStartDark = partAssetRef(image, 'startDark', manifest, kinds, imageLabel);
@@ -3131,6 +3171,14 @@ function encodeProgressBar(value: ThemePackageProgressBar): Record<string, Objec
       const stretch = progressBarImage(value, slot) ? normalizeTrackStretch(progressBarStretch(value, slot)) : null;
       if (stretch) image[keys[index]] = encodeTrackStretch(stretch);
     });
+    if (value.trackLayers && progressBarHasTrackImage(value)) {
+      image['layout'] = PROGRESS_LAYOUT_LAYERS;
+      const light = normalizeTrackStretch(value.trackLayersStretch);
+      if (light) image['layersStretch'] = encodeTrackStretch(light);
+      const dark = value.trackFillDark ? normalizeTrackStretch(value.trackLayersDarkStretch) : null;
+      if (dark) image['layersDarkStretch'] = encodeTrackStretch(dark);
+      if (value.trackUnder) image['under'] = true;
+    }
     image['height'] = normalizeProgressTrackHeight(value.trackHeight);
     record['trackImage'] = image;
   }

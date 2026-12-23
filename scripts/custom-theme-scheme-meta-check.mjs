@@ -125,3 +125,48 @@ test('cloud payloads from older clients keep the local pin and times', async () 
   assert.deepEqual([saved.pinned, saved.createdAt, saved.updatedAt, saved.imported],
     [false, 1600000000000, 1600000005000, true]);
 });
+
+test('leaving the editor saves again only when something is still unsaved', async () => {
+  const page = fs.readFileSync(new URL('../entry/src/main/ets/pages/ThemeColorSettings.ets', import.meta.url), 'utf8');
+  const method = name => {
+    const found = new RegExp(`^  (?:async )?${name}\\([\\s\\S]*?^  }$`, 'm').exec(page);
+    assert.ok(found, name);
+    return found[0];
+  };
+  const source = ['onSettingChanged', 'saveBeforeLeaving', 'draftOutdated', 'closeEditor', 'openTypography'].map(method);
+  // 关闭页面和进排版预览都走补存，不再无条件存。
+  for (const leaving of source.slice(3)) {
+    assert.match(leaving, /await this\.saveBeforeLeaving\(\)/);
+    assert.doesNotMatch(leaving, /this\.onSettingChanged\(\)/);
+  }
+  const Editor = vm.runInNewContext(`${stripTypeScriptTypes(`class Editor {
+    settingsLoaded = true; saveFailed = false; packEdited = false; pendingSaves = 0; saving = false;
+    saveQueue = Promise.resolve(); saves = 0; broken = false; color = '#111111'; draftSettings = { color: '#111111' };
+    settingsFromState() { return { color: this.color }; }
+    async persistCurrentScheme() { if (this.broken) throw new Error('disk'); this.saves++; }
+    ${source.slice(0, 3).join('\n')}
+  }`, { mode: 'strip' })}; Editor`, { AppThemeSettingsStore: { cloneSettings: value => ({ ...value }) },
+    console: { warn: () => {} } });
+
+  const editor = new Editor();
+  await editor.saveBeforeLeaving();
+  assert.equal(editor.saves, 0, '没改动');
+  editor.color = '#222222';
+  await editor.onSettingChanged();
+  await editor.saveBeforeLeaving();
+  assert.equal(editor.saves, 1, '改动当时已存');
+  editor.color = '#333333';
+  await editor.saveBeforeLeaving();
+  assert.equal(editor.saves, 2, '改了还没存');
+  editor.packEdited = true;
+  await editor.saveBeforeLeaving();
+  await editor.saveBeforeLeaving();
+  assert.equal(editor.saves, 3, '只改了素材包');
+  editor.broken = true;
+  editor.color = '#444444';
+  await editor.onSettingChanged();
+  assert.equal(editor.saveFailed, true);
+  editor.broken = false;
+  await editor.saveBeforeLeaving();
+  assert.deepEqual([editor.saves, editor.saveFailed], [4, false], '上次没存上');
+});
