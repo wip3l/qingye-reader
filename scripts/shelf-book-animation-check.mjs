@@ -180,7 +180,7 @@ context.BookshelfPage = { SHELF_RETURN_QUICK_REFRESH: 120 };
 Object.assign(shelf, { loadTimer: -1, shelfBookReturnRefreshTimer: -1,
   loadBooks: () => { refreshes++; return Promise.resolve(); },
   playShelfReorder: () => { refreshes++; return Promise.resolve(); }, clearShelfReorderLayers() {},
-  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', clearShelfCaseReturn() { this.shelfCaseReturnUrl = ''; },
+  shelfCaseReturnUrl: '', shelfCasePulledUrl: '', shelfCasePreFaceUrl: '', clearShelfCaseReturn() { this.shelfCaseReturnUrl = ''; },
   // 书柜预先抽出的最近阅读：回到书架后重新抽出，与这里检查的刷新时机无关。
   restoreShelfCasePrePull() {},
   // 关书期间锁住书架滚动：同样与刷新时机无关。
@@ -219,7 +219,14 @@ Object.assign(shelf, { shelfCaseReturnUrl: 'book', shelfCasePulledUrl: 'book',
 shelf.closeShelfBook('book');
 advance(1000); assert.equal(refreshes, 3, 'the shelf is not rebuilt while the 3D book is still turning back');
 caseReturnDone(); assert.equal(refreshes, 4, 'refresh once the book is back on the shelf');
-Object.assign(shelf, { shelfCaseReturnUrl: 'book', shelfCasePulledUrl: '' });
+// A book that was already pulled out in advance turns from facing the reader too, and the refresh waits for it the same way.
+let preReturnDone = null;
+Object.assign(shelf, { shelfCaseReturnUrl: 'book', shelfCasePulledUrl: '', shelfCasePreFaceUrl: 'book',
+  playShelfCasePreReturn: (_bookUrl, done) => { preReturnDone = done; } });
+shelf.closeShelfBook('book');
+advance(1000); assert.equal(refreshes, 4, 'the shelf is not rebuilt while the pulled book is still turning');
+preReturnDone(); assert.equal(refreshes, 5);
+Object.assign(shelf, { shelfCaseReturnUrl: 'book', shelfCasePulledUrl: '', shelfCasePreFaceUrl: '' });
 shelf.closeShelfBook('book');
 assert.equal(shelf.shelfCaseReturnUrl, '', 'a hand-off that no longer holds is dropped');
 shelf.cancelShelfBookOpening(); advance(1000);
@@ -542,7 +549,7 @@ const TURN = 72;
 vm.runInContext(`var getContext = () => ({});
   var Book = { hasStartedReading: () => false };
   var BookshelfDisplaySettingsStore = { normalizeBookcasePrePull: n => n };`, context);
-const bookcaseReturn = async ({ count = 1, readBefore = 100, savedTime = 300, hangDb = false, lying = false } = {}) => {
+const bookcaseReturn = async ({ count = 1, readBefore = 100, savedTime = 300, hangDb = false, lying = false, early = false } = {}) => {
   timers.clear(); storage.clear();
   const books = [timedBook('old', 200), timedBook('read', readBefore), timedBook('other', 50)];
   const rows = [{ index: 0, header: null, items: books.map((book, index) => ({
@@ -551,13 +558,15 @@ const bookcaseReturn = async ({ count = 1, readBefore = 100, savedTime = 300, ha
     findPiece: piece => rows[0].items.find(item => item.pieces.includes(piece)) || null };
   const page = { books };
   context.BookshelfSortHelper = SortHelper;
-  context.BookshelfPage = { SHELF_CASE_PULL_TURN: TURN, SHELF_CASE_RETURN_HOLD: 140, SHELF_CASE_LAND_FADE: 0.04 };
+  context.BookshelfPage = { SHELF_CASE_PULL_TURN: TURN, SHELF_CASE_RETURN_HOLD: 140, SHELF_CASE_LAND_FADE: 0.04,
+    SHELF_CASE_LAND_TURN: 340 };
   context.AppDatabase = { getInstance: () => ({ initWithContext: async () => {},
     getBook: () => (hangDb ? new Promise(() => {}) : Promise.resolve(timedBook('read', savedTime))) }) };
   const host = hostFor(bookcaseSource, ['playShelfCaseReturn', 'shelfCaseEndsPulled', 'beginShelfCaseLanding',
     'settleShelfCaseLanding', 'shelfCaseTurning', 'shelfCase3dOpacity', 'shelfCaseDrawProgress', 'shelfCaseDrawFace',
     'shelfCaseFaceAlpha', 'putBackShelfCaseBook', 'shelfCaseStage', 'applyShelfCaseStage',
-    'animateShelfCaseStage', 'animateShelfCasePull', 'shelfCasePullProgress', 'shelfCasePrePullUrls', 'shelfCasePrePulled']);
+    'animateShelfCaseStage', 'animateShelfCasePull', 'shelfCasePullProgress', 'shelfCasePrePullUrls', 'shelfCasePrePulled',
+    'beginShelfCaseReturnMotion', 'clearShelfCasePreFace']);
   const animators = [], stages = [];
   context.applyReaderTurnFrameRate = animator => { animator.fast = true; };
   let restored = 0;
@@ -575,6 +584,8 @@ const bookcaseReturn = async ({ count = 1, readBefore = 100, savedTime = 300, ha
     shelfCasePrePullAnimator: null, shelfCasePrePullRows: null, shelfCasePrePullKey: '', shelfCasePrePullUrlList: [],
     shelfCasePullSerial: 0, shelfCasePullAnimator: null, shelfCaseStowTimer: -1, shelfBookReturnRefreshTimer: -1,
     shelfCaseLanding: false, shelfCaseLandUrl: '', shelfCaseLandSpan: 0, shelfCasePulledPage: 'all',
+    shelfCasePreFaceUrl: '', shelfCasePreFace: 0, shelfCasePreFaceTimer: -1,
+    shelfCasePreFaceSerial: 0, shelfCasePreFaceAnimator: null,
     // The cover faces the reader at x 112, its spine stands at 100 on the shelf; the flat drawing starts 2 right of the spine.
     shelfCaseFaceX: 112, shelfCase3dBoxX: 60, shelfCase3dBoxW: 104, shelfCase3dWidth: 24,
     shelfCasePulledShape: () => ({ coverQuad: [2, 0, 0, 0, 0, 0, 0, 0] }),
@@ -586,6 +597,7 @@ const bookcaseReturn = async ({ count = 1, readBefore = 100, savedTime = 300, ha
   });
   SortHelper.holdReadTime(books[1]);
   let refreshed = 0;
+  if (early) host.beginShelfCaseLanding(books[1]);
   host.playShelfCaseReturn('read', () => { refreshed++; });
   // 阅读页在这之后、同一轮里才把截图交给首页。
   assert.equal(storage.get('shelfReturnSelfDrawn'), true, 'the home page is told not to cover the landing');
@@ -675,6 +687,156 @@ for (const [options, why] of [[{ savedTime: 100 }, 'a book closed without turnin
   assert.equal(run.host.shelfCasePulledUrl, '', why);
   assert.equal(run.host.shelfCase3dUrl, '', why);
   assert.equal(run.refreshed(), 1, `${why}: refreshed once it is back on the shelf`);
+}
+{
+  // Looked up and redrawn while the reader page was still shrinking: the turn starts at once, the database is not asked again.
+  const run = await bookcaseReturn({ early: true, hangDb: true });
+  assert.equal(run.host.shelfCaseLanding, true); assert.equal(run.waited, false); assert.equal(run.animators.length, 1);
+  run.turnTo(1); await run.flush();
+  assert.equal(run.host.shelfCaseLanding, false); assert.equal(run.refreshed(), 1);
+}
+{
+  // When that happens: near the end of the shrink, only for a standing book that will stay pulled out and is still awaited.
+  const begun = async ({ stay = true, lying = false, gone = false } = {}) => {
+    timers.clear();
+    context.BookshelfPage = { SHELF_CASE_STAY_CHECK: 320 };
+    const host = hostFor(bookcaseSource, ['prepareShelfCaseReturn', 'expectShelfCaseReturn']);
+    let landings = 0;
+    Object.assign(host, {
+      shelfCasePreFaceUrl: '', shelfCaseReturnTimer: -1, shelfCaseReturnUrl: '', shelfCasePulledUrl: 'read', shelfCase3dUrl: 'read',
+      shelfCase3dBook: 'read', shelfCase3dReady: true, shelfCase3d: { scene: {} }, shelfCase3dLying: lying, shelfCasePushReach: [],
+      shelfCaseStowTimer: -1, shelfCasePullSerial: 0, contextViewportWidth: 400, contextViewportHeight: 800, isBookMultiSelect: false,
+      isBookcaseLayout: () => true, bookOpenAnimationEnabled: () => true, shelfPageKey: () => 'all',
+      shelfCaseFacingRect: () => ({ x: 10, y: 10, width: 60, height: 90 }), clearShelfCaseReturn() {}, settleShelfCaseLanding() {},
+      clearShelfCasePush() {}, wakeShelfCase3d() {}, applyShelfCaseStage() {}, putBackShelfCaseBook() {},
+      shelfCaseEndsPulled: async () => stay, beginShelfCaseLanding() { landings++; }
+    });
+    host.prepareShelfCaseReturn({ bookUrl: 'read' });
+    advance(319); await new Promise(resolve => setImmediate(resolve)); assert.equal(landings, 0);
+    if (gone) host.shelfCaseReturnUrl = '';
+    advance(1); await new Promise(resolve => setImmediate(resolve));
+    return landings;
+  };
+  assert.equal(await begun(), 1);
+  assert.equal(await begun({ stay: false }), 0, 'a book that goes back onto the shelf keeps its 3D picture');
+  assert.equal(await begun({ lying: true }), 0, 'a lying book turns in 3D');
+  assert.equal(await begun({ gone: true }), 0);
+}
+// 预先抽出（含固定展开）的立着的书，关书和点开抽出的一样：阅读页盖住书架后架上那本先转正，关书落在正对着的封面上再转开；
+// 别的抽出的书、两侧的让位都不动。平放的书、刚打开就关的书没有转正，照旧淡过去。
+const preReturn = async ({ kind = 'book', parchment = false, wait = 600, opened = true, off = false, pulled = true } = {}) => {
+  timers.clear(); storage.clear();
+  const book = { bookUrl: 'read' }, route = { index: 1 };
+  const constants = { SHELF_CASE_PULL_TURN: TURN, SHELF_CASE_RETURN_HOLD: 140, SHELF_CASE_LAND_TURN: 340,
+    SHELF_CASE_COVERED_DELAY: 600 };
+  context.BookshelfPage = constants;
+  context.router = { getState: () => route };
+  const host = hostFor(bookcaseSource, ['faceShelfCaseWhenCovered', 'clearShelfCasePreFace', 'prepareShelfCaseReturn',
+    'expectShelfCaseReturn', 'clearShelfCaseReturn', 'settleShelfCaseLanding', 'locateShelfCover', 'playShelfCasePreReturn',
+    'beginShelfCaseReturnMotion', 'shelfCaseDrawFace', 'shelfCaseDrawProgress', 'shelfCasePullProgress', 'shelfCaseTurning',
+    'shelfCasePrePulledLanding', 'onShelfEnterTick']);
+  const animators = [];
+  const item = { kind, book, height: 100, x: 40 };
+  Object.assign(host, {
+    shelfComponentActive: true, allBooks: [book], shelfCaseReturnTimer: -1, shelfCaseReturnUrl: '', shelfCaseFaceUrl: '',
+    shelfCaseAwayUrl: '', shelfCaseLanding: false, shelfCaseLandUrl: '', shelfCaseLandSpan: 31,
+    shelfCasePulledUrl: '', shelfCase3dBook: '', shelfCaseFace: 0, shelfCasePrePullTurn: TURN, shelfBookRoutePending: true,
+    shelfCasePreFaceUrl: '', shelfCasePreFace: 0, shelfCasePreFaceBlend: false, shelfCasePreFaceTimer: -1,
+    shelfCasePreFaceSerial: 0, shelfCasePreFaceAnimator: null, shelfCaseParchmentBook: '', shelfCaseParchmentFile: '',
+    isBookcaseLayout: () => true, bookOpenAnimationEnabled: () => true, shelfPageKey: () => 'all', isBookMultiSelect: false,
+    shelfCasePrePulled: () => pulled, shelfCaseRowDataSource: () => ({ findPiece: () => item }), shelfCaseParchment: () => parchment,
+    shelfCoverElementId: () => 'cover', shelfCoverScope: () => '', shelfCasePrePulledShift: () => -20,
+    shelfCasePullCoverWidth: () => 69, shelfImmersiveActive: () => false, putBackShelfCaseBook() {},
+    shelfCasePulledShape: (target, height) => Perspective.pulled(24, 69, height, host.shelfCaseDrawProgress(target, true), 1,
+      host.shelfCaseDrawFace(target, true)),
+    shelfOpeningCover: target => {
+      const opening = { boundsX: 0, boundsY: 0, boundsWidth: 0, boundsHeight: 0 };
+      if (!off) host.shelfCasePrePulledLanding(target, opening);
+      return opening;
+    },
+    waitShelfFrames: () => Promise.resolve(),
+    getUIContext: () => ({ px2vp: n => n,
+      getComponentUtils: () => ({ getRectangleById: () => ({ windowOffset: { x: 100, y: 200 }, size: { width: 100, height: 100 } }) }),
+      createAnimator: options => {
+        const animator = { options, cancelled: false, play() {}, cancel() { this.cancelled = true; } };
+        animators.push(animator); return animator;
+      } })
+  });
+  host.faceShelfCaseWhenCovered(book);
+  if (opened) { route.index = 2; host.shelfBookRoutePending = false; }
+  advance(wait);
+  const flush = async () => { for (let turn = 0; turn < 12; turn++) await new Promise(resolve => setImmediate(resolve)); };
+  return { host, book, animators, flush, route };
+};
+{
+  const { host, book, animators, flush } = await preReturn();
+  assert.equal(host.shelfCaseDrawFace(book, true), 1, 'faces the reader while the reader page covers the shelf');
+  assert.equal(host.shelfCaseDrawFace({ bookUrl: 'other' }, true), 0, 'another pulled book stays as it is');
+  const target = host.locateShelfCover('read');
+  assert.equal(target.turned, false, 'the page lands exactly on the facing cover, nothing dissolves');
+  const facing = Perspective.pulled(24, 69, 100, 1, 1, 1).coverQuad;
+  assert.ok(Math.abs(facing[1] - facing[3]) < 1e-6 && Math.abs(facing[5] - facing[7]) < 1e-6 && Math.abs(facing[0] - facing[6]) < 1e-6,
+    'the facing cover is a plain rectangle');
+  assert.ok(Math.abs(target.boundsX - (100 - 20 + facing[0])) < 1e-6, 'moved aside like the pulled book, no leftover offset');
+  assert.ok(Math.abs(target.boundsWidth - (facing[2] - facing[0])) < 1e-6);
+  assert.equal(host.shelfCaseLandSpan, 0);
+  assert.ok(target.boundsX + target.boundsWidth <= 100 - 20 + Perspective.pulled(24, 69, 100, 1, 1, 0).coverQuad[2] + 1,
+    'the facing cover fits where the pulled book stands, its neighbours need not move');
+  let refreshed = 0;
+  host.playShelfCasePreReturn('read', () => { refreshed++; });
+  assert.equal(storage.get('shelfReturnSelfDrawn'), true, 'the home page does not cover the turn');
+  host.onShelfEnterTick();
+  assert.equal(host.shelfCasePreFace, 1, 'the shelf showing up again does not drop a return that is under way');
+  await flush();
+  assert.equal(animators.length, 1);
+  assert.deepEqual([animators[0].options.begin, animators[0].options.end, animators[0].options.duration], [1, 0, 340]);
+  animators[0].onFrame(0.4);
+  assert.equal(host.shelfCaseDrawFace(book, true), 0.4); assert.equal(host.shelfCaseDrawProgress(book, true), 1);
+  assert.equal(host.shelfCasePrePullTurn, TURN, 'only this book turns');
+  assert.equal(refreshed, 0);
+  const booked = storage.get('shelfBookMotionUntil');
+  animators[0].onFinish(); await flush();
+  assert.equal(host.shelfCasePreFaceUrl, ''); assert.equal(host.shelfCaseDrawFace(book, true), 0);
+  assert.equal(refreshed, 1); assert.ok(storage.get('shelfBookMotionUntil') < booked);
+  advance(5000); assert.equal(refreshed, 1, 'neither fallback refreshes again');
+}
+{
+  // Tapped again halfway: it settles at the pulled position at once and the refresh still comes.
+  const { host, book, animators, flush } = await preReturn();
+  host.locateShelfCover('read');
+  let refreshed = 0;
+  host.playShelfCasePreReturn('read', () => { refreshed++; });
+  await flush(); animators[0].onFrame(0.6);
+  host.settleShelfCaseLanding();
+  assert.equal(host.shelfCaseDrawFace(book, true), 0); assert.equal(animators[0].cancelled, true);
+  animators[0].onFrame(0.5); animators[0].onFinish();
+  assert.equal(host.shelfCaseDrawFace(book, true), 0, 'a late frame does not turn it again');
+  assert.equal(refreshed, 0); advance(2000); assert.equal(refreshed, 1);
+}
+for (const [options, why] of [[{ kind: 'lie' }, 'a lying book'], [{ wait: 300 }, 'closed right after opening'],
+  [{ pulled: false }, 'a book standing on the shelf']]) {
+  const { host, book } = await preReturn(options);
+  assert.equal(host.shelfCaseDrawFace(book, true), 0, why);
+  host.prepareShelfCaseReturn(book); advance(5000);
+  assert.equal(host.shelfCaseDrawFace(book, true), 0, `${why}: not turned later either`);
+}
+{
+  const { host, book } = await preReturn({ opened: false });
+  assert.equal(host.shelfCaseDrawFace(book, true), 0, 'the route is still pending, the shelf is visible');
+  host.shelfBookRoutePending = false; advance(600);
+  assert.equal(host.shelfCaseDrawFace(book, true), 0, 'the reader page never opened');
+}
+assert.equal((await preReturn({ parchment: true })).host.locateShelfCover('read').turned, true,
+  'a page opened with the original cover still dissolves into the parchment one');
+{
+  const { host, book } = await preReturn({ off: true });
+  assert.equal(host.locateShelfCover('read'), null);
+  assert.equal(host.shelfCaseReturnUrl, ''); assert.equal(host.shelfCaseDrawFace(book, true), 0, 'nothing waits for a page that lands elsewhere');
+}
+{
+  const { host, book } = await preReturn();
+  host.onShelfEnterTick();
+  assert.equal(host.shelfCaseDrawFace(book, true), 0, 'back on the shelf without a close animation: pulled out as before');
 }
 // 关书时顺带刷新的桌面卡片要整表读书架，会卡住主线程：等书架动画、刷新和挪位都过了才开始，中途延期就接着等。
 {

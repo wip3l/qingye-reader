@@ -56,6 +56,8 @@ Object.assign(host, {
   // Bounds left at zero: the cover could not be measured, so no backdrop is wanted.
   shelfOpeningCover: target => ({ bookUrl: target.bookUrl, cover: 'cover.jpg', frame: '', color: '#007DFF', initial: 'b',
     boundsX: 0, boundsY: 0, boundsWidth: 0, boundsHeight: 0, windowWidth: 400, windowHeight: 800, cropImage: true }),
+  // 书柜预先抽出的书关书前先转正：与这里检查的打开流程无关。
+  faceShelfCaseWhenCovered() {},
   getUIContext: () => ({ vp2px: value => value * 3 }),
   appDarkMode: false, themeRevision: 7,
   takeShelfOpeningBackdrop: () => { backdropTaken++; return Promise.resolve(backdropShot); },
