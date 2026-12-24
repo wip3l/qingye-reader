@@ -3,6 +3,9 @@
 // 直接加载 entry 下的纯 TS 模块 ReaderContentSearchMatcher，测到的就是应用实际运行的代码。
 // Usage: node --experimental-strip-types scripts/reader-content-search-check.mjs
 
+import fs from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import vm from 'node:vm';
 import { loadReaderModules } from './lib/load-reader-modules.mjs';
 
 const { ReaderContentSearchMatcher, cleanup } = await loadReaderModules();
@@ -105,6 +108,37 @@ try {
     const located = ReaderContentSearchMatcher.locate('完全不同的文字 剑', '剑', 5, '找不到的前文', '找不到');
     equal(located?.start, 8, '上下文都对不上时退回到最后一处');
     equal(ReaderContentSearchMatcher.locate('没有命中', '剑', 0, '', ''), null, '排版文本里没有关键字时返回空');
+  }
+
+  console.log('结果列表');
+  {
+    // LazyForEach 不许 onDatasetChange 和 onDataReloaded 等旧接口混用，混了会闪退：查出结果后不关面板再查一次就碰得到。
+    const views = fs.readFileSync(new URL('../entry/src/main/ets/components/reader/ReaderContentSearchViews.ets', import.meta.url), 'utf8');
+    const cut = (name) => {
+      const start = views.indexOf(`export class ${name} `);
+      return views.slice(start, views.indexOf('\n}\n', start) + 2).replace(/^export /, '');
+    };
+    const context = vm.createContext({ DataOperationType: { ADD: 'add', CHANGE: 'change', RELOAD: 'reload' } });
+    vm.runInContext(stripTypeScriptTypes(cut('ReaderContentSearchItem') + '\n' + cut('ReaderContentSearchDataSource'), { mode: 'strip' }) +
+      '\nglobalThis.Source = ReaderContentSearchDataSource;', context);
+    const list = new context.Source();
+    const calls = [];
+    const operations = [];
+    list.registerDataChangeListener(new Proxy({}, { get: (_target, name) => (value) => {
+      calls.push(String(name));
+      if (Array.isArray(value)) operations.push(...value.map((item) => item.type));
+    } }));
+    const hits = (chapterIndex, from, count) => Array.from({ length: count }, (_, index) =>
+      ({ chapterIndex, chapterTitle: '', key: `${chapterIndex}_${from + index}` }));
+    list.append(hits(0, 0, 2));
+    list.append([...hits(0, 2, 1), ...hits(1, 0, 1)]);
+    list.clear();
+    list.clear();
+    list.append(hits(3, 0, 1));
+    check(calls.every((name) => name === 'onDatasetChange'), '追加与清空只用同一套接口', calls.join(','));
+    equal(operations.join(','), 'add,change,add,reload,add', '清空一次只通知一次');
+    equal(list.totalCount(), 2, '再查一次后只剩新的结果');
+    equal(list.hitAt(0)?.key, '3_0', '按新的结果取第几处');
   }
 } finally {
   cleanup();

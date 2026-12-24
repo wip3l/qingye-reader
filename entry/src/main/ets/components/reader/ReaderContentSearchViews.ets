@@ -98,7 +98,8 @@ export class ReaderContentSearchDataSource implements IDataSource {
     this.hits = [];
     this.hitRows = [];
     this.lastHeaderRow = -1;
-    for (const listener of this.listeners) listener.onDataReloaded();
+    // 追加用的是 onDatasetChange，它和 onDataReloaded 等旧接口混用会抛错闪退，清空也只能走它。
+    for (const listener of this.listeners) listener.onDatasetChange([{ type: DataOperationType.RELOAD }]);
   }
 }
 
