@@ -8,9 +8,9 @@ import { readEtsModule } from './lib/ets-module-staging.mjs';
 const compile = source => stripTypeScriptTypes(
   source.replace(/^import [\s\S]*?;\r?\n/gm, '').replace(/^export (default )?/gm, ''), { mode: 'strip' });
 const settle = () => new Promise(resolve => setTimeout(resolve, 12));
-const SOURCE = ['core/reader/ReaderOpenSnapshotStore.ets', 'utils/RecentReadShortcut.ets']
+const SOURCE = ['core/reader/ReaderOpenSnapshotStore.ets', 'utils/ReaderProgressCheckpoint.ets', 'utils/RecentReadShortcut.ets']
   .map(file => compile(readEtsModule(file))).join('\n') +
-  '\nglobalThis.api = RecentReadShortcut; globalThis.shots = ReaderOpenSnapshotStore;';
+  '\nglobalThis.api = RecentReadShortcut; globalThis.checkpoint = ReaderProgressCheckpoint; globalThis.shots = ReaderOpenSnapshotStore;';
 const PAGE_KEY = 'shelfOpeningPageSnapshot';
 const BOOKS = {
   text: { kind: 'text', durChapterIndex: 3 }, audio: { kind: 'audio' }, video: { kind: 'video' },
@@ -18,7 +18,7 @@ const BOOKS = {
 };
 
 /** 一个装着页面栈的应用。hidden：在后台；visible 的首页像正式代码一样监听 launchShortcutNonce。 */
-function app(pages, { hidden = true, loaded = true, onPush = null } = {}) {
+function app(pages, { hidden = true, loaded = true, onPush = null, onReplace = null } = {}) {
   const storage = new Map([['appLifecycleForegroundRevision', hidden ? 1000 : Date.now() - 60000],
     ['appLifecycleBackgroundRevision', hidden ? 2000 : 500]]);
   const stack = pages.map(page => (typeof page === 'string' ? { url: page, params: {} } : page));
@@ -28,7 +28,7 @@ function app(pages, { hidden = true, loaded = true, onPush = null } = {}) {
     getState: () => state(stack.length - 1),
     getStateByUrl: url => stack.map((_, i) => i).filter(i => stack[i].url === url).map(state),
     pushUrl: async target => { cover.log.push('push'); calls.push(['push', target.url]); await onPush?.(); stack.push(target); },
-    replaceUrl: async target => { calls.push(['replace', target.url]); stack[stack.length - 1] = target; },
+    replaceUrl: async target => { calls.push(['replace', target.url]); await onReplace?.(); stack[stack.length - 1] = target; },
     back: index => { calls.push(['back', index]); stack.length = index; }
   };
   const covered = [];
@@ -74,7 +74,7 @@ function app(pages, { hidden = true, loaded = true, onPush = null } = {}) {
     return pixelMap;
   };
   if (!hidden && stack[stack.length - 1]?.url === 'pages/Index') home = () => { ctx.api.openPending(); };
-  return { api: ctx.api, storage, stack, calls, covered, cover, keepPage, top: () => stack[stack.length - 1] };
+  return { api: ctx.api, checkpoint: ctx.checkpoint, storage, stack, calls, covered, cover, keepPage, top: () => stack[stack.length - 1] };
 }
 
 // 书架停在后台：不等首页露出来，直接进对应页面，不经阅读页中转，进场不播转场。
@@ -313,6 +313,165 @@ for (const [page, name] of [['ReadBook', 'exitReaderPage'], ['PdfReadBook', 'clo
   for (const step of ['this.captureReaderOpenSnapshot()', 'this.storeReaderOpenSnapshot(', 'await ReaderOpenSnapshotStore.waitCapture(']) {
     const at = branch.indexOf(step);
     assert.ok(at >= 0 && at < leave, `${page} 离开前要 ${step}`);
+  }
+}
+
+// 从阅读页进书籍详情再开书：页面栈里始终只有一个阅读页。
+{
+  const READERS = ['pages/ReadBook', 'pages/PdfReadBook', 'pages/EpubOriginalReadBook'];
+  const readers = phone => phone.stack.filter(page => READERS.includes(page.url)).length;
+  const urls = phone => phone.stack.map(page => page.url.split('/')[1]);
+  /** 阅读页开着 bookUrl；露出来时与正式代码一样先看是不是同一本，不是就接手。 */
+  const reading = (pages, bookUrl, options = {}) => {
+    const phone = app(pages, { hidden: false, ...options });
+    phone.saves = [];
+    phone.checkpoint.attach('page', async () => { phone.saves.push(phone.checkpoint.canWrite('page')); }, () => bookUrl);
+    phone.show = async () => {
+      if (phone.api.takeIfOpen([bookUrl, ''])) return 'stay';
+      await phone.checkpoint.request('show');
+      return await phone.api.openPending(true) ? 'replaced' : 'failed';
+    };
+    return phone;
+  };
+
+  // 下面没有阅读页：照常往上开，不多查书库、不盖。
+  const plain = app(['pages/Index', 'pages/SearchBookDetail'], { hidden: false });
+  await plain.api.openFromPage('text', false, { bookUrl: 'text' });
+  assert.deepEqual(plain.calls, [['push', 'pages/ReadBook']]);
+  assert.deepEqual({ ...plain.top().params }, { bookUrl: 'text' });
+  assert.equal(plain.api.isPending(), false);
+  assert.ok(!plain.cover.log.includes('show'));
+
+  // 阅读页 → 书籍详情 → 别的书：退回去，旧页存好自己的进度后换掉，按类型直达；关书回到旧页原来的下一层。
+  for (const [book, page] of [['text', 'ReadBook'], ['pdf', 'PdfReadBook'], ['epub', 'EpubOriginalReadBook']]) {
+    const phone = reading(['pages/Index', 'pages/SearchBookDetail', 'pages/ReadBook', 'pages/SearchBookDetail'], 'old');
+    phone.storage.set('readerEpubFileLayout', true);
+    await phone.api.openFromPage(book);
+    assert.deepEqual(phone.calls, [['back', 3]]);
+    assert.equal(phone.cover.shown.pixelMap, null, '不露出原来那本');
+    assert.equal(await phone.show(), 'replaced');
+    assert.deepEqual(urls(phone), ['Index', 'SearchBookDetail', page]);
+    assert.deepEqual(phone.saves, [true], '换成别的书时旧页照常存进度');
+    assert.deepEqual([phone.top().params.shortcutEntry, phone.top().params.shortcutReplace], ['false', 'false']);
+    assert.equal(phone.cover.log.at(-1), 'leave');
+    assert.equal(phone.api.isPending(), false);
+  }
+  // 旧页是冷启动直接进的（下面没有首页）：换上去的关书时仍回首页。
+  {
+    const phone = reading([{ url: 'pages/ReadBook', params: { shortcutEntry: 'true', shortcutReplace: 'true' } },
+      'pages/SearchBookDetail'], 'old');
+    await phone.api.openFromPage('text');
+    await phone.show();
+    assert.deepEqual([urls(phone).join(), phone.top().params.shortcutEntry, phone.top().params.shortcutReplace],
+      ['ReadBook', 'true', 'true']);
+  }
+  // 就是正开着的这本、进度没动：回去接着看，什么都不换也不盖。
+  {
+    const phone = reading(['pages/Index', 'pages/ReadBook', 'pages/SearchBookDetail'], 'text');
+    await phone.api.openFromPage('text');
+    assert.deepEqual(phone.calls, [['back', 2]]);
+    assert.equal(await phone.show(), 'stay');
+    assert.deepEqual([urls(phone).join(), phone.api.isPending(), phone.cover.shown], ['Index,ReadBook', false, null]);
+  }
+  // 从详情页目录点了这本书的另一章：重新载入，旧页不能把旧位置写回去；没换成再还给它。
+  for (const fails of [false, true]) {
+    const phone = reading(['pages/Index', 'pages/ReadBook', 'pages/SearchBookDetail'], 'text',
+      { onReplace: () => { if (fails) throw new Error('100001'); } });
+    assert.equal(phone.checkpoint.handOverBook('other'), null);
+    assert.equal(phone.checkpoint.canWrite('page'), true);
+    const restore = phone.checkpoint.handOverBook('text');
+    assert.equal(phone.checkpoint.canWrite('page'), false);
+    await phone.api.openFromPage('text', true, null, restore);
+    assert.equal(await phone.show(), fails ? 'failed' : 'replaced');
+    assert.deepEqual([phone.saves, urls(phone).join(), readers(phone)], [[], 'Index,ReadBook', 1]);
+    assert.equal(phone.checkpoint.canWrite('page'), fails);
+    assert.equal(phone.cover.log.at(-1), fails ? 'hide' : 'leave');
+  }
+  // 试读的书：旧页先换成详情页，再由它开书，读完回来还能问加不加入书架。
+  {
+    const phone = reading(['pages/Index', 'pages/ReadBook', 'pages/SearchBookDetail'], 'old');
+    await phone.api.openFromPage('text', false, { bookUrl: 'text', autoStartRead: 'true' });
+    assert.equal(await phone.show(), 'replaced');
+    assert.deepEqual([urls(phone).join(), phone.top().params.autoStartRead], ['Index,SearchBookDetail', 'true']);
+    assert.ok(!phone.cover.log.includes('leave'), '书打开之前一直盖着');
+    await phone.api.openFromPage('text', false, { bookUrl: 'text', autoStartRead: 'true' });
+    assert.deepEqual([urls(phone).join(), phone.cover.log.at(-1)], ['Index,SearchBookDetail,ReadBook', 'leave']);
+  }
+  // 听书、视频不占用阅读引擎：直接叠上去，不经阅读页中转，下面的阅读页不受影响。
+  for (const [book, page] of [['audio', 'AudioBook'], ['video', 'VideoPlayer']]) {
+    const phone = reading(['pages/Index', 'pages/ReadBook', 'pages/SearchBookDetail'], 'old');
+    await phone.api.openFromPage(book);
+    assert.deepEqual(phone.calls, [['push', `pages/${page}`]]);
+    assert.equal(phone.checkpoint.canWrite('page'), true);
+  }
+  // 中间隔着听书页时也要退到阅读页，不能只换掉听书页。
+  {
+    const phone = reading(['pages/Index', 'pages/ReadBook', 'pages/AudioBook', 'pages/SearchBookDetail'], 'old');
+    await phone.api.openFromPage('text');
+    await phone.show();
+    assert.deepEqual([urls(phone).join(), readers(phone)], ['Index,ReadBook', 1]);
+  }
+  // 还没轮到阅读页接手又点了桌面卡片：以卡片为准，资格还回去。
+  {
+    const phone = reading(['pages/Index', 'pages/ReadBook', 'pages/SearchBookDetail'], 'text');
+    await phone.api.openFromPage('text', true, null, phone.checkpoint.handOverBook('text'));
+    phone.api.requestBook('pdf');
+    assert.equal(phone.checkpoint.canWrite('page'), true);
+    assert.equal(await phone.show(), 'replaced');
+    assert.equal(urls(phone).join(), 'Index,PdfReadBook');
+    assert.equal(phone.top().params.shortcutReplace, 'true');
+  }
+
+  // 详情页：点目录里的章先写进度再开；试读的书带上详情页参数，下面开着的就是这本时不带；下面没有页面时离开改为回首页。
+  const source = readEtsModule('pages/SearchBookDetail.ets');
+  assert.ok(!source.includes("'pages/ReadBook'"), '详情页不直接压阅读页');
+  const method = head => {
+    const start = source.indexOf(`  ${head}`);
+    assert.ok(start >= 0, head);
+    return source.slice(start, source.indexOf('\n  }\n', start) + 4);
+  };
+  const methods = ['async openChapterFromCatalog(', 'private async openReader(', 'private trialDetailParams(', 'private leavePage(',
+    'onBackPress('].map(method).join('\n');
+  const detail = (active, { trial = false, depth = 2, failWrite = false } = {}) => {
+    const log = [];
+    const stored = { bookUrl: 'text', durChapterIndex: 3, durChapterPos: 7 };
+    const ctx = vm.createContext({
+      console: { error() {} }, HdsFeedback: { showToast: text => log.push(text) }, BookTypeSupport: { isVideo: () => false },
+      VideoBookPlayer: {},
+      AppDatabase: { getInstance: () => ({ getBook: async () => stored, updateBook: async book => {
+        if (failWrite) throw new Error('disk');
+        log.push(['write', book.durChapterIndex, book.durChapterPos]);
+      } }) },
+      ReaderProgressCheckpoint: { activeBookUrl: () => active,
+        handOverBook: url => (url === active ? (log.push('handOver'), () => log.push('restore')) : null) },
+      RecentReadShortcut: { openFromPage: async (url, moved, params, undo) =>
+        log.push(['open', url, moved, params ? params.autoStartRead + params.promptAddToShelfOnBack : null, !!undo]) },
+      HomeRoute: { replaceWithHome: async () => { log.push('home'); } }
+    });
+    const page = vm.runInContext(stripTypeScriptTypes(`(new class {\n${methods}\n})`), ctx);
+    Object.assign(page, { bookUrl: 'text', promptAddToShelfAfterRead: trial, pendingAddToShelfBookUrl: trial ? 'text' : '',
+      prepareBookForReading: async () => true, shouldPromptAddToShelfOnBack: () => false,
+      getUIContext: () => ({ getRouter: () => ({ getLength: () => `${depth}`, back: () => log.push('back') }) }) });
+    return { log, page };
+  };
+  const chapter = { index: 9, title: '第十章' };
+  for (const [active, options, expected] of [
+    ['', {}, [['write', 9, 0], ['open', 'text', false, null, false]]],
+    ['text', {}, ['handOver', ['write', 9, 0], ['open', 'text', true, null, true]]],
+    ['text', { trial: true }, ['handOver', ['write', 9, 0], ['open', 'text', true, null, true]]],
+    ['old', { trial: true }, [['write', 9, 0], ['open', 'text', false, 'truetrue', false]]],
+    ['text', { failWrite: true }, ['handOver', 'restore', '打开章节失败']]
+  ]) {
+    const { log, page } = detail(active, options);
+    await page.openChapterFromCatalog(chapter);
+    assert.deepEqual(log, expected, JSON.stringify([active, options]));
+    assert.equal(page.openingCatalogChapter, false);
+  }
+  for (const [depth, back, expected] of [[2, false, ['back']], [1, true, ['home', 'home']]]) {
+    const { log, page } = detail('', { depth });
+    assert.equal(page.onBackPress(), back);
+    page.leavePage();
+    assert.deepEqual(log, expected);
   }
 }
 

@@ -2,6 +2,9 @@ import { promptAction, router } from '@kit.ArkUI';
 import { webview } from '@kit.ArkWeb';
 import { LengthMetrics } from '@ohos.arkui.node';
 import { ReaderCommentCardSettings } from '../utils/ReaderCommentCardSettings';
+import { HomeRoute } from '../utils/HomeRoute';
+import { ReaderProgressCheckpoint } from '../utils/ReaderProgressCheckpoint';
+import { RecentReadShortcut } from '../utils/RecentReadShortcut';
 import { motion } from '@kit.MultimodalAwarenessKit';
 import deviceInfo from '@ohos.deviceInfo';
 import { Book, BookGroup, SearchBook, BookChapter, BookFieldSanitizer, BookSource, BookTypeSupport, BookUrlResolver, NativeSourceService, SourceEventCallback } from '@legado/sourceengine';
@@ -1505,6 +1508,10 @@ struct SearchBookDetailPage {
       this.showAddToShelfOnBackPrompt();
       return true;
     }
+    if (Number(this.getUIContext().getRouter().getLength()) <= 1) {
+      this.leavePage();
+      return true;
+    }
     return false;
   }
 
@@ -1842,7 +1849,7 @@ struct SearchBookDetailPage {
       this.showAddToShelfOnBackPrompt();
       return;
     }
-    router.back();
+    this.leavePage();
   }
 
   showAuthorSearchPrompt(): void {
@@ -1948,7 +1955,7 @@ struct SearchBookDetailPage {
   dismissAddToShelfOnBackPrompt(): void {
     this.closeAddToShelfOnBackDialog();
     this.removePendingReadBook().finally(() => {
-      router.back();
+      this.leavePage();
     });
   }
 
@@ -2014,7 +2021,7 @@ struct SearchBookDetailPage {
     this.closeAddToShelfOnBackDialog();
     const ok = await this.keepPendingReadBookInShelf();
     if (ok) {
-      router.back();
+      this.leavePage();
     }
   }
 
@@ -2992,17 +2999,21 @@ struct SearchBookDetailPage {
       book.durChapterIndex = chapter.index;
       book.durChapterPos = 0;
       book.durChapterTitle = chapter.title;
-      await db.updateBook(book, true, 'open_chapter_from_catalog_sheet');
+      // 下面的阅读页正开着这本书（可能还在朗读）时先收回它存进度的资格，免得把旧位置写回来。
+      const restore = ReaderProgressCheckpoint.handOverBook(book.bookUrl);
+      try {
+        await db.updateBook(book, true, 'open_chapter_from_catalog_sheet');
+      } catch (error) {
+        restore?.();
+        throw error instanceof Error ? error : new Error(String(error));
+      }
       this.showCatalogSheet = false;
       if (BookTypeSupport.isVideo(book)) {
         // 视频类书籍没有阅读形态，点哪一集就直接播放哪一集。
         await VideoBookPlayer.open(book.bookUrl, chapter.index);
         return;
       }
-      await router.pushUrl({
-        url: 'pages/ReadBook',
-        params: { bookUrl: book.bookUrl }
-      });
+      await this.openReader(book.bookUrl, restore);
     } catch (e) {
       console.error('打开章节失败:', e);
       HdsFeedback.showToast('打开章节失败');
@@ -3030,16 +3041,64 @@ struct SearchBookDetailPage {
         return;
       }
 
-      await router.pushUrl({
-        url: BookTypeSupport.isAudio(this.detailTypeProbe()) ? 'pages/AudioBook' : 'pages/ReadBook',
-        params: { bookUrl: this.bookUrl }
-      });
+      if (BookTypeSupport.isAudio(this.detailTypeProbe())) {
+        await router.pushUrl({ url: 'pages/AudioBook', params: { bookUrl: this.bookUrl } });
+        return;
+      }
+      await this.openReader(this.bookUrl);
     } catch (error) {
       console.error('打开阅读失败:', error);
       HdsFeedback.showToast('打开阅读失败');
     } finally {
       this.openingReader = false;
     }
+  }
+
+  /**
+   * 打开阅读页。详情页可能就是从阅读页里进来的，那时由下面的阅读页换书，不叠第二个。
+   * restore 不为空表示下面开着的就是这本，进度刚改到了别的章。
+   */
+  private async openReader(bookUrl: string, restore: (() => void) | null = null): Promise<void> {
+    // 试读的书读完要回到详情页问加不加入书架，换书时把详情页一起带过去。
+    const trial = this.promptAddToShelfAfterRead && this.pendingAddToShelfBookUrl === bookUrl && !restore &&
+      ReaderProgressCheckpoint.activeBookUrl() !== bookUrl;
+    await RecentReadShortcut.openFromPage(bookUrl, restore !== null, trial ? this.trialDetailParams() : null, restore);
+  }
+
+  /** 重新打开本页并直接开读的参数；章节已经写进库里的进度，不用再带。 */
+  private trialDetailParams(): Record<string, string> {
+    const params: Record<string, string> = {
+      'bookUrl': this.bookUrl,
+      'tocUrl': this.tocUrl,
+      'origin': this.origin,
+      'originName': this.originName,
+      'name': this.name,
+      'author': this.author,
+      'kind': this.kind,
+      'status': this.status,
+      'coverUrl': this.coverUrl,
+      'intro': this.intro,
+      'latestChapterTitle': this.latestChapterTitle,
+      'updateTime': this.updateTime,
+      'wordCount': this.wordCount,
+      'type': `${this.bookType}`,
+      'variable': this.bookVariable,
+      'promptAddToShelfOnBack': 'true',
+      'autoStartRead': 'true'
+    };
+    return params;
+  }
+
+  /** 离开详情页。换书时它可能顶替了栈底的阅读页（冷启动从桌面卡片直接进的书），下面没有页面，改为回首页。 */
+  private leavePage(): void {
+    const appRouter = this.getUIContext().getRouter();
+    if (Number(appRouter.getLength()) > 1) {
+      appRouter.back();
+      return;
+    }
+    HomeRoute.replaceWithHome(appRouter).catch((error: Error): void => {
+      console.error('从详情页回首页失败:', error);
+    });
   }
 
   /** 视频类书籍：进入播放页，接着上次看到的那一集；选集由播放页自己加载。 */

@@ -8,6 +8,7 @@ import { ReaderOpenSnapshot, ReaderOpenSnapshotStore } from '../core/reader/Read
 import { AppDatabase } from '../model/data/AppDatabase';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { ReaderEyeCare } from './ReaderEyeCare';
+import { ReaderProgressCheckpoint } from './ReaderProgressCheckpoint';
 import { ReaderSettingsStore } from './ReaderSettingsStore';
 import { ShelfCoverDecode } from './ShelfCoverDecode';
 
@@ -17,9 +18,12 @@ export const OPEN_SHELF_SHORTCUT_ACTION = 'open_shelf';
 
 const HOME_PAGE = 'pages/Index';
 const STARTUP_PAGE = 'pages/Startup';
+const DETAIL_PAGE = 'pages/SearchBookDetail';
 /** 开着一本书的页面：换书前要先存进度、交接播放，请求由页面自己接手（各页的 openPendingShortcut / onShortcut）。 */
 const BOOK_PAGES: string[] = ['pages/ReadBook', 'pages/PdfReadBook', 'pages/EpubOriginalReadBook', 'pages/AudioBook',
   'pages/VideoPlayer'];
+/** 阅读页。同一时刻页面栈里只能有一个，见 openFromPage()。 */
+const READER_PAGES: string[] = ['pages/ReadBook', 'pages/PdfReadBook', 'pages/EpubOriginalReadBook'];
 /** 应用回到前台后这么久之内，系统的打开动画还没播完。 */
 const RESUME_MOTION_MS = 600;
 /** 上次那一页的图不在内存里时最多等它解码这么久，再晚就不如直接建页。 */
@@ -53,8 +57,21 @@ class RouteTarget {
   }
 }
 
+/** 应用内的页面请下面的阅读页换书时带的话，见 openFromPage()。 */
+class ReaderHandoff {
+  /** 先换成详情页（由它再开书）时的页面参数；null 表示直接换成要开的书。 */
+  detail: Record<string, string> | null;
+  /** 没换成时调用。 */
+  undo: (() => void) | null;
+
+  constructor(detail: Record<string, string> | null, undo: (() => void) | null) {
+    this.detail = detail;
+    this.undo = undo;
+  }
+}
+
 /**
- * 桌面卡片、跨设备接续、小艺等入口打开一本书。
+ * 桌面卡片、跨设备接续、小艺等入口打开一本书；书籍详情这种可能压在阅读页上面的页面开书走 openFromPage()。
  *
  * 从后台被唤起时系统会播打开应用的动画，应用里再播一段页面转场就抢同一批帧。所以请求一到（窗口还没露出来）就跳转，
  * 按书的类型直接进对应页面，不再先进阅读页转一手，进场也不播转场。建页期间用 CardOpenCover 盖住原来那一页（多半是书架）。
@@ -68,6 +85,7 @@ export class RecentReadShortcut {
   private static homeCovering: boolean = false;
   /** 上次查到的是视频的书：再点时第一帧就能盖黑底，不用等查库。 */
   private static videoUrls: Set<string> = new Set<string>();
+  private static handoff: ReaderHandoff | null = null;
 
   /** windowOf 在主窗口还没建好时返回 null。 */
   static install(context: Context, windowOf: () => window.Window | null): void {
@@ -82,6 +100,9 @@ export class RecentReadShortcut {
 
   /** reload：库里的进度刚被改过（跨设备接续），这本书正开着也要重新载入。 */
   static requestBook(bookUrl: string, reload: boolean = false): void {
+    // 应用内的换书还没轮到阅读页接手，又点了卡片：以卡片为准。
+    RecentReadShortcut.handoff?.undo?.();
+    RecentReadShortcut.handoff = null;
     AppStorage.setOrCreate('launchShortcutAction', OPEN_BOOK_SHORTCUT_ACTION);
     AppStorage.setOrCreate('launchShortcutBookUrl', bookUrl);
     AppStorage.setOrCreate('launchShortcutReload', reload);
@@ -105,6 +126,7 @@ export class RecentReadShortcut {
     AppStorage.setOrCreate('launchShortcutAction', '');
     AppStorage.setOrCreate('launchShortcutBookUrl', '');
     AppStorage.setOrCreate('launchShortcutReload', false);
+    RecentReadShortcut.handoff = null;
   }
 
   /** 要打开的就是页面上正开着的这本：不用跳转，请求就此了结。 */
@@ -112,6 +134,7 @@ export class RecentReadShortcut {
     if (!RecentReadShortcut.isPending() || AppStorage.get<boolean>('launchShortcutReload') === true) return false;
     const bookUrl = AppStorage.get<string>('launchShortcutBookUrl') || '';
     if (!bookUrl || !openBookUrls.includes(bookUrl)) return false;
+    if (RecentReadShortcut.handoff) CardOpenCover.hide();
     RecentReadShortcut.consume();
     return true;
   }
@@ -121,11 +144,91 @@ export class RecentReadShortcut {
     const bookUrl = AppStorage.get<string>('launchShortcutBookUrl') || '';
     if (action === OPEN_BOOK_SHORTCUT_ACTION && bookUrl) {
       const reload = AppStorage.get<boolean>('launchShortcutReload') === true;
+      const handoff = RecentReadShortcut.handoff;
       RecentReadShortcut.consume();
+      if (handoff && replaceWhenFallback) return await RecentReadShortcut.takeOver(bookUrl, handoff);
       if (!replaceWhenFallback && !reload && RecentReadShortcut.showPlayingPanel(bookUrl)) return true;
       return await RecentReadShortcut.openBook(bookUrl, replaceWhenFallback, reload);
     }
     return false;
+  }
+
+  /**
+   * 书籍详情等应用内的页面打开一本书，页面栈里始终只留一个阅读页。共用的阅读引擎和存进度的资格只跟着
+   * 最后打开的那一个：叠上去再退回来，下面那个就不再存进度，也加载不了别的章。
+   *
+   * 下面压着阅读页时退回去，由它存好进度后换成这本书，关书时仍回到它原来的下一层；正开着的就是这本、进度也没动过时
+   * 留在原处。下面没有阅读页就照常往上开。
+   *
+   * progressMoved：库里的进度刚改到了别处（点了目录里的某一章），正开着这本也要重新载入。
+   * detail：读完还要回详情页的书（试读，退出时要问加不加入书架）给出详情页的参数，阅读页先换成详情页，再由它开书。
+   * undo：没能打开时调用，还回 ReaderProgressCheckpoint.handOverBook() 收走的资格。
+   */
+  static async openFromPage(bookUrl: string, progressMoved: boolean = false,
+    detail: Record<string, string> | null = null, undo: (() => void) | null = null): Promise<void> {
+    const appRouter = RecentReadShortcut.appRouter();
+    const below = appRouter ? RecentReadShortcut.readerBelow(appRouter) : 0;
+    // 听书、视频不占用阅读引擎，叠在阅读页上面没有影响；经阅读页转过去反而会占用，所以直接进。
+    const url = below > 0 ? (await RecentReadShortcut.targetFor(bookUrl, false, false)).url : 'pages/ReadBook';
+    if (!appRouter || below <= 0 || !READER_PAGES.includes(url)) {
+      try {
+        const options: router.RouterOptions = { url: url, params: { bookUrl: bookUrl } };
+        await (appRouter ? appRouter.pushUrl(options) : router.pushUrl(options));
+      } catch (error) {
+        undo?.();
+        CardOpenCover.hide();
+        throw error instanceof Error ? error : new Error(String(error));
+      }
+      // 换成详情页再开书时，从退回阅读页起就盖着。
+      CardOpenCover.leave();
+      return;
+    }
+    const staying = !progressMoved && ReaderProgressCheckpoint.activeBookUrl() === bookUrl;
+    const uiContext = RecentReadShortcut.uiContext();
+    // 换书途中会露出原来那本，盖住。
+    if (!staying && uiContext) CardOpenCover.show(uiContext, null, RecentReadShortcut.coverColor(false));
+    AppStorage.setOrCreate('launchShortcutAction', OPEN_BOOK_SHORTCUT_ACTION);
+    AppStorage.setOrCreate('launchShortcutBookUrl', bookUrl);
+    AppStorage.setOrCreate('launchShortcutReload', progressMoved);
+    RecentReadShortcut.handoff = new ReaderHandoff(detail, undo);
+    // 阅读页露出来时在 onPageShow 里接手。
+    appRouter.back(below);
+  }
+
+  /** 阅读页接手 openFromPage() 的请求：把自己换成要开的书，或先换成详情页。 */
+  private static async takeOver(bookUrl: string, handoff: ReaderHandoff): Promise<boolean> {
+    const appRouter = RecentReadShortcut.appRouter();
+    let opened = false;
+    if (handoff.detail && appRouter) {
+      try {
+        await appRouter.replaceUrl({ url: DETAIL_PAGE, params: handoff.detail });
+        opened = true;
+      } catch (error) {
+        console.error('换成详情页失败:', error);
+      }
+    } else {
+      const target = await RecentReadShortcut.targetFor(bookUrl, true, false);
+      if (appRouter) RecentReadShortcut.keepExit(appRouter, target);
+      opened = await RecentReadShortcut.navigate(target, true, false);
+      if (opened) CardOpenCover.leave();
+    }
+    if (!opened) {
+      handoff.undo?.();
+      CardOpenCover.hide();
+    }
+    return opened;
+  }
+
+  /** 换上去的页面关掉时，和被换掉的那一页去同一个地方：多半是退回下一层，冷启动时直接进书的才回首页。 */
+  private static keepExit(appRouter: Router, target: RouteTarget): void {
+    if (!target.params) return;
+    let current: Record<string, string> | undefined = undefined;
+    try {
+      current = appRouter.getState().params as Record<string, string> | undefined;
+    } catch (_) {
+    }
+    target.params.shortcutEntry = current?.['shortcutEntry'] === 'true' ? 'true' : 'false';
+    target.params.shortcutReplace = current?.['shortcutReplace'] === 'true' ? 'true' : 'false';
   }
 
   static async openBook(bookUrl: string, replaceWhenFallback: boolean = false,
@@ -365,8 +468,18 @@ export class RecentReadShortcut {
 
   /** 页面栈里离栈顶最近的、开着书的那一页的序号（从 1 起），没有返回 0。 */
   private static nearestBookPage(appRouter: Router): number {
+    return RecentReadShortcut.nearestPage(appRouter, BOOK_PAGES);
+  }
+
+  /** 压在当前页下面的阅读页的序号；没有，或当前页自己就是阅读页，返回 0。 */
+  private static readerBelow(appRouter: Router): number {
+    return READER_PAGES.includes(RecentReadShortcut.topPage(appRouter)) ? 0 :
+      RecentReadShortcut.nearestPage(appRouter, READER_PAGES);
+  }
+
+  private static nearestPage(appRouter: Router, urls: string[]): number {
     let index = 0;
-    for (const url of BOOK_PAGES) {
+    for (const url of urls) {
       try {
         for (const state of appRouter.getStateByUrl(url)) index = Math.max(index, state.index);
       } catch (_) {
