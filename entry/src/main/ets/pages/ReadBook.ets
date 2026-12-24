@@ -210,6 +210,8 @@ import { BookOrbitProgressSync } from '../opds/BookOrbitProgressSync';
 import { BookContentProgress } from '../core/book/BookContentProgress';
 import { ReaderImageViewer } from '../components/reader/ReaderImageViewer';
 import { ReaderCommentCardSource, ReaderCommentCardsScript, ReaderCommentOverlay } from '../components/reader/ReaderCommentOverlay';
+import { ReaderCommentSheetHeader } from '../components/reader/ReaderCommentSheetHeader';
+import { WideWindowSheet } from '../utils/WideWindowSheet';
 import { ReaderCommentCards, ReaderCommentQuote } from '../core/reader/ReaderCommentCards';
 import { ReaderInvisibleText } from '../core/reader/ReaderInvisibleText';
 import { ReaderCommentCardsReader } from '../core/reader/ReaderCommentCardsReader';
@@ -5728,7 +5730,7 @@ struct ReadBookPage {
         this.restoreReaderKeyboardFocus();
       }
     })
-    .bindSheet($$this.showReaderCommentSheet, this.readerCommentPanel(), this.readerCommentSheetOptions())
+    .bindSheet($$this.showReaderCommentSheet, this.readerCommentSheetContent(), this.readerCommentSheetOptions())
       if (this.readerThemeRevealSnapshot) {
         // 按切换序号重建：连续点按时换上新截图，旧动画的结束回调按序号作废。
         ForEach([this.readerThemeRevealSerial], (_serial: number) => {
@@ -5753,17 +5755,18 @@ struct ReadBookPage {
 
   /**
    * 段评弹层（评论网页与原生书源的内联评论页一样）停“阅读设置 › 段评 › 面板高度”所选高度与全屏两档，
-   * 选铺满时只有全屏一档。仅顶部拖动区调整高度，网页手势只滚动评论。
+   * 选铺满时只有全屏一档。仅顶部拖动区调整高度，网页手势只滚动评论。横着的宽窗口靠右、整高，不看这项设置。
    */
   readerCommentSheetOptions(): SheetOptions {
     const full = ReaderCommentCardSettings.isPanelFull(this.readerCommentPanelHeightSetting);
     const height = `${ReaderCommentCardSettings.normalizePanelHeight(this.readerCommentPanelHeightSetting)}%`;
-    return {
+    return this.readerWideSheet({
       height: full ? SheetSize.LARGE : height,
       detents: full ? [SheetSize.LARGE] : [height, SheetSize.LARGE],
       // 使用系统拖动条承接弹层手势；普通 Row 命中区不会自动驱动弹层高度。
       dragBar: true,
-      showClose: this.readerInlinePageMode,
+      // 宽窗口的顶部自带关闭按钮。
+      showClose: this.readerInlinePageMode && !this.readerSheetIsWide(),
       scrollSizeMode: ScrollSizeMode.CONTINUOUS,
       // 底色与评论页一致，拖动到网页尚未铺满的位置时也看不出接缝。
       backgroundColor: this.readerCommentPanelWebBackground(),
@@ -5774,7 +5777,51 @@ struct ReadBookPage {
           this.resetReaderCommentPanelState();
         }
       }
-    };
+    });
+  }
+
+  /** 阅读页的半模态在宽窗口里靠右或限宽，见 WideWindowSheet。 */
+  readerWideSheet(options: SheetOptions): SheetOptions {
+    return WideWindowSheet.apply(options, this.pageViewWidth, this.pageViewHeight);
+  }
+
+  readerSheetIsWide(): boolean {
+    return WideWindowSheet.isWide(this.pageViewWidth, this.pageViewHeight);
+  }
+
+  readerSheetTopGap(): number {
+    return WideWindowSheet.topGap(this.pageViewWidth, this.pageViewHeight);
+  }
+
+  /** 评论面板的标题：有条数写条数，书源自定义按钮打开的写按钮名。 */
+  readerCommentSheetTitle(): string {
+    if (this.readerCommentOverlayCount) return this.readerCommentOverlayCount;
+    if (!this.readerCommentQuote.text) return this.readerCommentPanelTitle;
+    return this.readerCommentQuote.chapter ? '本章评论' : '段评';
+  }
+
+  @Builder
+  readerCommentSheetContent() {
+    Column() {
+      if (this.readerSheetIsWide()) {
+        ReaderCommentSheetHeader({
+          title: this.readerCommentSheetTitle(),
+          quote: this.readerCommentQuote.text,
+          dark: this.isReaderCommentPanelDark(),
+          topGap: this.readerSheetTopGap(),
+          windowHeight: this.pageViewHeight,
+          onClose: (): void => this.closeReaderCommentPanel()
+        })
+      }
+      Column() {
+        this.readerCommentPanel()
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.readerCommentPanelWebBackground())
   }
 
   /** 评论页（含注入的反色样式）在深浅色下的大致底色，用作网页默认底色与弹层底色。 */
@@ -7924,6 +7971,7 @@ struct ReadBookPage {
     ReaderContentSearchSheet({
       query: this.readerSearchQuery, status: this.readerSearchStatus, running: this.readerSearchRunning,
       resultCount: this.readerSearchCount, currentIndex: this.readerSearchCurrentIndex, empty: this.readerSearchEmpty,
+      topGap: this.readerSheetTopGap(),
       emptyTitle: this.readerSearchNothingCached ? '还没有可查找的章节' : '没有找到这段文字',
       emptyHint: this.readerSearchNothingCached ? '这本书还没有缓存章节，先在“更多操作 › 缓存”里缓存后再查找' :
         this.readerContentSearchEmptyHint(),
@@ -7948,12 +7996,12 @@ struct ReadBookPage {
   }
 
   readerContentSearchSheetOptions(): SheetOptions {
-    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+    return this.readerWideSheet(ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
       showClose: false,
       onDisappear: (): void => { this.showReaderContentSearch = false; }
-    }, this.isReaderThemeDark(), this.accentColor());
+    }, this.isReaderThemeDark(), this.accentColor()));
   }
 
   shouldShowReaderContentSearchCapsule(): boolean {
@@ -8496,6 +8544,7 @@ struct ReadBookPage {
     ReaderAutoScrollSpeedPanel({
       speed: this.readerAutoScrollSpeed, paused: this.readerAutoScrollPaused,
       comic: this.isReaderComicModeActive(),
+      topGap: this.readerSheetTopGap(),
       status: this.readerAutoScrollStatus,
       textColor: this.readerPanelTextColor(), subTextColor: this.readerPanelSubTextColor(),
       accentColor: this.accentColor(),
@@ -8518,13 +8567,13 @@ struct ReadBookPage {
   }
 
   readerAutoScrollSheetOptions(): SheetOptions {
-    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+    return this.readerWideSheet(ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       height: this.isReaderComicModeActive() ? 520 :
         (this.readerAutoScrollMode === READER_AUTO_SCROLL_MODE_BLINDS ? 640 : 596),
       dragBar: true,
       showClose: false,
       onDisappear: (): void => { this.showReaderAutoScrollSpeed = false; }
-    }, this.isReaderThemeDark(), this.accentColor());
+    }, this.isReaderThemeDark(), this.accentColor()));
   }
 
   onReaderAutoScrollBackground(): void {
@@ -9989,7 +10038,7 @@ struct ReadBookPage {
   }
 
   ttsCatalogSheetOptions(): SheetOptions {
-    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+    return this.readerWideSheet(ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       height: TtsCatalogSheet.sheetHeight(this.pageViewHeight),
       dragBar: false,
       showClose: false,
@@ -9997,7 +10046,7 @@ struct ReadBookPage {
         this.closeGlobalTtsCatalog();
       },
       onWillSpringBackWhenDismiss: (): void => {}
-    }, this.appDarkMode, this.accentColor());
+    }, this.appDarkMode, this.accentColor()));
   }
 
   ttsCurrentSentence(): string {
@@ -10253,19 +10302,19 @@ struct ReadBookPage {
   }
 
   readerNoteSheetOptions(): SheetOptions {
-    return ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
+    return this.readerWideSheet(ImmersiveMaterialRuntime.applySheetMaterial(this.immersiveLightLevel, {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
       showClose: false,
       onDisappear: (): void => { this.showReaderNoteSheet = false; }
-    }, this.isReaderThemeDark(), this.accentColor());
+    }, this.isReaderThemeDark(), this.accentColor()));
   }
 
   /** 注释正文：弹出层跟随应用日夜模式，半模态跟随阅读主题（与其它阅读页半模态一致）。 */
   @Builder
   readerNoteContent(sheet: boolean) {
     ReaderNoteContent({ label: this.readerNoteLabel, blocks: this.readerNoteBlocks,
-      dark: sheet ? this.isReaderThemeDark() : this.appDarkMode, sheet: sheet,
+      dark: sheet ? this.isReaderThemeDark() : this.appDarkMode, sheet: sheet, topGap: this.readerSheetTopGap(),
       popupWidth: Math.min(320, Math.max(200, (this.pageViewWidth > 0 ? this.pageViewWidth : 360) - 48)) })
   }
 
@@ -23902,14 +23951,15 @@ ${leading}` : leading;
 
   /**
    * 定下这次用不用整屏卡片，并找出点开的是哪段原文。已经开着时（内联页退回网页、重试）外层不变。
-   * 没有入口标记的是书源的自定义按钮，打开的不一定是评论，照旧用半屏面板。
+   * 没有入口标记的是书源的自定义按钮，打开的不一定是评论，照旧用半屏面板。原文也给宽窗口里半屏面板的顶部用。
    */
   prepareReaderCommentOverlay(marker: string): void {
     if (this.showReaderCommentPanel) return;
     const action = marker ? ReaderActionMarker.parse(marker) : null;
-    this.readerCommentOverlay = !!action && this.readerCommentOpensFull() && (NativeCommentPage.isAction(action.url) ||
-      this.isReaderCommentAction(action) || this.isReaderParagraphCommentAction(action));
-    if (!action || !this.readerCommentOverlay) return;
+    const comment = !!action && (NativeCommentPage.isAction(action.url) || this.isReaderCommentAction(action) ||
+      this.isReaderParagraphCommentAction(action));
+    this.readerCommentOverlay = comment && this.readerCommentOpensFull();
+    if (!action || !comment) return;
     this.readerCommentQuote = this.readerCommentQuoteOf(marker, action);
     this.readerCommentOverlayCount = ReaderCommentCards.countLabel('', action.count || action.label);
   }
@@ -24139,9 +24189,9 @@ ${leading}` : leading;
     if (this.readerCommentOverlay) {
       this.readerCommentOverlay = false;
       this.readerCommentCards().reset();
-      this.readerCommentOverlayCount = '';
-      this.readerCommentQuote = new ReaderCommentQuote();
     }
+    this.readerCommentOverlayCount = '';
+    this.readerCommentQuote = new ReaderCommentQuote();
     this.readerInlinePageSerial++;
     this.readerInlinePageMode = false;
     this.readerInlinePage = new NativeCommentPage();

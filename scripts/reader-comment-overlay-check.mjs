@@ -544,9 +544,15 @@ function reader(open, card, chapterText) {
   bubble.page.prepareReaderCommentOverlay(marker);
   bubble.show(true);
   assert.deepEqual([bubble.page.readerCommentOverlay, bubble.page.showReaderCommentSheet], [false, true]);
+  assert.deepEqual([bubble.page.readerCommentQuote.text, bubble.page.readerCommentOverlayCount], ['一段原文。', '12 条评论'],
+    'the half sheet also knows the paragraph, for its header in wide windows');
   bubble.page.showReaderCommentSheet = false;
   bubble.page.onReaderCommentSheetChanged();
   assert.equal(bubble.page.showReaderCommentPanel, false, 'dragging the sheet away closes the comments');
+  bubble.page.resetReaderCommentPanelState();
+  bubble.page.prepareReaderCommentOverlay('[[LEGADO_READER_ACTION_V3:LOGIN]]');
+  assert.deepEqual([bubble.page.readerCommentQuote.text, bubble.page.readerCommentOverlayCount], ['', ''],
+    'a page that is not about comments does not show the previous paragraph');
 }
 {
   // 书源自取的评论：一章停稳后备一次上下文；只是路过、退到后台的不备，回来再备。
@@ -590,7 +596,7 @@ function reader(open, card, chapterText) {
   await later();
   assert.equal(prepared.length, 2, 'web comments and switched-off comments need no preparation');
 }
-assert.match(source, /\.bindSheet\(\$\$this\.showReaderCommentSheet, this\.readerCommentPanel\(\)/);
+assert.match(source, /\.bindSheet\(\$\$this\.showReaderCommentSheet, this\.readerCommentSheetContent\(\)/);
 assert.match(method('openReaderSourceAction'), /if \(this\.readerCommentOverlay && !this\.showReaderCommentPanel\) return;/);
 assert.match(method('openReaderCommentPanel'), /prepareReaderCommentOverlay\(marker\);\n    this\.showReaderCommentPanel = true;/);
 console.log('PASS: each entry style keeps its own way to open comments; quote actions and cleanup');

@@ -2480,7 +2480,7 @@ struct SettingsPage {
   @Builder
   commentPanelHeightItem() {
     Column() {
-      SettingRow({ title: '面板高度', description: '点评论气泡打开的面板高度；打开后仍可上拉到全屏', showDivider: false }) {
+      SettingRow({ title: '面板高度', description: '点评论气泡打开的面板高度，打开后仍可上拉到全屏；平板和手机横屏时面板靠右、占满高度', showDivider: false }) {
         Text(ReaderCommentCardSettings.panelHeightLabel(this.readerCommentPanelHeight))
           .fontSize(AppFontSize.BODY)
           .fontColor(this.accentColor())

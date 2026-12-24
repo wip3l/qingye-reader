@@ -126,6 +126,8 @@ export struct ReaderContentSearchSheet {
   @Prop controlColor: string = '#0D000000';
   @Prop dividerColor: string = '#14000000';
   @Prop highlightColor: string = '#73FFC53D';
+  /** 靠右的侧栏没有拖动条，顶部要多留的距离。 */
+  @Prop topGap: number = 0;
   source: ReaderContentSearchDataSource = new ReaderContentSearchDataSource();
   onQueryChange: (value: string) => void = (_value: string): void => {};
   onSearch: () => void = (): void => {};
@@ -289,7 +291,7 @@ export struct ReaderContentSearchSheet {
     }
     .width('100%')
     .height('100%')
-    .padding({ top: 4, bottom: 16 })
+    .padding({ top: 4 + this.topGap, bottom: 16 })
   }
 }
 

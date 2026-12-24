@@ -105,6 +105,8 @@ export struct ReaderAutoScrollSpeedPanel {
   @Prop blindsEffect: string = 'flip';
   /** 点按正文的方式：pause 单击暂停、双击菜单；menu 单击菜单、双击暂停。 */
   @Prop tapMode: string = 'pause';
+  /** 靠右的侧栏没有拖动条，顶部要多留的距离。 */
+  @Prop topGap: number = 0;
   onTapMode: (tapMode: string) => void = (_tapMode: string): void => {};
   onSpeed: (speed: number) => void = (_speed: number): void => {};
   onMode: (mode: string) => void = (_mode: string): void => {};
@@ -278,7 +280,7 @@ export struct ReaderAutoScrollSpeedPanel {
         }.width('100%')
         Text(this.comic ? '速度和点按方式自动记住' : '方式、速度和点按方式自动记住')
           .fontSize(12).fontColor(this.subTextColor)
-      }.width('100%').padding({ left: 24, right: 24, top: 8, bottom: 24 })
+      }.width('100%').padding({ left: 24, right: 24, top: 8 + this.topGap, bottom: 24 })
     }.width('100%').height('100%').scrollBar(BarState.Off)
   }
 }

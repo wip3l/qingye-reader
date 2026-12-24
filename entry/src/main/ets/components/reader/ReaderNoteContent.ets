@@ -14,6 +14,8 @@ export struct ReaderNoteContent {
   @Prop dark: boolean = false;
   @Prop sheet: boolean = false;
   @Prop popupWidth: number = 320;
+  /** 靠右的侧栏没有拖动条，顶部要多留的距离；只在放进半模态时用。 */
+  @Prop topGap: number = 0;
 
   build() {
     Scroll() {
@@ -39,7 +41,7 @@ export struct ReaderNoteContent {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
-      .padding(this.sheet ? { left: 20, right: 20, top: 8, bottom: 24 } : 16)
+      .padding(this.sheet ? { left: 20, right: 20, top: 8 + this.topGap, bottom: 24 } : 16)
     }
     .width(this.sheet ? '100%' : this.popupWidth)
     .constraintSize(this.sheet ? {} : { maxHeight: Math.floor(ImmersiveMaterialRuntime.popupMenuMaxHeight() * 0.7) })
