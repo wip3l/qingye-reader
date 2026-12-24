@@ -10,7 +10,7 @@ import { ReaderChromeMotion } from './ReaderChromeMotion';
 import { ReaderNavIndicatorSwitchRow, ReaderSettingActionRow, ReaderSettingSelectRow, ReaderSettingSwitchRow } from './ReaderSettingRows';
 import { ReaderAirSwipeGuideRow, ReaderAirSwipeSupport } from './ReaderAirSwipeGuide';
 import {
-  ReaderSettingChipRow, ReaderSettingGroup, ReaderSettingSegmentRow, ReaderSettingStepperItem, ReaderSettingTabStrip
+  ReaderSettingGroup, ReaderSettingSegmentRow, ReaderSettingStepperItem, ReaderSettingTabStrip
 } from './ReaderSettingGroups';
 import { ReaderQuickJumpModel } from '../../core/reader/ReaderQuickJumpModel';
 import { BookContentScale } from '../../core/reader/BookContentScale';
@@ -759,29 +759,33 @@ export struct EpubOriginalControls {
       })
       if (this.paged) {
         // 与普通阅读页同一个设置、同一组选项；文件排版用截图播放同样的动画。
-        ReaderSettingChipRow({
+        ReaderSettingSelectRow({
           title: this.pageTurnAnimationSplit ?
             (this.pageTurnAnimationLandscapeNow ? '竖屏翻页动画' : '竖屏翻页动画 · 当前') : '翻页动画',
-          labels: ReaderPageTurnAnimation.labels(),
+          description: '翻页时的切换效果',
+          options: ReaderPageTurnAnimation.labels().map((label: string): SelectOption => ({ value: label })),
           selected: Math.max(0, ReaderPageTurnAnimation.types().indexOf(this.portraitPageTurnAnimation)),
-          dark: this.darkMode,
           textColor: ThemeRuntime.primaryTextColor(this.darkMode),
           subTextColor: ThemeRuntime.subTextColor(this.darkMode),
           accentColor: ThemeRuntime.accentColor(this.darkMode),
+          dark: this.darkMode,
+          menuColor: this.solidPanelColor(),
           onSelect: (index: number): void => {
             const types = ReaderPageTurnAnimation.types();
             if (index >= 0 && index < types.length) this.onPageTurnAnimationChange(types[index], false);
           }
         })
         if (this.pageTurnAnimationSplit) {
-          ReaderSettingChipRow({
+          ReaderSettingSelectRow({
             title: this.pageTurnAnimationLandscapeNow ? '横屏/展开翻页动画 · 当前' : '横屏/展开翻页动画',
-            labels: ReaderPageTurnAnimation.labels(),
+            description: '横屏或折叠屏展开时使用',
+            options: ReaderPageTurnAnimation.labels().map((label: string): SelectOption => ({ value: label })),
             selected: Math.max(0, ReaderPageTurnAnimation.types().indexOf(this.landscapePageTurnAnimation)),
-            dark: this.darkMode,
             textColor: ThemeRuntime.primaryTextColor(this.darkMode),
             subTextColor: ThemeRuntime.subTextColor(this.darkMode),
             accentColor: ThemeRuntime.accentColor(this.darkMode),
+            dark: this.darkMode,
+            menuColor: this.solidPanelColor(),
             onSelect: (index: number): void => {
               const types = ReaderPageTurnAnimation.types();
               if (index >= 0 && index < types.length) this.onPageTurnAnimationChange(types[index], true);

@@ -235,7 +235,7 @@ import { ReaderContentSearchCapsule, ReaderContentSearchDataSource, ReaderConten
   '../components/reader/ReaderContentSearchViews';
 import { ReaderHeaderFooterSettings, ReaderTypographyField, ReaderTypographyFieldControl } from '../components/reader/ReaderLayoutSettings';
 import {
-  ReaderSettingChipRow, ReaderSettingGroup, ReaderSettingSegmentRow, ReaderSettingStepperItem, ReaderSettingTabStrip
+  ReaderSettingGroup, ReaderSettingSegmentRow, ReaderSettingStepperItem, ReaderSettingTabStrip
 } from '../components/reader/ReaderSettingGroups';
 import { ReaderFontWeight } from '../core/reader/ReaderFontWeight';
 import { ReaderCacheDialogContent } from '../components/reader/ReaderCacheDialogContent';
@@ -18472,7 +18472,7 @@ struct ReadBookPage {
     .width('100%')
   }
 
-  // 选中项在这里直接读状态后交给控件，选择后分段与标签跟着刷新。
+  // 选中项在这里直接读状态后交给控件，选择后分段与下拉跟着刷新。
   @Builder
   readerPageTurnSettingsPage() {
     ReaderSettingGroup({ title: '翻页', dark: this.isReaderThemeDark(), subTextColor: this.readerPanelSubTextColor() }) {
@@ -18487,26 +18487,32 @@ struct ReadBookPage {
       })
 
       if (this.readerPageTurnMode === 2 || this.readerPageTurnMode === 0) {
-        ReaderSettingChipRow({
+        ReaderSettingSelectRow({
           title: this.readerPageTurnAnimationSplit ?
             (this.readerPageTurnAnimationUsesLandscape() ? '竖屏翻页动画' : '竖屏翻页动画 · 当前') : '翻页动画',
-          labels: ReaderPageTurnAnimation.labels(this.readerPageTurnMode === 2),
+          description: '翻页时的切换效果',
+          options: this.pageTurnAnimationOptions(),
           selected: this.pageTurnAnimationSelectedIndex(),
-          dark: this.isReaderThemeDark(),
+          controlId: 'reader_page_turn_animation_select',
           textColor: this.readerPanelTextColor(),
           subTextColor: this.readerPanelSubTextColor(),
           accentColor: this.accentColor(),
+          dark: this.isReaderThemeDark(),
+          menuColor: this.readerSolidPanelColor(),
           onSelect: (index: number): void => this.setReaderPageTurnAnimationType(index)
         })
         if (this.readerPageTurnAnimationSplit) {
-          ReaderSettingChipRow({
+          ReaderSettingSelectRow({
             title: this.readerPageTurnAnimationUsesLandscape() ? '横屏/展开翻页动画 · 当前' : '横屏/展开翻页动画',
-            labels: ReaderPageTurnAnimation.labels(this.readerPageTurnMode === 2),
+            description: '横屏或折叠屏展开时使用',
+            options: this.pageTurnAnimationOptions(),
             selected: this.pageTurnAnimationSelectedIndex(this.readerLandscapePageTurnAnimationType),
-            dark: this.isReaderThemeDark(),
+            controlId: 'reader_page_turn_animation_select_landscape',
             textColor: this.readerPanelTextColor(),
             subTextColor: this.readerPanelSubTextColor(),
             accentColor: this.accentColor(),
+            dark: this.isReaderThemeDark(),
+            menuColor: this.readerSolidPanelColor(),
             onSelect: (index: number): void => this.setReaderLandscapePageTurnAnimationType(index)
           })
         }
