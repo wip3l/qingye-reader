@@ -3,7 +3,7 @@ import { RecentTtsStore } from '../utils/RecentTtsStore';
 import { ReaderQuickJumpModel } from '../core/reader/ReaderQuickJumpModel';
 import { HomeRoute } from '../utils/HomeRoute';
 import { ReaderBrightnessControl } from '../components/reader/ReaderBrightnessControl';
-import { ReaderSpreadSpine, READER_SPREAD_SPINE_WIDTH } from '../components/reader/ReaderSpreadSpine';
+import { ReaderSpreadSpine, READER_SPREAD_SPINE_WIDTH, readerSpreadSpineRaster } from '../components/reader/ReaderSpreadSpine';
 import { ReaderBrightnessSession } from '../utils/ReaderBrightnessSession';
 import { ReaderEyeCareFilter } from '../components/reader/ReaderEyeCareFilter';
 import { ReaderEyeCare } from '../utils/ReaderEyeCare';
@@ -321,6 +321,9 @@ import {
   ReaderThemeRevealHelper
 } from '../components/reader/ReaderThemeReveal';
 import { ReaderPageTextureCache, ReaderPageTextureLease } from '../core/reader/ReaderPageTextureCache';
+import { ReaderLiftTurnGeometry } from '../core/reader/ReaderLiftTurnGeometry';
+import { ReaderLiftSoftPage, ReaderLiftTurnPainter } from '../core/reader/ReaderLiftTurnPainter';
+import { ReaderLiftSoftCache, ReaderLiftTurnSetup, ReaderLiftTurnStage } from '../core/reader/ReaderLiftTurnNode';
 import { ReaderPageTexturePair } from '../core/reader/ReaderPageTexturePair';
 import {
   ReaderPageRasterizer, ReaderPageRasterSpec, ReaderRasterImage, ReaderRasterPage, ReaderRasterPageRequest,
@@ -503,6 +506,8 @@ const READER_INFO_FOOTER_INCOMING_ID = 'reader_info_footer_incoming';
 const READER_RASTER_INFO_NONE = 0;
 const READER_RASTER_INFO_CURRENT = 1;
 const READER_RASTER_INFO_INCOMING = 2;
+// 同章的另一页：位置借当前页的页眉页脚节点，文字换成那一页的。
+const READER_RASTER_INFO_OTHER = 3;
 // 一次拖动的意图：越过点击阈值时按方向判定一次，之后不再在翻页与下拉书签之间切换。
 const READER_PAN_INTENT_NONE = 0;
 const READER_PAN_INTENT_TURN = 1;
@@ -1250,12 +1255,16 @@ struct ReadBookPage {
   private readerPageCurlMotionLocked: boolean = false;
   private readonly readerThemeRenderCache: ReaderThemeRenderCache = new ReaderThemeRenderCache();
   private readerEmulationFlipPainter: ReaderEmulationFlipPainter = new ReaderEmulationFlipPainter();
+  // 「升起」翻页的画布，以及趁空闲备好的模糊（当前页、下一页各一份）。
+  private readonly readerLiftStage: ReaderLiftTurnStage = new ReaderLiftTurnStage();
+  private readonly readerLiftSoftCache: ReaderLiftSoftCache = new ReaderLiftSoftCache();
   // 拖动翻页时记录手指落点所在的区域；READER_CURL_REGION_UNSET 表示本次翻页不是由拖动发起的。
   private readerCurlStartRegion: number = READER_CURL_REGION_UNSET;
   private readerPageCurlContext: CanvasRenderingContext2D =
     new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private readerPageCurlFront: image.PixelMap | null = null;
   private readerPageCurlFrontLease: ReaderPageTextureLease | null = null;
+  private readerPageCurlBackLease: ReaderPageTextureLease | null = null;
   // 本次卷页的正面纹理画进了页眉页脚。只有自绘纹理会画；截图兜底的纹理没有，页眉页脚照旧盖在卷页上面。
   // 只在 readerPageCurlSnapshotReady 变化的同一任务里改，跟着它的重建一起生效。
   private readerPageCurlFrontHasInfoBars: boolean = false;
@@ -1265,6 +1274,8 @@ struct ReadBookPage {
   private readerLastRasterInfoBars: boolean = false;
   private readerPageTextureCache: ReaderPageTextureCache = new ReaderPageTextureCache();
   private readerPageTextureWarmSerial: number = 0;
+  /** 页面画面整体要重画时加一。pageRenderVersion 每翻一页也会加，不能拿来认“这一页还是不是原来的样子”。 */
+  private readerPageLookVersion: number = 0;
   private readerPageCurlBack: image.PixelMap | null = null;
   private readerPageCurlSnapshotHeight: number = 0;
   // Published with the captured textures; animation frames must not resolve or clone theme data.
@@ -2294,6 +2305,7 @@ struct ReadBookPage {
     this.cancelManualReaderTurn();
     this.readerPageTextureWarmSerial++;
     this.readerPageTextureCache.clear();
+    this.readerLiftSoftCache.clear();
     this.readerEntryAlive = false;
     if (this.watchRemoteHost) WatchRemoteBridge.detach(this.watchRemoteHost);
     this.readerContentSearch?.dispose();
@@ -2428,6 +2440,7 @@ struct ReadBookPage {
     this.cancelManualReaderTurn();
     this.readerPageTextureWarmSerial++;
     this.readerPageTextureCache.clear();
+    this.readerLiftSoftCache.clear();
     this.readerFormatShowPending = false;
     if (!this.readerFormatResolved || this.readerPdfDispatched) return;
     this.cancelReaderContinuousMetricsTimers();
@@ -3035,6 +3048,7 @@ struct ReadBookPage {
     this.clearPageTurnPreviewState();
     this.clearTtsHighlight();
     this.pageRenderVersion++;
+    this.readerPageLookVersion++;
   }
 
   async loadContent(silent: boolean = false, targetChapterIndex: number = this.currentChapterIndex,
@@ -5420,7 +5434,11 @@ struct ReadBookPage {
             // frame (SubmitCanvasPreAllocatedBuffer) and can expose a one-frame handoff shake. The capture
             // surfaces above remain transient; the inexpensive Canvas is merely hidden while it is idle.
             if (this.isPageTurnAnimationEnabled() && this.usesReaderPageCurlCanvas()) {
-              this.readerSimulationCurlCanvas()
+              if (this.isLiftPageTurnAnimation()) {
+                this.readerLiftTurnCanvas()
+              } else {
+                this.readerSimulationCurlCanvas()
+              }
             }
             Column() {
               Blank()
@@ -11477,10 +11495,14 @@ struct ReadBookPage {
    * 同章只换页码与本章进度；跨章用目标章已有的分页，还没排完时页数显示“…”，与翻过去后页脚的口径一致。
    */
   readerInfoBarContextFor(incoming: boolean): ReaderInfoBarContext {
+    if (!incoming || this.pageSlideDirection === 0) return this.getReaderInfoBarContext();
+    return this.readerInfoBarContextOfPage(this.clampChapterIndex(this.pageTurnIncomingChapterIndex),
+      Math.max(0, this.pageTurnIncomingPageIndex), this.pageTurnIncomingDocumentSource);
+  }
+
+  /** 某一页的页眉页脚取值；source 是那一章的正文。 */
+  private readerInfoBarContextOfPage(chapterIndex: number, pageIndex: number, source: string): ReaderInfoBarContext {
     const context = this.getReaderInfoBarContext();
-    if (!incoming || this.pageSlideDirection === 0) return context;
-    const chapterIndex = this.clampChapterIndex(this.pageTurnIncomingChapterIndex);
-    const pageIndex = Math.max(0, this.pageTurnIncomingPageIndex);
     const frontShift = this.readerFrontPageCount(chapterIndex);
     if (chapterIndex === context.chapterIndex) {
       if (pageIndex === this.currentPageIndex) return context;
@@ -11504,7 +11526,6 @@ struct ReadBookPage {
     context.chapterTitle = this.getChapterTitle(chapterIndex);
     context.pageIndex = pageIndex;
     context.chapterProgressRatio = -1;
-    const source = this.pageTurnIncomingDocumentSource;
     const pagination = source ? this.getCachedReaderPagination(chapterIndex, source) : null;
     context.pageCount = ReaderFrontPageText.contentPageCount(pagination ? pagination.pages.length : 0, frontShift);
     context.pageCountPending = !pagination || pagination.complete !== true;
@@ -11540,6 +11561,8 @@ struct ReadBookPage {
       this.readerInfoBarClock = new ReaderInfoBarClock((): void => {
         this.readerInfoTimeText = ReaderInfoBarClock.timeText();
         this.readerInfoBatteryPercent = ReaderInfoBarClock.batteryPercent();
+        // 升起的贴图带着页眉页脚，时间一变就得重画；趁停在这页时画好，不要等到下一次翻页。
+        if (this.isLiftPageTurnAnimation()) this.scheduleReaderPageTextureWarmup();
       });
     }
     this.readerInfoBarClock.start();
@@ -13741,7 +13764,7 @@ struct ReadBookPage {
   readerBookmarkMarkerTopOffset(): number {
     if (this.readerExtendToStatusBar) return 0;
     return this.hasBackgroundImage() || this.pageTurnSheetsOwnPaper() ||
-      this.is3DPageTurnAnimation() ? this.statusBarSafeHeight : 0;
+      this.usesReaderPageCurlCanvas() ? this.statusBarSafeHeight : 0;
   }
 
   @Builder
@@ -14547,7 +14570,7 @@ struct ReadBookPage {
   getReaderPageTurnSurfaceSafeAreaEdges(): SafeAreaEdge[] {
     // 3D curl and stack paper always animate in the full-screen coordinate system. Their text layer owns
     // the status-bar inset separately, so expanding the paper never changes正文 pagination.
-    return (this.pageTurnSheetsOwnPaper() || this.is3DPageTurnAnimation()) &&
+    return (this.pageTurnSheetsOwnPaper() || this.usesReaderPageCurlCanvas()) &&
       !this.readerExtendToStatusBar ?
       [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM] : [SafeAreaEdge.BOTTOM];
   }
@@ -14561,10 +14584,10 @@ struct ReadBookPage {
       // Hiding a phone status bar must not place desktop content under the native window controls.
       return this.desktopTitleBarHeight;
     }
-    // 3D 仿真、叠页与推页纸张都需要贯穿整个屏幕，因此只由动画页内部补偿文字坐标。普通、滑动和淡入
+    // 3D 仿真、升起、叠页与推页纸张都需要贯穿整个屏幕，因此只由动画页内部补偿文字坐标。普通、滑动和淡入
     // 翻页则在正文容器上统一避让状态栏。
     if (!this.isReaderContinuousScrollSurfaceActive() &&
-      (this.pageTurnSheetsOwnPaper() || this.is3DPageTurnAnimation())) {
+      (this.pageTurnSheetsOwnPaper() || this.usesReaderPageCurlCanvas())) {
       return 0;
     }
     return this.statusBarSafeHeight;
@@ -14572,7 +14595,7 @@ struct ReadBookPage {
 
   getReaderPageContentTopPadding(): number {
     return !this.isReaderContinuousScrollSurfaceActive() && !this.readerExtendToStatusBar &&
-      (this.pageTurnSheetsOwnPaper() || this.is3DPageTurnAnimation()) ?
+      (this.pageTurnSheetsOwnPaper() || this.usesReaderPageCurlCanvas()) ?
       this.statusBarSafeHeight : 0;
   }
 
@@ -15057,6 +15080,7 @@ struct ReadBookPage {
 
   refreshReaderTextRender(): void {
     this.pageRenderVersion++;
+    this.readerPageLookVersion++;
     this.pageTurnIncomingRenderVersion++;
     this.refreshReaderContinuousPageMetrics();
   }
@@ -15064,12 +15088,14 @@ struct ReadBookPage {
   forceCurrentReaderPageRender(): void {
     this.chapterJumpRenderGeneration++;
     this.pageRenderVersion++;
+    this.readerPageLookVersion++;
   }
 
   private cancelReaderPaginationWork(releaseNativeCaches: boolean): void {
     this.cancelReaderContinuousLayouts(releaseNativeCaches);
     this.readerPageTextureWarmSerial++;
     this.readerPageTextureCache.clear();
+    this.readerLiftSoftCache.clear();
     this.readerPaginationSourceHashes.clear();
     for (const result of this.readerPaginationCache.values()) {
       if (result.v2Session) result.v2Session.cancelled = true;
@@ -19350,6 +19376,7 @@ struct ReadBookPage {
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_SLIDE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
+      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
@@ -22290,10 +22317,14 @@ ${leading}` : leading;
   async runTtsTapPageTurn(direction: number, turnSerial: number): Promise<void> {
     const distance = this.getPageTurnDistance();
     this.prepareSlidePageTurn(direction, 0);
-    await this.runReaderAnimation(140, this.pageTurnAnimationCurve(), () => {
-      this.setPageSlideAxisOffset(direction > 0 ? -distance : distance);
-      this.pageTransitionOpacity = 1;
-    });
+    if (this.isLiftPageTurnAnimation()) {
+      await this.completeSimulationPageTurnMotion(direction);
+    } else {
+      await this.runReaderAnimation(140, this.pageTurnAnimationCurve(), () => {
+        this.setPageSlideAxisOffset(direction > 0 ? -distance : distance);
+        this.pageTransitionOpacity = 1;
+      });
+    }
     await this.applyTtsPageTurn(direction, turnSerial);
     await this.finishAnimatedPageTurn();
   }
@@ -22642,7 +22673,7 @@ ${leading}` : leading;
   @Builder
   readerSimulationPageTurnSurface(currentRenderVersion: number, currentText: string, ttsRenderVersion: number,
     surfaceRole: string) {
-    if (this.isLandscapeDoublePageActive()) {
+    if (this.readerCurlTurnsHalfSheet()) {
       ForEach(this.readerIncomingPageSurfaceKeys(this.pageRenderVersion), (_incomingKey: string) => {
         this.readerSimulationDoublePageTurnSurface(currentRenderVersion, currentText, ttsRenderVersion, surfaceRole)
       }, (incomingKey: string) => incomingKey)
@@ -22787,6 +22818,16 @@ ${leading}` : leading;
       })
   }
 
+  /** 「升起」翻页的画布：和卷页画布一样常驻，平时不画东西。 */
+  @Builder
+  readerLiftTurnCanvas() {
+    NodeContainer(this.readerLiftStage.controller)
+      .width('100%')
+      .height('100%')
+      .opacity(this.readerPageCurlSnapshotReady ? 1 : 0)
+      .hitTestBehavior(HitTestMode.None)
+  }
+
   @Builder
   readerSimulationPaperBackground() {
     ReaderThemeBackground({
@@ -22862,7 +22903,7 @@ ${leading}` : leading;
   @Builder
   readerCurrentPageSurface(renderVersion: number, text: string, ttsRenderVersion: number) {
     Stack() {
-      if (this.pageTurnSheetsPaintPaper() || this.is3DPageTurnAnimation()) {
+      if (this.pageTurnSheetsPaintPaper() || this.usesReaderPageCurlCanvas()) {
         // Stack, push and 3D curl animate/snapshot a full-screen sheet, so their page must own the paper artwork.
         // Slide and fade live below the status-bar inset: painting the same Cover image here would restart its
         // crop at the content origin and create a visible seam against the full-screen root background.
@@ -22887,7 +22928,7 @@ ${leading}` : leading;
   @Builder
   readerCurrentPageSurfaceAlternate(renderVersion: number, text: string, ttsRenderVersion: number) {
     Stack() {
-      if (this.pageTurnSheetsPaintPaper() || this.is3DPageTurnAnimation()) {
+      if (this.pageTurnSheetsPaintPaper() || this.usesReaderPageCurlCanvas()) {
         this.readerSimulationPaperBackground()
       }
       Column() {
@@ -22909,7 +22950,7 @@ ${leading}` : leading;
   @Builder
   readerIncomingPageSurface(renderVersion: number, text: string, controllerRole: string = 'incoming') {
     Stack() {
-      if (this.pageTurnSheetsPaintPaper() || this.is3DPageTurnAnimation()) {
+      if (this.pageTurnSheetsPaintPaper() || this.usesReaderPageCurlCanvas()) {
         this.readerIncomingPageBackground()
       }
       Column() {
@@ -25572,6 +25613,7 @@ ${leading}` : leading;
       } else if (this.shouldUseReaderLayoutV2(this.pagedContentText)) {
         this.refreshCurrentReaderV2RetainedPages(true);
         this.readerPageTextureCache.clear();
+        this.readerLiftSoftCache.clear();
         this.scheduleReaderPageTextureWarmup();
       }
     }, 150);
@@ -25619,6 +25661,7 @@ ${leading}` : leading;
     } else if (this.shouldUseReaderLayoutV2(this.pagedContentText)) {
       this.refreshCurrentReaderV2RetainedPages(true);
       this.readerPageTextureCache.clear();
+      this.readerLiftSoftCache.clear();
       this.scheduleReaderPageTextureWarmup();
     }
   }
@@ -31229,7 +31272,9 @@ ${leading}` : leading;
     this.displayPageChapterIndex = this.currentChapterIndex;
     this.displayPageIndex = this.currentPageIndex;
     this.displayPageRenderKey++;
-    this.forceCurrentReaderPageRender();
+    // 每翻一页都会走到这里，页面本身没变样，不动 readerPageLookVersion。
+    this.chapterJumpRenderGeneration++;
+    this.pageRenderVersion++;
     // V2 keeps one native FrameNode across horizontal turns. Updating only the declarative page state can leave
     // that retained node painting the previous page until another frame happens to rebuild the surrounding tree,
     // which is especially visible at a cross-chapter handoff. Publish the exact settled page immediately.
@@ -31586,11 +31631,19 @@ ${leading}` : leading;
       return;
     }
     this.pageSlideDirection = direction;
-    this.setPageSlideAxisOffset(clamped);
+    this.setPageSlideAxisOffset(this.isLiftPageTurnAnimation() ? this.readerLiftDragOffset(clamped, distance) : clamped);
     this.pageTransitionOpacity = 1;
     this.pageTurnIncomingOpacity = 1;
     this.updatePageTurnIncomingForDirection(direction);
     this.requestReaderPageCurlCapture();
+  }
+
+  /** 「升起」跟手：换算成让抬起的那条边跟着手指走的进度，再按翻页距离表示。 */
+  private readerLiftDragOffset(offset: number, distance: number): number {
+    const travelled = Math.abs(offset) / Math.max(1, distance);
+    const progress = ReaderLiftTurnGeometry.progressForDrag(this.getPageTurnWidth(), this.getPageTurnHeight(),
+      this.isVerticalPageTurnAnimation(), travelled, offset > 0);
+    return Math.sign(offset) * distance * (offset > 0 ? 1 - progress : progress);
   }
 
   rollbackSlidePageEffect(): void {
@@ -31626,7 +31679,12 @@ ${leading}` : leading;
       if (this.slideResetSerial === serial && !this.isPageTurning) this.resetSlidePageState();
       return;
     }
-    await this.animateReaderPageCurlOffset(0, duration);
+    if (this.isLiftPageTurnAnimation()) {
+      await this.animateReaderPageCurlOffset(0, ReaderLiftTurnGeometry.releaseDuration(this.getPageTurnProgress()), false,
+        ReaderLiftTurnGeometry.RELEASE_EASING);
+    } else {
+      await this.animateReaderPageCurlOffset(0, duration);
+    }
     if (this.slideResetSerial === serial && !this.isPageTurning) this.resetSlidePageState();
   }
 
@@ -31676,7 +31734,7 @@ ${leading}` : leading;
   }
 
   isVerticalPageTurnAnimation(): boolean {
-    return this.readerEffectivePageTurnMode() === 0 && !this.usesReaderPageCurlCanvas();
+    return this.readerEffectivePageTurnMode() === 0 && !this.is3DPageTurnAnimation();
   }
 
   // 3D 仿真在单页与左右双页下都走卷曲画布管线；双页时由 ReaderEmulationFlipPainter 处理半页纸的卷起与落地。
@@ -31783,18 +31841,27 @@ ${leading}` : leading;
     return this.effectivePageTurnAnimationType() === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D;
   }
 
-  // 3D 仿真走卷曲画布管线：截图当前页、底层铺目标页、由 Canvas 绘制翻页。
+  isLiftPageTurnAnimation(): boolean {
+    return this.effectivePageTurnAnimationType() === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT;
+  }
+
+  // 3D 仿真与升起走同一条画布管线：截图当前页、底层铺目标页、由画布绘制翻页。
   usesReaderPageCurlCanvas(): boolean {
-    return this.is3DPageTurnAnimation();
+    return this.is3DPageTurnAnimation() || this.isLiftPageTurnAnimation();
+  }
+
+  /** 双页时只翻半张（3D 仿真）；升起是左右两页连着整张抬起来。 */
+  readerCurlTurnsHalfSheet(): boolean {
+    return this.is3DPageTurnAnimation() && this.isLandscapeDoublePageActive();
   }
 
   /**
    * 单页仿真/3D 仿真翻页中、卷页画布已接手时，页眉页脚由卷页纹理带着翻（背面跟正文一样反着透出来），
-   * 盖在页面上的那层藏起，目标页的页眉页脚垫在卷页下面。双页的页眉页脚横跨两页，仍盖在上面不动。
+   * 盖在页面上的那层藏起，目标页的页眉页脚垫在卷页下面。双页只翻半张时页眉页脚横跨两页，仍盖在上面不动。
    */
   readerInfoBarsRideCurl(): boolean {
     return this.readerPageCurlSnapshotReady && this.readerPageCurlFrontHasInfoBars &&
-      this.usesReaderPageCurlCanvas() && !this.isLandscapeDoublePageActive() && this.shouldRenderSlidingPageTurn();
+      this.usesReaderPageCurlCanvas() && !this.readerCurlTurnsHalfSheet() && this.shouldRenderSlidingPageTurn();
   }
 
   // 对应官方示例 initPanPositionX：按手指落点决定卷曲从上角/下角/中部开始。
@@ -31860,7 +31927,9 @@ ${leading}` : leading;
   }
 
   // 3D 仿真单页的纸背用当前页镜像，不绘制背页位图；只有双页要截目标页那半幅当纸背。
+  // 升起往后翻时露出来的就是底层的目标页；往回翻是目标页盖回来，才要它的整页贴图。
   readerPageCurlNeedsBackSnapshot(): boolean {
+    if (this.isLiftPageTurnAnimation()) return this.pageSlideDirection < 0;
     return this.isLandscapeDoublePageActive();
   }
 
@@ -31879,6 +31948,9 @@ ${leading}` : leading;
   }
 
   readerSettledTextureKey(direction: number): string {
+    if (this.isLiftPageTurnAnimation()) {
+      return this.readerLiftPageKey(this.currentChapterIndex, this.currentPageIndex, this.pagedContentText);
+    }
     return `${this.currentChapterIndex}_${this.currentPageIndex}_${this.pageRenderVersion}_` +
       `${this.ttsHighlightRenderVersion}_${this.themeRevision}_${this.readerBackgroundDisplayRevision}_` +
       `${this.getPageTurnWidth()}_` +
@@ -31886,7 +31958,30 @@ ${leading}` : leading;
       `${this.readerNightImageModeActive()}_${this.readerInfoTimeText}_${this.readerInfoBatteryPercent}_${this.currentReaderInfoBarLayoutIdentity()}_` +
       `${this.readerInfoBarTextureSignature()}_` +
       `${this.getReaderPageContentTopPadding()}_${this.navBarHeight}_${this.readerExtendToStatusBar}_` +
-      `${this.isLandscapeDoublePageActive() ? direction : 0}`;
+      `${this.readerCurlTurnsHalfSheet() ? direction : 0}`;
+  }
+
+  /**
+   * 「升起」的整页贴图按“哪一章哪一页”编号，不分是不是当前页：刚翻过去的那页留在缓存里，往回翻时直接用；
+   * 往回翻时画出来的上一页，落定后就是当前页的贴图。
+   */
+  private readerLiftPageKey(chapterIndex: number, pageIndex: number, source: string): string {
+    let look = '';
+    if (this.shouldUseReaderLayoutV2(source)) {
+      for (let index = 0; index < (this.isLandscapeDoublePageActive() ? 2 : 1); index++) {
+        const page = this.readerV2Page(chapterIndex, pageIndex + index, source);
+        if (page) look += `${page.identity}_${page.annotationStamp}_`;
+      }
+    }
+    // 旧排版没有页对象可认，只好每翻一页都算新的。
+    if (!look) look = `v${this.pageRenderVersion}_`;
+    return `lift_${chapterIndex}_${pageIndex}_${look}${this.readerPageLookVersion}_${this.ttsHighlightRenderVersion}_` +
+      `${this.themeRevision}_${this.readerBackgroundDisplayRevision}_${this.getPageTurnWidth()}_` +
+      `${this.getPageTurnHeight()}_${this.readerPageCurlSnapshotScale()}_${this.readerNightImageModeActive()}_` +
+      `${this.readerInfoTimeText}_${this.readerInfoBatteryPercent}_${this.currentReaderInfoBarLayoutIdentity()}_` +
+      `${this.readerInfoBarSignatureOf(this.readerInfoBarContextOfPage(chapterIndex, pageIndex, source))}_` +
+      `${this.getReaderPageContentTopPadding()}_${this.navBarHeight}_${this.readerExtendToStatusBar}_` +
+      `${this.isLandscapeDoublePageActive()}_${this.readerPageImageSignature(chapterIndex, pageIndex)}`;
   }
 
   /**
@@ -31895,12 +31990,18 @@ ${leading}` : leading;
    * 只能现画（带插图的页要十几毫秒），正好落在翻页动画的第一帧上。旧排版没有逐页信息，仍用全局版本。
    */
   readerSettledImageSignature(): string {
-    if (!this.shouldUseReaderLayoutV2(this.pagedContentText)) return `v${this.readerV2ImageBitmapVersion}`;
+    return this.readerPageImageSignature(this.currentChapterIndex, this.currentPageIndex);
+  }
+
+  private readerPageImageSignature(chapterIndex: number, firstPageIndex: number): string {
+    if (chapterIndex !== this.currentChapterIndex || !this.shouldUseReaderLayoutV2(this.pagedContentText)) {
+      return `v${this.readerV2ImageBitmapVersion}`;
+    }
     const pageIndexes: number[] = this.isLandscapeDoublePageActive() ?
-      [this.currentPageIndex, this.currentPageIndex + 1] : [this.currentPageIndex];
+      [firstPageIndex, firstPageIndex + 1] : [firstPageIndex];
     let signature = '';
     for (const pageIndex of pageIndexes) {
-      const page = this.readerV2Page(this.currentChapterIndex, pageIndex, this.pagedContentText);
+      const page = this.readerV2Page(chapterIndex, pageIndex, this.pagedContentText);
       if (!page) {
         signature += '-';
         continue;
@@ -31927,9 +32028,12 @@ ${leading}` : leading;
 
   /** 纹理里页眉页脚的内容：总页数排出来、进度变化这类不换页也会变的文字都要让纹理键跟着变。 */
   readerInfoBarTextureSignature(): string {
+    return this.readerInfoBarSignatureOf(this.getReaderInfoBarContext());
+  }
+
+  private readerInfoBarSignatureOf(context: ReaderInfoBarContext): string {
     if (!this.readerHeaderEnabled && !this.readerFooterEnabled) return '';
     const config = this.getReaderInfoBarConfig();
-    const context = this.getReaderInfoBarContext();
     const items: string[] = [config.headerLeft, config.headerCenter, config.headerRight, config.footerLeft,
       config.footerCenter, config.footerRight];
     let signature = `${Math.round(this.readerInfoProgressValueOf(context) * 10)}`;
@@ -31964,7 +32068,8 @@ ${leading}` : leading;
   async warmReaderPageTexture(serial: number): Promise<void> {
     if (!this.readerPageVisible || !this.readerInitialPageReady || !this.usesReaderPageCurlCanvas() ||
       this.pageSlideDirection !== 0 || this.isPageTurning || this.isTtsSpeaking || this.hasReaderTextSelection()) return;
-    const directions: number[] = this.isLandscapeDoublePageActive() ? [1, -1] : [1];
+    const directions: number[] = this.readerCurlTurnsHalfSheet() ? [1, -1] : [1];
+    this.readerPageTextureCache.reserve(this.isLiftPageTurnAnimation() ? this.readerLiftPageBytes() * 2 : 0);
     const keys: string[] = [];
     let missing = 0;
     for (const direction of directions) {
@@ -31973,7 +32078,10 @@ ${leading}` : leading;
       const existing = this.readerPageTextureCache.acquire(key);
       if (existing) existing.release(); else missing++;
     }
-    if (missing === 0) return;
+    if (missing === 0) {
+      if (this.isLiftPageTurnAnimation()) await this.warmReaderLiftSoftPages(serial, keys[0]);
+      return;
+    }
     const valid = (): boolean => {
       if (!this.readerPageVisible || serial !== this.readerPageTextureWarmSerial || this.pageSlideDirection !== 0 ||
         this.isPageTurning || this.isTtsSpeaking || this.hasReaderTextSelection()) return false;
@@ -31999,6 +32107,119 @@ ${leading}` : leading;
       if (!valid()) return;
       await this.captureSettledPageTexture(keys[index], directions[index], generation);
     }
+    if (this.isLiftPageTurnAnimation()) await this.warmReaderLiftSoftPages(serial, keys[0]);
+  }
+
+  /**
+   * 「升起」要用的模糊趁空闲备好：当前页升起来用一份，下一页露出来时用一份。每份各占一段空闲，翻页一开始就停。
+   */
+  private async warmReaderLiftSoftPages(serial: number, key: string): Promise<void> {
+    const valid = (): boolean => this.readerPageVisible && serial === this.readerPageTextureWarmSerial &&
+      this.isLiftPageTurnAnimation() && this.pageSlideDirection === 0 && !this.isPageTurning &&
+      !this.isTtsSpeaking && !this.hasReaderTextSelection() && key === this.readerSettledTextureKey(1);
+    if (!this.readerLiftSoftCache.get(key)) {
+      await ReaderRenderFrame.waitIdle(this.getUIContext(), 6, 200);
+      if (!valid()) return;
+      const lease = this.readerPageTextureCache.acquire(key);
+      if (!lease) return;
+      this.softenReaderLiftPage(key, lease.bitmap);
+      lease.release();
+    }
+    const target = this.getLocalPageTurnTargetPageIndex(1);
+    if (target >= 0 && !this.readerLiftSoftCache.get(this.readerLiftUnderKey(this.currentChapterIndex, target))) {
+      await ReaderRenderFrame.waitIdle(this.getUIContext(), 6, 200);
+      if (!valid()) return;
+      this.softenReaderLiftUnder(this.currentChapterIndex, target, this.pagedContentText);
+    }
+    await this.warmReaderLiftPreviousPage(valid);
+  }
+
+  /** 往回翻时盖回来的上一页：多半就是刚翻过去的那页，还在缓存里；没有就趁空闲画好，连同它的模糊。 */
+  private async warmReaderLiftPreviousPage(valid: () => boolean): Promise<void> {
+    const target = this.getLocalPageTurnTargetPageIndex(-1);
+    if (target < 0) return;
+    const key = this.readerLiftPageKey(this.currentChapterIndex, target, this.pagedContentText);
+    let lease = this.readerPageTextureCache.acquire(key);
+    if (!lease) {
+      await ReaderRenderFrame.waitIdle(this.getUIContext(), 6, 200);
+      if (!valid()) return;
+      const bitmap = this.renderPageRaster(this.buildReaderLiftPageRasterSpec(this.currentChapterIndex, target,
+        this.pagedContentText, READER_RASTER_INFO_OTHER), 'reader/page-raster-previous');
+      if (!bitmap) return;
+      if (!this.readerLastRasterInfoBars) {
+        // 页眉页脚画不进去的先不留，翻的时候按目标页自己的节点画。
+        bitmap.release().catch((): void => {});
+        return;
+      }
+      lease = this.keepReaderLiftPage(key, bitmap, this.readerLastRasterInfoBars);
+    }
+    if (!this.readerLiftSoftCache.get(key)) {
+      await ReaderRenderFrame.waitIdle(this.getUIContext(), 6, 200);
+      if (valid()) this.softenReaderLiftPage(key, lease.bitmap);
+    }
+    lease.release();
+  }
+
+  private readerLiftPageBytes(): number {
+    const scale = this.readerPageCurlSnapshotScale();
+    return vp2px(this.getPageTurnWidth()) * scale * vp2px(this.getPageTurnHeight()) * scale * 4;
+  }
+
+  /** 修好边放进缓存，之后当前页或上一页要用时都从这里拿。 */
+  private keepReaderLiftPage(key: string, bitmap: image.PixelMap, infoBars: boolean): ReaderPageTextureLease {
+    ReaderLiftTurnPainter.trimSheet(bitmap, vp2px(1));
+    this.markReaderInfoBarTexture(key, infoBars);
+    return this.readerPageTextureCache.put(key, bitmap, this.readerLiftPageBytes());
+  }
+
+  /** 做好当前页整页贴图的模糊并存起来。 */
+  private softenReaderLiftPage(key: string, bitmap: image.PixelMap): ReaderLiftSoftPage | null {
+    const soft = ReaderLiftTurnPainter.soften(bitmap, vp2px(this.getPageTurnWidth()),
+      vp2px(this.getPageTurnHeight()), vp2px(1));
+    if (soft) this.readerLiftSoftCache.put(key, soft);
+    return soft;
+  }
+
+  private readerLiftUnderKey(chapterIndex: number, pageIndex: number): string {
+    return `under_${chapterIndex}_${pageIndex}_${this.pageRenderVersion}_${this.themeRevision}_` +
+      `${this.readerBackgroundDisplayRevision}_${this.getPageTurnWidth()}_${this.getPageTurnHeight()}_` +
+      `${this.isLandscapeDoublePageActive()}`;
+  }
+
+  /** 露出来的那页的模糊：反正是糊的，直接把页面画成四分之一大小再糊，不必先画整页，也不带页眉页脚。 */
+  private softenReaderLiftUnder(chapterIndex: number, pageIndex: number, source: string): ReaderLiftSoftPage | null {
+    const spec = this.buildReaderLiftPageRasterSpec(chapterIndex, pageIndex, source, READER_RASTER_INFO_NONE);
+    if (!spec) return null;
+    spec.scale = 0.25;
+    const bitmap = this.renderPageRaster(spec, 'reader/page-raster-under');
+    if (!bitmap) return null;
+    const soft = ReaderLiftTurnPainter.soften(bitmap, vp2px(this.getPageTurnWidth()),
+      vp2px(this.getPageTurnHeight()), vp2px(1), true);
+    bitmap.release().catch((): void => {});
+    if (soft) this.readerLiftSoftCache.put(this.readerLiftUnderKey(chapterIndex, pageIndex), soft);
+    return soft;
+  }
+
+  /** 把任意一页当成当前页的样子画：版面位置借当前页的节点，双页时画左右两页和中缝。 */
+  private buildReaderLiftPageRasterSpec(chapterIndex: number, pageIndex: number, source: string,
+    infoBars: number): ReaderPageRasterSpec | null {
+    if (!this.shouldUseReaderLayoutV2(source)) return null;
+    const doublePage = this.isLandscapeDoublePageActive();
+    const controllerPrefix = this.currentReaderSurfaceIndex() === 0 ? 'current_primary' : 'current_alternate';
+    const entries: ReaderRasterPageRequest[] = [];
+    for (let index = 0; index < (doublePage ? 2 : 1); index++) {
+      const page = this.readerV2Page(chapterIndex, pageIndex + index, source);
+      if (!page) {
+        // 章末只剩单独一页时右边空着。
+        if (index === 1) break;
+        return null;
+      }
+      entries.push(new ReaderRasterPageRequest(page,
+        `${controllerPrefix}_${doublePage ? (index === 0 ? 'left' : 'right') : 'single'}`,
+        index === 1 ? vp2px(this.getReaderDoublePageRightOrigin()) : 0));
+    }
+    return this.buildPageRasterSpec(this.currentReaderSnapshotComponentId(), entries, 0, infoBars,
+      infoBars === READER_RASTER_INFO_OTHER ? this.readerInfoBarContextOfPage(chapterIndex, pageIndex, source) : null);
   }
 
   /**
@@ -32020,7 +32241,8 @@ ${leading}` : leading;
    * artwork still decoding); the caller then falls back to componentSnapshot.
    */
   buildPageRasterSpec(surfaceId: string, entries: ReaderRasterPageRequest[],
-    paperOriginX: number, infoBars: number = READER_RASTER_INFO_NONE): ReaderPageRasterSpec | null {
+    paperOriginX: number, infoBars: number = READER_RASTER_INFO_NONE,
+    infoContext: ReaderInfoBarContext | null = null): ReaderPageRasterSpec | null {
     this.readerLastRasterInfoBars = false;
     const ui = this.getUIContext();
     let surfaceLeft = 0;
@@ -32118,11 +32340,15 @@ ${leading}` : leading;
         }
       }
     }
+    if (this.isLiftPageTurnAnimation() && this.isLandscapeDoublePageActive()) {
+      // 整张跨页一起升起，中缝也得画进贴图；位置同 readerDoublePageSpine。
+      const left = this.getReaderPageColumnWidth() + (READER_DOUBLE_PAGE_DIVIDER_WIDTH - READER_SPREAD_SPINE_WIDTH) / 2;
+      spec.spines.push(readerSpreadSpineRaster(left, vp2px(1), this.readerDoublePageSpineDark()));
+    }
     if (infoBars !== READER_RASTER_INFO_NONE) {
       const incoming = infoBars === READER_RASTER_INFO_INCOMING;
-      // 目标页的离屏副本放在模拟层左边两个页宽处，页眉页脚却在模拟层原位，原点要挪回去。
-      const originX = surfaceLeft + (incoming ? vp2px(this.getPageTurnWidth() * 2) : 0);
-      this.readerLastRasterInfoBars = this.collectReaderInfoBarRaster(spec, originX, surfaceTop, incoming);
+      this.readerLastRasterInfoBars = this.collectReaderInfoBarRaster(spec, surfaceLeft, surfaceTop, incoming,
+        infoContext || this.readerInfoBarContextFor(incoming));
       if (!this.readerLastRasterInfoBars) {
         spec.infoRects = [];
         spec.infoTexts = [];
@@ -32148,13 +32374,13 @@ ${leading}` : leading;
    * 页眉页脚继续盖在卷页上面。
    */
   collectReaderInfoBarRaster(spec: ReaderPageRasterSpec, originX: number, originY: number,
-    incoming: boolean): boolean {
-    if (this.isLandscapeDoublePageActive() || this.isReaderComicModeActive()) return false;
+    incoming: boolean, context: ReaderInfoBarContext): boolean {
+    if (this.readerCurlTurnsHalfSheet() || this.isReaderComicModeActive()) return false;
     if (this.isReaderHeaderVisible()) {
       const prefix = incoming ? READER_INFO_HEADER_INCOMING_ID : READER_INFO_HEADER_ID;
       // 页眉没有位移变换，节点坐标就是画面位置。
       if (!this.readerNodeWindowRect(prefix) ||
-        !this.collectReaderInfoBarRow(spec, prefix, true, incoming, -originX, -originY)) {
+        !this.collectReaderInfoBarRow(spec, prefix, true, context, -originX, -originY)) {
         return false;
       }
     }
@@ -32166,7 +32392,7 @@ ${leading}` : leading;
       // 页脚靠 translate 抬到手势条上方，节点坐标里算不算这段位移因平台而异。它在布局上紧接着占位 Blank，
       // 画面位置 = Blank 底边 + 位移；子节点相对页脚根节点的偏移两种口径下都一样。
       const visualTop = spacer[1] + spacer[3] + vp2px(this.getReaderBottomInfoBarVisualOffsetY());
-      if (!this.collectReaderInfoBarRow(spec, prefix, false, incoming, -originX,
+      if (!this.collectReaderInfoBarRow(spec, prefix, false, context, -originX,
         visualTop - footer[1] - originY)) {
         return false;
       }
@@ -32175,10 +32401,10 @@ ${leading}` : leading;
   }
 
   /** 一行页眉或页脚：三个槽位的文字与电池，以及进度条或分隔线。dx/dy 把节点窗口坐标换成纹理坐标。 */
-  collectReaderInfoBarRow(spec: ReaderPageRasterSpec, prefix: string, header: boolean, incoming: boolean,
+  collectReaderInfoBarRow(spec: ReaderPageRasterSpec, prefix: string, header: boolean, context: ReaderInfoBarContext,
     dx: number, dy: number): boolean {
     const config = this.getReaderInfoBarConfig();
-    const context = this.readerInfoBarContextFor(incoming);
+    const shown = this.getReaderInfoBarContext();
     const color = config.textColor(header, this.appDarkMode, this.getSubTextColor());
     const opacity = (header ? config.headerOpacity : config.footerOpacity) / 100;
     const textSize = header ? config.headerFontSize : config.footerFontSize;
@@ -32200,8 +32426,13 @@ ${leading}` : leading;
           if (index === 1) continue;
           return false;
         }
-        spec.infoTexts.push(new ReaderRasterText(text, rect[0] + dx, rect[1] + dy, rect[2], rect[3], fontSizePx,
-          color, opacity, families));
+        const item = new ReaderRasterText(text, rect[0] + dx, rect[1] + dy, rect[2], rect[3], fontSizePx,
+          color, opacity, families);
+        // 借当前页的节点画另一页的页码：字数不同就按这个槽位的对齐方式重新摆。
+        if (prefix.indexOf('incoming') < 0 && text !== ReaderInfoBarText.leading(items[index], shown)) {
+          item.anchor = index / 2;
+        }
+        spec.infoTexts.push(item);
       }
       if (battery >= 0) {
         const box = this.readerNodeWindowRect(`${slot}_battery`);
@@ -32339,17 +32570,21 @@ ${leading}` : leading;
         doublePage && index === 1 ? vp2px(this.getReaderDoublePageRightOrigin()) : 0));
     }
     return this.buildPageRasterSpec(this.currentReaderSnapshotComponentId(), entries, 0,
-      doublePage ? READER_RASTER_INFO_NONE : READER_RASTER_INFO_CURRENT);
+      this.readerCurlTurnsHalfSheet() ? READER_RASTER_INFO_NONE : READER_RASTER_INFO_CURRENT);
   }
 
   /**
-   * The destination leaf shown on the back of a turning sheet (2D simulation, and 3D double page), drawn from the
-   * same off-screen duplicate the snapshot path captures: full width for a single page, the opposite half of the
-   * target spread for a double page.
+   * The destination page as a texture: for a 3D double page, the opposite half of the target spread shown on the back
+   * of the turning sheet, drawn from the same off-screen duplicate the snapshot path captures; for a backward lift,
+   * the whole destination page that comes down over the current one.
    */
   buildIncomingPageRasterSpec(): ReaderPageRasterSpec | null {
     if (this.pageSlideDirection === 0 || !this.shouldUseReaderLayoutV2(this.pageTurnIncomingDocumentSource)) {
       return null;
+    }
+    if (this.isLiftPageTurnAnimation()) {
+      return this.buildReaderLiftPageRasterSpec(this.pageTurnIncomingChapterIndex, this.pageTurnIncomingPageIndex,
+        this.pageTurnIncomingDocumentSource, READER_RASTER_INFO_INCOMING);
     }
     if (this.isLandscapeDoublePageActive()) {
       const pageIndex = this.pageSlideDirection > 0 ? this.pageTurnIncomingPageIndex :
@@ -32360,11 +32595,7 @@ ${leading}` : leading;
         [new ReaderRasterPageRequest(page, 'simulation_incoming_overlay_leaf_back_capture', 0)],
         this.pageSlideDirection < 0 ? -vp2px(this.getReaderDoublePageRightOrigin()) : 0);
     }
-    const page = this.readerV2Page(this.pageTurnIncomingChapterIndex, this.pageTurnIncomingPageIndex,
-      this.pageTurnIncomingDocumentSource);
-    if (!page) return null;
-    return this.buildPageRasterSpec('reader_page_curl_back_single',
-      [new ReaderRasterPageRequest(page, 'overlay_simulation_back_single', 0)], 0, READER_RASTER_INFO_INCOMING);
+    return null;
   }
 
   /** The settled page drawn by the app itself, or null when componentSnapshot must be used. */
@@ -32424,7 +32655,8 @@ ${leading}` : leading;
         bitmap.release().catch((): void => {});
         return;
       }
-      if (this.isLandscapeDoublePageActive()) await this.cropReaderPageCurlFrontToTurningLeaf(bitmap, direction);
+      if (this.readerCurlTurnsHalfSheet()) await this.cropReaderPageCurlFrontToTurningLeaf(bitmap, direction);
+      if (this.isLiftPageTurnAnimation()) ReaderLiftTurnPainter.trimSheet(bitmap, vp2px(1));
       const info = await bitmap.getImageInfo();
       if (!this.settledPageTextureStillWanted(key, direction, generation)) {
         bitmap.release().catch((): void => {});
@@ -32463,8 +32695,12 @@ ${leading}` : leading;
   }
 
   drawReaderPageCurl(): void {
-    if (!this.readerPageCurlCanvasReady || !this.readerPageCurlSnapshotReady ||
+    if ((!this.readerPageCurlCanvasReady && !this.readerLiftStage.ready()) || !this.readerPageCurlSnapshotReady ||
       !this.readerPageCurlFront || this.pageSlideDirection === 0) {
+      return;
+    }
+    if (this.readerLiftStage.ready()) {
+      this.readerLiftStage.draw(this.getPageTurnProgress());
       return;
     }
     // 3D 仿真单页时只卷曲当前页，目标页由底层声明式页面呈现；只有双页才需要背页位图。
@@ -32537,16 +32773,27 @@ ${leading}` : leading;
     const textureKey = this.readerSettledTextureKey(this.pageSlideDirection);
     const frontLease = this.readerPageTextureCache.acquire(textureKey);
     const cachedFront = frontLease !== null;
-    if (!cachedFront || this.readerPageCurlNeedsBackSnapshot()) await ReaderRenderFrame.wait(this.getUIContext());
-    if (serial !== this.readerPageCurlCaptureSerial || key !== this.readerPageCurlCaptureKey ||
-      this.pageSlideDirection === 0) { if (frontLease) frontLease.release(); return; }
-    const snapshot = this.getUIContext().getComponentSnapshot();
-    const suffix = this.isLandscapeDoublePageActive() ? 'double' : 'single';
-    const snapshotScale = this.readerPageCurlSnapshotScale();
     const needsBack = this.readerPageCurlNeedsBackSnapshot();
+    // 升起往回翻的那一页多半刚翻过去，还在缓存里。
+    const backKey = needsBack && this.isLiftPageTurnAnimation() ?
+      this.readerLiftPageKey(this.pageTurnIncomingChapterIndex, this.pageTurnIncomingPageIndex,
+        this.pageTurnIncomingDocumentSource) : '';
+    let backLease: ReaderPageTextureLease | null = backKey ? this.readerPageTextureCache.acquire(backKey) : null;
+    let back: image.PixelMap | null = backLease ? backLease.bitmap : null;
+    let backInfoBars = backLease !== null && this.readerInfoBarTextureKeys.has(backKey);
+    const dropBack = (): void => {
+      if (backLease) backLease.release(); else if (back) back.release().catch(() => {});
+    };
+    if (!cachedFront || (needsBack && !back)) await ReaderRenderFrame.wait(this.getUIContext());
+    if (serial !== this.readerPageCurlCaptureSerial || key !== this.readerPageCurlCaptureKey ||
+      this.pageSlideDirection === 0) { if (frontLease) frontLease.release(); dropBack(); return; }
+    const snapshot = this.getUIContext().getComponentSnapshot();
+    // 升起往回翻要的是底层那整页目标页；3D 双页要的是离屏的半页副本。
+    const backId = this.isLiftPageTurnAnimation() ? `reader_incoming_${this.pageTurnIncomingChapterIndex}_` +
+      `${this.pageTurnIncomingPageIndex}_${this.pageTurnIncomingRenderVersion}` : 'reader_page_curl_back_double';
+    const snapshotScale = this.readerPageCurlSnapshotScale();
     let front: image.PixelMap | null = frontLease ? frontLease.bitmap : null;
     let frontInfoBars = cachedFront && this.readerInfoBarTextureKeys.has(textureKey);
-    let back: image.PixelMap | null = null;
     let lastError = '';
     const capture = (id: string): Promise<image.PixelMap | null> => snapshot.get(id, {
       scale: snapshotScale,
@@ -32565,11 +32812,15 @@ ${leading}` : leading;
         front = this.rasterSettledPageTexture();
         frontInfoBars = !!front && this.readerLastRasterInfoBars;
       }
-      if (needsBack && !back) back = this.rasterIncomingPageTexture();
+      if (needsBack && !back) {
+        back = this.rasterIncomingPageTexture();
+        backInfoBars = !!back && this.readerLastRasterInfoBars;
+        if (back && backKey) backLease = this.keepReaderLiftPage(backKey, back, backInfoBars);
+      }
       const requests: Promise<image.PixelMap | null>[] = [
         front ? Promise.resolve<image.PixelMap | null>(front) : capture(this.currentReaderSnapshotComponentId()),
         !needsBack || back ? Promise.resolve<image.PixelMap | null>(back) :
-          capture(`reader_page_curl_back_${suffix}`)
+          capture(backId)
       ];
       const results: (image.PixelMap | null)[] = await Promise.all(requests);
       front = results[0];
@@ -32577,24 +32828,24 @@ ${leading}` : leading;
       if (serial !== this.readerPageCurlCaptureSerial || key !== this.readerPageCurlCaptureKey ||
         this.pageSlideDirection === 0) {
         if (frontLease) frontLease.release(); else if (front) front.release().catch(() => {});
-        if (back) back.release().catch(() => {});
+        dropBack();
         return;
       }
       if (front && (!needsBack || back)) break;
       if (attempt >= 23) {
         if (frontLease) frontLease.release(); else if (front) front.release().catch(() => {});
-        if (back) back.release().catch(() => {});
+        dropBack();
         throw new Error(`获取仿真翻页快照失败: ${lastError}`);
       }
       await sleepMs(16);
     }
     if (!front || (needsBack && !back)) return;
-    if (this.isLandscapeDoublePageActive() && !cachedFront) {
+    if (this.readerCurlTurnsHalfSheet() && !cachedFront) {
       try {
         await this.cropReaderPageCurlFrontToTurningLeaf(front);
       } catch (error) {
         front.release().catch(() => {});
-        if (back) back.release().catch(() => {});
+        dropBack();
         throw new Error(`裁剪仿真翻页快照失败: ${error}`);
       }
     }
@@ -32609,18 +32860,25 @@ ${leading}` : leading;
     if (serial !== this.readerPageCurlCaptureSerial || key !== this.readerPageCurlCaptureKey ||
       this.pageSlideDirection === 0) {
       if (frontLease) frontLease.release(); else front.release().catch(() => {});
-      if (back) back.release().catch(() => {});
+      dropBack();
       return;
     }
     const oldFront = this.readerPageCurlFront;
     const oldFrontLease = this.readerPageCurlFrontLease;
     const oldBack = this.readerPageCurlBack;
+    const oldBackLease = this.readerPageCurlBackLease;
     this.prepareReaderPageCurlPalette();
     this.readerPageCurlFront = front;
     this.readerPageCurlFrontLease = frontLease;
-    this.readerPageCurlFrontHasInfoBars = frontInfoBars;
+    // 升起往回翻时盖回来的那页也得带着页眉页脚，缺一份就都不藏。
+    this.readerPageCurlFrontHasInfoBars = frontInfoBars &&
+      (backInfoBars || !needsBack || !this.isLiftPageTurnAnimation());
     this.readerPageCurlBack = back;
+    this.readerPageCurlBackLease = backLease;
     this.readerPageCurlSnapshotHeight = snapshotHeight;
+    if (this.isLiftPageTurnAnimation()) {
+      this.openReaderLiftStage(front, back, cachedFront, textureKey, backLease ? backKey : '');
+    }
     this.readerPageCurlCapturePending = false;
     this.readerPageCurlSnapshotReady = true;
     this.readerTurnTrace.mark('snapshot-ready');
@@ -32630,8 +32888,37 @@ ${leading}` : leading;
     // Releasing it in the same task intermittently invalidates that frame during rapid queued turns.
     setTimeout(() => {
       if (oldFrontLease) oldFrontLease.release(); else if (oldFront) oldFront.release().catch(() => {});
-      if (oldBack) oldBack.release().catch(() => {});
+      if (oldBackLease) oldBackLease.release(); else if (oldBack) oldBack.release().catch(() => {});
     }, 48);
+  }
+
+  /**
+   * 把两页交给「升起」的画布。front 是当前页，cachedFront 时已经趁空闲修过边、模糊也备好了；backKey 不为空时
+   * back 是缓存里的整页贴图，做好的模糊同样留着，落定后它就是当前页。
+   */
+  private openReaderLiftStage(front: image.PixelMap, back: image.PixelMap | null, cachedFront: boolean,
+    textureKey: string, backKey: string): void {
+    const density = vp2px(1);
+    if (!cachedFront) ReaderLiftTurnPainter.trimSheet(front, density);
+    const setup = new ReaderLiftTurnSetup();
+    setup.front = front;
+    setup.back = back;
+    setup.frontSoft = this.readerLiftSoftCache.get(textureKey) || this.softenReaderLiftPage(textureKey, front);
+    if (back) {
+      if (backKey) setup.backSoft = this.readerLiftSoftCache.get(backKey) || this.softenReaderLiftPage(backKey, back);
+    } else {
+      setup.backSoft = this.readerLiftSoftCache.get(this.readerLiftUnderKey(this.pageTurnIncomingChapterIndex,
+        this.pageTurnIncomingPageIndex)) || this.softenReaderLiftUnder(this.pageTurnIncomingChapterIndex,
+        this.pageTurnIncomingPageIndex, this.pageTurnIncomingDocumentSource);
+    }
+    setup.direction = this.pageSlideDirection;
+    setup.width = this.getPageTurnWidth();
+    setup.height = this.getReaderPageCurlCanvasHeight();
+    setup.density = density;
+    setup.vertical = this.isVerticalPageTurnAnimation();
+    setup.paper = this.readerPageCurlPaperColor;
+    setup.dark = this.readerPageCurlDark;
+    this.readerLiftStage.open(setup);
   }
 
   async cropReaderPageCurlFrontToTurningLeaf(front: image.PixelMap,
@@ -32714,6 +33001,14 @@ ${leading}` : leading;
     // 排队来的翻页，或等快照期间又点了一次，说明在连续快翻：整套动画按比例缩短，跟上手速。
     const rapid = this.readerRapidPageTurn || this.pageTurnQueue.hasPending();
     const durationRatio = rapid ? READER_PAGE_CURL_RAPID_DURATION_RATIO : 1;
+    if (this.isLiftPageTurnAnimation()) {
+      const left = remaining / Math.max(1, distance);
+      const fromRest = left > 0.98;
+      await this.animateReaderPageCurlOffset(targetOffset, Math.round(durationRatio *
+        (fromRest ? ReaderLiftTurnGeometry.DURATION : ReaderLiftTurnGeometry.releaseDuration(left))), true,
+        fromRest ? ReaderLiftTurnGeometry.TAP_EASING : ReaderLiftTurnGeometry.RELEASE_EASING);
+      return;
+    }
     // 单双页平折：时长按折页还要走的可见行程算，整页约 400ms；曲线接近匀速、收尾略缓，
     // 折线在后半程保持稳定的速度扫出左边缘，而不是先冲过大半程再停住。
     const doublePage = this.isLandscapeDoublePageActive();
@@ -32728,6 +33023,7 @@ ${leading}` : leading;
 
   resetReaderPageCurl(): void {
     this.readerEmulationFlipPainter.clearCorner();
+    this.readerLiftStage.close();
     this.readerPageCurlMotionLocked = false;
     this.readerPageCurlCaptureSerial++;
     this.readerPageCurlCapturePending = false;
@@ -32745,14 +33041,16 @@ ${leading}` : leading;
     const front = this.readerPageCurlFront;
     const frontLease = this.readerPageCurlFrontLease;
     const back = this.readerPageCurlBack;
+    const backLease = this.readerPageCurlBackLease;
     this.readerPageCurlFront = null;
     this.readerPageCurlFrontLease = null;
     this.readerPageCurlBack = null;
+    this.readerPageCurlBackLease = null;
     // Keep the last raster alive for a few frames after hiding the curl Canvas. The RS submission is
     // asynchronous; a zero-delay release races its final draw and can expose a transient unformatted page.
     setTimeout(() => {
       if (frontLease) frontLease.release(); else if (front) front.release().catch(() => {});
-      if (back) back.release().catch(() => {});
+      if (backLease) backLease.release(); else if (back) back.release().catch(() => {});
     }, 48);
   }
 
@@ -32913,9 +33211,10 @@ ${leading}` : leading;
       return 0;
     }
     const type = this.effectivePageTurnAnimationType();
-    // 淡入原地淡出、叠页与 3D 仿真都由各自的动画层接管视觉位移，当前页不再做水平平移。
+    // 淡入原地淡出、叠页、升起与 3D 仿真都由各自的动画层接管视觉位移，当前页不再做水平平移。
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
+      type === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT ||
       type === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return 0;
     }
@@ -32937,7 +33236,8 @@ ${leading}` : leading;
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE) {
       return 0;
     }
-    if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK) {
+    if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
+      type === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT) {
       return 0;
     }
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL && this.pageSlideDirection < 0) {
@@ -32957,7 +33257,7 @@ ${leading}` : leading;
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK) {
       return 1;
     }
-    if (this.usesReaderPageCurlCanvas() && !this.isLandscapeDoublePageActive()) {
+    if (this.usesReaderPageCurlCanvas() && !this.readerCurlTurnsHalfSheet()) {
       // 卷曲类型由画布上的快照绘制纸张,实时页面必须让位,否则会与快照叠出重影(官方示例同样会隐藏当前页)。
       // 快照就绪前保持可见,避免空白帧;双页时左列仍需实时页面,故不在此隐藏。
       return this.readerPageCurlSnapshotReady ? 0 : this.pageTransitionOpacity;
@@ -32967,8 +33267,9 @@ ${leading}` : leading;
 
   getSlideIncomingX(direction: number, offsetX: number, width: number = this.getPageTurnWidth()): number {
     const type = this.effectivePageTurnAnimationType();
-    // 淡入与 3D 仿真都让目标页固定铺满窗口，由淡入或卷曲画布负责过渡。
+    // 淡入、升起与 3D 仿真都让目标页固定铺满窗口，由淡入或翻页画布负责过渡。
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
+      type === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT ||
       type === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return 0;
     }
@@ -32992,6 +33293,7 @@ ${leading}` : leading;
   getSlideIncomingY(direction: number, offsetY: number, height: number = this.getPageTurnHeight()): number {
     const type = this.effectivePageTurnAnimationType();
     if (type === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
+      type === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT ||
       type === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {
       return 0;
     }

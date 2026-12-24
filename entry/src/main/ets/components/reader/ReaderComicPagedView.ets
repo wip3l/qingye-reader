@@ -7,6 +7,9 @@ import { ReaderInputKind } from '../../utils/ReaderInputScopes';
 import { applyReaderTurnFrameRate } from '../../utils/ReaderTurnFrameRate';
 import { ReaderPageTurnAnimation } from '../../core/reader/ReaderPageTurnAnimation';
 import { ReaderEmulationFlipPainter, ReaderEmulationFlipRegion } from '../ReaderEmulationFlipPainter';
+import { ReaderLiftTurnGeometry } from '../../core/reader/ReaderLiftTurnGeometry';
+import { ReaderLiftTurnSetup, ReaderLiftTurnStage } from '../../core/reader/ReaderLiftTurnNode';
+import { ReaderPageRasterizer } from '../../core/reader/ReaderPageRasterizer';
 import { ReaderComicColorSession, ComicColorCandidate } from '@legado/aiengine';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
@@ -14,7 +17,7 @@ import { ReaderImageMarker } from '../../core/book/ReaderImageMarker';
 import { ReaderAirSwipe } from '../../core/reader/ReaderAirSwipe';
 import { ReaderComicProcessing } from '../../core/reader/ReaderComicProcessing';
 import { ReaderComicProcessingBadge } from './ReaderComicProcessingBadge';
-import { ReaderSpreadSpine } from './ReaderSpreadSpine';
+import { ReaderSpreadSpine, READER_SPREAD_SPINE_WIDTH, readerSpreadSpineRaster } from './ReaderSpreadSpine';
 import {
   ReaderComicImageItem, ReaderComicImageSizes, ReaderComicInfoBadge, ReaderComicRetryRegistry, ReaderPendingImageHint
 } from './ReaderComicView';
@@ -118,6 +121,9 @@ export struct ReaderComicPagedView {
   @State private curlReady: boolean = false;
   @State private curlDirection: number = 0;
   private curlContext: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
+  private readonly liftStage: ReaderLiftTurnStage = new ReaderLiftTurnStage();
+  /** 升起跟手时手指横向走了多远（vp）；那时 dragOffset 是换算过的进度。 */
+  private liftTravel: number = 0;
   private emulationPainter: ReaderEmulationFlipPainter = new ReaderEmulationFlipPainter();
   private curlFront: image.PixelMap | null = null;
   private curlBack: image.PixelMap | null = null;
@@ -354,8 +360,13 @@ export struct ReaderComicPagedView {
     return this.rightToLeft ? this.slotX(spread) : this.slotX(spread) + this.viewW();
   }
 
+  /** 先截图、再由画布画翻页的动画：3D 仿真与升起。 */
   private usesCurl(): boolean {
-    return this.animationType === ReaderPageTurnAnimation.THREE_D;
+    return this.animationType === ReaderPageTurnAnimation.THREE_D || this.usesLift();
+  }
+
+  private usesLift(): boolean {
+    return this.animationType === ReaderPageTurnAnimation.LIFT;
   }
 
   private snapshotId(spread: number): string {
@@ -378,6 +389,7 @@ export struct ReaderComicPagedView {
     }
     this.curlFront = null;
     this.curlBack = null;
+    this.liftStage.close();
     if (this.canvasReady) this.curlContext.clearRect(0, 0, this.viewW(), this.viewH());
     // Canvas 的最后一帧提交到渲染线程后再释放位图。
     setTimeout((): void => {
@@ -405,6 +417,13 @@ export struct ReaderComicPagedView {
       (this.hasNeighbor(direction) ? this.neighborSpreadPages(direction) : []);
     // 奇数尾页当前按整屏显示，不能将一张完整漫画截成两张纸。
     return pages.length === 2;
+  }
+
+  /** 当前跨页（offset 为 0）或相邻跨页是不是两页并排。 */
+  private spreadIsPair(offset: number): boolean {
+    const target = this.spreadIndex + offset;
+    if (target >= 0 && target < this.spreadCount()) return this.spreadPages(target).length === 2;
+    return this.hasNeighbor(offset) && this.neighborSpreadPages(offset).length === 2;
   }
 
   private async cropCurlHalf(bitmap: image.PixelMap, right: boolean): Promise<void> {
@@ -447,6 +466,7 @@ export struct ReaderComicPagedView {
       stationary = null;
       front = null;
       back = null;
+      if (this.usesLift()) this.openLift(direction);
       this.curlReady = true;
       this.drawCurl();
     } catch (error) {
@@ -459,7 +479,30 @@ export struct ReaderComicPagedView {
     }
   }
 
+  private openLift(direction: number): void {
+    const density = this.getUIContext().vp2px(1);
+    // 双页中缝画在截图节点外面，整张升起时要跟着走，补进贴图里。
+    const spine = readerSpreadSpineRaster((this.viewW() - READER_SPREAD_SPINE_WIDTH) / 2, density, this.darkMode);
+    if (this.curlFront && this.spreadIsPair(0)) ReaderPageRasterizer.paintSpine(this.curlFront, spine);
+    if (this.curlBack && this.spreadIsPair(direction)) ReaderPageRasterizer.paintSpine(this.curlBack, spine);
+    const setup = new ReaderLiftTurnSetup();
+    setup.front = this.curlFront;
+    setup.back = this.curlBack;
+    setup.direction = direction;
+    setup.width = this.viewW();
+    setup.height = this.viewH();
+    setup.density = density;
+    setup.mirrored = this.rightToLeft;
+    setup.paper = this.paperColor;
+    setup.dark = this.darkMode;
+    this.liftStage.open(setup);
+  }
+
   private drawCurl(): void {
+    if (this.liftStage.ready()) {
+      this.liftStage.draw(this.turnProgress());
+      return;
+    }
     if (!this.canvasReady || !this.curlReady || !this.curlFront || !this.curlBack) return;
     // 绘制器接收物理翻动方向；RTL 时与阅读顺序相反，图片本身不做镜像。
     const direction = this.rightToLeft ? -this.curlDirection : this.curlDirection;
@@ -518,6 +561,11 @@ export struct ReaderComicPagedView {
         duration = Math.max(180, Math.round(400 * Math.pow(Math.max(0, fraction), 0.6)));
         easing = 'cubic-bezier(0.3, 0.4, 0.7, 1)';
       }
+    } else if (this.usesLift()) {
+      const left = Math.abs(target - this.dragOffset) / this.viewW();
+      const fromRest = target !== 0 && left > 0.98;
+      duration = fromRest ? ReaderLiftTurnGeometry.DURATION : ReaderLiftTurnGeometry.releaseDuration(left);
+      easing = fromRest ? ReaderLiftTurnGeometry.TAP_EASING : ReaderLiftTurnGeometry.RELEASE_EASING;
     }
     try {
       const animator = this.getUIContext().createAnimator({
@@ -792,8 +840,10 @@ export struct ReaderComicPagedView {
       const outside = target < 0 || target >= this.spreadCount();
       this.prepareCurl(direction);
       this.updateCurlFinger(event);
-      this.dragOffset = this.clamp(outside && !this.hasChapter(direction) ? event.offsetX * 0.3 : event.offsetX,
+      const offset = this.clamp(outside && !this.hasChapter(direction) ? event.offsetX * 0.3 : event.offsetX,
         -this.viewW(), this.viewW());
+      this.liftTravel = offset;
+      this.dragOffset = this.usesLift() ? this.liftDragOffset(offset, direction) : offset;
       return;
     }
     if (this.pinching || this.panResync) {
@@ -810,12 +860,20 @@ export struct ReaderComicPagedView {
     this.panLastY = event.offsetY;
   }
 
+  /** 「升起」跟手：换算成让抬起的那条边跟着手指走的进度，再按翻页距离表示。 */
+  private liftDragOffset(offset: number, direction: number): number {
+    const progress = ReaderLiftTurnGeometry.progressForDrag(this.viewW(), this.viewH(), false,
+      Math.abs(offset) / this.viewW(), direction < 0);
+    return Math.sign(offset) * this.viewW() * (direction < 0 ? 1 - progress : progress);
+  }
+
   private handlePanEnd(event: GestureEvent): void {
     const zoomPan = this.zoomPanActive;
     this.zoomPanActive = false;
     if (zoomPan || this.animating) return;
     this.emulationPainter.releaseCorner();
-    const offset = this.dragOffset;
+    // 升起时 dragOffset 是换算过的进度，翻不翻仍按手指走了多远判断。
+    const offset = this.usesLift() && this.dragOffset !== 0 ? this.liftTravel : this.dragOffset;
     const direction = this.dragDirection(offset);
     const flung = Math.abs(event.velocityX) > 500 && Math.sign(event.velocityX) === Math.sign(offset);
     if (direction === 0 || (Math.abs(offset) < this.viewW() * 0.18 && !flung)) {
@@ -1065,6 +1123,15 @@ export struct ReaderComicPagedView {
         ForEach([this.spreadIndex - 1, this.spreadIndex, this.spreadIndex + 1], (spread: number) => {
           this.slot(this.slotChapter(spread), this.slotSpreadIndex(spread))
         }, (spread: number) => this.slotKey(spread))
+        if (this.usesLift()) {
+          NodeContainer(this.liftStage.controller)
+            .width(this.viewW())
+            .height(this.viewH())
+            .position({ x: 0, y: 0 })
+            .opacity(this.curlReady ? 1 : 0)
+            .zIndex(3)
+            .hitTestBehavior(HitTestMode.None)
+        }
         Canvas(this.curlContext)
           .width(this.viewW())
           .height(this.viewH())

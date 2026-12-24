@@ -14,6 +14,11 @@ export class ReaderPageTurnAnimation {
    * 移动那页的边缘在下面那页上落一道柔和阴影（贴边一小段较深、往外快速变淡），见 revealShadowColors。
    */
   static readonly REVEAL: number = 9;
+  /**
+   * 升起：整页脱离书面抬起，越高越糊，飘走时露出下一页；往回翻是上一页从外面飘回来落下。
+   * 左右翻页向左飘，上下翻页向上飘。几何与光影见 ReaderLiftTurnGeometry。
+   */
+  static readonly LIFT: number = 10;
 
   /** 揭页阴影的宽度（vp）：贴着纸边约 4vp 较深，往外拖出柔尾。 */
   static readonly REVEAL_SHADOW_SIZE: number = 36;
@@ -48,13 +53,13 @@ export class ReaderPageTurnAnimation {
   }
 
   static types(horizontal: boolean = true): number[] {
-    const result = [this.NONE, this.SLIDE, this.PUSH, this.REVEAL, this.FADE, this.STACK];
+    const result = [this.NONE, this.SLIDE, this.PUSH, this.REVEAL, this.FADE, this.STACK, this.LIFT];
     if (horizontal) result.push(this.THREE_D);
     return result;
   }
 
   static labels(horizontal: boolean = true): string[] {
-    const result = ['无动画', '平移', '推页', '揭页', '淡入', '叠页'];
+    const result = ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '升起'];
     if (horizontal) result.push('3D仿真');
     return result;
   }

@@ -72,6 +72,8 @@ export class ReaderRasterText {
   /** 0–1, multiplied into the colour's alpha (the slot opacity of the live row). */
   opacity: number;
   fontFamilies: string[];
+  /** 小于 0 时 width 就是这行字自己的宽度；否则按实际宽度在这一格里摆：0 靠左、0.5 居中、1 靠右，放不下就往外伸。 */
+  anchor: number = -1;
 
   constructor(text: string, left: number, top: number, width: number, height: number, fontSizePx: number,
     color: string, opacity: number, fontFamilies: string[]) {
@@ -112,6 +114,21 @@ export class ReaderRasterRect {
   }
 }
 
+/** A full-height strip shaded left to right. */
+export class ReaderRasterGradient {
+  left: number;
+  right: number;
+  colors: string[];
+  positions: number[];
+
+  constructor(left: number, right: number, colors: string[], positions: number[]) {
+    this.left = left;
+    this.right = right;
+    this.colors = colors;
+    this.positions = positions;
+  }
+}
+
 export class ReaderPageRasterSpec {
   /** Unscaled surface size in pixels; the bitmap is this size times scale. */
   widthPx: number = 0;
@@ -127,6 +144,8 @@ export class ReaderPageRasterSpec {
   pages: ReaderRasterPage[] = [];
   images: ReaderRasterImage[] = [];
   caps: ReaderRasterImage[] = [];
+  /** Shaded strips between the two pages of a spread, drawn over the pages like ReaderSpreadSpine. */
+  spines: ReaderRasterGradient[] = [];
   /** Header/footer row drawn last, above the page. */
   infoRects: ReaderRasterRect[] = [];
   infoTexts: ReaderRasterText[] = [];
@@ -175,6 +194,7 @@ export class ReaderPageRasterizer {
       }
       for (const picture of spec.images) ReaderPageRasterizer.drawImage(canvas, picture, sampling);
       for (const cap of spec.caps) ReaderPageRasterizer.drawImage(canvas, cap, sampling);
+      for (const spine of spec.spines) ReaderPageRasterizer.drawSpine(canvas, spine, spec.heightPx);
       for (const rect of spec.infoRects) ReaderPageRasterizer.drawRect(canvas, rect);
       for (const text of spec.infoTexts) ReaderPageRasterizer.drawText(canvas, text);
       return pixelMap;
@@ -248,6 +268,28 @@ export class ReaderPageRasterizer {
     return color;
   }
 
+  /** Paint a spread's spine onto a finished page bitmap whose live spine sits outside the captured node. */
+  static paintSpine(bitmap: image.PixelMap, spine: ReaderRasterGradient): void {
+    try {
+      ReaderPageRasterizer.drawSpine(new drawing.Canvas(bitmap), spine, bitmap.getImageInfoSync().size.height);
+    } catch (error) {
+      console.warn('[ReaderRaster] spine failed:', error);
+    }
+  }
+
+  private static drawSpine(canvas: drawing.Canvas, item: ReaderRasterGradient, height: number): void {
+    const colors = item.colors.map((value: string): number => {
+      const color = ReaderPageRasterizer.parseColor(value);
+      return ((color.alpha << 24) | (color.red << 16) | (color.green << 8) | color.blue) >>> 0;
+    });
+    const brush = new drawing.Brush();
+    brush.setShaderEffect(drawing.ShaderEffect.createLinearGradient({ x: item.left, y: 0 }, { x: item.right, y: 0 },
+      colors, drawing.TileMode.CLAMP, item.positions));
+    canvas.attachBrush(brush);
+    canvas.drawRect({ left: item.left, top: 0, right: item.right, bottom: height });
+    canvas.detachBrush();
+  }
+
   private static drawRect(canvas: drawing.Canvas, item: ReaderRasterRect): void {
     if (item.right <= item.left || item.bottom <= item.top) return;
     const color = ReaderPageRasterizer.fadedColor(item.color, item.opacity);
@@ -293,9 +335,10 @@ export class ReaderPageRasterizer {
     builder.popStyle();
     const paragraph = builder.build();
     // The node is as wide as its laid-out line; a little slack keeps rounding from ellipsizing a line that fits.
-    paragraph.layoutSync(item.width + 2);
+    paragraph.layoutSync(item.anchor < 0 ? item.width + 2 : Math.max(item.width, item.fontSizePx * 12));
+    const left = item.anchor < 0 ? item.left : item.left + (item.width - paragraph.getLongestLine()) * item.anchor;
     // The live Text uses a line box as tall as the font size with the glyphs centred in it.
-    paragraph.paint(canvas, item.left, item.top + (item.height - paragraph.getHeight()) / 2);
+    paragraph.paint(canvas, left, item.top + (item.height - paragraph.getHeight()) / 2);
   }
 
   /** '#RGB', '#RRGGBB', '#AARRGGBB', 'rgb(r,g,b)' and 'rgba(r,g,b,a)'; anything else is opaque white. */

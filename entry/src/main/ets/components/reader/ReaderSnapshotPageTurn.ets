@@ -5,6 +5,8 @@ import { ReaderInputKind } from '../../utils/ReaderInputScopes';
 import { applyReaderTurnFrameRate } from '../../utils/ReaderTurnFrameRate';
 import { ReaderPageTurnAnimation } from '../../core/reader/ReaderPageTurnAnimation';
 import { ReaderEmulationFlipPainter, ReaderEmulationFlipRegion } from '../ReaderEmulationFlipPainter';
+import { ReaderLiftTurnGeometry } from '../../core/reader/ReaderLiftTurnGeometry';
+import { ReaderLiftTurnSetup, ReaderLiftTurnStage } from '../../core/reader/ReaderLiftTurnNode';
 
 // 推页接缝阴影的宽度（vp），以及被压住那页在完全盖住时浅纱的不透明度；与正文阅读页、漫画翻页一致。
 const PUSH_SHADOW_SIZE = 18;
@@ -65,7 +67,7 @@ export class ReaderSnapshotTurnController {
 /**
  * 截图翻页层：给自己不能分页绘制的内容（文件排版的网页）播放与应用排版相同的翻页动画。
  * 一次翻页：拿当前页截图盖住内容 → 页面把底下换到目标页 → 再截一张 → 两张图之间按所选动画跟手或自动翻过去；
- * 翻完撤掉遮盖时底下已经是目标页，取消时页面先换回原页再撤。仿真、3D 仿真用阅读页同一套卷页绘制器。
+ * 翻完撤掉遮盖时底下已经是目标页，取消时页面先换回原页再撤。仿真、3D 仿真、升起用阅读页同一套绘制器。
  * 本层不接收触摸（HitTestMode.None），手势由页面从正文区域转发进来。
  */
 @Component
@@ -93,6 +95,7 @@ export struct ReaderSnapshotPageTurn {
   @State private turnDirection: number = 0;
   private curlContext: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private emulationPainter: ReaderEmulationFlipPainter = new ReaderEmulationFlipPainter();
+  private readonly liftStage: ReaderLiftTurnStage = new ReaderLiftTurnStage();
   private curlRegion: number = ReaderEmulationFlipRegion.BOTTOM;
   private canvasReady: boolean = false;
   /** idle → preparing（截图、换页）→ ready（可以跟手）→ animating → finishing（取消后等换回）→ idle。 */
@@ -184,6 +187,32 @@ export struct ReaderSnapshotPageTurn {
 
   private usesCurl(): boolean {
     return this.animationType === ReaderPageTurnAnimation.THREE_D;
+  }
+
+  private usesLift(): boolean {
+    return this.animationType === ReaderPageTurnAnimation.LIFT;
+  }
+
+  /** 把起点和目标页交给「升起」的画布；目标页从纸色占位换成真页面时再交一次。 */
+  private openLift(): void {
+    if (!this.usesLift() || !this.frontMap || !this.backMap) return;
+    const setup = new ReaderLiftTurnSetup();
+    setup.front = this.frontMap;
+    setup.back = this.backMap;
+    setup.direction = this.turnDirection;
+    setup.width = this.viewW();
+    setup.height = this.viewH();
+    setup.density = this.getUIContext().vp2px(1);
+    setup.paper = this.effectivePaper();
+    setup.dark = this.darkMode;
+    this.liftStage.open(setup);
+  }
+
+  /** 「升起」跟手：换算成让抬起的那条边跟着手指走的进度，再按翻页距离表示。 */
+  private liftDragOffset(offset: number): number {
+    const progress = ReaderLiftTurnGeometry.progressForDrag(this.viewW(), this.viewH(), false,
+      Math.abs(offset) / this.viewW(), this.turnDirection < 0);
+    return Math.sign(offset) * this.viewW() * (this.turnDirection < 0 ? 1 - progress : progress);
   }
 
   private progress(): number {
@@ -469,6 +498,7 @@ export struct ReaderSnapshotPageTurn {
       this.backMap = back;
       this.backKey = this.host.textureKey();
       this.backIsPlaceholder = false;
+      this.openLift();
       this.drawCurl();
     }
     return true;
@@ -558,6 +588,7 @@ export struct ReaderSnapshotPageTurn {
       this.backIsPlaceholder = true;
       this.backKey = '';
       this.phase = 'ready';
+      this.openLift();
       this.backReady = true;
       this.drawCurl();
       this.pendingAdvance = this.advanceInBackground(direction, front, serial);
@@ -600,6 +631,7 @@ export struct ReaderSnapshotPageTurn {
     this.backMap = back;
     this.backKey = this.host.textureKey();
     this.phase = 'ready';
+    this.openLift();
     this.backReady = true;
     this.drawCurl();
     if (this.release !== 0) {
@@ -633,6 +665,11 @@ export struct ReaderSnapshotPageTurn {
         duration = Math.max(180, Math.round(400 * Math.pow(Math.max(0, fraction), 0.6)));
         easing = 'cubic-bezier(0.3, 0.4, 0.7, 1)';
       }
+    } else if (this.usesLift()) {
+      const left = Math.abs(target - this.turnOffset) / this.viewW();
+      const fromRest = complete && left > 0.98;
+      duration = fromRest ? ReaderLiftTurnGeometry.DURATION : ReaderLiftTurnGeometry.releaseDuration(left);
+      easing = fromRest ? ReaderLiftTurnGeometry.TAP_EASING : ReaderLiftTurnGeometry.RELEASE_EASING;
     }
     const finish = (): void => {
       if (serial !== this.serial || this.phase !== 'animating') return;
@@ -718,6 +755,7 @@ export struct ReaderSnapshotPageTurn {
       else this.releaseLater(keepMap);
     }
     this.active = false;
+    this.liftStage.close();
     if (this.canvasReady) this.curlContext.clearRect(0, 0, this.viewW(), this.viewH());
     this.reset();
   }
@@ -734,6 +772,7 @@ export struct ReaderSnapshotPageTurn {
     this.pendingAdvance = null;
     this.turnSpread = false;
     this.releaseLeaves();
+    this.liftStage.close();
     this.emulationPainter.clearCorner();
     this.curlRegion = ReaderEmulationFlipRegion.BOTTOM;
     this.host.activeChanged(false);
@@ -809,8 +848,9 @@ export struct ReaderSnapshotPageTurn {
       if (this.dragDeferred || (this.phase !== 'preparing' && this.phase !== 'ready')) return;
       if (this.animationType === ReaderPageTurnAnimation.THREE_D) this.emulationPainter.dragCorner(point.x, point.y);
       // 方向在起步时定下；往回拖只退到起点，不会变成反方向翻页。
-      this.turnOffset = this.turnDirection > 0 ? Math.max(-this.viewW(), Math.min(0, dx)) :
+      const offset = this.turnDirection > 0 ? Math.max(-this.viewW(), Math.min(0, dx)) :
         Math.min(this.viewW(), Math.max(0, dx));
+      this.turnOffset = this.usesLift() ? this.liftDragOffset(offset) : offset;
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
@@ -846,6 +886,10 @@ export struct ReaderSnapshotPageTurn {
   // ---- 画面 ----
 
   private drawCurl(): void {
+    if (this.liftStage.ready()) {
+      this.liftStage.draw(this.progress());
+      return;
+    }
     if (!this.canvasReady || !this.backReady || !this.usesCurl() || !this.frontMap || !this.backMap) return;
     if (this.turnSpread && this.frontLeaf && this.backLeaf) {
       // 与 ReadBook.drawReaderPageCurl 双页分支同样的参数：纹理是半页，栏宽与右页起点都是半屏。
@@ -875,7 +919,7 @@ export struct ReaderSnapshotPageTurn {
     if (!this.active || !this.frontMap) return false;
     if (back) return this.backReady && !!this.backMap;
     // 双页卷页：不动的那半边一直由起点截图呈现。
-    return !this.backReady || !this.usesCurl() || this.turnSpread;
+    return !this.backReady || !(this.usesCurl() || this.usesLift()) || this.turnSpread;
   }
 
   /** 双页卷页时目标页只垫在翻动那一侧（下一页在右半、上一页在左半）。 */
@@ -888,7 +932,7 @@ export struct ReaderSnapshotPageTurn {
    * 揭页往后翻时起点滑走、目标页原地不动；往前翻时目标页从左边盖回来、起点不动。
    */
   private sheetX(back: boolean): number {
-    if (!this.backReady || this.usesCurl()) return 0;
+    if (!this.backReady || this.usesCurl() || this.usesLift()) return 0;
     if (this.animationType === ReaderPageTurnAnimation.REVEAL) {
       if (back) return this.turnDirection > 0 ? 0 : this.turnOffset - this.viewW();
       return this.turnDirection > 0 ? this.turnOffset : 0;
@@ -1024,6 +1068,15 @@ export struct ReaderSnapshotPageTurn {
         } else {
           this.sheet(true)
         }
+      }
+      if (this.usesLift()) {
+        NodeContainer(this.liftStage.controller)
+          .width(this.viewW())
+          .height(this.viewH())
+          .position({ x: 0, y: 0 })
+          .opacity(this.active && this.backReady ? 1 : 0)
+          .zIndex(2)
+          .hitTestBehavior(HitTestMode.None)
       }
       if (this.usesCurl()) {
         Canvas(this.curlContext)

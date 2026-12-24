@@ -42,9 +42,15 @@ export class ReaderPageTextureLease {
 export class ReaderPageTextureCache {
   private entries: Map<string, ReaderPageTextureEntry> = new Map<string, ReaderPageTextureEntry>();
   private bytes: number = 0;
-  private readonly maxBytes: number = 24 * 1024 * 1024;
+  private static readonly BASE_BYTES: number = 24 * 1024 * 1024;
+  private maxBytes: number = ReaderPageTextureCache.BASE_BYTES;
   /** Bumped by clear(). A capture started before an invalidation must not store its result afterwards. */
   generation: number = 0;
+
+  /** 展开屏一整张跨页就超过默认预算，放进来立刻会被清掉；需要整页贴图时按 bytes 放宽，传 0 恢复默认。 */
+  reserve(bytes: number): void {
+    this.maxBytes = Math.max(ReaderPageTextureCache.BASE_BYTES, bytes);
+  }
 
   acquire(key: string): ReaderPageTextureLease | null {
     const entry = this.entries.get(key);

@@ -34,6 +34,7 @@ function fixture(threeD, theme) {
     getBackgroundColor: () => { throw Error('theme lookup in animation frame'); },
     isReaderThemeDark: () => { throw Error('theme lookup in animation frame'); },
     is3DPageTurnAnimation: () => threeD, isLandscapeDoublePageActive: () => false,
+    isLiftPageTurnAnimation: () => false, readerCurlTurnsHalfSheet: () => false, readerLiftStage: { ready: () => false, close() {} },
     readerSettledTextureKey: () => 'front', readerPageTextureCache: { acquire: () => null },
     rasterSettledPageTexture: () => null, rasterIncomingPageTexture: () => null,
     currentReaderSnapshotComponentId: () => 'front', readerPageCurlSnapshotScale: () => 0.75,
@@ -83,6 +84,7 @@ function fixture(threeD, theme) {
 }
 const double = fixture(true, { backgroundColor: '#FFFFFF', contentTone: 'light' });
 double.p.isLandscapeDoublePageActive = () => true;
+double.p.readerCurlTurnsHalfSheet = () => true;
 assert.equal(double.p.readerPageCurlNeedsBackSnapshot(), true, 'double-page folds still require the destination back');
 const singleSurface = source.slice(source.indexOf('  readerSimulationSinglePageTurnSurface('),
   source.indexOf('  readerSimulationDoublePageTurnSurface('));
@@ -90,6 +92,12 @@ assert.doesNotMatch(singleSurface, /reader_page_curl_back_single/,
   '3D single-page turns build no off-screen back duplicate, matching the capture that never requests one');
 const single = fixture(true, { backgroundColor: '#FFFFFF', contentTone: 'light' });
 assert.equal(single.p.readerPageCurlNeedsBackSnapshot(), false);
+// 升起：往后翻时下一页就是界面上的真页面，往前翻才需要上一页的贴图。
+single.p.isLiftPageTurnAnimation = () => true;
+single.p.is3DPageTurnAnimation = () => false;
+assert.equal(single.p.readerPageCurlNeedsBackSnapshot(), false, 'a forward lift shows the live destination page');
+single.p.pageSlideDirection = -1;
+assert.equal(single.p.readerPageCurlNeedsBackSnapshot(), true, 'a backward lift brings the previous page back down');
 
 for (const [color, tone, systemDark, paper, dark] of [
   ['', '', false, '#FFFFFF', false], ['#FFFFFF00', 'dark', false, '#FFFFFF', true],

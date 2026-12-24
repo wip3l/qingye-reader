@@ -8,6 +8,8 @@ const compile = source => stripTypeScriptTypes(source.replace(/^import .*;\r?\n/
   .replace(/^export /gm, ''));
 const draws = [];
 const stationaryDraws = [];
+const lifts = [];
+const spines = [];
 const sandbox = vm.createContext({ console, setTimeout, clearTimeout, setInterval, clearInterval,
   TouchType: { Down: 0, Up: 1, Move: 2, Cancel: 3 },
   ReaderHaptics: { pageTurned() {} }, ReaderInputKind: { NOVEL: 1, COMIC: 2, PDF: 4 }, applyReaderTurnFrameRate() {},
@@ -24,9 +26,21 @@ const sandbox = vm.createContext({ console, setTimeout, clearTimeout, setInterva
     flatRemainingFraction(...args) { this.remainingArgs = args; return this.remaining; }
   },
   ReaderEmulationFlipRegion: { TOP: 0, MIDDLE: 1, BOTTOM: 2 }, ReaderComicRetryRegistry: class {},
+  ReaderLiftTurnSetup: class {},
+  ReaderLiftTurnStage: class {
+    controller = {}; setup = null;
+    ready() { return this.setup !== null; }
+    open(setup) { this.setup = setup; lifts.push(setup); }
+    draw(progress) { draws.push(['lift', progress]); }
+    close() { this.setup = null; }
+  },
+  READER_SPREAD_SPINE_WIDTH: 28, readerSpreadSpineRaster: left => ({ left }),
+  ReaderPageRasterizer: { paintSpine: (bitmap, spine) => spines.push([bitmap.id, spine.left]) },
 });
 vm.runInContext(compile(readEtsModule('core/reader/ReaderPageTurnAnimation.ts')) +
   '\nglobalThis.Animation = ReaderPageTurnAnimation;', sandbox);
+vm.runInContext(compile(readEtsModule('core/reader/ReaderLiftTurnGeometry.ts')) +
+  '\nglobalThis.Lift = ReaderLiftTurnGeometry;', sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderComicProcessing.ts')), sandbox);
 vm.runInContext(compile(readEtsModule('utils/GestureFingers.ets')), sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderAirSwipe.ets')), sandbox);
@@ -41,8 +55,8 @@ const logic = src.slice(start, src.indexOf('  @Builder', start))
 vm.runInContext(compile(controller) + '\n' + stripTypeScriptTypes(logic) +
   '\nglobalThis.View = ReaderComicPagedView;', sandbox);
 const A = sandbox.Animation;
-assert.deepEqual(Array.from(A.types()), [0, 1, 8, 9, 3, 4, 7]);
-assert.deepEqual(Array.from(A.labels()), ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '3D仿真']);
+assert.deepEqual(Array.from(A.types()), [0, 1, 8, 9, 3, 4, 10, 7]);
+assert.deepEqual(Array.from(A.labels()), ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '升起', '3D仿真']);
 // 已下线的「仿真」（旧存储值 6）读出来按「3D仿真」处理。
 assert.equal(A.normalize(A.RETIRED_SIMULATION), A.THREE_D);
 assert.equal(sandbox.Settings.parse('{}').pageTurnAnimation, A.SLIDE);
@@ -130,7 +144,15 @@ for (const type of A.types()) for (const rtl of [false, true]) for (const dual o
       const a = h.animators.at(-1);
       a.onFrame(a.options.end / 2);
       v.drawCurl();
-      if (v.usesCurl()) {
+      if (type === A.LIFT) {
+        assert.deepEqual(draws.at(-1), ['lift', 0.5], '升起按翻过的比例画');
+        const setup = lifts.at(-1);
+        assert.equal(setup.direction, direction); assert.equal(setup.mirrored, rtl);
+        assert.equal(setup.front.crops.length + setup.back.crops.length, 0, '双页也是整张升起，不裁成半页');
+        assert.equal(spines.splice(0).length, dual ? 2 : 0, '双页的中缝跟着纸走');
+        assert.equal(a.options.duration, sandbox.Lift.DURATION);
+        assert.equal(v.slotX(v.spreadIndex + direction), 0);
+      } else if (v.usesCurl()) {
         const draw = draws.at(-1);
         assert.equal(draw[0], '3d');
         const physical = rtl ? -direction : direction;
@@ -157,6 +179,21 @@ for (const type of A.types()) for (const rtl of [false, true]) for (const dual o
     assert.equal(v.curlReady, false);
     v.aboutToDisappear();
   }
+}
+
+// 升起跟手：抬起的那条边跟着手指走，翻不翻仍看手指走了多远。
+for (const rtl of [false, true]) for (const direction of [-1, 1]) for (const share of [0.08, 0.6]) {
+  const h = make(A.LIFT, rtl), v = h.view;
+  v.handlePanStart();
+  v.handlePanUpdate({ offsetX: v.turnOffset(direction) * share, offsetY: 0 });
+  await launched(v);
+  const progress = direction > 0 ? v.turnProgress() : 1 - v.turnProgress();
+  const edge = sandbox.Lift.pose(400, 800, false, 1, progress).leadingEdge() / 400;
+  assert.ok(Math.abs(edge - (direction > 0 ? 1 - share : share)) < 0.01, `抬起的边在 ${edge}`);
+  v.handlePanEnd({ velocityX: 0 }); await launched(v); complete(h);
+  assert.deepEqual(h.changes, share > 0.5 ? [1 + direction] : []);
+  assert.equal(v.liftStage.ready(), false); assert.equal(v.dragOffset, 0);
+  v.aboutToDisappear();
 }
 
 // The 3D gesture uses the same corner/release lifecycle as the novel reader, in both reading directions.
@@ -302,7 +339,7 @@ for (const type of A.types()) {
 }
 
 // Dispose while capture is pending; no late animation or retained bitmap may survive.
-for (const type of [A.THREE_D]) {
+for (const type of [A.THREE_D, A.LIFT]) {
   const slow = make(type), v = slow.view;
   const context = v.getUIContext();
   let resolveSnapshot;
@@ -355,4 +392,4 @@ assert.match(readEtsModule('components/reader/ReaderComicSettingsPanels.ets'),
   /if \(this.paged\(\)\) \{\s*this.animationRow\('翻页动画'/);
 assert.match(readEtsModule('components/reader/ReaderComicSettingsPanels.ets'),
   /animationRow\(title: string, selected: number, wide: boolean\) \{\s*ReaderSettingSelectRow\(\{\s*title: title,/);
-console.log('Comic animation checks passed: settings, six effects, LTR/RTL, single/dual, cancel, cross-chapter, disposal and layout gates.');
+console.log('Comic animation checks passed: settings, every effect, LTR/RTL, single/dual, cancel, cross-chapter, disposal and layout gates.');
