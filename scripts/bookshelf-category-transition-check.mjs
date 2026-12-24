@@ -28,7 +28,9 @@ globalThis.Shelf = Shelf;`), context);
 
 const completions = [];
 const shelf = new context.Shelf();
+const droppedAt = [];
 Object.assign(shelf, {
+  dropShelfCaseBook: () => droppedAt.push(shelf.shelfCategoryExpanded),
   shelfCategoryExpanded: false, shelfCategoryAnimating: false,
   shelfCategoryAnimationSerial: 0, shelfCategoryAnimationWatchdog: -1,
   shelfScopeTabsWidth: 0, contextViewportWidth: 360,
@@ -40,6 +42,7 @@ assert.equal(shelf.bookshelfTopOverlayHeight(), 80, 'cold start collapsed reserv
 shelf.toggleShelfCategory();
 assert.equal(shelf.shelfScopeTabsWidth, 312, 'first expansion has material width before layout');
 assert.equal(shelf.bookshelfTopOverlayHeight(), 136);
+assert.deepEqual(droppedAt, [false], 'a book pulled out of the bookcase is put back before the shelf moves down');
 const firstFinish = completions.at(-1);
 shelf.toggleShelfCategory();
 firstFinish();

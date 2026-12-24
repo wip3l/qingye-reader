@@ -566,7 +566,7 @@ const bookcaseReturn = async ({ count = 1, readBefore = 100, savedTime = 300, ha
     'settleShelfCaseLanding', 'shelfCaseTurning', 'shelfCase3dOpacity', 'shelfCaseDrawProgress', 'shelfCaseDrawFace',
     'shelfCaseFaceAlpha', 'putBackShelfCaseBook', 'shelfCaseStage', 'applyShelfCaseStage',
     'animateShelfCaseStage', 'animateShelfCasePull', 'shelfCasePullProgress', 'shelfCasePrePullUrls', 'shelfCasePrePulled',
-    'beginShelfCaseReturnMotion', 'clearShelfCasePreFace']);
+    'beginShelfCaseReturnMotion', 'clearShelfCasePreFace', 'noteShelfCaseSpinesBack']);
   const animators = [], stages = [];
   context.applyReaderTurnFrameRate = animator => { animator.fast = true; };
   let restored = 0;
@@ -925,6 +925,101 @@ assert.equal((await reorder({ pulled: false })).flight.pulled, false, 'a book th
 assert.match(bookcaseSource, /\+ '_pre'\)\s*\.opacity\(this\.shelfCasePulledFlying\(item\.book\) \? 0 : 1\)/, 'standing destination hides');
 assert.match(bookcaseSource, /\.opacity\(this\.shelfCasePulledFlying\(book\) \|\|\s*\(this\.shelfCaseTurning\(book\) && this\.shelfCaseFace > BookshelfPage\.SHELF_CASE_LAND_FADE\) \? 0 : 1\)/,
   'lying destination hides, and so does the flat copy under a 3D book that is still turning');
+{
+  // The 3D picture, its cover and the bubble are drawn above the list: they ride along while the shelf scrolls, and the
+  // book is put back once instead of starting over with every scrolled frame.
+  const host = hostFor(bookcaseSource, ['scrollShelfCasePulled', 'moveShelfCasePulled', 'pullShelfCaseWithRefresh',
+    'swipeShelfCasePulled', 'shelfCaseSeatOf', 'checkShelfCaseSeat', 'dropShelfCaseBook', 'putBackShelfCaseBook', 'animateShelfCasePull',
+    'animateShelfCaseStage', 'applyShelfCaseStage', 'shelfCaseStage', 'shelfCasePullProgress', 'noteShelfCaseSpinesBack',
+    'shelfCaseSpineJustBack', 'shelfCoverSync']);
+  const animators = [];
+  let collapse = 0, restored = 0;
+  Object.assign(host, {
+    getUIContext: () => ({ createAnimator: options => {
+      const animator = { options, play() {}, cancel() {} }; animators.push(animator); return animator;
+    } }),
+    shelfPageKey: () => 'all', shelfSoloMenuMode: () => false, isTileGroupPageKey: () => false,
+    bookshelfTopOverlayHeight: () => 90, shelfHeaderCollapseValue: () => collapse, statusBarHeight: 34,
+    clearShelfCasePush() {}, restoreShelfCasePrePull() { restored++; }, shelfCase3d: { pose() {} },
+    shelfScrolledAt: now, shelfCoverAsyncDecode: false, shelfCaseRestoreOnStop: false,
+    shelfCasePulledUrl: 'read', shelfCase3dUrl: 'read', shelfCase3dLive: true, shelfCaseFaceUrl: '', shelfCaseFaceY: 300,
+    shelfCase3dBoxY: 200, shelfCase3dBoxH: 150, shelfCase3dClipTop: 0, shelfCaseScrollAhead: 0,
+    shelfBookBubbleUrl: 'read', shelfBookBubble: { x: 100, y: 210, below: false }, shelfBookBubbleClear: 1,
+    shelfCase3dBoxX: 60, shelfCaseFaceX: 70, shelfCaseRefreshY: 0, shelfCaseSwipeX: 0, shelfCasePulledPage: 'all',
+    shelfCaseSeat: [], shelfCaseSeatTimer: -1, shelfCaseOpening: false, shelfCaseReturnUrl: '',
+    shelfCasePullTurn: TURN, shelfCaseFace: 0, shelfCasePullSerial: 5, shelfCasePutBackSerial: -1,
+    shelfCasePullAnimator: null, shelfCaseStowTimer: -1, shelfCaseLanding: false
+  });
+  const scroll = (will, did = will) => {
+    host.scrollShelfCasePulled(will, false, 'all');
+    const drawn = host.shelfCase3dBoxY;
+    host.scrollShelfCasePulled(did, true, 'all');
+    return drawn;
+  };
+  assert.equal(scroll(12), 188, 'moved before the list is laid out, in the same frame as the shelf');
+  assert.equal(host.shelfCase3dBoxY, 188, 'and not a second time afterwards');
+  assert.equal(host.shelfBookBubble.y, 198); assert.equal(host.shelfCaseFaceY, 300);
+  scroll(-10, -4);
+  assert.equal(host.shelfCase3dBoxY, 192, 'the list stopped short at its edge: follow what it really scrolled');
+  host.scrollShelfCasePulled(2, true, 'all');
+  assert.equal(host.shelfCase3dBoxY, 190, 'scrolled by code, without an announcement');
+  host.scrollShelfCasePulled(50, false, 'other');
+  assert.equal(host.shelfCase3dBoxY, 190, 'another page scrolling does not carry the book along');
+  assert.equal(host.shelfCase3dClipTop, 0); assert.equal(host.shelfBookBubbleClear, 1);
+  scroll(80);
+  assert.equal(host.shelfBookBubbleClear, 0.5, 'the bubble fades out while it slides under the title bar');
+  scroll(30);
+  assert.equal(host.shelfBookBubbleClear, 0, 'and does not lie on its buttons');
+  assert.equal(host.shelfCase3dClipTop, 10, 'passes under the title bar like the books on the shelf');
+  collapse = 56; scroll(1);
+  assert.equal(host.shelfCase3dClipTop, 0, 'a collapsed title bar leaves room again');
+
+  host.putBackShelfCaseBook(); host.putBackShelfCaseBook(); host.putBackShelfCaseBook();
+  assert.equal(animators.length, 1, 'every scrolled frame asks again, the book turns back once');
+  animators[0].onFrame(0.5); assert.equal(host.shelfCasePullTurn, TURN / 2);
+  host.animateShelfCaseStage(2, 170, 'linear', () => {});
+  host.putBackShelfCaseBook();
+  assert.equal(animators.length, 3, 'opened meanwhile: putting it back is a new movement');
+  animators[2].onFinish();
+  assert.equal(host.shelfCasePulledUrl, '');
+  const back = url => host.shelfCoverSync(false, host.shelfCaseSpineJustBack({ bookUrl: url }));
+  assert.equal(back('read'), true, 'its spine is there with its cover in the very frame it replaces the 3D book');
+  assert.equal(back('other'), false, 'rows appearing while scrolling still decode in the background');
+  assert.equal(restored, 0); assert.equal(host.shelfCaseRestoreOnStop, true, 'books pulled out in advance wait for the shelf to stop');
+  advance(500); assert.equal(back('read'), false);
+  host.shelfCase3dLive = false; scroll(9);
+  assert.equal(host.shelfCase3dBoxY, 79, 'nothing pulled out and the camera off: scrolling costs nothing');
+
+  // Pulled down to refresh the list is pushed as a whole and swiped sideways the page is: neither is a scroll of the list.
+  const pullOut = () => Object.assign(host, { shelfCasePulledUrl: 'read', shelfCase3dUrl: 'read', shelfCase3dLive: true,
+    shelfCasePulledBook: { bookUrl: 'read' }, shelfCase3dBoxX: 60, shelfCase3dBoxY: 200, shelfCasePullTurn: TURN,
+    shelfCasePullSerial: host.shelfCasePullSerial + 1, shelfScrolledAt: 0 });
+  pullOut();
+  const before = animators.length;
+  for (const offset of [0.8, 14, 40]) host.pullShelfCaseWithRefresh(offset, 'all');
+  assert.equal(host.shelfCase3dBoxY, 240); assert.equal(animators.length, before + 1, 'put back like on any scroll, once');
+  for (const offset of [12, 0, 0]) host.pullShelfCaseWithRefresh(offset, 'all');
+  assert.equal(host.shelfCase3dBoxY, 200, 'springs back with the list');
+  pullOut();
+  host.swipeShelfCasePulled('other', 300); host.swipeShelfCasePulled('all', -30); host.swipeShelfCasePulled('all', -90);
+  assert.equal(host.shelfCase3dBoxX, -30); assert.equal(host.shelfCase3dBoxY, 200);
+  host.swipeShelfCasePulled('all', 0); assert.equal(host.shelfCase3dBoxX, 60);
+  // Rearranged underneath it: the 3D book does not stay where its slot used to be.
+  const slot = { x: 30, row: 1 };
+  Object.assign(host, { shelfCaseRowDataSource: () => ({ findPiece: piece => piece === 'b:read' ? slot : null }),
+    shelfCaseRowId: row => `row${row}`, measureTileGroupRect: id => id === 'row1' ? { x: 10, y: 180 } : { x: 10, y: 380 } });
+  pullOut(); host.shelfCaseSeat = host.shelfCaseSeatOf({ bookUrl: 'read' });
+  host.checkShelfCaseSeat(); advance(40);
+  assert.equal(host.shelfCasePulledUrl, 'read', 'reloaded in place: stays out');
+  slot.row = 2; host.checkShelfCaseSeat(); host.checkShelfCaseSeat(); advance(40);
+  assert.equal(host.shelfCasePulledUrl, '', 'moved to another shelf: put back at once');
+  assert.match(bookcaseSource, /this\.pullShelfCaseWithRefresh\(offset, pageKey\);/);
+  assert.match(bookcaseSource, /onPageMoved: \(key: string, x: number\): void => this\.swipeShelfCasePulled\(key, x\)/);
+  const list = method(bookcaseSource, 'shelfBookcaseList');
+  assert.match(list, /\.onWillScroll\(\(offset: number\) => this\.scrollShelfCasePulled\(offset, false, pageKey\)\)/);
+  assert.match(list, /\.onScrollStop\(\(\) => \{\s*this\.shelfScrolledAt = 0;\s*if \(this\.shelfCaseRestoreOnStop\) this\.restoreShelfCasePrePull\(\);/);
+  assert.match(list, /\.onDidScroll\(\(delta: number\) => \{[^}]*this\.scrollShelfCasePulled\(delta, true, pageKey\);/);
+}
 SortHelper.releaseReadTimes();
 timers.clear();
 

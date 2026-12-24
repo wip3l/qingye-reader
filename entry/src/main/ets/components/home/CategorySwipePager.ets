@@ -37,6 +37,8 @@ export struct CategorySwipePager {
   canSelect: (key: string) => boolean = (_key: string): boolean => true;
   onSettled: () => void = () => {};
   onSwipe: () => void = () => {};
+  /** 当前页横向离原位多远（vp），跟手和松手后的翻页动画每帧都报；画在分页外面、要跟着这一页走的东西用它。 */
+  onPageMoved: ((key: string, x: number) => void) | undefined = undefined;
   private dataSource: CategoryPageDataSource = new CategoryPageDataSource();
   private controller: SwiperController = new SwiperController();
   /** Swiper 当前所在页；属性重放时 .index() 读它，不会跳回创建时的页。 */
@@ -121,6 +123,9 @@ export struct CategorySwipePager {
       .onContentWillScroll((result: SwiperContentWillScrollResult): boolean =>
         result.comingIndex < 0 || result.comingIndex >= this.pageKeys.length ||
           this.canSelect(this.pageKeys[result.comingIndex]))
+      .onContentDidScroll((_selected: number, index: number, position: number, length: number) => {
+        if (this.onPageMoved && index === this.nativeIndex) this.onPageMoved(this.pageKeys[index], position * length);
+      })
       .onGestureSwipe(() => this.onGestureSwipe())
       .onAnimationStart((_index: number, targetIndex: number) => this.selectNativeIndex(targetIndex))
       .onChange((index: number) => this.selectNativeIndex(index))
