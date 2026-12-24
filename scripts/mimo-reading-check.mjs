@@ -1318,6 +1318,29 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   heldText();heldText=null;await new Promise(r=>setTimeout(r,5));
   MimoPolicy.prefetchPatience=savedPatience;
 }
+// 本章还有句子没合成完：下一章的准备不插队（单密钥只有一条通道，插队会让正要念的那句断声）；有空闲通道才一起发。
+{
+  const nl=String.fromCharCode(10);
+  const now=['这是插队测试本章的第一句话。','这是插队测试本章的第二句话。','这是插队测试本章的第三句话。','这是插队测试本章的第四句话。'];
+  const next=['这是插队测试下一章的第一句话。','这是插队测试下一章的第二句话。'];
+  for(const lanes of [1,3]){
+    files.clear();focus.length=0;settings.multi=false;events.length=0;Client.lanes=lanes;holdText=now[1];
+    const reading=session.read(now.join(nl),{...options,chapter:'q'+lanes,onTailQueued:()=>session.prepare(next.join(nl),{...options,chapter:'qn'+lanes})});
+    let done=false;reading.then(()=>{done=true;});
+    await new Promise(r=>setTimeout(r,600));
+    assert.ok(heldText,'the second line is still being synthesised');
+    const early=events.filter(e=>next.some(line=>e==='synth:'+line)).length;
+    if(lanes===1)assert.equal(early,0,'the next chapter does not take the only lane while this chapter still needs it');
+    else assert.ok(early>0,'a free lane is still used for the next chapter');
+    heldText();heldText=null;
+    for(let i=0;i<40&&events.filter(e=>next.some(line=>e==='synth:'+line)).length<2;i++)await new Promise(r=>setTimeout(r,25));
+    await reading;assert.ok(done);assert.equal(focus.join(''),now.join(nl));
+    const order=events.filter(e=>e.startsWith('synth:')).map(e=>e.slice(6));
+    if(lanes===1)assert.deepEqual(order.slice(-2),next,'the next chapter is prepared once this chapter is done');
+    session.stop();
+  }
+  Client.lanes=1;
+}
 // 声音快放完、提前合成又比正常慢得多：不等满 15 秒就另发一次，补发的先回来就放弃原来那条，后面的段不用再等它让位。
 {
   const nl=String.fromCharCode(10);

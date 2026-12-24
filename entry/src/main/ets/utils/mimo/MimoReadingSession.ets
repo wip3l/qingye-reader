@@ -62,6 +62,11 @@ class MimoLookahead {
   diskCancels: Map<string, MimoCancel> = new Map<string, MimoCancel>();
 }
 
+/** 正在读的这章还有几段提前合成没完成。每次 read 一份，上一次朗读晚结束的请求只减它自己那份。 */
+class MimoBacklog {
+  count: number = 0;
+}
+
 /** 一个自定义音色的请求名额：limit 个同时在途，其余排队。 */
 class CastHttpSlots {
   limit: number;
@@ -174,6 +179,7 @@ export class MimoReadingSession {
 
   /** 下一章提前准备用的请求单独一个客户端：本章停止时（client.stop）不连带取消它。 */
   private aheadClient: MimoClient = new MimoClient();
+  private backlog: MimoBacklog = new MimoBacklog();
   private ahead: MimoLookahead | null = null;
   /** 提前准备用负数代次，和朗读代次分开；接过去以后它的请求仍然有效，直到下一次真正停止。 */
   private aheadSerial: number = 0;
@@ -870,6 +876,8 @@ export class MimoReadingSession {
       // MiMo 音色：一段一段合成进磁盘缓存，和本章的提前合成一样不并发。
       if (!/[\p{L}\p{N}]/u.test(segment.speech)) continue;
       if (!this.hasAudio(segment.cachePath) && !ahead.diskTasks.has(segment.cachePath)) {
+        await this.yieldToChapter(ahead, generation);
+        if (!this.live(generation) || ahead.adopted) break;
         const cancel = new MimoCancel();
         const task = this.aheadMimoSegment(key, segment, audioDir, generation, cancel);
         ahead.diskTasks.set(segment.cachePath, task);
@@ -880,6 +888,18 @@ export class MimoReadingSession {
       if (segments >= MimoReadingSession.AHEAD_MIMO_SEGMENTS) break;
     }
     return segments;
+  }
+
+  /**
+   * 本章还有段没合成完、通道都被它们占着：下一章的先不发。只有一个密钥时两边会轮流占用唯一的通道，
+   * 服务器一慢，正要念的那句反而排在下一章后面，中间就断一段声音。
+   */
+  private async yieldToChapter(ahead: MimoLookahead, generation: number): Promise<void> {
+    while (this.live(generation) && !ahead.adopted && this.backlog.count >= MimoClient.prefetchLanes()) {
+      await new Promise<void>((resolve: () => void): void => {
+        setTimeout(resolve, MimoReadingSession.PREFETCH_CHECK_MS);
+      });
+    }
   }
 
   private async aheadMimoSegment(key: string, segment: MimoSegment, audioDir: string, generation: number,
@@ -1092,6 +1112,8 @@ export class MimoReadingSession {
       // （MimoClient.prefetchLanes，每个密钥一路）：只有一个密钥时和以前一样一段接一段；存了不同账号的密钥，
       // 服务器慢时备货也能快几倍。
       const prefetches: Map<string, Promise<void>> = new Map();
+      const backlog = new MimoBacklog();
+      this.backlog = backlog;
       adoptedDisk.forEach((task: Promise<void>, path: string): void => { prefetches.set(path, task); });
       let prefetchRunning = 0;
       const prefetchWaiters: (() => void)[] = [];
@@ -1113,6 +1135,7 @@ export class MimoReadingSession {
         const cancel = new MimoCancel();
         prefetchCancels.set(segment.cachePath, cancel);
         const run = async (): Promise<void> => {
+          backlog.count++;
           await takePrefetchSlot();
           try {
             if (generation !== this.generation || revision !== MimoStore.voiceRevision || cancel.cancelled) return;
@@ -1125,6 +1148,7 @@ export class MimoReadingSession {
             // 轮到这一段时再请求一次（被限流时客户端已经等过一轮冷却）。另发的那次先回来而取消的不算失败。
             if (!cancel.cancelled) console.warn(`[TTS] mimo prefetch failed: chars=${segment.speech.length},${(error as Error).message}`);
           } finally {
+            backlog.count--;
             givePrefetchSlot();
           }
         };
