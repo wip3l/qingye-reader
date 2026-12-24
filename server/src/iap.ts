@@ -1,6 +1,7 @@
 import {
   X509Certificate,
   createHash,
+  randomUUID,
   timingSafeEqual
 } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -31,6 +32,7 @@ export interface PurchaseOrderPayload {
   /** 0 正常周期段，1 开发者延期段（没有付款）。 */
   durationTypeCode?: string | number;
   offerTypeCode?: string;
+  offerId?: string;
   applicationId?: string;
   packageName?: string;
   productId?: string;
@@ -224,18 +226,32 @@ async function postIap(path: string, payload: Record<string, string>): Promise<u
 }
 
 export async function createIapAuthorization(body: string): Promise<string> {
+  return signIapJwt({ digest: createHash('sha256').update(body, 'utf8').digest('hex') }, 3600);
+}
+
+/**
+ * 华为“促销优惠”的签名购买参数（jwsRepresentation）。应用下单时要和优惠标识一起传给华为，否则按原价扣款。
+ * 有效期只给十分钟，避免活动结束后还能拿旧签名下单。
+ */
+export async function signHuaweiOffer(productId: string, offerId: string): Promise<string> {
+  return signIapJwt({ data: JSON.stringify({
+    productItem: { applicationId: config.huaweiAppId, productId },
+    offerInfo: { offerId, nonce: randomUUID() }
+  }) }, 600);
+}
+
+async function signIapJwt(claims: Record<string, string>, seconds: number): Promise<string> {
   privateKeyPromise ||= readSecretFile(config.iapPrivateKeyPath)
     .then((privateKeyPem) => importPKCS8(privateKeyPem, 'ES256'));
   const privateKey = await privateKeyPromise;
   const now = Math.floor(Date.now() / 1000);
-  const digest = createHash('sha256').update(body, 'utf8').digest('hex');
   return new SignJWT({
     iss: config.iapIssuerId,
     aud: 'iap-v1',
     iat: now,
-    exp: now + 3600,
+    exp: now + seconds,
     aid: config.huaweiAppId,
-    digest
+    ...claims
   })
     .setProtectedHeader({ alg: 'ES256', typ: 'JWT', kid: config.iapKeyId })
     .sign(privateKey);

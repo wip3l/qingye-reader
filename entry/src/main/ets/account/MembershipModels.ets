@@ -114,6 +114,8 @@ export class HuaweiMemberConfig {
   products: HuaweiMemberProduct[] = [];
   /** 下单时传给华为的账号标识（账号 ID 的哈希），订阅续费靠它归到这个账号。 */
   developerPayload: string = '';
+  /** 服务端能给促销优惠签名；旧服务端不返回，此时不显示也不使用促销价，照旧按原价付款。 */
+  offersSupported?: boolean = false;
 }
 
 /**

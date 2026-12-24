@@ -3,6 +3,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { iap } from '@kit.IAPKit';
 import { AccountCommerceApi } from './AccountCommerceApi';
 import { AccountSessionStore } from './AccountSessionStore';
+import { HuaweiMemberOffer, HuaweiMemberPrice } from './HuaweiMemberPrice';
 import { HuaweiMemberConfig, HuaweiMemberDelivery, HuaweiMemberProduct } from './MembershipModels';
 
 class PurchaseQuery {
@@ -24,7 +25,7 @@ class PurchaseQuery {
 export class HuaweiMembershipService {
   private static config: HuaweiMemberConfig | null = null;
   private static configUserId: string = '';
-  private static prices: Map<string, string> = new Map<string, string>();
+  private static prices: Map<string, HuaweiMemberPrice> = new Map<string, HuaweiMemberPrice>();
 
   static async memberConfig(): Promise<HuaweiMemberConfig> {
     const userId = AccountSessionStore.account().userId;
@@ -45,53 +46,79 @@ export class HuaweiMembershipService {
       HuaweiMembershipService.configUserId === AccountSessionStore.account().userId;
   }
 
-  /** 上次查到的华为本地价格，按会员档位。 */
-  static cachedPrice(sku: string): string {
-    return HuaweiMembershipService.prices.get(sku) || '';
+  /** 上次查到的华为价格，按会员档位；没查到过时是空价格。 */
+  static cachedPrice(sku: string): HuaweiMemberPrice {
+    return HuaweiMembershipService.prices.get(sku) || new HuaweiMemberPrice();
   }
 
   static product(config: HuaweiMemberConfig, sku: string): HuaweiMemberProduct | undefined {
     return config.products.find((item: HuaweiMemberProduct) => item.sku === sku);
   }
 
-  /** 华为商店给出的本地价格（如“¥6.00”），按会员档位；查不到的档位不在表里，界面用原价点数 ÷ 10 兜底。 */
-  static async localPrices(context: common.UIAbilityContext): Promise<Map<string, string>> {
-    const prices = new Map<string, string>();
+  /**
+   * 向华为查价格与进行中的促销优惠，结果从 cachedPrice 取；查不到的档位保留上次的结果，从没查到过的由界面用
+   * 原价点数 ÷ 10 兜底。传 sku 时只查那一档。
+   */
+  static async loadPrices(context: common.UIAbilityContext, sku: string = ''): Promise<void> {
     const config = await HuaweiMembershipService.memberConfig();
     const types: iap.ProductType[] = [iap.ProductType.AUTORENEWABLE, iap.ProductType.NONCONSUMABLE];
     for (const type of types) {
-      const ids = config.products.filter((item: HuaweiMemberProduct) => item.productType === type)
+      const ids = config.products.filter((item: HuaweiMemberProduct) => item.productType === type &&
+        (!sku || item.sku === sku))
         .map((item: HuaweiMemberProduct): string => item.productId);
       if (ids.length === 0) continue;
       try {
         const remote = await iap.queryProducts(context, { productType: type, productIds: ids });
         for (const item of remote) {
           const product = config.products.find((candidate: HuaweiMemberProduct) => candidate.productId === item.id);
-          if (product && item.localPrice) prices.set(product.sku, item.localPrice);
+          if (!product || !item.localPrice) continue;
+          const price = new HuaweiMemberPrice();
+          price.localPrice = item.localPrice;
+          // 非自动续期商品的促销优惠：接口里的 localPrice 仍是原价，促销价只在 promotionalOffers 里。
+          if (config.offersSupported && type === iap.ProductType.NONCONSUMABLE) {
+            for (const offer of item.promotionalOffers || []) {
+              price.addOffer(offer.offerId, offer.localPrice, offer.microPrice, item.currency);
+            }
+          }
+          console.info(`华为会员价格 ${product.sku}: ${price.localPrice}，促销优惠 ` +
+            `${price.offers.map((offer: HuaweiMemberOffer): string => `${offer.offerId}=${offer.localPrice}`).join('、') || '无'}`);
+          HuaweiMembershipService.prices.set(product.sku, price);
         }
       } catch (e) {
         console.warn('查询华为会员商品失败:', e);
       }
     }
-    if (prices.size > 0) HuaweiMembershipService.prices = prices;
-    return prices;
   }
 
-  /** 拉起华为支付并处理结果。用户取消或支付失败时抛出华为的 BusinessError。 */
-  static async purchase(context: common.UIAbilityContext, sku: string): Promise<HuaweiMemberDelivery[]> {
+  /**
+   * 拉起华为支付并处理结果。offer 是页面上显示的促销优惠：必须带上它的标识和服务端签名，华为才按促销价收款；
+   * 签不了名时直接报错，不会悄悄改按原价收。用户取消或支付失败时抛出华为的 BusinessError。
+   */
+  static async purchase(context: common.UIAbilityContext, sku: string,
+    offer: HuaweiMemberOffer | null = null): Promise<HuaweiMemberDelivery[]> {
     const config = await HuaweiMembershipService.memberConfig();
     const product = HuaweiMembershipService.product(config, sku);
     if (!product || !product.salesEnabled) throw new Error('该会员暂不支持华为支付，可用充值点开通');
+    const parameter: iap.PurchaseParameter = {
+      productId: product.productId,
+      productType: product.productType as iap.ProductType,
+      developerPayload: config.developerPayload
+    };
+    if (offer) {
+      parameter.promotionalOfferId = offer.offerId;
+      parameter.jwsRepresentation = await AccountCommerceApi.signHuaweiOffer(sku, offer.offerId, offer.points,
+        AccountSessionStore.token());
+    }
     let purchaseData = '';
     try {
-      const result = await iap.createPurchase(context, {
-        productId: product.productId,
-        productType: product.productType as iap.ProductType,
-        developerPayload: config.developerPayload
-      });
+      const result = await iap.createPurchase(context, parameter);
       purchaseData = result.purchaseData;
     } catch (e) {
       const error = e as BusinessError;
+      if (error.code === iap.IAPErrorCode.INVALID_PROMOTIONAL_OFFER) {
+        console.warn('华为拒绝了促销优惠:', error.message);
+        throw new Error('活动价已变化，请刷新后再试');
+      }
       if (error.code !== iap.IAPErrorCode.PRODUCT_OWNED && error.code !== iap.IAPErrorCode.SYSTEM_ERROR) throw e as Error;
       // 已付款但上次没处理完（掉单）时华为会报“已拥有”：先补报，补上了就算这次成功。
       const recovered = await HuaweiMembershipService.recover(context);
@@ -171,5 +198,6 @@ export class HuaweiMembershipService {
   static clearCache(): void {
     HuaweiMembershipService.config = null;
     HuaweiMembershipService.configUserId = '';
+    HuaweiMembershipService.prices.clear();
   }
 }

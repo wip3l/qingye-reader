@@ -29,6 +29,7 @@ import {
   MembershipSnapshot
 } from '../account/MembershipModels';
 import { HuaweiMembershipService } from '../account/HuaweiMembershipService';
+import { HuaweiMemberOffer, HuaweiMemberPrice } from '../account/HuaweiMemberPrice';
 import { CloudSyncSummary } from '../account/CloudSyncModels';
 import { HuaweiAccountService } from '../account/HuaweiAccountService';
 import { CloudAutoSync } from '../account/CloudAutoSync';
@@ -105,8 +106,8 @@ struct AccountCenterPage {
   @State huaweiSubscription: HuaweiSubscriptionInfo | null = null;
   /** 服务端支持华为直购会员（拿到了商品配置）时为 true；旧服务端只显示点数开通。 */
   @State huaweiPayReady: boolean = false;
-  /** 华为商店的本地价格，按 MembershipIcons.SKUS 的顺序；空串时用原价点数 ÷ 10。 */
-  @State huaweiPrices: string[] = ['', '', '', ''];
+  /** 华为商店的价格与促销优惠，按 MembershipIcons.SKUS 的顺序；没查到时用原价点数 ÷ 10。 */
+  @State huaweiPrices: HuaweiMemberPrice[] = [];
   @State selectedSku: string = 'ANNUAL';
   @State memberBusy: boolean = false;
   @State agreed: boolean = false;
@@ -173,7 +174,7 @@ struct AccountCenterPage {
     this.applyAccountMembership();
     if (this.huaweiServicesAvailable() && HuaweiMembershipService.cachedReady()) {
       this.huaweiPayReady = true;
-      this.huaweiPrices = MembershipIcons.SKUS.map((sku: string): string => HuaweiMembershipService.cachedPrice(sku));
+      this.applyHuaweiPrices();
     }
     this.shownLoggedIn = AccountSessionStore.isLoggedIn();
     this.initialize();
@@ -351,8 +352,8 @@ struct AccountCenterPage {
       console.warn('加载华为会员商品失败:', e);
       return;
     }
-    const prices = await HuaweiMembershipService.localPrices(this.context);
-    this.huaweiPrices = MembershipIcons.SKUS.map((sku: string): string => prices.get(sku) || '');
+    await HuaweiMembershipService.loadPrices(this.context);
+    this.applyHuaweiPrices();
     const recovered = await HuaweiMembershipService.recover(this.context);
     this.applyAccountMembership();
     const fresh = recovered.filter((item: HuaweiMemberDelivery) => item.status === 'OPENED' || item.status === 'CREDITED');
@@ -362,6 +363,11 @@ struct AccountCenterPage {
       this.ordersExpanded = false;
       this.ensureSelectableSku();
     }
+  }
+
+  applyHuaweiPrices(): void {
+    this.huaweiPrices = MembershipIcons.SKUS.map((sku: string): HuaweiMemberPrice =>
+      HuaweiMembershipService.cachedPrice(sku));
   }
 
   /** 华为账号登录、应用内充值依赖华为账号服务和应用内支付，安卓上没有：只走用户名登录，不开放充值。 */
@@ -1131,11 +1137,19 @@ struct AccountCenterPage {
     return `每${product.sku === 'MONTHLY' ? '月' : '年'}自动续费 ${this.yuanPrice(product)}，可随时取消`;
   }
 
-  /** 华为商店价格，如“¥48”；查不到时按原价点数 ÷ 10（1 元 = 10 点）。 */
+  /** 华为支付时实际付的价格，如“¥48”；有可用的促销优惠时是促销价。 */
   yuanPrice(product: MembershipProduct): string {
-    const remote = this.huaweiPrices[MembershipIcons.SKUS.indexOf(product.sku)] || '';
-    const text = remote || `¥${product.points / 10}`;
-    return text.replace(/\.00$/, '').replace(/(\.\d)0$/, '$1');
+    return this.huaweiOffer(product)?.displayPrice() || this.yuanListPrice(product);
+  }
+
+  /** 华为商店原价；查不到时按原价点数 ÷ 10（1 元 = 10 点）。 */
+  yuanListPrice(product: MembershipProduct): string {
+    return this.huaweiPrices[MembershipIcons.SKUS.indexOf(product.sku)]?.displayPrice() || `¥${product.points / 10}`;
+  }
+
+  /** 华为支付这一档时用的促销优惠；没有合适的返回 null，按原价付款。 */
+  huaweiOffer(product: MembershipProduct): HuaweiMemberOffer | null {
+    return this.huaweiPrices[MembershipIcons.SKUS.indexOf(product.sku)]?.bestOffer(this.priceOf(product)) || null;
   }
 
   yuanSuffix(product: MembershipProduct): string {
@@ -1251,8 +1265,8 @@ struct AccountCenterPage {
   purchaseTerms(): string {
     const payment = this.huaweiServicesAvailable() ?
       '1. 会员可用华为支付或充值点开通，赠送点不可抵扣。华为支付的连续包月、连续包年为自动续期订阅，每期到期前自动扣费，' +
-        '可随时在华为订阅管理中取消，取消后当期仍有效；终身会员为一次性购买。华为支付按商品原价付款，升级抵扣、活动价或' +
-        '优惠券让实付少于原价时，差额存入充值点。充值点开通不自动续费，确认前会显示服务端报价和实际扣点。\n' :
+        '可随时在华为订阅管理中取消，取消后当期仍有效；终身会员为一次性购买。华为支付按页面显示的价格付款，升级抵扣或' +
+        '优惠券让应付少于这个价格时，差额存入充值点。充值点开通不自动续费，确认前会显示服务端报价和实际扣点。\n' :
       '1. 会员使用充值点开通，赠送点不可抵扣，不自动续费；确认前会显示服务端报价和实际扣点。\n';
     return payment +
       '2. 月度、年度会员可叠加续费，有效期顺延；终身会员不重复购买，可补差价升级为终身超级会员。定期会员升级终身时，按尚未使用的时长折算抵扣，抵扣不退回、不提现。\n' +
@@ -1492,7 +1506,22 @@ struct AccountCenterPage {
     return '重试';
   }
 
-  /** 华为支付开通。实付比华为价少（升级抵扣、活动价、自动用券）时先说明差额会存入充值点，并给出改用充值点的选项。 */
+  /**
+   * 付款前重新核对终身档位的价格：活动可能在页面开着时开始或结束。页面显示的价格变了返回 false，让用户看过新价格再付。
+   */
+  async huaweiPriceUnchanged(product: MembershipProduct, quote: MembershipQuote): Promise<boolean> {
+    if (product.months !== null) return true;
+    const shown = this.yuanPrice(product);
+    await HuaweiMembershipService.loadPrices(this.context, product.sku);
+    this.applyHuaweiPrices();
+    if (quote.listPoints !== this.priceOf(product)) {
+      this.memberProducts = (await AccountCommerceApi.fetchMembershipCatalog(AccountSessionStore.token())).products || [];
+    }
+    const latest = this.memberProducts.find((item: MembershipProduct) => item.sku === product.sku);
+    return !!latest && this.yuanPrice(latest) === shown;
+  }
+
+  /** 华为支付开通。应付比华为价少（升级抵扣、自动用券、没有促销优惠可用的活动价）时先说明差额会存入充值点，并给出改用充值点的选项。 */
   async buyWithHuawei(): Promise<void> {
     if (!this.accountLoggedIn) {
       this.login();
@@ -1505,11 +1534,16 @@ struct AccountCenterPage {
     try {
       const purchaseUserId = AccountSessionStore.account().userId;
       const quote = await AccountCommerceApi.quoteMembership(product.sku, AccountSessionStore.token());
-      const decision = await this.confirmHuaweiPurchase(product, quote);
+      if (!await this.huaweiPriceUnchanged(product, quote)) {
+        HdsFeedback.showToast('价格已更新，请确认后再付款');
+        return;
+      }
+      const offer = this.huaweiOffer(product);
+      const decision = await this.confirmHuaweiPurchase(product, quote, offer);
       switchToPoints = decision === 'POINTS';
       if (decision === 'HUAWEI') {
         if (AccountSessionStore.account().userId !== purchaseUserId) throw new Error('登录账号已变化，请重新选择');
-        const results = await HuaweiMembershipService.purchase(this.context, product.sku);
+        const results = await HuaweiMembershipService.purchase(this.context, product.sku, offer);
         this.applyAccountMembership();
         HdsFeedback.showToast(this.huaweiResultMessage(results));
         if (results.some((item: HuaweiMemberDelivery) => item.status === 'OPENED')) {
@@ -1533,16 +1567,22 @@ struct AccountCenterPage {
   }
 
   /** 返回 HUAWEI 继续华为支付、POINTS 改用充值点、空串取消。没有差额也不涉及订阅时不弹窗。 */
-  async confirmHuaweiPurchase(product: MembershipProduct, quote: MembershipQuote): Promise<string> {
+  async confirmHuaweiPurchase(product: MembershipProduct, quote: MembershipQuote,
+    offer: HuaweiMemberOffer | null): Promise<string> {
     const yuan = this.yuanPrice(product);
-    const leftover = Math.max(0, product.points - quote.payablePoints);
+    // 华为这笔付款折成的充值点。
+    const paidPoints = offer ? offer.points : product.points;
+    const leftover = Math.max(0, paidPoints - quote.payablePoints);
     const subscription = this.huaweiSubscription;
     const cancelHint = product.months === null && subscription !== null && subscription.autoRenew ?
       '开通后请到华为订阅管理取消定期会员的自动续费，之后再扣的费用只会存为充值点。' : '';
     if (leftover <= 0 && !cancelHint) return 'HUAWEI';
-    const lines: string[] = [`${this.huaweiPlanName(product)}  ${yuan}`];
-    if (quote.creditPoints > 0) lines.push(`当前会员剩余时长折算 ${quote.creditPoints} 点`);
-    if (quote.listPoints < product.points) lines.push(`活动价少付 ${product.points - quote.listPoints} 点`);
+    const label = offer ? product.promotion?.label || '活动价' : '';
+    const lines: string[] = [`${this.huaweiPlanName(product)}  ${yuan}${label ? `（${label}）` : ''}`];
+    if (quote.creditPoints > 0) {
+      lines.push(`${this.membershipSku === 'LIFETIME' ? '已有会员抵扣' : '当前会员剩余时长折算'} ${quote.creditPoints} 点`);
+    }
+    if (quote.listPoints < paidPoints) lines.push(`活动价少付 ${paidPoints - quote.listPoints} 点`);
     if ((quote.couponPoints ?? 0) > 0) lines.push(`优惠券抵扣 ${quote.couponPoints} 点`);
     let message = lines.join('\n') + `\n华为支付 ${yuan}`;
     if (leftover > 0) {
@@ -2057,7 +2097,7 @@ struct AccountCenterPage {
         '仅限充值点，不自动续费。终身会员可补差价升级为终身超级会员。';
     }
     if (this.membershipSku === 'LIFETIME') {
-      return '升级为终身超级会员：华为支付按原价付款，已有终身会员的抵扣存入充值点；用充值点补差价更划算。';
+      return '升级为终身超级会员：华为支付付全款，已有终身会员的抵扣存入充值点；用充值点补差价更划算。';
     }
     const renew = '连续包月、连续包年用华为支付按期自动续费，可随时在华为订阅管理取消；用充值点开通只开一期，不自动续费。';
     return this.membership.active ? `${renew}升级终身按未使用时长折算抵扣。` : renew;
@@ -2091,15 +2131,28 @@ struct AccountCenterPage {
             }
           }
           .alignItems(VerticalAlign.Bottom)
-          // 点数价：活动期间显示活动价（比华为原价划算）。
-          Text(this.planDiscounted(product) ?
-            `${this.opensLater(product) ? '首发预告价' : '活动价'} ${this.planPriceOf(product)} 充值点` :
-            `或 ${product.points} 充值点`)
-            .fontSize(this.planDiscounted(product) ? AppFontSize.MICRO : AppFontSize.CAPTION)
-            .fontColor(this.planDiscounted(product) ? MembershipIcons.accent(product.sku, this.appDarkMode) :
-              this.subTextColor())
+          if (this.huaweiOffer(product)) {
+            // 华为价已是促销价：划掉原价，点数价同样是活动价。
+            Text() {
+              Span(this.yuanListPrice(product))
+                .decoration({ type: TextDecorationType.LineThrough, color: this.subTextColor() })
+              Span(`  或 ${this.planPriceOf(product)} 点`)
+            }
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
             .height(18)
             .maxLines(1)
+          } else {
+            // 点数价：活动期间显示活动价（比华为原价划算）。
+            Text(this.planDiscounted(product) ?
+              `${this.opensLater(product) ? '首发预告价' : '活动价'} ${this.planPriceOf(product)} 充值点` :
+              `或 ${product.points} 充值点`)
+              .fontSize(this.planDiscounted(product) ? AppFontSize.MICRO : AppFontSize.CAPTION)
+              .fontColor(this.planDiscounted(product) ? MembershipIcons.accent(product.sku, this.appDarkMode) :
+                this.subTextColor())
+              .height(18)
+              .maxLines(1)
+          }
         } else {
           Row({ space: AppSpacing.XXS }) {
             Text(`${this.planPriceOf(product)}`)
@@ -2156,7 +2209,8 @@ struct AccountCenterPage {
     })
     .opacity(product.salesEnabled && this.purchaseBlockReason(product) === '' ? 1 : 0.55)
     .accessibilityText(this.showsYuanPrice() ? `${this.huaweiPlanName(product)}，华为支付${this.yuanPrice(product)}` +
-      `${this.yuanSuffix(product)}，或${this.planPriceOf(product)}充值点，${this.planSubtitle(product)}` :
+      `${this.yuanSuffix(product)}，${this.huaweiOffer(product) ? `原价${this.yuanListPrice(product)}，` : ''}` +
+      `或${this.planPriceOf(product)}充值点，${this.planSubtitle(product)}` :
       `${product.name}，${this.planDiscounted(product) ?
       (this.opensLater(product) ? '首发预告价' : '活动价') : ''}${this.planPriceOf(product)} 点，` +
       `${this.planDiscounted(product) ? '原价' + product.points + '点，' : ''}${this.planSubtitle(product)}`)

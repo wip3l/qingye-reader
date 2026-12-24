@@ -105,7 +105,7 @@ try {
   step = 'run all migrations';
   for (const file of (await readdir(resolve(root, 'migrations'))).filter(n => /^\d{3}_.+\.sql$/.test(n)).sort()) await run(file);
   await run('038_huawei_membership.sql');
-  pass('migrations 001-038 apply and 038 reruns');
+  pass('all migrations apply and 038 reruns');
 
   step = 'grants for the service role';
   await admin.query(`CREATE ROLE "${role}" NOLOGIN`);
@@ -180,6 +180,22 @@ try {
   }
   await promotionsOff();
 
+  step = 'promotional offer paid at the promotion price';
+  await pool.query('DELETE FROM membership_promotions WHERE id LIKE $1', ['check-%']);
+  await pool.query(`INSERT INTO membership_promotions(id, sku, price_points, label, starts_at, ends_at) VALUES
+    ('check-half', 'LIFETIME', 645, 'half', now() - interval '3 days', now() - interval '2 hours'),
+    ('check-sixty', 'LIFETIME', 774, 'sixty', now() - interval '2 hours', now() + interval '1 day')`);
+  const HOUR = 60 * 60 * 1000;
+  for (const [price, paidAt, expected] of [[7740, 0, 'OPENED'], [6450, 3 * HOUR, 'OPENED'], [6450, HOUR, 'CREDITED']]) {
+    const buyer = await user();
+    const result = await transaction(c => huawei.deliverMembershipOrder(c, buyer, { ...lifetime(buyer, undefined, price),
+      offerTypeCode: '1', offerId: 'check', purchaseTime: Date.now() - paidAt }, context()));
+    assert.equal(result.status, expected, `${price} paid ${paidAt / HOUR} h ago`);
+    assert.equal(await paid(buyer), expected === 'OPENED' ? 0 : price / 10);
+  }
+  await promotionsOff();
+  pass('an order opens at the promotion price of its payment time, also when it arrives after the promotion ended');
+
   step = 'subscription, renewal and refund';
   const s = await user();
   const generation = randomUUID();
@@ -232,7 +248,13 @@ try {
   console.error('FAIL', step, error);
   process.exitCode = 1;
 } finally {
-  await pool?.end().catch(() => {});
+  if (pool) {
+    // end() resolves before the sockets close; dropping the database then would cut them off and count as a failure.
+    let open = pool.totalCount;
+    const closed = new Promise(done => { if (!open) done(); pool.on('remove', () => { if (--open <= 0) done(); }); });
+    await pool.end().catch(() => {});
+    await Promise.race([closed, new Promise(done => setTimeout(done, 5000))]);
+  }
   if (created) await admin.query(`DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`).catch(e => {
     console.error('Could not drop', database, e.message); process.exitCode = 1; });
   if (roleCreated) await admin.query(`DROP ROLE IF EXISTS "${role}"`).catch(e => {

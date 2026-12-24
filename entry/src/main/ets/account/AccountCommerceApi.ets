@@ -35,6 +35,10 @@ import {
   CloudSyncSummary
 } from './CloudSyncModels';
 
+class HuaweiOfferSignature {
+  jwsRepresentation: string = '';
+}
+
 class ApiErrorBody {
   code: string = '';
   message: string = '';
@@ -101,6 +105,14 @@ export class AccountCommerceApi {
   /** 华为直购会员的商品与下单用的 developerPayload。 */
   static async fetchHuaweiMemberConfig(token: string): Promise<HuaweiMemberConfig> {
     return JSON.parse(await AccountCommerceApi.request('/v1/membership/huawei/config', 'GET', '', token)) as HuaweiMemberConfig;
+  }
+
+  /** 促销优惠的签名购买参数。pricePoints 是促销价折成的点数，低于服务端当前活动价时会被拒绝。 */
+  static async signHuaweiOffer(sku: string, offerId: string, pricePoints: number, token: string): Promise<string> {
+    const response = JSON.parse(await AccountCommerceApi.request('/v1/membership/huawei/offer', 'POST',
+      JSON.stringify({ sku: sku, offerId: offerId, pricePoints: pricePoints }), token)) as HuaweiOfferSignature;
+    if (!response.jwsRepresentation) throw new Error('活动价暂时无法使用，请稍后再试');
+    return response.jwsRepresentation;
   }
 
   /** 上报华为会员订单（purchaseData 原样转交），服务端验单后记充值点并开通会员。 */

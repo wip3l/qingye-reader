@@ -3,15 +3,17 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { PurchaseOrderPayload, SubGroupStatusPayload, SubscriptionStatusPayload } from './iap.js';
 import { MembershipError, MembershipSku, membershipProduct } from './membershipPolicy.js';
 import type { MembershipSalesPilot } from './membershipSales.js';
-import { MembershipDb, purchaseMembership, quoteMembership } from './membershipService.js';
+import { MembershipDb, membershipPrice, paidOrderPrice, purchaseMembership, quoteMembership } from './membershipService.js';
 import { creditPaidPoints, reversePaidCredit } from './pointCredit.js';
 
 /**
  * 华为应用内直购会员。月度、年度是自动续期订阅，终身、终身超级是非消耗型商品。
  *
  * 每笔华为订单按实付记入充值点（1 元 = 10 点），再在同一事务里走与点数开通完全相同的报价和购买；
- * 升级抵扣、活动价、自动用券让实付点数变少时，差额留在充值点。开通不了（已有终身会员时的续费、欠款未补齐等）
- * 时整笔点数留在充值点，钱不会丢。退款按充值退款的规则冲正：扣回充值点，扣不回的记欠款，欠款期间会员权益暂停。
+ * 活动价按付款那一刻算，到账晚了不受影响；升级抵扣、自动用券让实付点数变少时，差额留在充值点。
+ * 华为后台给终身商品设的“促销优惠”要应用下单时带优惠标识和这里的签名才生效，否则华为按原价收款。
+ * 开通不了（已有终身会员时的续费、欠款未补齐等）时整笔点数留在充值点，钱不会丢。
+ * 退款按充值退款的规则冲正：扣回充值点，扣不回的记欠款，欠款期间会员权益暂停。
  */
 export interface HuaweiMembershipProduct {
   productId: string;
@@ -47,6 +49,8 @@ export interface HuaweiMembershipGateway {
   queryOrder(purchaseOrderId: string, purchaseToken: string): Promise<PurchaseOrderPayload>;
   querySubscription(purchaseOrderId: string, purchaseToken: string): Promise<SubGroupStatusPayload>;
   confirmSubscriptionShipped(purchaseOrderId: string, purchaseToken: string): Promise<void>;
+  /** 促销优惠的签名购买参数，应用下单时和优惠标识一起传给华为。 */
+  signOffer(productId: string, offerId: string): Promise<string>;
 }
 
 export interface VerifiedMembershipPurchase {
@@ -120,13 +124,16 @@ function revocationReason(order: PurchaseOrderPayload): string {
   return String(order.purchaseOrderRevocationReasonCode ?? '').trim();
 }
 
-/** 这笔订单记多少充值点：人民币按实付（分）÷ 10；其他币种按商品原价，带优惠的不认。0 表示不是付费订单。 */
-export function membershipOrderPoints(order: PurchaseOrderPayload, sku: MembershipSku): number {
+/**
+ * 这笔订单记多少充值点：人民币按实付（分）÷ 10；其他币种按商品原价，带优惠的按 offerPoints（付款时的活动价，
+ * 没有活动价时不认）。0 表示不是付费订单。
+ */
+export function membershipOrderPoints(order: PurchaseOrderPayload, sku: MembershipSku, offerPoints = 0): number {
   if (revocationReason(order) || String(order.durationTypeCode ?? '0').trim() === '1') return 0;
   const price = Number(order.price);
   if (!Number.isSafeInteger(price) || price <= 0) return 0;
   if (String(order.currency ?? 'CNY').trim().toUpperCase() === 'CNY') return Math.floor(price / 10);
-  return order.offerTypeCode ? 0 : membershipProduct(sku).points;
+  return order.offerTypeCode ? offerPoints : membershipProduct(sku).points;
 }
 
 export type MembershipDeliveryStatus =
@@ -209,7 +216,8 @@ export async function deliverMembershipOrder(db: MembershipDb, userId: string, o
       UNION ALL SELECT user_id FROM iap_membership_orders WHERE subscription_generation_id = $1 LIMIT 1`, [generationId]);
     if (owner.rows[0] && owner.rows[0].user_id !== userId) return { ...result, status: 'OTHER_ACCOUNT' };
   }
-  const points = membershipOrderPoints(order, product.sku);
+  const price = await paidOrderPrice(db, product.sku, Number(order.purchaseTime), context.now);
+  const points = membershipOrderPoints(order, product.sku, price.promotionId ? price.pricePoints : 0);
   if (points <= 0) return result;
 
   const credit = await creditPaidPoints(db as Parameters<typeof creditPaidPoints>[0], userId, points,
@@ -236,7 +244,7 @@ export async function deliverMembershipOrder(db: MembershipDb, userId: string, o
     // 开通失败只回滚开通这一步，已付款的点数照常入账。
     await db.query('SAVEPOINT huawei_membership_purchase');
     try {
-      const quote = await quoteMembership(db, userId, product.sku, context.now, context.pilot);
+      const quote = await quoteMembership(db, userId, product.sku, context.now, context.pilot, price);
       const requestId = `huawei:${createHash('sha256').update(orderId).digest('hex').slice(0, 48)}`;
       const purchase = await purchaseMembership(db, userId, quote.quoteId, requestId, context.now, context.pilot);
       membershipOrderId = purchase.orderId;
@@ -448,9 +456,28 @@ export function registerHuaweiMembershipRoutes(app: FastifyInstance, deps: Huawe
         ...product, listPoints: membershipProduct(product.sku).points,
         salesEnabled: product.sku !== 'SUPER_LIFETIME' || deps.superEnabled
       })),
-      developerPayload: memberDeveloperPayload(deps.userId(request))
+      developerPayload: memberDeveloperPayload(deps.userId(request)),
+      // 应用看到它才显示并使用华为后台的促销价；没有签名接口的旧服务端不返回。
+      offersSupported: true
     };
   });
+  // 给促销优惠签名。pricePoints 是应用从华为查到的促销价折成的点数：低于当前活动价时付了款也开不出会员，不签。
+  app.post<{ Body: { sku?: string; offerId?: string; pricePoints?: number } }>('/v1/membership/huawei/offer',
+    { preHandler: deps.authenticate }, async request => {
+      requireEnabled();
+      await deps.limit(deps.userId(request));
+      const { sku, offerId, pricePoints } = request.body ?? {};
+      const product = HUAWEI_MEMBERSHIP_PRODUCTS.find(item => item.sku === sku && item.productType === 1);
+      if (!product || typeof offerId !== 'string' || !/^[\x21-\x7e]{1,64}$/.test(offerId) ||
+          !Number.isSafeInteger(pricePoints)) {
+        throw new MembershipError(400, 'INVALID_MEMBERSHIP_REQUEST', '优惠信息无效');
+      }
+      const price = await deps.transaction(db => membershipPrice(db, product.sku, Date.now()));
+      if (Number(pricePoints) < price.pricePoints) {
+        throw new MembershipError(409, 'MEMBERSHIP_OFFER_CHANGED', '活动价已变化，请刷新后再试');
+      }
+      return { jwsRepresentation: await deps.gateway.signOffer(product.productId, offerId) };
+    });
   app.post<{ Body: { purchaseData?: string } }>('/v1/membership/huawei/deliver',
     { preHandler: deps.authenticate, bodyLimit: 128 * 1024 }, async request => {
       requireEnabled();

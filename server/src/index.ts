@@ -17,7 +17,7 @@ import {
 import { exchangeHuaweiAuthorizationCode } from './huaweiAccount.js';
 import {
   confirmHuaweiSubscriptionShipped, pointsForProduct, purchaseState, queryHuaweiPurchaseOrder,
-  queryHuaweiSubscriptionStatus, verifyHuaweiJws, verifyPurchaseData
+  queryHuaweiSubscriptionStatus, signHuaweiOffer, verifyHuaweiJws, verifyPurchaseData
 } from './iap.js';
 import {
   HuaweiMembershipGateway, huaweiSubscriptionSnapshot, reconcileHuaweiMemberships, registerHuaweiMembershipRoutes
@@ -245,7 +245,8 @@ const huaweiMembershipGateway: HuaweiMembershipGateway = {
   verifyJws: <T>(jws: string) => verifyHuaweiJws<T>(jws),
   queryOrder: queryHuaweiPurchaseOrder,
   querySubscription: queryHuaweiSubscriptionStatus,
-  confirmSubscriptionShipped: confirmHuaweiSubscriptionShipped
+  confirmSubscriptionShipped: confirmHuaweiSubscriptionShipped,
+  signOffer: signHuaweiOffer
 };
 const huaweiMembershipDeps = {
   gateway: huaweiMembershipGateway,

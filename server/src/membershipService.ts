@@ -137,6 +137,22 @@ export async function membershipPrice(db: MembershipDb, sku: MembershipSku, now 
   return (await activePrices(db, now)).get(sku) ?? basePrice(sku);
 }
 
+/**
+ * The price for an order already paid through Huawei. Delivery can come long after the payment (a lost callback, a
+ * promotion that ended meanwhile), so the lowest of the prices at payment, shortly before it and now applies: the
+ * checkout may have been opened with a promotion that ended while the user was paying.
+ */
+export async function paidOrderPrice(db: MembershipDb, sku: MembershipSku, paidAt: number,
+  now = Date.now()): Promise<MembershipPrice> {
+  let best = await membershipPrice(db, sku, now);
+  if (!Number.isFinite(paidAt) || paidAt <= 0 || paidAt > now) return best;
+  for (const at of [paidAt, paidAt - 15 * 60 * 1000]) {
+    const price = await membershipPrice(db, sku, at);
+    if (price.pricePoints < best.pricePoints) best = price;
+  }
+  return best;
+}
+
 /** The running or next promotion per SKU, so the store can announce a launch price before it starts. */
 async function nextPromotions(db: MembershipDb, now: number) {
   const result = await db.query<{ sku: MembershipSku; price_points: string; label: string; starts_at: Date; ends_at: Date }>(
@@ -200,14 +216,15 @@ export async function membershipSnapshot(db: MembershipDb, userId: string, now =
 }
 
 /** Call inside a transaction; quote fixes proration for 15 minutes. */
+/** paidPrice: the price of an order that is already paid (see paidOrderPrice); it does not expire with its promotion. */
 export async function quoteMembership(db: MembershipDb, userId: string, sku: MembershipSku,
-  now = Date.now(), pilot?: MembershipSalesPilot) {
+  now = Date.now(), pilot?: MembershipSalesPilot, paidPrice?: MembershipPrice) {
   membershipProduct(sku);
   await lockAccount(db, userId);
   await assertNoDebt(db, userId);
   await assertOnSale(db, sku, userId, now, pilot);
   const state = await readMembership(db, userId);
-  const price = await membershipPrice(db, sku, now);
+  const price = paidPrice ?? await membershipPrice(db, sku, now);
   const terms = state ? await db.query<{ term_starts_at: Date; term_ends_at: Date; points_spent: string }>(
     `SELECT term_starts_at, term_ends_at, points_spent FROM membership_orders
      WHERE period_id = $1 AND term_ends_at > $2`, [state.periodId, new Date(now)]) : null;
@@ -223,7 +240,7 @@ export async function quoteMembership(db: MembershipDb, userId: string, sku: Mem
   // Do not let a renewal quote cross the old membership's expiry, nor a promotion price or coupon outlive it.
   const expiresAt = Math.min(now + 15 * 60 * 1000,
     membershipActive(state, now) ? state!.expiresAt ?? Infinity : Infinity,
-    price.promotionEndsAt ?? Infinity, coupon?.expiresAt ?? Infinity);
+    (paidPrice ? null : price.promotionEndsAt) ?? Infinity, coupon?.expiresAt ?? Infinity);
   await db.query(`INSERT INTO membership_quotes(id, user_id, policy_version, plan, expires_at)
     VALUES ($1,$2,$3,$4::jsonb,$5)`, [quoteId, userId, MEMBERSHIP_POLICY_VERSION, JSON.stringify(plan), new Date(expiresAt)]);
   return { quoteId, expiresAt, ...plan };

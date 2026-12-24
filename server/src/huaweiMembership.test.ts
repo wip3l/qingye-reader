@@ -3,10 +3,12 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
+import Fastify from 'fastify';
 import type { PurchaseOrderPayload, SubGroupStatusPayload } from './iap.js';
 import {
   HuaweiMembershipGateway, deliverMembershipOrder, huaweiSubscriptionSnapshot, memberDeveloperPayload,
-  membershipOrderPoints, reconcileHuaweiMemberships, syncSubscription, verifyMembershipPurchaseData
+  membershipOrderPoints, reconcileHuaweiMemberships, registerHuaweiMembershipRoutes, syncSubscription,
+  verifyMembershipPurchaseData
 } from './huaweiMembership.js';
 import { MembershipDb, purchaseMembership, quoteMembership, readMembership } from './membershipService.js';
 import { MembershipError, membershipAnniversary } from './membershipPolicy.js';
@@ -56,7 +58,8 @@ test('Huawei membership purchases (embedded PostgreSQL)', async t => {
       if (!status) throw new Error('subscription not found');
       return status;
     },
-    confirmSubscriptionShipped: async (id) => { shipped.push(id); }
+    confirmSubscriptionShipped: async (id) => { shipped.push(id); },
+    signOffer: async (productId, offerId) => `signed:${productId}:${offerId}`
   };
   const deps = { gateway, transaction, superEnabled: true };
 
@@ -111,6 +114,7 @@ test('Huawei membership purchases (embedded PostgreSQL)', async t => {
     assert.equal(membershipOrderPoints({ price: 600, purchaseOrderRevocationReasonCode: '1' }, 'MONTHLY'), 0);
     assert.equal(membershipOrderPoints({ price: 299, currency: 'USD' }, 'MONTHLY'), 60);
     assert.equal(membershipOrderPoints({ price: 99, currency: 'USD', offerTypeCode: '1' }, 'MONTHLY'), 0);
+    assert.equal(membershipOrderPoints({ price: 910, currency: 'USD', offerTypeCode: '1' }, 'LIFETIME', 645), 645);
   });
 
   await t.test('a lifetime order opens the membership once and only for its own account', async () => {
@@ -228,6 +232,60 @@ test('Huawei membership purchases (embedded PostgreSQL)', async t => {
     const results = await syncSubscription(deps, other, status(generation, [first, renewal], Date.now() + 60 * DAY));
     assert.deepEqual(results.map(item => item.status), ['OTHER_ACCOUNT', 'OTHER_ACCOUNT']);
     assert.equal(await readMembership(query, other), null);
+  });
+
+  await t.test('a promotion price paid through Huawei opens the membership, however late the order arrives', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const now = Date.now();
+    const promotion = async (id: string, sku: string, points: number, from: number, to: number) => db.query(
+      `INSERT INTO membership_promotions(id, sku, price_points, label, starts_at, ends_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+      [id, sku, points, id, new Date(from), new Date(to)]);
+    const deliver = async (price: number, purchaseTime: number, extra: Partial<PurchaseOrderPayload> = {}) => {
+      const id = await user();
+      const result = await transaction(client => deliverMembershipOrder(client, id,
+        { ...lifetimeOrder(id, 'legado_member_lifetime1', price), purchaseTime, offerTypeCode: '1', offerId: 'half', ...extra },
+        { now, superEnabled: true }));
+      return [result.status, result.leftoverPoints, (await readMembership(query, id))?.sku ?? null];
+    };
+    // 五折两小时前结束，接着是六折。
+    await promotion('half', 'LIFETIME', 645, now - 48 * HOUR, now - 2 * HOUR);
+    await promotion('sixty', 'LIFETIME', 774, now - 2 * HOUR, now + 48 * HOUR);
+    try {
+      assert.deepEqual(await deliver(7740, now), ['OPENED', 0, 'LIFETIME'], 'the running promotion');
+      assert.deepEqual(await deliver(6450, now - 3 * HOUR), ['OPENED', 0, 'LIFETIME'], 'paid before the price rose, reported after');
+      assert.deepEqual(await deliver(6450, now - 2 * HOUR + 60_000), ['OPENED', 0, 'LIFETIME'], 'checkout opened just before the end');
+      assert.deepEqual(await deliver(6450, now - HOUR), ['CREDITED', 645, null], 'an old price long after its end keeps the points');
+      assert.deepEqual(await deliver(12900, now, { offerTypeCode: undefined, offerId: undefined }), ['OPENED', 516, 'LIFETIME'],
+        'apps that cannot use offers pay the list price and keep the rest');
+      assert.deepEqual(await deliver(1090, now, { currency: 'USD' }), ['OPENED', 0, 'LIFETIME'], 'other currencies count as the promotion price');
+
+      const app = Fastify();
+      app.setErrorHandler((error, _request, reply) => {
+        const known = error as MembershipError;
+        void reply.code(known.statusCode ?? 500).send({ code: known.code });
+      });
+      registerHuaweiMembershipRoutes(app, { ...deps, enabled: true, userId: () => randomUUID(), limit: async () => {},
+        account: async () => null, authenticate: async (request, reply) => {
+          if (!request.headers.authorization) await reply.code(401).send({ code: 'UNAUTHORIZED' });
+        } });
+      const offer = async (payload: object, headers: Record<string, string> = { authorization: 'Bearer x' }) => {
+        const response = await app.inject({ method: 'POST', url: '/v1/membership/huawei/offer', payload, headers });
+        return [response.statusCode, response.json().jwsRepresentation ?? response.json().code];
+      };
+      const config = await app.inject({ url: '/v1/membership/huawei/config', headers: { authorization: 'Bearer x' } });
+      assert.equal(config.json().offersSupported, true);
+      const body = { sku: 'LIFETIME', offerId: 'newyear27', pricePoints: 774 };
+      assert.deepEqual(await offer(body, {}), [401, 'UNAUTHORIZED']);
+      assert.deepEqual(await offer(body), [200, 'signed:legado_member_lifetime1:newyear27']);
+      assert.deepEqual(await offer({ ...body, pricePoints: 645 }), [409, 'MEMBERSHIP_OFFER_CHANGED'], 'would be paid but not opened');
+      assert.deepEqual(await offer({ ...body, sku: 'SUPER_LIFETIME' }), [409, 'MEMBERSHIP_OFFER_CHANGED'], 'no promotion for this product');
+      for (const bad of [{ sku: 'MONTHLY' }, { offerId: '' }, { offerId: 'a b' }, { offerId: 'x'.repeat(65) }, { pricePoints: '774' }]) {
+        assert.deepEqual(await offer({ ...body, ...bad }), [400, 'INVALID_MEMBERSHIP_REQUEST'], JSON.stringify(bad));
+      }
+      await app.close();
+    } finally {
+      await db.exec(`UPDATE membership_promotions SET starts_at = now() - interval '9 days', ends_at = now() - interval '8 days'`);
+    }
   });
 
   await t.test('a refunded lifetime order is reversed by reconciliation', async () => {
