@@ -148,7 +148,10 @@ export struct NativeCommentPageView {
           .domStorageAccess(false)
           .databaseAccess(false)
           .geolocationAccess(false)
-          .onlineImageAccess(false)
+          // 关掉在线图片时 ArkWeb 会把所有 <img> 一直挂着，内嵌的 data: 图片也不例外，所以要开着。
+          // 能加载什么由 onInterceptRequest（只放行宿主文档和 data:image）和 blockNetwork(true) 把关。
+          .imageAccess(true)
+          .onlineImageAccess(true)
           .multiWindowAccess(false)
           .allowWindowOpenMethod(false)
           .onPermissionRequest((event: OnPermissionRequestEvent): void => event.request.deny())
