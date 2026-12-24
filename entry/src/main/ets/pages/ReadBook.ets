@@ -369,6 +369,12 @@ const READER_CURRENT_PAGINATION_AHEAD_PAGE_COUNT = 4;
 const TTS_LAST_SENTENCE_OFFSET = -2;
 /** 连点上一句/下一句时，这段时间内以上一次的目标为基准，不等朗读焦点追上来。 */
 const TTS_SENTENCE_NAV_HOLD_MS = 2000;
+/** 连续朗读取不到下一章正文时，隔这么久再试；都不行就停在本章末尾。 */
+const TTS_NEXT_CHAPTER_RETRY_DELAYS_MS: number[] = [2000, 5000, 10000];
+/** 等下一章正文时，留着的朗读输出每次最多再垫这么久的静音。 */
+const TTS_NEXT_CHAPTER_OUTPUT_HOLD_MS = 60000;
+/** 开读后这么快就报读完、又没有任何一句的回报：什么都还没出声，从头再来听不出重复。 */
+const TTS_SILENT_FINISH_RETRY_MS = 3000;
 const READER_ADJACENT_PAGINATION_PREVIEW_PAGE_COUNT = 2;
 const READER_PAGINATION_BATCH_DELAY_MS = 64;
 // 小窗/分屏拖动改大小时，尺寸停下这么久才按新视口重排。
@@ -1068,6 +1074,20 @@ struct ReadBookPage {
   private ttsReadToken: number = 0;
   private ttsChapterSwitching: boolean = false;
   private ttsChapterAdvanceError: string = '';
+  /** 正在等下一章正文的那次朗读（ttsReadToken），-1 表示没有在等。 */
+  private ttsNextChapterToken: number = -1;
+  /**
+   * 引擎最近报出声的那句在哪一章、原文的哪里。只认朗读自己的回报，不看页面：熄屏时页面停在章首不跟着走，
+   * 页面重载正文后也不再更新高亮。朗读意外停下时留着它，再点播放从这句接着读。ttsSpokenEnd < 0 表示还没有一句出声。
+   */
+  private ttsSpokenChapterIndex: number = -1;
+  private ttsSpokenStart: number = -1;
+  private ttsSpokenEnd: number = -1;
+  /** 停下时这一章已经读完、下一章没取到：再点播放直接进下一章。 */
+  private ttsSpokenToChapterEnd: boolean = false;
+  /** 停下时页面不在屏幕上，还没落到停下的那句：回到屏幕上之前补一次。 */
+  private ttsSpokenUnsettled: boolean = false;
+  private ttsReadStartedAt: number = 0;
   private ttsLastMediaChapterCommandAt: number = 0;
   private ttsFloatingPositionQueued: TtsFloatingPositionRequest | null = null;
   private ttsFloatingPositionRun: Promise<void> | null = null;
@@ -1961,6 +1981,7 @@ struct ReadBookPage {
 
     this.onReaderAiAccessChanged();
     this.readerComicColor.setForeground(true);
+    this.settleHeldTtsBeforePageShow();
     this.readerPageVisible = true;
     this.applyPendingReaderBodyToc();
     this.syncWatchRemoteHost();
@@ -14039,7 +14060,7 @@ struct ReadBookPage {
     this.ttsSelectedVoiceKey = TtsVoiceCatalog.voiceKey(voice);
     this.saveTtsSettings();
     if (shouldResume) {
-      this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
+      this.resumeTtsAfterVoiceChange().catch((e: Error) => {
         console.warn('切换朗读音色后恢复朗读失败:', e);
       });
     }
@@ -14184,7 +14205,7 @@ struct ReadBookPage {
     this.ttsSelectedVoiceKey = TtsVoiceCatalog.customVoiceKey(voice);
     this.saveTtsSettings();
     if (shouldResume) {
-      this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
+      this.resumeTtsAfterVoiceChange().catch((e: Error) => {
         console.warn('切换自定义朗读音色后恢复朗读失败:', e);
       });
     }
@@ -14219,7 +14240,7 @@ struct ReadBookPage {
     this.ttsSelectedVoiceKey = TtsVoiceCatalog.cloudVoiceKey(voice);
     this.saveTtsSettings();
     if (shouldResume) {
-      this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
+      this.resumeTtsAfterVoiceChange().catch((e: Error) => {
         console.warn('切换在线朗读音色后恢复失败:', e);
       });
     }
@@ -14251,7 +14272,7 @@ struct ReadBookPage {
     this.ttsSelectedVoiceKey = LocalTtsModels.voiceKey(voice);
     this.saveTtsSettings();
     if (shouldResume) {
-      this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
+      this.resumeTtsAfterVoiceChange().catch((e: Error) => {
         console.warn('切换离线朗读音色后恢复失败:', e);
       });
     }
@@ -14326,7 +14347,7 @@ struct ReadBookPage {
       if (!MimoStore.selectVoice(choice, this.bookUrl)) { this.getUIContext().getRouter().pushUrl({ url: 'pages/MimoSettings' }); return; }
       CastVoiceStore.setEnabled(false);
       this.publishTtsFloatingVoices();
-      if (shouldResume) this.startTtsReadingFromCurrentPosition(false).catch((error: Error) => HdsFeedback.showToast(error.message));
+      if (shouldResume) this.resumeTtsAfterVoiceChange().catch((error: Error) => HdsFeedback.showToast(error.message));
     } catch (error) { HdsFeedback.showToast((error as Error).message); }
   }
 
@@ -14349,7 +14370,7 @@ struct ReadBookPage {
     MimoStore.chooseMulti(nextMulti);
     MimoStore.setEnabled(true);
     if (shouldResume) {
-      this.startTtsReadingFromCurrentPosition(false).catch((e: Error) => {
+      this.resumeTtsAfterVoiceChange().catch((e: Error) => {
         console.warn('切换到 MiMo 朗读后恢复失败:', e);
       });
     }
@@ -19696,7 +19717,88 @@ struct ReadBookPage {
     return this.ttsReader;
   }
 
+  /** 记下朗读位置：开读、翻页后改到新的一页时调用；之后由引擎每句的回报往前推。 */
+  private markTtsSpokenPosition(chapterIndex: number, offset: number): void {
+    this.ttsSpokenChapterIndex = chapterIndex;
+    this.ttsSpokenStart = Math.max(0, Math.round(offset));
+    this.ttsSpokenEnd = -1;
+    this.ttsSpokenToChapterEnd = false;
+    this.ttsSpokenUnsettled = false;
+  }
+
+  private clearTtsSpokenPosition(): void {
+    this.ttsSpokenChapterIndex = -1;
+    this.ttsSpokenStart = -1;
+    this.ttsSpokenEnd = -1;
+    this.ttsSpokenToChapterEnd = false;
+    this.ttsSpokenUnsettled = false;
+  }
+
+  /** 引擎报出声的一句。迟到的旧回报不往回退。 */
+  private noteTtsSpokenChunk(chapterIndex: number, start: number, end: number): void {
+    if (chapterIndex !== this.ttsSpokenChapterIndex || (this.ttsSpokenEnd >= 0 && start < this.ttsSpokenStart)) return;
+    this.ttsSpokenStart = start;
+    this.ttsSpokenEnd = Math.max(start, end);
+  }
+
+  /** 朗读在当前这一章念到的字符位置；朗读读的是别的章节、或没有记录时 -1。 */
+  spokenTtsOffset(): number {
+    if (this.quickJumpPausedSpeechOffset >= 0 && this.quickJumpPausedSpeechChapter === this.currentChapterIndex &&
+      this.quickJumpPausedSpeechSource === this.pagedContentText) return this.quickJumpPausedSpeechOffset;
+    if (this.ttsSpokenStart >= 0 && this.ttsSpokenChapterIndex === this.currentChapterIndex) return this.ttsSpokenStart;
+    return this.backgroundTtsReadOffset(this.currentChapterIndex);
+  }
+
+  /** 停下的那句是不是还在读者眼前。页面看不见、还没排到或还在恢复位置时，读者不可能翻到别处，都算在。 */
+  private isTtsOffsetInView(offset: number): boolean {
+    if (!this.readerPageVisible || !this.readerInitialPageReady || this.pendingRestorePageIndex >= 0 ||
+      this.readerTypographyRestoreOffset >= 0) return true;
+    if (offset >= this.laidOutSourceEnd() && !this.isCurrentReaderPaginationComplete()) return true;
+    const pageIndex = this.findPageIndexByOffset(offset);
+    if (this.usesReaderContinuousV2()) {
+      return pageIndex >= this.readerContinuousVisibleStart && pageIndex <= this.readerContinuousVisibleEnd;
+    }
+    return this.normalizeReaderSpreadPageIndex(pageIndex) === this.currentPageIndex;
+  }
+
+  /** 朗读停着（会话还在）时再点播放从哪里读：停下的那句；读者已经翻到别处就返回 -1，从眼前这页读。 */
+  private heldTtsResumeOffset(): number {
+    const offset = this.spokenTtsOffset();
+    return offset >= 0 && this.isTtsOffsetInView(offset) ? offset : -1;
+  }
+
+  /** 页面不在屏幕上时重新开读（换音色、媒体控件播放）的起点：页面停在章首不跟着走，按念到的句子接着读。 */
+  private hiddenTtsResumeOffset(): number {
+    return this.readerPageVisible ? -1 : this.spokenTtsOffset();
+  }
+
+  /** 换了音色，用新音色接着读：在屏幕上时从眼前这页读，不在时从念到的那句读。 */
+  private async resumeTtsAfterVoiceChange(): Promise<void> {
+    const offset = this.hiddenTtsResumeOffset();
+    await this.startTtsReadingFromCurrentPosition(false, false, -1, offset, false, false, offset >= 0);
+  }
+
+  /** 熄屏或后台时朗读停下了（会话还在）：回到屏幕上之前先把页面落到停下的那句，不露出章首。 */
+  private settleHeldTtsBeforePageShow(): void {
+    if (!this.ttsSpokenUnsettled) return;
+    this.ttsSpokenUnsettled = false;
+    if (this.readerPageVisible || !this.isTtsPaused || this.ttsReader?.isSpeaking() === true ||
+      this.ttsSpokenChapterIndex !== this.currentChapterIndex) return;
+    this.trySettleReaderOnSpokenPosition();
+  }
+
+  /** 朗读停下（会话留着）之后页面落到停下的那句：在屏幕上马上落，不在就等 onPageShow。 */
+  private settleHeldTts(): void {
+    if (this.readerPageVisible) this.trySettleReaderOnSpokenPosition();
+    else this.ttsSpokenUnsettled = true;
+  }
+
   async toggleTtsReading(): Promise<void> {
+    if (this.ttsNextChapterToken >= 0 && this.ttsNextChapterToken === this.ttsReadToken && !this.isTtsPaused) {
+      // 正在等下一章的正文，引擎里没有能暂停的语音：停下来，再点播放从最后念到的那句接着读。
+      this.holdTtsAtSpokenPosition('已暂停朗读');
+      return;
+    }
     if (!this.isTtsSpeaking || this.isTtsPaused || this.ttsReader?.isPaused()) {
       this.pauseReaderAutoScroll('朗读中，已暂停');
     }
@@ -19735,10 +19837,25 @@ struct ReadBookPage {
       }
       return;
     }
-    const pausedOffset = this.quickJumpPausedSpeechChapter === this.currentChapterIndex &&
-      this.quickJumpPausedSpeechSource === this.pagedContentText ? this.quickJumpPausedSpeechOffset : -1;
-    this.quickJumpPausedSpeechOffset = -1;
-    await this.startTtsReadingFromCurrentPosition(true, false, -1, pausedOffset);
+    const pausedOffset = heldPausedWithoutSpeech ? this.heldTtsResumeOffset() : -1;
+    if (pausedOffset >= 0 && this.ttsSpokenToChapterEnd && this.ttsSpokenChapterIndex === this.currentChapterIndex) {
+      await this.resumeTtsIntoNextChapter();
+      return;
+    }
+    await this.startTtsReadingFromCurrentPosition(true, false, -1, pausedOffset, false, false, pausedOffset >= 0);
+  }
+
+  /** 上次停在本章末尾（下一章没取到）：不重读本章，直接再进下一章。 */
+  private async resumeTtsIntoNextChapter(): Promise<void> {
+    const token = ++this.ttsReadToken;
+    this.ttsAutoContinue = true;
+    this.isTtsSpeaking = true;
+    this.isTtsPaused = false;
+    this.updateVolumeKeySubscription();
+    this.updateTtsFloatingSession();
+    await this.ttsMediaSession().startBackgroundRunning();
+    if (token !== this.ttsReadToken || !this.ttsAutoContinue) return;
+    await this.enterNextTtsChapter(token);
   }
 
   async startTtsReadingFromCurrentPosition(showToast: boolean,
@@ -19786,6 +19903,11 @@ struct ReadBookPage {
       this.readerV2ActiveSpeechText.sourceOffsetAt(speechTextEnd) :
       this.ttsTextStartOffset + speechTextEnd);
     this.ttsReadingExpectedSourceEnd = Math.max(this.ttsTextStartOffset, speechEnd);
+    this.quickJumpPausedSpeechOffset = -1;
+    this.markTtsSpokenPosition(this.currentChapterIndex, this.ttsTextStartOffset);
+    this.ttsReadStartedAt = Date.now();
+    const spokenText = this.readerV2ActiveSpeechText;
+    const spokenTextStart = this.ttsTextStartOffset;
     const token = ++this.ttsReadToken;
     const focusGeneration = ++this.ttsFocusGeneration;
     const focusChapterIndex = this.currentChapterIndex;
@@ -19884,6 +20006,11 @@ struct ReadBookPage {
           }
         },
         onChunkStart: (chunk: TtsChunk) => {
+          if (token === this.ttsReadToken) {
+            this.noteTtsSpokenChunk(focusChapterIndex,
+              spokenText ? spokenText.sourceOffsetAt(chunk.start) : spokenTextStart + chunk.start,
+              spokenText ? spokenText.sourceOffsetAt(chunk.end) : spokenTextStart + chunk.end);
+          }
           this.followTtsChunk(chunk, token, focusGeneration, focusChapterIndex, focusSourceIdentity);
         },
         onAudioStart: () => {
@@ -19942,7 +20069,7 @@ struct ReadBookPage {
         MimoStore.chooseMulti(false);
         MimoStore.saveSettings();
       }
-      await this.startTtsReadingFromCurrentPosition(false);
+      await this.startTtsReadingFromHeldPosition();
     }
   }
 
@@ -19959,25 +20086,35 @@ struct ReadBookPage {
         { text: '改用常规朗读', color: this.accentColor() }]
     });
     if (result.index === 0 && resumable && failedToken === this.ttsReadToken && this.readerPageVisible) {
-      await this.startTtsReadingFromCurrentPosition(false);
+      await this.startTtsReadingFromHeldPosition();
       return;
     }
     if (result.index === 1 && failedToken === this.ttsReadToken && this.readerPageVisible) {
       if (this.ttsReadUsesCast) CastVoiceStore.setEnabled(false);
       else MimoStore.setEnabled(false);
-      await this.startTtsReadingFromCurrentPosition(false);
+      await this.startTtsReadingFromHeldPosition();
     }
+  }
+
+  /** 朗读出错停下后接着读：从停下的那句开始，不从这一页（熄屏时是章首）重读。 */
+  private async startTtsReadingFromHeldPosition(): Promise<void> {
+    const offset = this.heldTtsResumeOffset();
+    await this.startTtsReadingFromCurrentPosition(false, false, -1, offset, false, false, offset >= 0);
   }
 
   /** 用户（或定时）主动结束朗读：先把阅读页落到正在读的句子，再停。 */
   stopTtsReadingAtSpokenPosition(): void {
-    // 定位只是顺带的：出错也必须停下朗读，否则定时到点后朗读和听书计时会一直走下去。
+    this.trySettleReaderOnSpokenPosition();
+    this.stopTtsReading();
+  }
+
+  /** 定位只是顺带的：出错也不能拦住停止朗读，否则定时到点后朗读和听书计时会一直走下去。 */
+  private trySettleReaderOnSpokenPosition(): void {
     try {
       this.settleReaderOnSpokenPosition();
     } catch (error) {
       console.warn('[TTS] 停止时定位到朗读句子失败:', error);
     }
-    this.stopTtsReading();
   }
 
   /**
@@ -19991,8 +20128,7 @@ struct ReadBookPage {
     if (this.ttsViewDetached) return;
     if (!this.isTtsSpeaking && !this.isTtsPaused && this.ttsReader?.isSpeaking() !== true) return;
     const sourceLength = (this.pagedContentText || this.getPagedSourceText()).length;
-    const spoken = this.readerV2TtsSourceStart >= 0 ? this.readerV2TtsSourceStart :
-      this.backgroundTtsReadOffset(this.currentChapterIndex);
+    const spoken = this.readerV2TtsSourceStart >= 0 ? this.readerV2TtsSourceStart : this.spokenTtsOffset();
     if (spoken < 0 || sourceLength <= 0) return;
     const offset = Math.max(0, Math.min(Math.round(spoken), sourceLength));
     const lastKnownEnd = this.laidOutSourceEnd();
@@ -20089,6 +20225,7 @@ struct ReadBookPage {
     this.ttsLastFocusPageIndex = -1;
     this.ttsReadingExpectedSourceEnd = -1;
     this.ttsChapterCompletionRetryCount = 0;
+    this.clearTtsSpokenPosition();
     this.ttsPageTurnSerial++;
     this.ttsMediaSession().stopBackgroundRunning();
     if (!this.isTtsSpeaking && !this.ttsReader?.isSpeaking()) {
@@ -20121,6 +20258,7 @@ struct ReadBookPage {
     this.ttsLastFocusPageIndex = -1;
     this.ttsReadingExpectedSourceEnd = -1;
     this.ttsChapterCompletionRetryCount = 0;
+    this.clearTtsSpokenPosition();
     this.ttsPageTurnSerial++;
     this.ttsReader?.stop();
     this.isTtsSpeaking = false;
@@ -20471,21 +20609,50 @@ struct ReadBookPage {
     this.ttsReader?.stop();
   }
 
-  /**
-   * 暂停着翻页：引擎里那段暂停的语音属于旧位置，丢掉它但会话仍算暂停（悬浮条、媒体控件不变），
-   * 下一次“继续”走 startTtsReadingFromCurrentPosition 从当前页读起。与快速跳转保持暂停的做法一致。
-   */
-  /** 按章定时到数：已经翻到下一章开头，朗读会话留着、显示暂停，点继续从这一章开头读。 */
-  holdTtsAtChapterTimerEnd(): void {
+  /** 停下引擎，朗读会话留着、显示暂停：悬浮条、锁屏和耳机的播放键都还能接着读。 */
+  private holdTtsPaused(message: string): void {
     this.stopTtsReaderForChapterSwitch();
     this.isTtsSpeaking = true;
     this.isTtsPaused = true;
     this.updateTtsFloatingSession();
     this.ttsMediaSession().updatePlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PAUSE)
-      .catch((error: Error): void => { console.warn('按章定时暂停后更新播放状态失败:', error); });
-    HdsFeedback.showToast('已读完定好的章数，朗读已暂停');
+      .catch((error: Error): void => { console.warn('朗读停住后更新播放状态失败:', error); });
+    HdsFeedback.showToast(message);
   }
 
+  /** 按章定时到数：已经翻到下一章开头，朗读会话留着、显示暂停，点继续从这一章开头读。 */
+  holdTtsAtChapterTimerEnd(): void {
+    this.holdTtsPaused('已读完定好的章数，朗读已暂停');
+  }
+
+  /** 停在最后念到的那句，会话留着；再点播放从那句接着读。 */
+  private holdTtsAtSpokenPosition(message: string): void {
+    const chapterIndex = this.ttsSpokenChapterIndex;
+    const offset = this.ttsSpokenStart;
+    const toChapterEnd = this.ttsSpokenToChapterEnd;
+    this.holdTtsPaused(message);
+    if (chapterIndex < 0 || offset < 0) return;
+    this.markTtsSpokenPosition(chapterIndex, offset);
+    this.ttsSpokenToChapterEnd = toChapterEnd;
+    this.settleHeldTts();
+  }
+
+  /** 本章读完了、下一章没取到：停在本章最后一句，会话留着；再点播放直接进下一章，不重读本章。 */
+  private holdTtsAtChapterEnd(chapterIndex: number, message: string): void {
+    this.holdTtsPaused(message);
+    if (this.currentChapterIndex !== chapterIndex) return;
+    const lastSentence = Math.max(0, TtsSentenceNavigator.lastSentenceStart(
+      this.ttsOffsetSanitizedText(this.pagedContentText || this.getPagedSourceText())));
+    this.markTtsSpokenPosition(chapterIndex, lastSentence);
+    this.ttsSpokenToChapterEnd = true;
+    this.persistTtsReadPosition(lastSentence, lastSentence);
+    this.settleHeldTts();
+  }
+
+  /**
+   * 暂停着翻页：引擎里那段暂停的语音属于旧位置，丢掉它但会话仍算暂停（悬浮条、媒体控件不变），
+   * 下一次“继续”走 startTtsReadingFromCurrentPosition 从当前页读起。与快速跳转保持暂停的做法一致。
+   */
   holdPausedTtsForManualPageTurn(): void {
     this.clearTtsViewDetached();
     this.quickJumpPausedSpeechOffset = -1;
@@ -20564,6 +20731,7 @@ struct ReadBookPage {
     this.readerV2TtsSourceEnd = -1;
     this.refreshReaderV2TtsOverlay();
     this.publishTtsHighlightRenderChange();
+    this.markTtsSpokenPosition(this.currentChapterIndex, pageStart);
     this.persistTtsReadPosition(pageStart, pageStart);
     this.updateTtsFloatingSession();
   }
@@ -20585,10 +20753,11 @@ struct ReadBookPage {
     // can arrive while the final synthesized chunks are still absent from the audible queue. Replay from the last
     // confirmed chunk instead of discarding the unspoken tail and entering the next chapter.
     if (!this.isTtsReadingAtExpectedEnd()) {
-      if (this.ttsChapterCompletionRetryCount < 2) {
+      // 一句回报都没有时不知道念到了哪里：刚开读就报完成可以从头再来，念了一阵才报的不能，那会把整章重读一遍。
+      const safeToReplay = this.ttsSpokenEnd >= 0 || Date.now() - this.ttsReadStartedAt < TTS_SILENT_FINISH_RETRY_MS;
+      if (safeToReplay && this.ttsChapterCompletionRetryCount < 2) {
         this.ttsChapterCompletionRetryCount++;
-        const resumeOffset = this.ttsLastFocusChunk ?
-          this.readerV2TtsSourceOffset(this.ttsLastFocusChunk.start) : this.ttsTextStartOffset;
+        const resumeOffset = this.ttsSpokenStart >= 0 ? this.ttsSpokenStart : this.ttsTextStartOffset;
         console.warn(`[TTS] completion before chapter tail: chapter=${this.currentChapterIndex},` +
           `resume=${resumeOffset},expected=${this.ttsReadingExpectedSourceEnd},` +
           `retry=${this.ttsChapterCompletionRetryCount}`);
@@ -20599,9 +20768,7 @@ struct ReadBookPage {
         `expected=${this.ttsReadingExpectedSourceEnd}`);
       // Do not silently consume a chapter when the last focus cue never reached its tail. Stopping here
       // leaves the reader on the current chapter so the user can retry/resume from the last confirmed chunk.
-      this.ttsChapterAdvanceError = '当前章节末尾朗读未确认，朗读已暂停';
-      this.finishTtsReading();
-      HdsFeedback.showToast(this.ttsChapterAdvanceError);
+      this.holdTtsAtSpokenPosition('当前章节末尾朗读未确认，朗读已暂停');
       return;
     }
     // 按章定时到数：这一章已经读完，翻到下一章开头停住（暂停着），点继续从那里读。
@@ -20610,6 +20777,12 @@ struct ReadBookPage {
       await this.ttsReader?.drainQueuedTail();
       if (token !== this.ttsReadToken || !this.ttsAutoContinue) return;
     }
+    await this.enterNextTtsChapter(token, timerEnded);
+  }
+
+  /** 本章读完，进下一章接着读；下一章取不到就停在本章末尾。timerEnded：按章定时到数，翻过去就停住。 */
+  private async enterNextTtsChapter(token: number, timerEnded: boolean = false): Promise<void> {
+    const sourceChapterIndex = this.currentChapterIndex;
     const advanced = await this.advanceTtsReadingToNextChapter();
     if (token !== this.ttsReadToken || !this.ttsAutoContinue) {
       return;
@@ -20625,9 +20798,10 @@ struct ReadBookPage {
       if (token !== this.ttsReadToken || !this.ttsAutoContinue) {
         return;
       }
-      this.finishTtsReading();
       if (errorMessage) {
-        HdsFeedback.showToast(errorMessage);
+        this.holdTtsAtChapterEnd(sourceChapterIndex, errorMessage);
+      } else {
+        this.finishTtsReading();
       }
       return;
     }
@@ -20638,14 +20812,87 @@ struct ReadBookPage {
     if (this.ttsReadingExpectedSourceEnd < 0) return true;
     // 全部语音已写进渲染器才报的完成：结尾几句的提示点还没放到，但声音不会丢，不必重读。
     if (this.ttsReader?.finishedWithQueuedTail() === true) return true;
-    const chunk = this.ttsLastFocusChunk;
-    if (!chunk) return false;
-    const spokenEnd = this.readerV2TtsSourceOffset(chunk.end);
     // Chunk boundaries trim only whitespace; tolerate that small non-audible suffix but never a missing paragraph.
-    return spokenEnd >= this.ttsReadingExpectedSourceEnd - 4;
+    return this.ttsSpokenEnd >= 0 && this.ttsSpokenChapterIndex === this.currentChapterIndex &&
+      this.ttsSpokenEnd >= this.ttsReadingExpectedSourceEnd - 4;
   }
 
+  /**
+   * 连续朗读进下一章。正文没取到（断网、书源临时失败）时隔几秒再试几次，期间留着的输出一直垫静音，
+   * 熄屏时进程不会因为断了声音被冻结。都不行返回 false，ttsChapterAdvanceError 说明原因。
+   */
   async advanceTtsReadingToNextChapter(): Promise<boolean> {
+    const token = this.ttsReadToken;
+    const sourceChapterIndex = this.currentChapterIndex;
+    const targetChapterIndex = sourceChapterIndex + 1;
+    const stale = (): boolean => token !== this.ttsReadToken || !this.ttsAutoContinue;
+    this.ttsNextChapterToken = token;
+    try {
+      this.ttsReader?.extendChapterHandoff(TTS_NEXT_CHAPTER_OUTPUT_HOLD_MS);
+      if (await this.switchTtsToNextChapter()) return true;
+      // 没有报错是书已读完或正在换章；本地书读不出来，再试也一样。
+      if (!this.ttsChapterAdvanceError || this.book?.origin === 'local') return false;
+      for (const delayMs of TTS_NEXT_CHAPTER_RETRY_DELAYS_MS) {
+        if (stale()) return false;
+        this.ttsReader?.extendChapterHandoff(TTS_NEXT_CHAPTER_OUTPUT_HOLD_MS);
+        await sleepMs(delayMs);
+        if (stale() || !this.isCurrentReaderEngineBook()) return false;
+        // 等的时候读者自己翻走了：正好翻到下一章就从那里接着读。
+        if (this.currentChapterIndex !== sourceChapterIndex) return this.currentChapterIndex === targetChapterIndex;
+        // 先单独取正文，取到了再换章，免得每试一次页面都闪一下“加载失败”。
+        let body = '';
+        try {
+          body = await this.readerEngine().peekContent(targetChapterIndex);
+        } catch (error) {
+          console.warn(`[TTS] retry next chapter content failed: target=${targetChapterIndex}`, error);
+        }
+        if (stale()) return false;
+        if (this.currentChapterIndex !== sourceChapterIndex) return this.currentChapterIndex === targetChapterIndex;
+        console.info(`[TTS] retry next chapter: target=${targetChapterIndex},length=${body.length}`);
+        if (body.trim() && await this.switchTtsToNextChapter()) return true;
+      }
+      return false;
+    } finally {
+      if (this.ttsNextChapterToken === token) this.ttsNextChapterToken = -1;
+    }
+  }
+
+  /** 换章没成，退回原来那章原来那页。返回原章正文是不是还在。 */
+  private async restoreTtsSourceChapter(chapterIndex: number, pageIndex: number,
+    pendingRestorePageIndex: number): Promise<boolean> {
+    this.currentPageIndex = pageIndex;
+    if (this.currentChapterIndex === chapterIndex) {
+      this.pendingRestorePageIndex = pendingRestorePageIndex;
+      this.syncCurrentPageText();
+      return true;
+    }
+    this.pendingRestorePageIndex = pageIndex;
+    const restored = await this.loadContent(true, chapterIndex);
+    if (!restored) console.warn(`[TTS] failed to restore source chapter after handoff failure: source=${chapterIndex}`);
+    // 不在屏幕上时不补排分页，“等恢复到这一页”永远等不到，会一直挡住进度保存；这时以朗读位置为准。
+    if (!this.readerPageVisible) this.pendingRestorePageIndex = pendingRestorePageIndex;
+    return restored && this.currentChapterIndex === chapterIndex;
+  }
+
+  /**
+   * 换章没成、已经退回原章：从原来念到的那句接着读。原来停在章末就还停在章末；原章也没了、
+   * 或朗读原先读的不是这一章，就停住等读者决定，不从这一章开头读起。
+   */
+  private async resumeTtsAfterFailedSwitch(chapterIndex: number, restored: boolean, spokenOffset: number,
+    atChapterEnd: boolean, message: string): Promise<void> {
+    if (restored && atChapterEnd) {
+      this.holdTtsAtChapterEnd(chapterIndex, message);
+      return;
+    }
+    if (!restored || spokenOffset < 0) {
+      this.holdTtsPaused(message);
+      return;
+    }
+    HdsFeedback.showToast(message);
+    await this.startTtsReadingFromCurrentPosition(false, false, -1, spokenOffset, false, false, true);
+  }
+
+  private async switchTtsToNextChapter(): Promise<boolean> {
     this.ttsChapterAdvanceError = '';
     if (this.chapters.length === 0 || this.currentChapterIndex >= this.chapters.length - 1) {
       return false;
@@ -20674,24 +20921,12 @@ struct ReadBookPage {
       if (!loaded || this.currentChapterIndex !== targetChapterIndex) {
         // Roll back only while this automatic handoff still owns the TTS token. A concurrent
         // explicit navigation owns its own chapter state and must not be overwritten here.
-        if (handoffReadToken === this.ttsReadToken) {
-          if (this.currentChapterIndex !== sourceChapterIndex) {
-            this.currentPageIndex = sourcePageIndex;
-            this.pendingRestorePageIndex = sourcePageIndex;
-            const restored = await this.loadContent(true, sourceChapterIndex);
-            if (!restored) {
-              console.warn(`[TTS] failed to restore source chapter after handoff failure: ` +
-                `source=${sourceChapterIndex}`);
-            }
-          }
-          if (this.currentChapterIndex === sourceChapterIndex) {
-            this.currentPageIndex = this.normalizeReaderSpreadPageIndex(
-              Math.min(sourcePageIndex, Math.max(0, this.contentPages.length - 1)));
-            this.pendingRestorePageIndex = sourcePendingRestorePageIndex;
-            this.syncCurrentPageText();
-          }
+        // 换章途中按了暂停（朗读还停在原来那章）也要退回，不能把页面留在没取到正文的那一章。
+        const heldAtSource = this.isTtsPaused && this.ttsSpokenChapterIndex === sourceChapterIndex;
+        if (handoffReadToken === this.ttsReadToken || heldAtSource) {
+          await this.restoreTtsSourceChapter(sourceChapterIndex, sourcePageIndex, sourcePendingRestorePageIndex);
         }
-        this.ttsChapterAdvanceError = '下一章正文加载失败，朗读已停止';
+        this.ttsChapterAdvanceError = '下一章没取到，已停在本章末尾，点播放再试';
         console.warn(`[TTS] automatic chapter handoff failed: source=${sourceChapterIndex},` +
           `target=${targetChapterIndex},actual=${this.currentChapterIndex},loaded=${loaded}`);
         return false;
@@ -20704,7 +20939,9 @@ struct ReadBookPage {
       this.persistTtsReadPosition(0, 0);
       await this.saveReadingProgress();
       this.updateTtsFloatingSession();
-      await this.ttsMediaSession().updatePlaybackState(avSession.PlaybackState.PLAYBACK_STATE_PLAY);
+      // 换章途中按了暂停：章节照换，状态仍是暂停。
+      await this.ttsMediaSession().updatePlaybackState(this.isTtsPaused ?
+        avSession.PlaybackState.PLAYBACK_STATE_PAUSE : avSession.PlaybackState.PLAYBACK_STATE_PLAY);
       return true;
     } finally {
       this.ttsChapterSwitching = false;
@@ -20771,6 +21008,9 @@ struct ReadBookPage {
     // A failed voice must leave the player usable so another voice can be selected and retried.
     // Keep only an existing owned session; never replace a newer reader's controls.
     const keepSession = preserveControls && ReaderTtsFloatingSession.isOwner(this.ttsFloatingSessionOwnerId);
+    // 会话留着时 ttsSpoken* 也留着，再点播放从停下的那句读。
+    if (keepSession) this.settleHeldTts();
+    else this.clearTtsSpokenPosition();
     if (preserveControls) this.ttsReadToken++;
     this.clearTtsViewDetached();
     this.cancelManualPageTurnTtsResume();
@@ -20850,7 +21090,8 @@ struct ReadBookPage {
           if (this.isTtsPaused || this.ttsReader?.isPaused()) {
             this.toggleTtsReading();
           } else if (!this.isTtsSpeaking && !this.ttsReader?.isSpeaking()) {
-            this.startTtsReadingFromCurrentPosition(false);
+            const offset = this.hiddenTtsResumeOffset();
+            this.startTtsReadingFromCurrentPosition(false, false, -1, offset, false, false, offset >= 0);
           }
         },
         onPause: (): void => {
@@ -20880,6 +21121,10 @@ struct ReadBookPage {
     }
     const sourceChapterIndex = this.currentChapterIndex;
     const sourcePageIndex = this.currentPageIndex;
+    const sourcePendingRestorePageIndex = this.pendingRestorePageIndex;
+    // 停引擎会清掉念到的位置，先记下：换章失败时从这句接着读。
+    const spokenOffset = this.spokenTtsOffset();
+    const atChapterEnd = this.ttsSpokenToChapterEnd && this.ttsSpokenChapterIndex === this.currentChapterIndex;
     const targetChapterIndex = sourceChapterIndex + 1;
     const now = Date.now();
     if (this.ttsChapterSwitching || now - this.ttsLastMediaChapterCommandAt < 1000) {
@@ -20905,15 +21150,15 @@ struct ReadBookPage {
       if (switched) {
         await this.saveReadingProgress();
       } else {
-        this.currentPageIndex = sourcePageIndex;
-        this.pendingRestorePageIndex = sourcePageIndex;
-        if (this.currentChapterIndex !== sourceChapterIndex) {
-          await this.loadContent(true, sourceChapterIndex);
-        } else {
-          this.syncCurrentPageText();
-        }
         console.warn(`[TTS] next chapter switch did not reach target: target=${targetChapterIndex},` +
           `actual=${this.currentChapterIndex}`);
+        const restored = await this.restoreTtsSourceChapter(sourceChapterIndex, sourcePageIndex,
+          sourcePendingRestorePageIndex);
+        if (shouldResume) {
+          await this.resumeTtsAfterFailedSwitch(sourceChapterIndex, restored, spokenOffset, atChapterEnd,
+            '下一章加载失败，已保留当前朗读位置');
+          return;
+        }
         HdsFeedback.showToast('下一章加载失败，已保留当前朗读位置');
       }
       if (shouldResume) {
@@ -20932,6 +21177,10 @@ struct ReadBookPage {
     }
     const sourceChapterIndex = this.currentChapterIndex;
     const sourcePageIndex = this.currentPageIndex;
+    const sourcePendingRestorePageIndex = this.pendingRestorePageIndex;
+    // 停引擎会清掉念到的位置，先记下：换章失败时从这句接着读。
+    const spokenOffset = this.spokenTtsOffset();
+    const atChapterEnd = this.ttsSpokenToChapterEnd && this.ttsSpokenChapterIndex === this.currentChapterIndex;
     const targetChapterIndex = sourceChapterIndex - 1;
     const now = Date.now();
     if (this.ttsChapterSwitching || now - this.ttsLastMediaChapterCommandAt < 1000) {
@@ -20957,15 +21206,15 @@ struct ReadBookPage {
       if (switched) {
         await this.saveReadingProgress();
       } else {
-        this.currentPageIndex = sourcePageIndex;
-        this.pendingRestorePageIndex = sourcePageIndex;
-        if (this.currentChapterIndex !== sourceChapterIndex) {
-          await this.loadContent(true, sourceChapterIndex);
-        } else {
-          this.syncCurrentPageText();
-        }
         console.warn(`[TTS] previous chapter switch did not reach target: target=${targetChapterIndex},` +
           `actual=${this.currentChapterIndex}`);
+        const restored = await this.restoreTtsSourceChapter(sourceChapterIndex, sourcePageIndex,
+          sourcePendingRestorePageIndex);
+        if (shouldResume) {
+          await this.resumeTtsAfterFailedSwitch(sourceChapterIndex, restored, spokenOffset, atChapterEnd,
+            '上一章加载失败，已保留当前朗读位置');
+          return;
+        }
         HdsFeedback.showToast('上一章加载失败，已保留当前朗读位置');
       }
       if (shouldResume) {
@@ -21025,6 +21274,9 @@ struct ReadBookPage {
     }
     const sourceChapterIndex = this.currentChapterIndex;
     const sourcePageIndex = this.currentPageIndex;
+    const sourcePendingRestorePageIndex = this.pendingRestorePageIndex;
+    const spokenOffset = this.spokenTtsOffset();
+    const atChapterEnd = this.ttsSpokenToChapterEnd && this.ttsSpokenChapterIndex === this.currentChapterIndex;
     if (this.ttsChapterSwitching) {
       return;
     }
@@ -21050,12 +21302,13 @@ struct ReadBookPage {
         this.syncCurrentPageText();
         await this.saveReadingProgress();
       } else {
-        this.currentPageIndex = sourcePageIndex;
-        this.pendingRestorePageIndex = sourcePageIndex;
-        if (this.currentChapterIndex !== sourceChapterIndex) {
-          await this.loadContent(true, sourceChapterIndex);
-        } else {
-          this.syncCurrentPageText();
+        const restored = await this.restoreTtsSourceChapter(sourceChapterIndex, sourcePageIndex,
+          sourcePendingRestorePageIndex);
+        if (shouldResume) {
+          // targetSourceOffset 是目标章里的位置，不能拿来读原来这一章。
+          await this.resumeTtsAfterFailedSwitch(sourceChapterIndex, restored, spokenOffset, atChapterEnd,
+            '章节加载失败，已保留当前朗读位置');
+          return;
         }
         HdsFeedback.showToast('章节加载失败，已保留当前朗读位置');
       }
@@ -21064,7 +21317,7 @@ struct ReadBookPage {
         let resumeOffset = targetSourceOffset >= 0 ?
           Math.max(0, Math.min(Math.round(targetSourceOffset), sourceLength)) : -1;
         // 朗读面板在本章第一句点“上一句”：回到上一章的最后一句。
-        if (switched && targetSourceOffset === TTS_LAST_SENTENCE_OFFSET) {
+        if (targetSourceOffset === TTS_LAST_SENTENCE_OFFSET) {
           resumeOffset = TtsSentenceNavigator.lastSentenceStart(
             this.ttsOffsetSanitizedText(this.pagedContentText || this.getPagedSourceText()));
         }

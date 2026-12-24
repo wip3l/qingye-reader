@@ -222,6 +222,11 @@ export class MimoReadingSession {
     await this.player.drain();
   }
 
+  /** 下一章正文还在重试：排着的结尾后面继续垫静音，最多再垫 maxMs。 */
+  extendQueuedTail(maxMs: number): void {
+    if (this.hasQueuedTail()) this.player.startGapFill(maxMs);
+  }
+
   /** 换章交接等太久（下一章一直没开始）：关掉留着的输出流。 */
   releaseIdleOutput(): void {
     if (this.active) return;

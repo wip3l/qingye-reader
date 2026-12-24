@@ -1122,7 +1122,19 @@ export class SystemTtsReader {
     if (this.readGeneration === generation) this.queuedTailPending = false;
   }
 
-  private schedulePcmOutputRelease(): void {
+  /**
+   * 下一章正文迟迟取不到（在重试）：让留着的输出再等 maxMs，期间一直垫静音，熄屏时进程不会因为断了声音被冻结。
+   * 没有留着的输出时（引擎直接出声、已经停了）什么也不做。
+   */
+  extendChapterHandoff(maxMs: number): void {
+    if (this.active || !this.queuedTailPending) return;
+    if (this.queuedTailOutput === 'mimo') this.mimoReader.extendQueuedTail(maxMs);
+    else if (this.queuedTailOutput === 'http') this.httpReader.startGapFill(maxMs);
+    else this.pcmPlayer.startGapFill(maxMs);
+    this.schedulePcmOutputRelease(maxMs);
+  }
+
+  private schedulePcmOutputRelease(delayMs: number = 15000): void {
     this.cancelPendingPcmOutputRelease();
     console.info(`[TTS] keeping pcm output for chapter handoff: ${this.audioDebugState()}`);
     this.pcmOutputReleaseTimerId = setTimeout(() => {
@@ -1138,7 +1150,7 @@ export class SystemTtsReader {
         this.httpReader.stop();
         this.mimoReader.releaseIdleOutput();
       });
-    }, 15000);
+    }, delayMs);
   }
 
   private cancelPendingPcmOutputRelease(): boolean {

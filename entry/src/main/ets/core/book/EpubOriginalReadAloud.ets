@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { avSession } from '../../platform/MediaSession';
+import { sleepMs } from '@legado/sourceengine';
 import { SystemTtsReader, TtsChunk, TtsReadOptions } from '../../utils/SystemTtsReader';
 import { TtsVoicePicker } from '../../utils/TtsVoicePicker';
 import { ReaderTtsFloatingSession } from '../../utils/ReaderTtsFloatingSession';
@@ -49,6 +50,11 @@ export interface EpubReadAloudHost {
 
 /** 连续朗读时章节末尾没确认念完，最多从最后一句重读这么多次。 */
 const TAIL_RETRIES = 2;
+/** 开始后这么快就报念完、又没有任何一句的回报：什么都还没出声，从头再来听不出重复。 */
+const SILENT_FINISH_RETRY_MS = 3000;
+/** 下一章没打开时，隔这么久再试一次；期间留着的朗读输出最多垫这么久的静音。 */
+const CHAPTER_RETRY_DELAY_MS = 2000;
+const CHAPTER_RETRY_HOLD_MS = 60000;
 /** 用户翻页、跳转后等这么久再从新位置接着读，连续翻页只重开一次。 */
 const MOVE_RESTART_MS = 450;
 /** 后台朗读时隔这么久看一眼：普通阅读页在前台打开了同一本书就停下，交给它。 */
@@ -86,6 +92,9 @@ export class EpubOriginalReadAloud {
   private spokenEnd: number = -1;
   private expectedEnd: number = -1;
   private tailRetries: number = 0;
+  private startedAt: number = 0;
+  /** 停下时这一章已经念完、下一章没打开：再点播放直接进下一章，不重念本章。 */
+  private chapterDone: boolean = false;
   private switching: boolean = false;
   private voicesRequested: boolean = false;
   private moveTimer: number = -1;
@@ -175,6 +184,8 @@ export class EpubOriginalReadAloud {
     this.focusStart = -1;
     this.focusEnd = -1;
     this.spokenEnd = -1;
+    this.chapterDone = false;
+    this.startedAt = Date.now();
     const audibleEnd = this.reader().speechTextEnd(part);
     this.expectedEnd = audibleEnd > 0 ? begin + audibleEnd : -1;
     await ReaderTtsFloatingSession.stopOther(this.ownerId);
@@ -243,6 +254,10 @@ export class EpubOriginalReadAloud {
       return;
     }
     if (!this.speaking) {
+      if (this.chapterDone && this.chapter >= 0 && this.chapter === this.host.chapterIndex()) {
+        await this.resumeIntoNextChapter();
+        return;
+      }
       await this.start(this.resumeOffset(), true);
       return;
     }
@@ -269,6 +284,19 @@ export class EpubOriginalReadAloud {
       console.warn('[EpubTts] toggle failed:', error);
     }
     this.publishState();
+  }
+
+  /** 上次停在本章末尾：直接再打开下一章接着念。 */
+  private async resumeIntoNextChapter(): Promise<void> {
+    const token = ++this.token;
+    this.autoContinue = true;
+    this.paused = false;
+    this.speaking = true;
+    this.publishState();
+    this.host.changed();
+    await this.mediaSession().startBackgroundRunning();
+    if (token !== this.token) return;
+    await this.advance(token);
   }
 
   private resumeOffset(): number {
@@ -444,7 +472,9 @@ export class EpubOriginalReadAloud {
     // 读者在别的章节时补读不了（补读按正在显示的章节取文字），直接接下一章。
     if (!queuedTail && this.expectedEnd >= 0 && this.spokenEnd < this.expectedEnd - 4 &&
       this.chapter === this.host.chapterIndex()) {
-      if (this.tailRetries < TAIL_RETRIES) {
+      // 一句回报都没有时不知道念到了哪里：刚开始就报完成可以从头再来，念了一阵才报的不能，那会把整章重念一遍。
+      if (this.tailRetries < TAIL_RETRIES &&
+        (this.focusStart >= 0 || Date.now() - this.startedAt < SILENT_FINISH_RETRY_MS)) {
         this.tailRetries++;
         console.warn(`[EpubTts] finished before chapter tail: spoken=${this.spokenEnd}, expected=${this.expectedEnd}`);
         await this.start(this.focusStart >= 0 ? this.focusStart : this.begin, false, false, true);
@@ -480,6 +510,12 @@ export class EpubOriginalReadAloud {
       this.mediaSession().updatePlaybackState(avSession.PlaybackState.PLAYBACK_STATE_BUFFERING).catch((): void => {});
       // 读者已经翻到下一章（朗读不跟随）：直接从那章开头接着念，页面不动。
       opened = this.host.chapterIndex() === next ? true : await this.openChapterOnHost(next);
+      if (!opened && token === this.token) {
+        // 熄屏时网页偶尔没能及时排好，隔一会儿再开一次；留着的输出先垫静音，免得断了声音被系统冻结。
+        this.engine?.extendChapterHandoff(CHAPTER_RETRY_HOLD_MS);
+        await sleepMs(CHAPTER_RETRY_DELAY_MS);
+        if (token === this.token) opened = await this.openChapterOnHost(next);
+      }
     } finally {
       this.switching = false;
     }
@@ -487,8 +523,9 @@ export class EpubOriginalReadAloud {
     if (!opened) {
       await this.engine?.drainQueuedTail();
       if (token !== this.token) return;
-      this.finish(false);
-      HdsFeedback.showToast('下一章加载失败，朗读已停止');
+      this.chapterDone = true;
+      this.finish(true);
+      HdsFeedback.showToast('下一章没打开，已停在本章末尾，点播放再试');
       return;
     }
     if (timerEnded) {
@@ -571,6 +608,9 @@ export class EpubOriginalReadAloud {
     const titles = this.host.chapterTitles();
     if (index < 0 || index >= titles.length || this.switching) return;
     const resume = this.speaking && !this.paused;
+    // 先记下念到的那句：那一章打不开时从这里接着念，不从眼前这一屏（熄屏时常是章首）重念。
+    const heldStart = this.focusStart;
+    const heldEnd = this.focusEnd;
     const token = ++this.token;
     this.engine?.stop();
     this.focusStart = -1;
@@ -584,14 +624,18 @@ export class EpubOriginalReadAloud {
       this.switching = false;
     }
     if (token !== this.token) return;
-    if (!opened) HdsFeedback.showToast('章节加载失败，已保留当前朗读位置');
-    if (resume || !opened) {
+    if (!opened) {
+      HdsFeedback.showToast('章节加载失败，已保留当前朗读位置');
+      this.focusStart = heldStart;
+      this.focusEnd = heldEnd;
+    }
+    if (resume) {
       await this.start(opened ? 0 : this.resumeOffset());
       return;
     }
     this.speaking = false;
     this.paused = true;
-    this.chapter = -1;
+    if (opened) this.chapter = -1;
     this.publishState();
     this.host.changed();
   }
