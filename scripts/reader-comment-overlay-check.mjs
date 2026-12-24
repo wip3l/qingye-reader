@@ -276,8 +276,8 @@ const cards = (count, replies = 0) => Array.from({ length: count }, (_, index) =
     (now < 3500 ? { state: 'failed' } : { state: 'ready', more: true, items: cards(6) }));
   h.reader.start();
   await h.advance(300);
-  assert.deepEqual([h.reader.phase, h.reader.cards.length, h.reader.more], ['cards', 2, 0]);
-  await h.advance(4000);
+  assert.deepEqual([h.reader.phase, h.reader.cards.length, h.reader.more], ['cards', 2, 3]);
+  await h.advance(5500);
   assert.deepEqual([h.reader.phase, h.reader.cards.length, h.reader.more], ['cards', 6, 1]);
   assert.deepEqual(h.phases, ['loading', 'cards']);
   const stuck = reading(() => ({ state: 'ready', partial: true, items: cards(2) }));
@@ -286,6 +286,41 @@ const cards = (count, replies = 0) => Array.from({ length: count }, (_, index) =
   const reads = stuck.calls.length;
   await stuck.advance(20000);
   assert.deepEqual([stuck.reader.phase, stuck.calls.length], ['cards', reads], 'a page that never finishes is not polled forever');
+  assert.equal(stuck.reader.more, 0, 'and stops saying that more is coming');
+}
+{
+  // 网页自己一条一条往外出：来几条接几条，超过 2 秒才来的下一批也不漏；停下来以后才轮到“加载更多”。
+  const at = [300, 700, 1300, 2900, 4800, 6800];
+  const h = reading(now => ({ state: 'ready', more: true, items: cards(at.filter(time => time <= now).length) }));
+  const seen = [];
+  h.reader.start();
+  for (let step = 0; step < 110; step++) {
+    await h.advance(100);
+    if (h.reader.cards.length !== seen.at(-1)) seen.push(h.reader.cards.length);
+    if (h.reader.cards.length === 3) assert.equal(h.reader.more, 3, 'the list says that it is still reading');
+  }
+  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(h.reader.more, 1);
+  assert.equal(h.calls.includes(Cards.MORE), false, 'a page that is still going is not asked for more');
+  const endless = reading(now => ({ state: 'ready', items: cards(Math.min(250, Math.floor(now / 200))) }));
+  endless.reader.start();
+  await endless.advance(40000);
+  const reads = endless.calls.length;
+  await endless.advance(20000);
+  assert.equal(endless.calls.length, reads, 'an endless page is not followed forever');
+}
+{
+  // 补的途中列表已经滑到底：补完没有新的就接着去取下一批；途中又补上几条则不用。
+  const run = async grows => {
+    const h = reading(now => ({ state: 'ready', more: true, partial: now < 1500, items: cards(now < 1000 || !grows ? 2 : 4) }));
+    h.reader.start();
+    await h.advance(500);
+    h.reader.loadMore();
+    assert.equal(h.calls.includes(Cards.MORE), false);
+    await h.advance(4500);
+    return h.calls.filter(code => code === Cards.MORE).length;
+  };
+  assert.deepEqual([await run(false), await run(true)], [1, 0]);
 }
 {
   const h = reading(() => ({ state: 'failed' }));
@@ -408,6 +443,8 @@ const strip = source => stripTypeScriptTypes(source, { mode: 'strip' });
   assert.deepEqual(operations, [{ type: 'reload' }, { type: 'add', index: 2, count: 3 }, { type: 'reload' }, { type: 'reload' }]);
   assert.equal(list.getData(0).expanded, false);
 }
+// 离列表末尾还剩几条就取下一批，不等滑到底。
+assert.match(read('ets/components/reader/ReaderCommentOverlay.ets'), /end >= this\.source\.totalCount\(\) - MORE_AHEAD\) this\.onMore\(\)/);
 const stored = new Map();
 const appStorage = new Map();
 const context = vm.createContext({ console, AppStorage: { setOrCreate: (key, value) => appStorage.set(key, value) },
@@ -510,6 +547,48 @@ function reader(open, card, chapterText) {
   bubble.page.showReaderCommentSheet = false;
   bubble.page.onReaderCommentSheetChanged();
   assert.equal(bubble.page.showReaderCommentPanel, false, 'dragging the sheet away closes the comments');
+}
+{
+  // 书源自取的评论：一章停稳后备一次上下文；只是路过、退到后台的不备，回来再备。
+  const timers = [];
+  const prepared = [];
+  let finish = () => { };
+  const host = vm.createContext({ HttpClient: class { }, setTimeout: fn => timers.push(fn),
+    NativeCommentPage: { SCHEME: 'legado-native-page:', isAction: url => url.startsWith('legado-native-page:') },
+    ReaderActionMarker: { findFirst: (text, from = 0) => {
+      const match = /\[(.+?)\]/g; match.lastIndex = from;
+      const found = match.exec(text);
+      return found ? { data: { url: found[1] }, end: match.lastIndex } : null;
+    } },
+    NativeSourceService: { prepareCommentPage: (_source, _http, _book, chapter, action) => {
+      prepared.push([chapter.url, action]);
+      return new Promise(resolve => { finish = resolve; });
+    } } });
+  const page = vm.runInContext(strip(`({${['prepareReaderCommentsLater', 'firstReaderInlineCommentAction'].map(method).join(',')}})`), host);
+  Object.assign(page, { book: { bookUrl: '/b' }, chapters: [{ url: '/1' }, { url: '/2' }], currentChapterIndex: 0, readerPageVisible: true,
+    readerCommentPreparedKey: '', pagedContentText: '一[https://c.example/1]二[legado-native-page:a]三[legado-native-page:b]',
+    currentReaderSource: () => ({ bookSourceUrl: 's' }), readerParagraphCommentsEnabledForPagination: () => true });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const later = async () => { page.prepareReaderCommentsLater(); timers.splice(0).forEach(fn => fn()); await flush(); };
+  await later(); await later();
+  assert.deepEqual(prepared, [['/1', 'legado-native-page:a']], 'each chapter is prepared once');
+  page.readerPageVisible = false;
+  finish(false); await flush();
+  page.readerPageVisible = true;
+  await later();
+  assert.equal(prepared.length, 2, 'a preparation cut short by leaving the page is made up for');
+  page.currentChapterIndex = 1;
+  page.prepareReaderCommentsLater();
+  page.currentChapterIndex = 0;
+  timers.splice(0).forEach(fn => fn());
+  assert.equal(prepared.length, 2, 'passing through a chapter sends nothing');
+  page.pagedContentText = '一[https://c.example/1]二';
+  page.currentChapterIndex = 1;
+  await later();
+  page.readerParagraphCommentsEnabledForPagination = () => false;
+  page.currentChapterIndex = 0;
+  await later();
+  assert.equal(prepared.length, 2, 'web comments and switched-off comments need no preparation');
 }
 assert.match(source, /\.bindSheet\(\$\$this\.showReaderCommentSheet, this\.readerCommentPanel\(\)/);
 assert.match(method('openReaderSourceAction'), /if \(this\.readerCommentOverlay && !this\.showReaderCommentPanel\) return;/);

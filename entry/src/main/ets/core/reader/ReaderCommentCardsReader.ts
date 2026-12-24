@@ -1,7 +1,7 @@
 import { ReaderCommentCard, ReaderCommentCards, ReaderCommentCardsResult } from './ReaderCommentCards';
 
 /**
- * 段评整屏卡片的读取过程：评论网页照常加载，这里隔一会儿取一次，取到就出卡片；页面写明没有评论时显示空状态；
+ * 段评整屏卡片的读取过程：评论网页照常加载，这里隔一会儿取一次，取到几条就出几张卡片，后到的接着补；页面写明没有评论时显示空状态；
  * 页面报错、认不出或等得太久时改为直接显示原网页（phase 为 page）。
  *
  * 只管时序，执行脚本由外面传进来，状态变了调 changed。
@@ -15,6 +15,8 @@ export class ReaderCommentCardsReader {
   static readonly MORE_NONE: number = 0;
   static readonly MORE_READY: number = 1;
   static readonly MORE_LOADING: number = 2;
+  /** 网页自己还在往外出评论，不用去点“加载更多”。 */
+  static readonly MORE_FOLLOWING: number = 3;
 
   private static readonly INTERVAL: number = 200;
   /** 从打开算起最多等这么久。 */
@@ -23,8 +25,10 @@ export class ReaderCommentCardsReader {
   private static readonly READY_WAIT: number = 2500;
   /** 页面画好后还是一副正在加载的样子，再等这么久；有的页面一直留着加载图标。 */
   private static readonly BUSY_WAIT: number = 6000;
-  /** 出了卡片后再看几次，页面可能分几批画完。 */
+  /** 出了卡片后再看几次，页面可能分几批画完；又多出几条就从头再看，直到没有新的。 */
   private static readonly SETTLE: number[] = [300, 600, 1200];
+  /** 一直有新的也只跟这么久，之后由列表滑到底再取。 */
+  private static readonly FOLLOW_WAIT: number = 30000;
 
   phase: string = ReaderCommentCardsReader.LOADING;
   total: string = '';
@@ -33,6 +37,10 @@ export class ReaderCommentCardsReader {
 
   private serial: number = 0;
   private readyAt: number = -1;
+  /** 网页里还能不能再取一批。 */
+  private pageMore: boolean = false;
+  /** 跟着网页补的时候列表已经滑到底，补完接着取。 */
+  private wanted: boolean = false;
   private readonly script: () => string;
   private readonly run: (code: string) => Promise<string>;
   private readonly changed: () => void;
@@ -50,6 +58,8 @@ export class ReaderCommentCardsReader {
     this.phase = ReaderCommentCardsReader.LOADING;
     this.total = '';
     this.more = ReaderCommentCardsReader.MORE_NONE;
+    this.pageMore = false;
+    this.wanted = false;
     this.cards = [];
     this.changed();
   }
@@ -86,7 +96,7 @@ export class ReaderCommentCardsReader {
       this.showPage();
       return;
     }
-    this.apply(result);
+    this.apply(result, false);
     this.phase = result.cards.length > 0 ? ReaderCommentCardsReader.CARDS : ReaderCommentCardsReader.EMPTY;
     this.changed();
   }
@@ -106,21 +116,23 @@ export class ReaderCommentCardsReader {
       repeats = state === same ? repeats + 1 : 0;
       same = state;
       if (result && state === 'ready') {
-        this.apply(result);
+        this.apply(result, result.partial);
         this.phase = ReaderCommentCardsReader.CARDS;
         this.changed();
         if (result.partial && Date.now() - startedAt < ReaderCommentCardsReader.TOTAL_WAIT) continue;
-        await this.settle(serial);
+        if (this.wanted && this.more === ReaderCommentCardsReader.MORE_READY) await this.loadMore();
+        else await this.follow(serial);
         return;
       }
       if (this.phase === ReaderCommentCardsReader.CARDS) {
         // 网页还没传完时已经出了几张卡片，之后读不到也不换成网页。
-        if (Date.now() - startedAt >= ReaderCommentCardsReader.TOTAL_WAIT) return;
-        continue;
+        if (Date.now() - startedAt < ReaderCommentCardsReader.TOTAL_WAIT) continue;
+        this.finishFollowing();
+        return;
       }
       // 页面刚画出来时会闪一下空列表或旧状态，连着两次一样才算数。
       if (result && state === 'empty' && repeats >= 1) {
-        this.apply(result);
+        this.apply(result, false);
         this.phase = ReaderCommentCardsReader.EMPTY;
         this.changed();
         return;
@@ -135,36 +147,48 @@ export class ReaderCommentCardsReader {
     }
   }
 
-  private async settle(serial: number): Promise<void> {
-    for (const delay of ReaderCommentCardsReader.SETTLE) {
-      await this.wait(delay);
+  private async follow(serial: number): Promise<void> {
+    const startedAt = Date.now();
+    let quiet = 0;
+    while (quiet < ReaderCommentCardsReader.SETTLE.length &&
+      Date.now() - startedAt < ReaderCommentCardsReader.FOLLOW_WAIT) {
+      await this.wait(ReaderCommentCardsReader.SETTLE[quiet]);
       if (serial !== this.serial || this.more === ReaderCommentCardsReader.MORE_LOADING) return;
       const result = await this.read();
-      if (serial !== this.serial) return;
+      if (serial !== this.serial || this.more === ReaderCommentCardsReader.MORE_LOADING) return;
+      const grown = !!result && result.cards.length > this.cards.length;
+      quiet = grown ? 0 : quiet + 1;
       if (result && result.cards.length >= this.cards.length) {
-        this.apply(result);
+        this.apply(result, grown || this.more === ReaderCommentCardsReader.MORE_FOLLOWING);
         this.changed();
       }
     }
+    this.finishFollowing();
+  }
+
+  private finishFollowing(): void {
+    if (this.more !== ReaderCommentCardsReader.MORE_FOLLOWING) return;
+    this.more = this.pageMore ? ReaderCommentCardsReader.MORE_READY : ReaderCommentCardsReader.MORE_NONE;
+    this.changed();
+    if (this.wanted) this.loadMore();
   }
 
   /** 列表滑到底：让网页再取一批。等不到新的就当作没有了。 */
   async loadMore(): Promise<void> {
+    if (this.more === ReaderCommentCardsReader.MORE_FOLLOWING) this.wanted = true;
     if (this.phase !== ReaderCommentCardsReader.CARDS || this.more !== ReaderCommentCardsReader.MORE_READY) return;
     const serial = this.serial;
     const before = this.cards.length;
+    this.wanted = false;
     this.more = ReaderCommentCardsReader.MORE_LOADING;
     this.changed();
     const grown = await this.act(serial, ReaderCommentCards.MORE, 8000,
       (result: ReaderCommentCardsResult): boolean => result.cards.length > before);
     if (serial !== this.serial) return;
-    if (grown) {
-      this.more = ReaderCommentCardsReader.MORE_NONE;
-      this.apply(grown);
-    } else {
-      this.more = ReaderCommentCardsReader.MORE_NONE;
-    }
+    this.more = ReaderCommentCardsReader.MORE_NONE;
+    if (grown) this.apply(grown, false);
     this.changed();
+    if (grown) await this.follow(serial);
   }
 
   /** 让网页展开一条评论的回复，返回读到了没有。 */
@@ -185,7 +209,7 @@ export class ReaderCommentCardsReader {
       return false;
     }
     if (grown.cards.length >= this.cards.length) {
-      this.apply(grown);
+      this.apply(grown, this.more === ReaderCommentCardsReader.MORE_FOLLOWING);
       this.changed();
     }
     return true;
@@ -208,13 +232,15 @@ export class ReaderCommentCardsReader {
     return null;
   }
 
-  private apply(result: ReaderCommentCardsResult): void {
+  private apply(result: ReaderCommentCardsResult, following: boolean): void {
+    // 又补上几条，滑到底的不再是列表末尾。
+    if (result.cards.length > this.cards.length) this.wanted = false;
     this.cards = result.cards;
     if (result.total) this.total = result.total;
-    if (this.more !== ReaderCommentCardsReader.MORE_LOADING) {
-      this.more = result.more && result.cards.length < ReaderCommentCards.MAX_CARDS ?
-        ReaderCommentCardsReader.MORE_READY : ReaderCommentCardsReader.MORE_NONE;
-    }
+    this.pageMore = result.more && result.cards.length < ReaderCommentCards.MAX_CARDS;
+    if (this.more === ReaderCommentCardsReader.MORE_LOADING) return;
+    this.more = following ? ReaderCommentCardsReader.MORE_FOLLOWING :
+      (this.pageMore ? ReaderCommentCardsReader.MORE_READY : ReaderCommentCardsReader.MORE_NONE);
   }
 
   /** 页面换了文档后脚本就不在了，读不到时补上再读。 */

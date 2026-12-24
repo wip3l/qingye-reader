@@ -19,6 +19,8 @@ const QUOTE_FONT: number = 18;
 const QUOTE_LINE_HEIGHT: number = 29;
 const BODY_LINES: number = 4;
 const BODY_LINE_HEIGHT: number = 25;
+/** 可见的最后一条离列表末尾不到这么多条时取下一批。 */
+const MORE_AHEAD: number = 8;
 
 /** 在评论网页里取评论的脚本，整个应用只读一次文件。 */
 export class ReaderCommentCardsScript {
@@ -618,7 +620,7 @@ export struct ReaderCommentOverlay {
   @Builder
   footer() {
     Row({ space: AppSpacing.XS }) {
-      if (this.more === ReaderCommentCardsReader.MORE_LOADING) {
+      if (this.more === ReaderCommentCardsReader.MORE_LOADING || this.more === ReaderCommentCardsReader.MORE_FOLLOWING) {
         LoadingProgress()
           .width(18)
           .height(18)
@@ -729,9 +731,9 @@ export struct ReaderCommentOverlay {
             const scrolled = !this.atTop();
             if (scrolled !== this.scrolled) this.scrolled = scrolled;
           })
-          // 占位卡换成评论时本来就在底部，onReachEnd 不一定再来，用可见条目判断。
+          // 离底还剩几条就去取下一批，多半不用停下来等。占位卡换成评论时本来就在底部，onReachEnd 不一定再来，也靠这里。
           .onScrollIndex((_start: number, end: number) => {
-            if (this.phase === ReaderCommentCardsReader.CARDS && end >= this.source.totalCount() - 1) this.onMore();
+            if (this.phase === ReaderCommentCardsReader.CARDS && end >= this.source.totalCount() - MORE_AHEAD) this.onMore();
           })
           .onReachEnd(() => {
             if (this.phase === ReaderCommentCardsReader.CARDS) this.onMore();

@@ -662,6 +662,8 @@ struct ReadBookPage {
   @State readerInlinePageMode: boolean = false;
   @State readerInlinePage: NativeCommentPage = new NativeCommentPage();
   private readerInlinePageSerial: number = 0;
+  /** 已经提前备过评论上下文的章节，同一章只备一次。 */
+  private readerCommentPreparedKey: string = '';
   private readerCommentPanelHtml: string = '';
   private readerCommentPanelBaseUrl: string = '';
   private readerCommentPanelHtmlLoaded: boolean = false;
@@ -23763,6 +23765,45 @@ ${leading}` : leading;
     }
   }
 
+  /**
+   * 评论由书源自己取的（内联评论页）要靠正文留下的上下文。正文是从缓存读出来的（应用重开后多半如此）就没有这份上下文，
+   * 点开时得先重取一遍正文和评论数。这里在一章停稳后先备好；上下文还在时不发请求。
+   */
+  prepareReaderCommentsLater(): void {
+    const book = this.book;
+    const chapter = this.chapters[this.currentChapterIndex];
+    const source = this.currentReaderSource();
+    if (!book || !chapter || !source) return;
+    const key = `${source.bookSourceUrl}\n${book.bookUrl}\n${chapter.url}`;
+    if (key === this.readerCommentPreparedKey || !this.readerParagraphCommentsEnabledForPagination()) return;
+    this.readerCommentPreparedKey = key;
+    const left = (): boolean => !this.readerPageVisible || this.book !== book ||
+      this.chapters[this.currentChapterIndex]?.url !== chapter.url;
+    setTimeout((): void => {
+      const action = left() ? '' : this.firstReaderInlineCommentAction();
+      if (!action) {
+        // 只是路过这一章，或退到了后台，回来时再备。
+        if (left() && this.readerCommentPreparedKey === key) this.readerCommentPreparedKey = '';
+        return;
+      }
+      NativeSourceService.prepareCommentPage(source, new HttpClient(10000), book, chapter, action, left).then((): void => {
+        if (left() && this.readerCommentPreparedKey === key) this.readerCommentPreparedKey = '';
+      });
+    }, 1500);
+  }
+
+  /** 本章第一处由书源自己取评论的入口；没有时为空。 */
+  firstReaderInlineCommentAction(): string {
+    const source = this.pagedContentText;
+    if (!source.includes(NativeCommentPage.SCHEME.replace(':', ''))) return '';
+    let match = ReaderActionMarker.findFirst(source);
+    while (match) {
+      if (NativeCommentPage.isAction(match.data.url)) return match.data.url;
+      match = ReaderActionMarker.findFirst(source, match.end);
+    }
+    return '';
+  }
+
   isReaderCommentAction(action: ReaderActionData): boolean {
     const metadata = `${action.label || ''}\n${action.title || ''}`;
     if (/段评|章评|热评|神评论|评论|本章说/.test(metadata)) return true;
@@ -30285,6 +30326,7 @@ ${leading}` : leading;
     const engine = this.readerEngine();
     if (!this.isCurrentReaderEngineBook()) return;
     engine.preloadAround(this.currentChapterIndex, this.normalizePreloadChapterCount(this.readerPreloadChapterCount), 0);
+    this.prepareReaderCommentsLater();
     this.preloadNextChapterPaginationLater();
     this.preloadPreviousChapterPaginationLater(this.readerPreviousChapterPreloadDelay());
   }
