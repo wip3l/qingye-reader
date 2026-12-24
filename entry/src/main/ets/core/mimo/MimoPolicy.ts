@@ -716,6 +716,17 @@ export class MimoPolicy {
     return Math.max(MimoPolicy.PREFETCH_PATIENCE_MIN, Math.round(Math.max(0, chars) * 120));
   }
   static readonly PREFETCH_PATIENCE_MIN: number = 15000;
+  /** 合成这么多字正常要多少毫秒（实测 23 字 2.9 秒、156 字 12 秒）。 */
+  static synthExpected(chars: number): number {
+    return 1200 + Math.max(0, chars) * 75;
+  }
+  /**
+   * 一个提前合成请求发出去这么久还没回来，就算比正常慢得多。正在播的那段轮到它、前面的声音又快放完时，
+   * 不再等满 prefetchPatience，马上另发一次。
+   */
+  static synthOverdue(chars: number): number {
+    return Math.round(MimoPolicy.synthExpected(chars) * 1.6) + 1000;
+  }
   /** 等这段语音超过这么久，状态行说明在等服务器，不让人以为卡住了。 */
   static readonly SLOW_NOTICE_MS: number = 8000;
   /**
@@ -842,10 +853,16 @@ export class MimoPolicy {
    * 按风格提示里要求的倍速折算。正常朗读约每字 0.2～0.3 秒，提示词要求放慢时可到 0.45 秒；这个上限只拦把提示词整段念出来这类多念。
    */
   static audioTooLong(bytes: number, text: string, speed: number): boolean {
+    return bytes > MimoPolicy.audioLimitBytes(text, speed);
+  }
+  /** 上面这个时长上限折成 PCM 字节数，最多 MAX_PCM_BYTES。合成时边收边比，超了就停掉重来。 */
+  static audioLimitBytes(text: string, speed: number): number {
     const rate = Math.max(0.5, Math.min(3, speed || 1));
     const chars = text.replace(/\s+/g, '').length;
-    return bytes / 48000 > (chars * 0.7 + 3) / rate;
+    return Math.min(MimoPolicy.MAX_PCM_BYTES, Math.floor((chars * 0.7 + 3) / rate * 48000));
   }
+  /** 一段音频最多这么大（约 175 秒）；缓存读回也按这个上限。 */
+  static readonly MAX_PCM_BYTES: number = 8 * 1024 * 1024;
 
   static emotion(value: string): string {
     return ['平静', '开心', '悲伤', '愤怒', '恐惧', '惊讶', '温柔', '紧张', '低语'].includes(value) ? value : '平静';

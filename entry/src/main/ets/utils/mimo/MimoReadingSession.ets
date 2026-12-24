@@ -58,6 +58,8 @@ class MimoLookahead {
   castAudio: Map<string, Promise<ArrayBuffer>> = new Map<string, Promise<ArrayBuffer>>();
   /** MiMo 音色：缓存文件路径 → 还在写的合成。 */
   diskTasks: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+  /** 与 diskTasks 同键：单独取消其中一个。 */
+  diskCancels: Map<string, MimoCancel> = new Map<string, MimoCancel>();
 }
 
 /** 一个自定义音色的请求名额：limit 个同时在途，其余排队。 */
@@ -109,6 +111,8 @@ export class MimoReadingSession {
    */
   private static readonly SYNTH_WAIT_FILL_MS: number = 180000;
   private static readonly SYNTH_WAIT_ARM_MS: number = 300;
+  /** 等提前合成时多久看一次该不该另发。 */
+  private static readonly PREFETCH_CHECK_MS: number = 250;
 
   /** 识别没完成、先按旁白读时轻提示一下，不打断朗读；十分钟内只提示一次，force 的提示（暂停请求）总会出。 */
   private static noticeFallback(message: string = '这一段没认出说话人，先用旁白读', force: boolean = false): void {
@@ -440,12 +444,12 @@ export class MimoReadingSession {
     }
   }
   /**
-   * MiMo 偶尔会多念东西（把风格提示念出来、正文前加杂音）。时长明显超出字数应有的长度时不写缓存：
-   * 提前合成的这段轮到时重新请求，正在播的这段至少下次不再放同一份。
+   * MiMo 偶尔会多念东西（把风格提示念出来、正文前加杂音）。时长明显超出字数应有的长度时 MimoClient 已经重新请求过
+   * 一次；第二次还是长就照放，但不留在缓存里，下次读到重新合成。
    */
   private audioPlausible(segment: MimoSegment, pcm: ArrayBuffer): boolean {
     if (!MimoPolicy.audioTooLong(pcm.byteLength, segment.speech, segment.speed)) return true;
-    console.warn(`[TTS] mimo audio too long, not cached: seconds=${(pcm.byteLength / 48000).toFixed(1)},` +
+    console.warn(`[TTS] mimo audio too long, not kept: seconds=${(pcm.byteLength / 48000).toFixed(1)},` +
       `chars=${segment.speech.length},speed=${segment.speed}`);
     return false;
   }
@@ -866,8 +870,10 @@ export class MimoReadingSession {
       // MiMo 音色：一段一段合成进磁盘缓存，和本章的提前合成一样不并发。
       if (!/[\p{L}\p{N}]/u.test(segment.speech)) continue;
       if (!this.hasAudio(segment.cachePath) && !ahead.diskTasks.has(segment.cachePath)) {
-        const task = this.aheadMimoSegment(key, segment, audioDir, generation);
+        const cancel = new MimoCancel();
+        const task = this.aheadMimoSegment(key, segment, audioDir, generation, cancel);
         ahead.diskTasks.set(segment.cachePath, task);
+        ahead.diskCancels.set(segment.cachePath, cancel);
         await task;
       }
       segments++;
@@ -876,12 +882,13 @@ export class MimoReadingSession {
     return segments;
   }
 
-  private async aheadMimoSegment(key: string, segment: MimoSegment, audioDir: string, generation: number): Promise<void> {
+  private async aheadMimoSegment(key: string, segment: MimoSegment, audioDir: string, generation: number,
+    cancel: MimoCancel): Promise<void> {
     const revision = MimoStore.voiceRevision;
     try {
       const pcm = await this.aheadClient.synthesize(key, segment.speech, segment.voice, segment.style,
-        async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true);
-      if (this.live(generation) && revision === MimoStore.voiceRevision && this.audioPlausible(segment, pcm)) {
+        async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true, cancel, segment.speed);
+      if (this.live(generation) && revision === MimoStore.voiceRevision && !cancel.cancelled) {
         await this.writeAudio(segment.cachePath, pcm, audioDir);
       }
     } catch (_) {
@@ -902,24 +909,50 @@ export class MimoReadingSession {
   }
 
   /**
-   * 正在播的那段等它的提前合成太久：用正在播的那条道另发一次，和提前合成比谁先拿到音频，另一路取消
-   * （提前合成那路不取消：它本来就要写进缓存）。两路都没拿到返回 null，由调用方照常现合成并报错。
+   * 正在播的那段等它的提前合成。等到了（或它失败了）返回真；该另发一次了返回假：
+   * - 前面的声音快放完（剩下的不够正常合成一次），而这个请求已经比正常慢得多（MimoPolicy.synthOverdue），
+   *   或者还排着队没发出去。多等只会多静音。
+   * - 不管声音还剩多少，等满 MimoPolicy.prefetchPatience。
+   * 最近被限流过就只按后一条，不多发请求。
    */
-  private async outrunPrefetch(key: string, segment: MimoSegment, pending: Promise<void>, audioDir: string,
-    generation: number, revision: number): Promise<ArrayBuffer | null> {
+  private async prefetchArrives(pending: Promise<void>, cancel: MimoCancel | undefined, chars: number): Promise<boolean> {
     const startedAt = Date.now();
-    console.warn(`[TTS] mimo prefetch slow, requesting directly: chars=${segment.speech.length}`);
+    for (;;) {
+      if (await MimoReadingSession.settlesWithin(pending,
+        Math.min(MimoReadingSession.PREFETCH_CHECK_MS, MimoPolicy.prefetchPatience(chars)))) return true;
+      const now = Date.now();
+      if (now - startedAt >= MimoPolicy.prefetchPatience(chars)) return false;
+      if (!cancel || this.paused || MimoClient.recentlyLimited()) continue;
+      if (cancel.startedAt > 0 && now - cancel.startedAt < MimoPolicy.synthOverdue(chars)) continue;
+      if (this.player.remainingContentMs() <= MimoPolicy.synthExpected(chars)) return false;
+    }
+  }
+
+  /**
+   * 正在播的那段等它的提前合成太久：用正在播的那条道另发一次，和提前合成比谁先拿到音频，另一路取消，
+   * 免得空占着名额让后面的段也排不上。还排着队没发出去的提前合成直接取消，不和这次重复。
+   * 两路都没拿到返回 null，由调用方照常现合成并报错。
+   */
+  private async outrunPrefetch(key: string, segment: MimoSegment, pending: Promise<void>, prefetchCancel: MimoCancel | undefined,
+    audioDir: string, generation: number, revision: number): Promise<ArrayBuffer | null> {
+    const startedAt = Date.now();
+    const queued = prefetchCancel !== undefined && prefetchCancel.startedAt === 0;
+    console.warn(`[TTS] mimo prefetch slow, requesting directly: chars=${segment.speech.length},queued=${queued}`);
+    if (queued && prefetchCancel) prefetchCancel.cancel();
     const cancel = new MimoCancel();
     const direct = this.client.synthesize(key, segment.speech, segment.voice, segment.style,
-      async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, false, cancel)
+      async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, false, cancel, segment.speed)
       .then((pcm: ArrayBuffer): ArrayBuffer | null => pcm, (): ArrayBuffer | null => null);
-    const prefetched = pending.then((): ArrayBuffer | null => this.readAudio(segment.cachePath));
+    // 取消了的那个要等轮到它才结束，不等它。
+    const prefetched: Promise<ArrayBuffer | null> = queued ? Promise.resolve(null) :
+      pending.then((): ArrayBuffer | null => this.readAudio(segment.cachePath));
     let pcm = await Promise.race([prefetched, direct]);
     if (!pcm) {
       const both = await Promise.all([prefetched, direct]);
       pcm = both[0] || both[1];
     }
     cancel.cancel();
+    if (pcm && prefetchCancel) prefetchCancel.cancel();
     console.info(`[TTS] mimo prefetch race: ms=${Date.now() - startedAt},ok=${!!pcm}`);
     if (pcm && generation === this.generation && revision === MimoStore.voiceRevision &&
       !this.hasAudio(segment.cachePath) && this.audioPlausible(segment, pcm)) {
@@ -958,6 +991,7 @@ export class MimoReadingSession {
     const lookahead = this.ahead;
     let adoptedAnalysis: Promise<void> | null = null;
     const adoptedDisk: Map<string, Promise<void>> = new Map<string, Promise<void>>();
+    const prefetchCancels: Map<string, MimoCancel> = new Map<string, MimoCancel>();
     // 上一章是写完即交接的：结尾还在放，这一章接在后面写，不拆输出流（拆了要等第一段合成好才重建，
     // 熄屏时这段没有声音流，系统会判应用无声并冻结）。
     const continuing = this.hasQueuedTail();
@@ -972,6 +1006,7 @@ export class MimoReadingSession {
         this.castPending.set(audioKey, task);
       });
       lookahead.diskTasks.forEach((task: Promise<void>, path: string): void => { adoptedDisk.set(path, task); });
+      lookahead.diskCancels.forEach((item: MimoCancel, path: string): void => { prefetchCancels.set(path, item); });
       adoptedAnalysis = lookahead.analysis;
       console.info(`[TTS] mimo adopting next chapter prepared ahead: cast=${lookahead.cast},` +
         `audio=${lookahead.castAudio.size + lookahead.diskTasks.size}`);
@@ -1075,19 +1110,20 @@ export class MimoReadingSession {
         if (!/[\p{L}\p{N}]/u.test(segment.speech)) return;
         if (prefetches.has(segment.cachePath) || this.hasAudio(segment.cachePath)) return;
         const revision = MimoStore.voiceRevision;
+        const cancel = new MimoCancel();
+        prefetchCancels.set(segment.cachePath, cancel);
         const run = async (): Promise<void> => {
           await takePrefetchSlot();
           try {
-            if (generation !== this.generation || revision !== MimoStore.voiceRevision) return;
+            if (generation !== this.generation || revision !== MimoStore.voiceRevision || cancel.cancelled) return;
             const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style,
-              async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true);
-            if (generation === this.generation && revision === MimoStore.voiceRevision &&
-              this.audioPlausible(segment, pcm)) {
+              async (_pcm: ArrayBuffer): Promise<void> => {}, undefined, true, cancel, segment.speed);
+            if (generation === this.generation && revision === MimoStore.voiceRevision && !cancel.cancelled) {
               await this.writeAudio(segment.cachePath, pcm, audioDir);
             }
           } catch (error) {
-            // 轮到这一段时再请求一次（被限流时客户端已经等过一轮冷却）。
-            console.warn(`[TTS] mimo prefetch failed: chars=${segment.speech.length},${(error as Error).message}`);
+            // 轮到这一段时再请求一次（被限流时客户端已经等过一轮冷却）。另发的那次先回来而取消的不算失败。
+            if (!cancel.cancelled) console.warn(`[TTS] mimo prefetch failed: chars=${segment.speech.length},${(error as Error).message}`);
           } finally {
             givePrefetchSlot();
           }
@@ -1287,17 +1323,24 @@ export class MimoReadingSession {
           let raced: ArrayBuffer | null = null;
           if (pending) {
             // 提前合成迟迟没回来（服务器忙，或还排在下一章的准备后面）：另发一次，谁先回来用谁。
-            const settled = await MimoReadingSession.settlesWithin(pending,
-              MimoPolicy.prefetchPatience(segment.speech.length));
-            if (!settled) raced = await this.outrunPrefetch(key, segment, pending, audioDir, generation, revision);
+            const prefetchCancel = prefetchCancels.get(segment.cachePath);
+            const settled = await this.prefetchArrives(pending, prefetchCancel, segment.speech.length);
+            if (!settled) {
+              raced = await this.outrunPrefetch(key, segment, pending, prefetchCancel, audioDir, generation, revision);
+            }
             await this.ready(generation);
           }
           if (revision !== MimoStore.voiceRevision) continue;
           const cached = raced || this.readAudio(segment.cachePath);
-          if (cached) await receive(cached);
-          else {
+          if (cached) {
+            await receive(cached);
+            if (!this.audioPlausible(segment, cached)) {
+              try { fs.unlinkSync(segment.cachePath); } catch (_) {}
+            }
+          } else {
             try {
-              const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style, receive);
+              const pcm = await this.client.synthesize(key, segment.speech, segment.voice, segment.style, receive,
+                undefined, false, undefined, segment.speed);
               await this.ready(generation);
               if (this.audioPlausible(segment, pcm)) {
                 // 写缓存失败不影响这一段已经播出去的声音。

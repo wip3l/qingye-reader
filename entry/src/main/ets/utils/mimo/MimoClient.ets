@@ -87,12 +87,20 @@ function transientError(message: string): Error {
   error.name = 'MimoTransientError';
   return error;
 }
+/** 音频比这几个字该有的长得多：模型偶尔停不下来，一直往外发。还没出声，重新请求一次多半就正常。 */
+function runawayError(): Error {
+  const error = new Error('MiMo 音频过长，已停止本段');
+  error.name = 'MimoRunawayError';
+  return error;
+}
 /**
  * 单独取消一次合成（不影响同一客户端上的其他请求）：正在念的那段等提前合成太久时另发一次，
  * 谁先回来用谁，另一路取消掉，免得空占着合成名额。
  */
 export class MimoCancel {
   cancelled: boolean = false;
+  /** 请求第一次真正发出去的时刻；0 表示还在排队等名额或等冷却。 */
+  startedAt: number = 0;
   private hooks: (() => void)[] = [];
   cancel(): void {
     if (this.cancelled) return;
@@ -614,21 +622,26 @@ export class MimoClient {
    * 拉开间隔，持续被拒超过 RATE_LIMIT_PATIENCE 才把错误抛给调用方。没连上、超时或服务端 5xx 再试一次。
    * background：提前合成，排队时让正在播的那段先发。onRetry：要冷却等待时告诉调用方还要等多久。
    * cancel：只取消这一次（MimoCancel），不动同一客户端上的其他请求。
+   * speed：风格提示里要求的倍速，用来算这段音频最长该有多长。超了当场停掉重新请求，不等它发完（模型停不下来时
+   * 一个请求能拖半分多钟）；重新请求时上限放宽一倍，提示词本来就要求念得特别慢的不会一直被拒。
    */
   async synthesize(key: string, text: string, voice: string, style: string,
     receive: (pcm: ArrayBuffer) => Promise<void>, onRetry?: (delay: number) => void,
-    background: boolean = false, cancel?: MimoCancel): Promise<ArrayBuffer> {
+    background: boolean = false, cancel?: MimoCancel, speed: number = 1): Promise<ArrayBuffer> {
     const generation = this.generation;
     let delivered = false;
     let retried = false;
+    let runaways = 0;
     const cancelled = (): boolean => cancel !== undefined && cancel.cancelled;
     for (let attempt = 0; ; attempt++) {
       const chosen = await this.acquireSynth(key, !background, generation, onRetry, cancelled);
       const startedAt = Date.now();
+      if (cancel && !cancel.startedAt) cancel.startedAt = startedAt;
       let failure: Error | null = null;
       try {
         const pcm = await this.stream(chosen.secret, MimoClient.speechBody(text, voice, style),
-          async (data: ArrayBuffer): Promise<void> => { delivered = true; await receive(data); }, cancel);
+          async (data: ArrayBuffer): Promise<void> => { delivered = true; await receive(data); }, cancel,
+          MimoPolicy.audioLimitBytes(text, speed) * (runaways > 0 ? 2 : 1));
         MimoClient.limitedSince = 0;
         MimoKeyPool.succeeded(chosen.id, Date.now() - startedAt, Date.now());
         MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
@@ -641,7 +654,19 @@ export class MimoClient {
         MimoClient.releaseSynth(chosen, !background);
       }
       const error = failure as Error;
+      // 因为太慢被放弃的（另发的那次先回来）也算这个密钥的一次慢样本，下一次先换别的密钥试。
+      if (cancelled() && Date.now() - startedAt >= MimoPolicy.synthOverdue(text.length)) {
+        MimoKeyPool.observe(chosen.id, Date.now() - startedAt, text.length, Date.now());
+      }
       if (delivered || generation !== this.generation || cancelled()) throw error;
+      if (error.name === 'MimoRunawayError') {
+        console.warn(`[TTS] mimo synth ran away: chars=${text.length},ms=${Date.now() - startedAt},` +
+          `background=${background},runaways=${runaways}`);
+        // 提前合成的重来一次就够，轮到它时还会再请求；正在播的那段多试一次，免得整个朗读停下。
+        if (runaways >= (background ? 1 : 2)) throw error;
+        runaways++;
+        continue;
+      }
       if (error instanceof MimoHttpError && error.status === 429) {
         const now = Date.now();
         if (!MimoClient.limitedSince) MimoClient.limitedSince = now;
@@ -708,8 +733,12 @@ export class MimoClient {
     return new Uint8Array(audio);
   }
   private async stream(key: string, body: MimoRequest,
-    receive: (pcm: ArrayBuffer) => Promise<void>, cancel?: MimoCancel): Promise<ArrayBuffer> {
+    receive: (pcm: ArrayBuffer) => Promise<void>, cancel?: MimoCancel,
+    limitBytes: number = MimoPolicy.MAX_PCM_BYTES): Promise<ArrayBuffer> {
     const generation = this.generation;
+    const maxPcm = Math.min(MimoPolicy.MAX_PCM_BYTES, limitBytes);
+    // 音频是 base64（多三分之一）包在 JSON 里，另留一点给其余字段。
+    const maxBody = Math.ceil(maxPcm * 4 / 3) + 64 * 1024;
     const client = http.createHttp();
     const chunks: Uint8Array[] = [];
     let receivedBytes = 0;
@@ -720,17 +749,20 @@ export class MimoClient {
     const ended = new Promise<void>((resolve, reject) => { resolveEnd = resolve; rejectEnd = reject; });
     // Register rejection handling immediately; dataEnd can precede the status promise.
     ended.catch((): void => {});
+    // 停止、取消、超时和音频过长都从这里立刻报出来：destroy 之后 requestInStream 自己要等系统收完尾才结束
+    // （真机上拖过 7 秒），跟着它等会一直占着合成名额，后面的请求发不出去。
+    const aborted = new Promise<number>((_resolve, reject) => { ended.catch((error: Error): void => reject(error)); });
+    aborted.catch((): void => {});
     let stopped = false;
     const abort = (): void => { stopped = true; rejectEnd(new Error('MiMo 请求已停止')); client.destroy(); };
     this.aborters.push(abort);
     const unhook = cancel ? cancel.hook(abort) : (): void => {};
     client.on('headersReceive', (headers: Object): void => { retryAfter = this.retryDelay(headers); });
     client.on('dataReceive', (data: ArrayBuffer): void => {
-      if (generation !== this.generation || failure) return;
+      if (generation !== this.generation || failure || stopped) return;
       receivedBytes += data.byteLength;
-      // 220 字一段在 0.5 倍速时约两分钟：wav 约 6 MB，base64 再加三分之一。
-      if (receivedBytes > 24 * 1024 * 1024) {
-        failure = new Error('MiMo 响应过大，已停止'); rejectEnd(failure); client.destroy(); return;
+      if (receivedBytes > maxBody) {
+        failure = runawayError(); rejectEnd(failure); client.destroy(); return;
       }
       chunks.push(new Uint8Array(data.slice(0)));
     });
@@ -746,8 +778,10 @@ export class MimoClient {
     };
     try {
       let status: number;
-      try { status = await client.requestInStream(MimoPolicy.endpoint(key), this.options(key, body, 32 * 1024 * 1024)); }
-      catch (_) {
+      try {
+        status = await Promise.race([
+          client.requestInStream(MimoPolicy.endpoint(key), this.options(key, body, 32 * 1024 * 1024)), aborted]);
+      } catch (_) {
         throw failure || (generation !== this.generation || stopped ? new Error('MiMo 请求已停止') : transientError(MimoPolicy.error(0)));
       }
       if (status !== 200) {
@@ -775,7 +809,7 @@ export class MimoClient {
       const encoded = choice?.message?.audio?.data;
       if (!encoded) throw new Error('MiMo 没有返回音频，请重试当前片段');
       const pcm = MimoPolicy.wavPcm(new util.Base64Helper().decodeSync(encoded));
-      if (pcm.byteLength > 8 * 1024 * 1024) throw new Error('MiMo 音频过长，已停止本段');
+      if (pcm.byteLength > maxPcm) throw runawayError();
       if (pcm.byteLength === 0) throw new Error('MiMo 音频不完整，请重试当前片段');
       const audio = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
       // 约半秒一块交给播放器：第一块写进去就开始出声，不用等整段拷进播放缓冲。

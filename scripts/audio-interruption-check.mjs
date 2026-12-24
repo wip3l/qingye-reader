@@ -249,4 +249,32 @@ for (const kind of ['RemoteAudioPlayback', 'TtsAvAudioPlayer', 'TtsPcmAudioPlaye
   assert.deepEqual([...new Uint8Array(output)], [1, 2, 3, 4], 'resume starts with queued PCM intact');
   checks++;
 }
+// 垫静音每秒约二十次：不能每次都记一行日志，把用户发来的日志冲掉；语音剩多少不算垫的静音。
+{
+  const lines = [];
+  const log = sandbox.console.info;
+  sandbox.console.info = line => lines.push(line);
+  const player = new sandbox.TtsPcmAudioPlayer();
+  player.gapFillTimerId = 1;
+  const before = player.queuedFrames;
+  for (let i = 0; i < 40; i++) player.notePadding(100);
+  assert.equal(player.queuedFrames - before, 4000, 'padding still counts on the timeline');
+  assert.equal(lines.length, 0, 'no log line per tick while silence is filled');
+  player.stopGapFill();
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /padded=4000/);
+  player.notePadding(100);
+  assert.equal(lines.length, 2, 'padding after real speech is still logged');
+  sandbox.console.info = log;
+  player.queuedSampleRate = 24000;
+  player.queuedContentEndFrame = 72000;
+  player.queuedFrames = 240000;
+  player.lastReachedFrame = 24000;
+  assert.equal(player.remainingContentMs(), 2000);
+  player.speed = 2;
+  assert.equal(player.remainingContentMs(), 1000);
+  player.lastReachedFrame = 100000;
+  assert.equal(player.remainingContentMs(), 0, 'filled silence is not speech left to play');
+  checks++;
+}
 console.log(`Audio interruption: ${checks} playback, cancellation and async-race scenarios passed.`);

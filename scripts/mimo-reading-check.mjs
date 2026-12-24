@@ -245,6 +245,64 @@ await assert.rejects(client.synthesize('test','x','白桦','',async()=>{}),/暂�
   assert.deepEqual(order,['gone','kept','after'],'a cancelled request gives its lane back');
   gates[2]();await after;
 }
+// 音频停不下来：按字数算的上限一到就停掉重新请求，不等它发完；重新请求时上限放宽一倍。
+{
+  const say='她把这封信又仔细读了一遍才放下，窗外的雨还没有停。';
+  const limit=MimoPolicy.audioLimitBytes(say,1);
+  assert.ok(limit/48000>18&&limit/48000<22,`about twenty seconds for ${say.length} characters: ${limit/48000}`);
+  assert.equal(MimoPolicy.audioLimitBytes('甲'.repeat(220),0.5),MimoPolicy.MAX_PCM_BYTES,'never above the cache limit');
+  // seconds：每次请求返回多少秒音频，Infinity 一直往外发直到被 destroy；wedged：destroy 之后请求也不结束。
+  const runs=[];let plan=[];let wedged=false;
+  const chunk=Buffer.alloc(64000,65);
+  transport=()=>{const events={};let dead=false;const run={bytes:0,at:0};
+    return {on:(n,f)=>events[n]=f,destroy:()=>{dead=true;},requestInStream:async()=>{
+      runs.push(run);const seconds=plan.shift()??2;
+      if(seconds===Infinity){
+        while(!dead&&run.bytes<40*1024*1024){run.bytes+=chunk.length;events.dataReceive(Uint8Array.from(chunk).buffer);await null;}
+        // 系统收尾慢：promise 迟迟不结束，期间还会漏几块数据过来。
+        if(wedged){events.dataReceive(Uint8Array.from(chunk).buffer);await new Promise(()=>{});}
+        throw new Error('destroyed');
+      }
+      const json=Buffer.from(JSON.stringify({choices:[{message:{audio:{data:wavOf(Buffer.alloc(48000*seconds)).toString('base64')}}}]}));
+      for(let i=0;i<json.length&&!dead;i+=65536){run.bytes+=65536;events.dataReceive(Uint8Array.from(json.subarray(i,i+65536)).buffer);}
+      if(dead)throw new Error('destroyed');
+      events.dataEnd();return 200;}};};
+  const speaker=new FakeClient();speaker.backoff=client.backoff;
+  const spoken=[];const say1=(background,cancel)=>speaker.synthesize('test',say,'白桦','',async pcm=>{spoken.push(pcm.byteLength);},undefined,background,cancel);
+  const total=()=>spoken.reduce((sum,size)=>sum+size,0);
+  for(const stuck of [false,true]){
+    runs.length=0;spoken.length=0;plan=[Infinity,3];wedged=stuck;
+    const pcm=await Promise.race([say1(false),new Promise((_,r)=>setTimeout(()=>r(new Error('a run-away request was not cut off')),2000))]);
+    assert.equal(runs.length,2,'a run-away request is asked again');
+    assert.ok(runs[0].bytes<limit*4/3+200000,`cut off at the length limit, not at 8 MB: ${runs[0].bytes}`);
+    assert.equal(pcm.byteLength,48000*3);assert.equal(total(),48000*3,'nothing of the run-away audio is played');
+    assert.equal(MimoKeyPool.state('raw:test').active,0,'the lane is free again');
+  }
+  // 提示词要求念得特别慢：第二次还是这么长就收下，不会一直被拒。
+  runs.length=0;spoken.length=0;plan=[30,30];wedged=false;
+  assert.equal((await say1(false)).byteLength,48000*30);assert.equal(runs.length,2);assert.equal(total(),48000*30);
+  // 一直停不下来：正在播的试三次、提前合成的试两次，然后报错。
+  runs.length=0;plan=[Infinity,Infinity,Infinity,2];await assert.rejects(say1(false),/音频过长/);assert.equal(runs.length,3);
+  runs.length=0;plan=[Infinity,Infinity,2];await assert.rejects(say1(true),/音频过长/);assert.equal(runs.length,2);
+  // 停止和单独取消：请求本身迟迟不结束也立刻让出名额，后面的马上能发。
+  for(const how of ['stop','cancel']){
+    transport=()=>({on(){},destroy(){},requestInStream:()=>new Promise(()=>{})});
+    const cancel=new MimoCancelClass();const stuck=say1(true,cancel);await new Promise(r=>setTimeout(r,5));
+    assert.ok(cancel.startedAt>0,'the caller can see when the request went out');
+    assert.equal(MimoKeyPool.state('raw:test').active,1);
+    if(how==='stop')speaker.stop();else cancel.cancel();
+    await Promise.race([assert.rejects(stuck,/已停止/),new Promise((_,r)=>setTimeout(()=>r(new Error(how+' waits for the transport')),500))]);
+    assert.equal(MimoKeyPool.state('raw:test').active,0,how+' frees the lane at once');
+  }
+  // 太慢被放弃的请求给它的密钥记一次慢；刚发出去就取消的（另一路先回来）不记。
+  for(const [age,slow] of [[60000,true],[500,false]]){
+    const state=MimoKeyPool.state('raw:test');state.latency=0;
+    const cancel=new MimoCancelClass();const given=say1(true,cancel);await new Promise(r=>setTimeout(r,5));
+    clock.offset+=age;cancel.cancel();await assert.rejects(given,/已停止/);
+    assert.equal(state.latency>MimoKeyPool.SLOW_FLOOR,slow,`given up after ${age} ms`);state.latency=0;
+  }
+  transport=fakeStream();
+}
 // 正在播的那段等提前合成：至少 15 秒，长段按字数放宽；等久了状态行说明在等服务器。
 assert.equal(MimoPolicy.prefetchPatience(10),15000);assert.equal(MimoPolicy.prefetchPatience(220),26400);
 assert.equal(MimoPolicy.waitingStatus(2500,30000),'MiMo 请求过快，3 秒后自动继续…');
@@ -683,12 +741,13 @@ const fakeFiles={accessSync:p=>files.has(p),mkdirSync:()=>{},readTextSync:p=>{if
   listFile:async p=>[...files.keys()].filter(k=>k.startsWith(p+'/')).map(k=>k.slice(p.length+1)),
   stat:async p=>{if(!files.has(p))throw Error('missing');return {size:files.get(p).length,mtime:0}}};
 let playerSpeeds=[],rendererSpeed=true,speechStyles=[];
-class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} startGapFill(){} drain(){return Promise.resolve()} queuedFrameCount(){return 0} addPlaybackMark(){}}
+class Player {static speedSupported(){return rendererSpeed} setSpeed(s){playerSpeeds.push(s)} write(){return Promise.resolve()} writeSegment(b,s,focus){castPcmWrites.push([b.byteLength,s,castPolicy.peak(b)]);focus();return this.write()} stop(){} release(){} pause(){return Promise.resolve()} resume(){return Promise.resolve()} waitForSegmentEnd(){return Promise.resolve()} startGapFill(){} drain(){return Promise.resolve()} queuedFrameCount(){return 0} remainingContentMs(){return remainingMs} addPlaybackMark(){}}
+let remainingMs=0;let recentlyLimited=false;
 class Client {
   static lanes=1;
   static prefetchLanes(){return Client.lanes;}
   static coolingRemaining(){return 0;}
-  static recentlyLimited(){return false;}
+  static recentlyLimited(){return recentlyLimited;}
   stop(){clientStops++;}
   async analyze(key,units,roles,context,onRetry,target){
     if(truncateNext>0){truncateNext--;const e=new Error('分析模型的回复超出长度上限被截断');e.name='AnalysisTruncatedError';e.thinking=truncateThinking;throw e;}
@@ -696,7 +755,11 @@ class Client {
     await new Promise(r=>setTimeout(r,1));
     return {roles:proposals,assignments:units.map(u=>({unitId:u.id,roleId:assignRole?assignRole(u):'narrator',emotion:'平静',confidence:1}))};
   }
-  async synthesize(key,text,voice,style,receive){
+  // 发出去的时刻往前拨 synthAge，模拟请求已经走了这么久；queueText 那句一直排着队没发出去。
+  async synthesize(key,text,voice,style,receive,onRetry,background,cancel){
+    if(cancel)synthCancels.push([text,background,cancel]);
+    if(background&&text===queueText){await new Promise(r=>releaseQueued=r);if(cancel.cancelled)throw Error('stopped');}
+    if(cancel)cancel.startedAt=Date.now()-synthAge;
     speechVoices.push(voice);speechStyles.push(style);
     networkCount++;events.push('synth:'+text);
     if(networkCount===failAt)throw Error('offline');
@@ -705,9 +768,11 @@ class Client {
     if(holdNext){holdNext=false;await new Promise((resolve,reject)=>held={resolve,reject});}
     if(holdText!==null&&text===holdText){holdText=null;await new Promise(resolve=>heldText=resolve);}
     if(beforeReceive){const update=beforeReceive;beforeReceive=null;update();}
+    if(text===longAudioText){const long=new Uint8Array(48000*60).buffer;await receive(long);return long;}
     const data=new Uint8Array([0,0,1,0]).buffer;await receive(data);return data;
   }
 }
+let synthAge=0;let queueText=null;let releaseQueued=null;let longAudioText=null;const synthCancels=[];
 const dialogueSource=fs.readFileSync(new URL('../entry/src/main/ets/core/reader/ReaderDialogueMatcher.ts',import.meta.url),'utf8');
 const { ReaderDialogueMatcher, ReaderDialogueOptions } = vm.runInNewContext(stripTypeScriptTypes(
   dialogueSource.replaceAll('export ', '') + '\n({ReaderDialogueMatcher,ReaderDialogueOptions})'));
@@ -1252,5 +1317,42 @@ assert.equal(focus.join(''),mimoB,'a mismatched preparation is discarded');
   assert.equal(events.filter(e=>e==='synth:'+second).length,2,'the stuck sentence is requested once more directly');
   heldText();heldText=null;await new Promise(r=>setTimeout(r,5));
   MimoPolicy.prefetchPatience=savedPatience;
+}
+// 声音快放完、提前合成又比正常慢得多：不等满 15 秒就另发一次，补发的先回来就放弃原来那条，后面的段不用再等它让位。
+{
+  const nl=String.fromCharCode(10);
+  const lines=['这是提前补发测试的第一句话。','这是提前补发测试的第二句话。','这是提前补发测试的第三句话。'];const text=lines.join(nl);
+  const settle=(reading,ms)=>{let done=false;reading.then(()=>{done=true;});return Promise.race([reading,new Promise(r=>setTimeout(r,ms))]).then(()=>done);};
+  const start=(chapter,setup)=>{files.clear();focus.length=0;settings.multi=false;events.length=0;synthCancels.length=0;synthAge=0;
+    remainingMs=0;recentlyLimited=false;queueText=null;setup();return session.read(text,{...options,chapter});};
+  const requests=line=>events.filter(e=>e==='synth:'+line).length;
+  assert.ok(MimoPolicy.synthOverdue(24)>5000&&MimoPolicy.synthOverdue(24)<7000,'a short line is overdue well before fifteen seconds');
+  // 请求已经超时很久、声音放完了：马上另发，原来那条被取消。
+  let reading=start('late',()=>{holdText=lines[1];synthAge=60000;});
+  assert.ok(await settle(reading,1500),'silence does not last until the old patience runs out');
+  assert.equal(focus.join(''),text);assert.equal(requests(lines[1]),2);
+  assert.ok(synthCancels.find(([line,background])=>line===lines[1]&&background)[2].cancelled,'the slow request is given up');
+  heldText();heldText=null;await new Promise(r=>setTimeout(r,5));
+  // 请求刚发出去、前面还有很多声音、最近被限流：都不多发请求。
+  for(const [name,setup] of [['fresh',()=>{synthAge=0;}],['buffered',()=>{synthAge=60000;remainingMs=20000;}],
+    ['limited',()=>{synthAge=60000;recentlyLimited=true;}]]){
+    reading=start(name,()=>{setup();holdText=lines[1];});
+    assert.equal(await settle(reading,600),false,name+': keeps waiting for the request already under way');
+    assert.equal(requests(lines[1]),1,name+': no second request');
+    heldText();heldText=null;assert.ok(await settle(reading,1500));assert.equal(focus.join(''),text);
+  }
+  // 还排着队没发出去：取消它、直接发，一共只发一次。
+  reading=start('queued',()=>{queueText=lines[1];holdText=lines[1];});
+  assert.equal(await settle(reading,600),false);assert.ok(heldText,'the line is requested directly while its prefetch still queues');
+  releaseQueued();queueText=null;await new Promise(r=>setTimeout(r,5));
+  assert.equal(requests(lines[1]),1,'the queued request is replaced, not doubled, even when its turn comes first');
+  heldText();heldText=null;assert.ok(await settle(reading,1500));
+  assert.equal(focus.join(''),text);assert.equal(requests(lines[1]),1);
+  // 重新请求过还是很长的音频：提前合成好的照放、不再请求第三次，放完不留在缓存里。
+  reading=start('long',()=>{longAudioText=lines[1];});
+  assert.ok(await settle(reading,1500));assert.equal(focus.join(''),text);assert.equal(requests(lines[1]),1);
+  assert.equal([...files.values()].filter(data=>data.length>48000).length,0,'over-long audio is not kept for the next time');
+  assert.equal([...files.keys()].filter(name=>name.endsWith('.pcm')).length,2,'the other sentences stay cached');
+  longAudioText=null;synthAge=0;
 }
 console.log('MiMo session checks passed: source focus, cached replay, failed segment retention, short-unit merging, synthesis and analysis prefetch, stale chapter cancellation, next chapter preparation, continuous chapter handoff, narrator fallback on truncation, pause after repeated thinking cuts.');

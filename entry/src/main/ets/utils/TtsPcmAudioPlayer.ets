@@ -47,6 +47,8 @@ export class TtsPcmAudioPlayer {
   private gapFillTimerId: number = -1;
   private gapFillStartedAt: number = 0;
   private gapFillFrames: number = 0;
+  /** 垫静音期间系统缓冲凑整补的帧。每秒约二十次，只在停的时候记一行，不刷日志。 */
+  private gapFillPaddedFrames: number = 0;
   private gapFillUntil: number = 0;
   private readonly audioSessionOwner: string = `tts_pcm_${Date.now()}_${Math.random()}`;
   private renderer: PcmOutput | null = null;
@@ -166,6 +168,7 @@ export class TtsPcmAudioPlayer {
     if (this.gapFillTimerId >= 0) return;
     this.gapFillStartedAt = Date.now();
     this.gapFillFrames = 0;
+    this.gapFillPaddedFrames = 0;
     this.gapFillTimerId = setInterval((): void => this.tickGapFill(), 50);
     this.tickGapFill();
   }
@@ -174,7 +177,7 @@ export class TtsPcmAudioPlayer {
     if (this.gapFillTimerId < 0) return;
     clearInterval(this.gapFillTimerId);
     this.gapFillTimerId = -1;
-    console.info(`[TTS] pcm gap fill stopped: frames=${this.gapFillFrames}`);
+    console.info(`[TTS] pcm gap fill stopped: frames=${this.gapFillFrames},padded=${this.gapFillPaddedFrames}`);
   }
 
   private tickGapFill(): void {
@@ -289,6 +292,12 @@ export class TtsPcmAudioPlayer {
   /** 时间线上已经排进去的帧数：下一次写入从这一帧开始。 */
   queuedFrameCount(): number {
     return this.queuedFrames;
+  }
+
+  /** 已经写进去的语音还要放多少毫秒（不算垫的静音）；都放完了为 0。 */
+  remainingContentMs(): number {
+    const sampleRate = Math.max(1, this.queuedSampleRate || Number(this.currentSampleRate) || 16000);
+    return Math.max(0, this.queuedContentEndFrame - this.lastReachedFrame) * 1000 / sampleRate / Math.max(0.1, this.speed);
   }
 
   /**
@@ -889,9 +898,14 @@ export class TtsPcmAudioPlayer {
       pending.resolve();
     }
     if (paddingFrames > 0) {
-      this.queuedFrames += paddingFrames;
-      console.info(`[TTS] pcm write tail padded: frames=${paddingFrames}`);
+      this.notePadding(paddingFrames);
     }
+  }
+
+  private notePadding(frames: number): void {
+    this.queuedFrames += frames;
+    if (this.gapFillTimerId >= 0) this.gapFillPaddedFrames += frames;
+    else console.info(`[TTS] pcm write tail padded: frames=${frames}`);
   }
 
   /** 输出线程不可用：换成主线程直连的渲染器，还没写完的数据从头接上。 */
@@ -1059,9 +1073,7 @@ export class TtsPcmAudioPlayer {
     if (outputOffset < output.length) {
       output.fill(0, outputOffset);
       const paddingFrames = Math.floor((output.length - outputOffset) / 2);
-      this.queuedFrames += paddingFrames;
-      console.info(`[TTS] pcm write tail padded: bytes=${output.length - outputOffset},` +
-        `frames=${paddingFrames}`);
+      this.notePadding(paddingFrames);
     }
     return audio.AudioDataCallbackResult.VALID;
   }
