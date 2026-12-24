@@ -5786,8 +5786,8 @@ struct ReadBookPage {
       detents: full ? [SheetSize.LARGE] : [height, SheetSize.LARGE],
       // 使用系统拖动条承接弹层手势；普通 Row 命中区不会自动驱动弹层高度。
       dragBar: true,
-      // 宽窗口的顶部自带关闭按钮。
-      showClose: this.readerInlinePageMode && !this.readerSheetIsWide(),
+      // 下拉、点面板外面和返回都能关，不放关闭按钮。
+      showClose: false,
       scrollSizeMode: ScrollSizeMode.CONTINUOUS,
       // 底色与评论页一致，拖动到网页尚未铺满的位置时也看不出接缝。
       backgroundColor: this.readerCommentPanelWebBackground(),
@@ -5830,8 +5830,7 @@ struct ReadBookPage {
           quote: this.readerCommentQuote.text,
           dark: this.isReaderCommentPanelDark(),
           topGap: this.readerSheetTopGap(),
-          windowHeight: this.pageViewHeight,
-          onClose: (): void => this.closeReaderCommentPanel()
+          windowHeight: this.pageViewHeight
         })
       }
       Column() {
