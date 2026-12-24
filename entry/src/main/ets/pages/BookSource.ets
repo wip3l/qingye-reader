@@ -5517,6 +5517,7 @@ struct BookSourcePage {
     this.allSources = this.allSources.map((item: BookSource) =>
       item.bookSourceUrl === source.bookSourceUrl ? source : item);
     this.reapplySourceFiltersPreservingViewport();
+    await ExploreResultCache.invalidateSources(getContext(this), [source.bookSourceUrl]);
     HdsFeedback.showToast(enabled ? '书源已启用' : '书源已禁用');
   }
 
@@ -5822,6 +5823,8 @@ struct BookSourcePage {
         source.enabled = enabled;
         await db.updateBookSourceListFields(source.bookSourceUrl, { enabled: enabled ? 1 : 0 });
       }
+      await ExploreResultCache.invalidateSources(getContext(this),
+        selectedSources.map((source: BookSource): string => source.bookSourceUrl));
       this.reapplySourceFiltersPreservingViewport();
       HdsFeedback.showToast(`已${enabled ? '启用' : '禁用'} ${selectedSources.length} 个书源`);
     } catch (e) {
@@ -5850,6 +5853,8 @@ struct BookSourcePage {
         source.enabledExplore = enabled;
         await db.updateBookSourceListFields(source.bookSourceUrl, { enabledExplore: enabled ? 1 : 0 });
       }
+      await ExploreResultCache.invalidateSources(getContext(this),
+        selectedSources.map((source: BookSource): string => source.bookSourceUrl));
       this.reapplySourceFiltersPreservingViewport();
       HdsFeedback.showToast(`已${enabled ? '启用' : '禁用'} ${selectedSources.length} 个书源的发现`);
     } catch (e) {

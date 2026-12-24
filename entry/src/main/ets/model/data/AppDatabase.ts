@@ -204,7 +204,20 @@ export class AppDatabase implements BookSourceRuntimePersistence {
   private readonly DATABASE_NAME = 'legado.db';
   private readonly SCHEMA_VERSION = 30;
 
+  /** 书源表每改一次（增删、规则、启停、分组、排序、变量与登录信息）加一；校验状态不算。只在本次运行内有意义。 */
+  private static sourceRevision: number = 0;
+
   private constructor() {}
+
+  /** 手里留着书源列表的页面用之前比一下，和读的时候不同就该重读。 */
+  static bookSourceRevision(): number {
+    return AppDatabase.sourceRevision;
+  }
+
+  private markBookSourcesChanged(): void {
+    AppDatabase.sourceRevision++;
+    CloudSyncChangeTracker.markBookSourceChanged();
+  }
 
   static getInstance(): AppDatabase {
     if (!AppDatabase.instance) {
@@ -2310,7 +2323,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       bucket['addedTime'] = Date.now();
       await this.store.insert('book_sources', bucket);
     }
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
     return true;
   }
 
@@ -2361,7 +2374,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', lookupUrl);
     await this.store.update(bucket, predicates);
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   async deleteBookSource(bookSourceUrl: string): Promise<void> {
@@ -2370,7 +2383,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', bookSourceUrl);
     await this.store.delete(predicates);
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   async deleteBookSourceForSync(bookSourceUrl: string): Promise<void> {
@@ -2378,7 +2391,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', bookSourceUrl);
     await this.store.delete(predicates);
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   async getBookSource(bookSourceUrl: string): Promise<BookSource | null> {
@@ -2506,7 +2519,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       bucket['addedTime'] = Date.now();
       await this.store.insert('book_sources', bucket);
     }
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   /**
@@ -2631,7 +2644,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       fields['enabled'] !== undefined ||
       fields['enabledExplore'] !== undefined ||
       fields['customOrder'] !== undefined) {
-      CloudSyncChangeTracker.markBookSourceChanged();
+      this.markBookSourcesChanged();
     }
   }
 
@@ -2675,7 +2688,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       await transaction.rollback();
       throw e;
     }
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   /** 置顶属于列表管理信息，不受书源规则锁定状态影响。 */
@@ -2686,7 +2699,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const bucket: relationalStore.ValuesBucket = { isPinned: pinned ? 1 : 0 };
     if (pinned) bucket['isBottom'] = 0;
     await this.store.update(bucket, predicates);
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   /** 分组重命名或删除时更新归属；这类列表管理操作不改动书源规则内容。 */
@@ -2695,7 +2708,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', bookSourceUrl);
     await this.store.update({ bookSourceGroup: SourceGroupName.clean(groupName), lastUpdateTime: Date.now() }, predicates);
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   async setBookSourceLocked(bookSourceUrl: string, locked: boolean): Promise<void> {
@@ -2703,7 +2716,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', bookSourceUrl);
     await this.store.update({ isLocked: locked ? 1 : 0 }, predicates);
-    CloudSyncChangeTracker.markBookSourceChanged();
+    this.markBookSourcesChanged();
   }
 
   /** 校验结果是运行状态，锁定书源也需要正常记录。 */
@@ -2744,6 +2757,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', bookSourceUrl);
     await this.store.update({ variable: variable || '' }, predicates);
+    AppDatabase.sourceRevision++;
   }
 
   async updateBookSourceLoginRuntime(bookSourceUrl: string, variable: string, loginHeader: string,
@@ -2756,6 +2770,7 @@ export class AppDatabase implements BookSourceRuntimePersistence {
       loginHeader: loginHeader || '',
       loginInfo: loginInfo || ''
     }, predicates);
+    AppDatabase.sourceRevision++;
   }
 
   private normalizeBookSourceValidationStatus(value: number): number {
