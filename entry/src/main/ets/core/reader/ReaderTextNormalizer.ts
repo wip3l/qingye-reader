@@ -1,4 +1,5 @@
 import { ReaderActionMarker } from '@legado/sourceengine';
+import { EpubNoteLink } from '../book/EpubNoteLink';
 import { ReaderImageMarker } from '../book/ReaderImageMarker';
 import { ReaderInvisibleText } from './ReaderInvisibleText';
 import { ReaderParagraphIndent, ReaderParagraphIndentMatcher } from './ReaderParagraphIndent';
@@ -58,6 +59,36 @@ export class ReaderTextNormalizer {
     while (start < end && blank(source.charAt(start))) start++;
     while (end > start && blank(source.charAt(end - 1))) end--;
     return source.substring(start, end);
+  }
+
+  /**
+   * 正则规则看到的一段，和找命中时一致（ReaderV2Document.bubbleRanges）：评论气泡、行内图片不算正文，
+   * 注释编号和书内链接是原来的文字。不然段末挂了气泡的那一段，看段末的规则只上色、不改缩进。
+   */
+  private static ruleLine(line: string): string {
+    if (!ReaderActionMarker.has(line) && line.indexOf(ReaderImageMarker.PREFIX) < 0) {
+      return ReaderTextNormalizer.bareLine(ReaderInvisibleText.visible(line));
+    }
+    let plain = '';
+    let cursor = 0;
+    while (cursor < line.length) {
+      const bounds = ReaderActionMarker.findFirstRawRange(line, cursor);
+      if (bounds.length < 2) break;
+      const data = ReaderActionMarker.parse(line.substring(bounds[0], bounds[1]));
+      plain += line.substring(cursor, bounds[0]);
+      if (data && EpubNoteLink.isNote(data.url)) plain += data.label || EpubNoteLink.ICON_LABEL;
+      else if (data && EpubNoteLink.isLink(data.url)) plain += data.label;
+      cursor = Math.max(cursor + 1, bounds[1]);
+    }
+    plain += line.substring(cursor);
+    let image = plain.indexOf(ReaderImageMarker.PREFIX);
+    while (image >= 0) {
+      const end = plain.indexOf(ReaderImageMarker.SUFFIX, image);
+      if (end < 0) break;
+      plain = plain.substring(0, image) + plain.substring(end + ReaderImageMarker.SUFFIX.length);
+      image = plain.indexOf(ReaderImageMarker.PREFIX);
+    }
+    return ReaderTextNormalizer.bareLine(ReaderInvisibleText.visible(plain));
   }
 
   static normalizeText(text: string): string {
@@ -288,7 +319,7 @@ export class ReaderTextNormalizer {
     }
     // 缩进前面夹着不可见字符时也要去掉原来的缩进，不然会缩进两次。
     const content = line.replace(ReaderTextNormalizer.LEADING_SPACE, '');
-    const chars = matcher ? matcher.indentFor(ReaderTextNormalizer.bareLine(content), indentChars) : indentChars;
+    const chars = matcher ? matcher.indentFor(ReaderTextNormalizer.ruleLine(content), indentChars) : indentChars;
     return `${'　'.repeat(ReaderParagraphIndent.normalize(chars))}${content}`;
   }
 

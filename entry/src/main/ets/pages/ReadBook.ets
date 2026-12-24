@@ -450,7 +450,7 @@ interface TtsFloatingPositionRequest {
 class ReaderRegexSliceMemo {
   specs: ReaderRuleMatchSpec[] = [];
   text: string = '';
-  titleKey: string = '';
+  rangesKey: string = '';
   slices: ReadTextSlice[] = [];
 }
 
@@ -24782,29 +24782,31 @@ ${leading}` : leading;
    * 正则字体（含智能对话）在显示文本里的命中，按起点排好；判定见 ReaderRegexRuleHits.collect。
    * overlay 的命中落在一条“命中里显示其他规则”的命中之内，只换文字颜色和粗细。
    */
-  getRegexTextSlices(text: string, titleRanges: number[][] = []): ReadTextSlice[] {
+  getRegexTextSlices(text: string, titleRanges: number[][] = [], bubbles: number[][] = []): ReadTextSlice[] {
     const displayText = text || '';
     if (this.getEffectiveRegexRules().length === 0) return [];
     // 整章逐条规则跑正则（智能对话逐字扫）都在主线程；同一章会因预排版、跨章、重进而被排好几次，
     // 规则与正文、标题位置都没变时结果相同，记住最近几章。
     const specs = this.getRegexMatchSpecs();
-    const titleKey = titleRanges.map((range: number[]): string => `${range[0]}-${range[1]}`).join(',');
+    const rangesKey = titleRanges.concat(bubbles).map((range: number[]): string => `${range[0]}-${range[1]}`).join(',') +
+      `|${titleRanges.length}`;
     for (const memo of this.regexSliceMemos) {
-      if (memo.specs === specs && memo.titleKey === titleKey && memo.text === displayText) return memo.slices.slice();
+      if (memo.specs === specs && memo.rangesKey === rangesKey && memo.text === displayText) return memo.slices.slice();
     }
-    const slices = this.computeRegexTextSlices(specs, displayText, titleRanges);
+    const slices = this.computeRegexTextSlices(specs, displayText, titleRanges, bubbles);
     const memo = new ReaderRegexSliceMemo();
     memo.specs = specs;
     memo.text = displayText;
-    memo.titleKey = titleKey;
+    memo.rangesKey = rangesKey;
     memo.slices = slices;
     this.regexSliceMemos = [memo].concat(this.regexSliceMemos).slice(0, 4);
     return slices.slice();
   }
 
-  computeRegexTextSlices(specs: ReaderRuleMatchSpec[], displayText: string, titleRanges: number[][]): ReadTextSlice[] {
+  computeRegexTextSlices(specs: ReaderRuleMatchSpec[], displayText: string, titleRanges: number[][],
+    bubbles: number[][]): ReadTextSlice[] {
     try {
-      return ReaderRegexRuleHits.collect(specs, displayText, titleRanges)
+      return ReaderRegexRuleHits.collect(specs, displayText, titleRanges, bubbles)
         .map((hit: ReaderRuleHit): ReadTextSlice => {
           return {
             text: displayText.substring(hit.start, hit.end),
@@ -25062,7 +25064,7 @@ ${leading}` : leading;
           if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
         }
         chapter = ReaderChapterRuleHits.build(whole,
-          ReaderRegexRuleHits.collect(specs, whole.displayText, titleRanges), specs);
+          ReaderRegexRuleHits.collect(specs, whole.displayText, titleRanges, whole.bubbleRanges()), specs);
         this.readerContinuousRuleHits.delete(request.chapter);
         this.readerContinuousRuleHits.set(request.chapter, chapter);
         while (this.readerContinuousRuleHits.size > 4) {
@@ -25087,7 +25089,7 @@ ${leading}` : leading;
       if (block.title) titleRanges.push([block.displayStart, block.displayEnd]);
     }
     const slices: ReadTextSlice[] = presetSlices ?? (this.getEffectiveRegexRules().length > 0 ?
-      this.getRegexTextSlices(document.displayText, titleRanges) : []);
+      this.getRegexTextSlices(document.displayText, titleRanges, document.bubbleRanges()) : []);
     const titleStyles = this.buildReaderV2TitleStyles(document);
     const result: ReaderV2SpanStyleRange[] = titleStyles.slice();
     // Every hit of one rule shares the same resolved style. Resolving the theme emphasis per hit cost
@@ -29632,7 +29634,7 @@ ${leading}` : leading;
       `${this.readerRegexFontPattern}_${this.readerRegexFontMode}_${this.readerRegexFontFamily}_` +
       `${this.readerRegexFontSize}_${this.readerRegexShadowColor}_${includeThemeRevision ? this.themeRevision : ''}_` +
       `${this.readerNameIdentity()}_` +
-      `${this.themeRegexEmphasisMode()}_${this.themeRegexBubbleStyleId()}_reader_action_layout_v7`;
+      `${this.themeRegexEmphasisMode()}_${this.themeRegexBubbleStyleId()}_reader_action_layout_v8`;
     return `${this.readerFontSize}_${this.readerFontWeight}_${this.readerLetterSpacing}_${this.readerTextAlign}_${this.readerLineHeight}_${this.readerParagraphSpacing}_` +
       `${this.readerParagraphIndent}_${this.readerCommentBubbleSize}_${this.readerCommentCard}_` +
       `${this.readerMarginLeft}_${this.readerMarginRight}_${this.readerMarginTop}_${this.readerMarginBottom}_` +

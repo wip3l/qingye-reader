@@ -279,7 +279,8 @@ export struct ReaderSettingsPreview {
     const active = ReaderRegexFontCodec.activeRules(rules);
     // 和阅读页同一种判定（ReaderRegexRuleHits.collect）；这里没传标题区间，原来也不按作用范围过滤。
     for (const hit of ReaderRegexRuleHits.collect(ReaderRegexFontCodec.matchSpecs(active).map(
-      (spec: ReaderRuleMatchSpec): ReaderRuleMatchSpec => { spec.scope = 'all'; return spec; }), content, [])) {
+      (spec: ReaderRuleMatchSpec): ReaderRuleMatchSpec => { spec.scope = 'all'; return spec; }), content, [],
+      config.document.bubbleRanges())) {
       const rule = active[hit.ruleIndex];
       // 先按规则顺序确定命中，再只裁去标题占用的部分，保留跨标题命中的正文样式。
       for (const bounds of this.rangesOutsideTitle(hit.start, hit.end, titleStyles)) {

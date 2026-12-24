@@ -212,6 +212,22 @@ export class ReaderV2Document {
     return count;
   }
 
+  /**
+   * 评论气泡和书源按钮在显示文本里的 [起, 止) 区间（只留热评卡时的占位字也算），按位置排好。
+   * 注释编号、书内链接是正文原来的文字，不算。
+   */
+  bubbleRanges(): number[][] {
+    const ranges: number[][] = [];
+    for (const action of this.actions) {
+      if (action.note || action.link) continue;
+      const placeholder = action.displayEnd <= action.displayStart &&
+        this.displayText.charAt(action.displayStart) === ReaderV2DocumentParser.HIDDEN_ENTRY;
+      const end = placeholder ? action.displayStart + ReaderV2DocumentParser.HIDDEN_ENTRY.length : action.displayEnd;
+      if (end > action.displayStart) ranges.push([action.displayStart, end]);
+    }
+    return ranges;
+  }
+
   sourceOffsetForDisplay(displayOffset: number): number {
     const target = Math.max(0, Math.min(this.displayText.length, displayOffset));
     const segment = this.segmentAt(target, true);
@@ -393,7 +409,7 @@ export class ReaderV2DocumentParser {
   /** 去掉气泡文字，入口留着给热评卡片用。 */
   private static readonly COMMENT_CARD_ONLY: number = 1;
   private static readonly COMMENT_DROP: number = 2;
-  private static readonly HIDDEN_ENTRY: string = String.fromCharCode(0x200B);
+  static readonly HIDDEN_ENTRY: string = String.fromCharCode(0x200B);
 
   /** Occupies one display character for an image block so display/source offsets stay monotonic. */
   static readonly IMAGE_PLACEHOLDER: string = '\uFFFC';

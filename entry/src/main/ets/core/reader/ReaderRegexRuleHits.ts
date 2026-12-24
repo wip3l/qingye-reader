@@ -75,6 +75,55 @@ export class ReaderRuleHit {
 }
 
 /**
+ * 去掉评论气泡后的正文。气泡在显示文本里占着“　12 ”这样几个字，但不是正文：留着的话，
+ * 段末挂了气泡的那一段，“。$”“。(?=\n)”这类看段末的正则就配不上。命中的位置再换回显示文本。
+ */
+class ReaderRuleText {
+  text: string = '';
+  /** 每个气泡在去掉之后的正文里的位置，以及到它为止一共去掉了多少字。 */
+  private cuts: number[] = [];
+  private removed: number[] = [];
+
+  constructor(source: string, bubbles: number[][]) {
+    let cursor = 0;
+    let total = 0;
+    for (const bubble of bubbles) {
+      const start = Math.max(cursor, bubble[0]);
+      if (bubble[1] <= start) continue;
+      this.text += source.substring(cursor, start);
+      total += bubble[1] - start;
+      this.cuts.push(this.text.length);
+      this.removed.push(total);
+      cursor = bubble[1];
+    }
+    this.text += source.substring(cursor);
+  }
+
+  /** 命中起点挨着气泡时算在气泡后面，终点挨着气泡时算在气泡前面，两头都不把气泡染进去。 */
+  toSource(offset: number, isEnd: boolean): number {
+    let low = 0;
+    let high = this.cuts.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (this.cuts[middle] < offset || (!isEnd && this.cuts[middle] === offset)) low = middle + 1;
+      else high = middle;
+    }
+    return offset + (low > 0 ? this.removed[low - 1] : 0);
+  }
+
+  fromSource(offset: number): number {
+    let low = 0;
+    let high = this.cuts.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (this.cuts[middle] + (middle > 0 ? this.removed[middle - 1] : 0) < offset) low = middle + 1;
+      else high = middle;
+    }
+    return low > 0 ? Math.max(this.cuts[low - 1], offset - this.removed[low - 1]) : offset;
+  }
+}
+
+/**
  * 阅读页和各处预览共用的命中判定。按规则顺序认领：
  * - 和已认领的命中都不重叠的，直接认领。
  * - 规则开了 nestOthers、已认领的重叠命中全落在它里面（且它们自己没开 nestOthers）：它照样认领，
@@ -319,7 +368,15 @@ export class ReaderRegexRuleHits {
     return Date.now() > deadline ? -1 : next;
   }
 
-  static collect(specs: ReaderRuleMatchSpec[], text: string, titles: number[][]): ReaderRuleHit[] {
+  /** bubbles 是评论气泡在 text 里的 [起, 止) 区间，按位置排好（ReaderV2Document.bubbleRanges）；找命中时当它们不存在。 */
+  static collect(specs: ReaderRuleMatchSpec[], text: string, titles: number[][],
+    bubbles: number[][] = []): ReaderRuleHit[] {
+    if (bubbles.length > 0) {
+      const plain = new ReaderRuleText(text, bubbles);
+      return ReaderRegexRuleHits.collect(specs, plain.text, titles.map((range: number[]): number[] =>
+        [plain.fromSource(range[0]), plain.fromSource(range[1])])).map((hit: ReaderRuleHit): ReaderRuleHit =>
+        new ReaderRuleHit(plain.toSource(hit.start, false), plain.toSource(hit.end, true), hit.ruleIndex, hit.overlay));
+    }
     const finder = ReaderRegexRuleHits.nativeFinder;
     const tally = finder !== null && finder.mode() === ReaderRegexRuleHits.MODE_SHADOW ?
       new ReaderRegexShadowTally() : null;

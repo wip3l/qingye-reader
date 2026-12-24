@@ -200,7 +200,7 @@ class PreviewStyleHarness {
   ${['titleSinglePage', 'onPreviewPageChanged', 'infoContext', 'emphasisContext', 'fontFamily',
     'spanStyle', 'rangesOutsideTitle', 'effectiveHorizontalMargin', 'config'].map(name => method(name, previewSource)).join('\n')}
 }
-class ReaderRegexSliceMemo { specs = []; text = ''; titleKey = ''; slices = []; }
+class ReaderRegexSliceMemo { specs = []; text = ''; rangesKey = ''; slices = []; }
 class ActualStyleHarness extends ReaderHarness {
   rules = []; readerRegexFontEnabled = true; readerRegexFontSize = 20; regexSliceMemos = [];
   readerTitleFontSize = 25; readerTitleFontWeight = 700; readerTitleStyleRaw = '';

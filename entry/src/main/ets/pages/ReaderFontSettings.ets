@@ -2601,7 +2601,8 @@ export struct ReaderFontSettingsEditor {
     const content = config.document.displayText;
     const titleRanges = this.previewTitleRanges(config);
     const rules = ReaderRegexFontCodec.activeRules(this.regexRules);
-    for (const hit of ReaderRegexRuleHits.collect(ReaderRegexFontCodec.matchSpecs(rules), content, titleRanges)) {
+    for (const hit of ReaderRegexRuleHits.collect(ReaderRegexFontCodec.matchSpecs(rules), content, titleRanges,
+      config.document.bubbleRanges())) {
       const rule = rules[hit.ruleIndex];
       // Explicit title emphasis takes precedence; regex fonts still apply outside its ranges.
       let ranges: number[][] = [[hit.start, hit.end]];
