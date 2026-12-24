@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/Startup",
+    "pages/ThemeWelcome",
     "pages/Index",
     "pages/ReadBook",
     "pages/PdfReadBook",

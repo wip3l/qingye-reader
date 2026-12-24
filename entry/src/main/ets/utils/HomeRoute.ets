@@ -23,4 +23,10 @@ export class HomeRoute {
     }
     await appRouter.replaceUrl({ url: HOME_URL });
   }
+
+  /** 首次启动选主题的那几页用完就丢：清掉页面栈，只留首页，返回时不会再回到它们。 */
+  static async restartAtHome(appRouter: Router): Promise<void> {
+    if (!HomeRoute.hasHome(appRouter)) appRouter.clear();
+    await HomeRoute.replaceWithHome(appRouter);
+  }
 }

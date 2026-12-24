@@ -54,6 +54,12 @@ export class CarScreenState {
     await store.flush();
   }
 
+  /** 主窗口加载页面之前就要知道是不是在车机屏上时用；还没 attach，只按系统配置里的屏幕编号判断。 */
+  static startsOnCar(context: common.UIAbilityContext): boolean {
+    CarScreenState.context = context;
+    return CarScreenState.onCarDisplay();
+  }
+
   /** 主窗口加载页面之后调用。 */
   static attach(context: common.UIAbilityContext, mainWindow: window.Window): void {
     CarScreenState.context = context;

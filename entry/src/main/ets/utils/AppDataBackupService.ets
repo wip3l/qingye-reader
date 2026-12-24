@@ -341,7 +341,8 @@ export class AppDataBackupService {
     'explore_result_cache': '缓存',
     'reader_open_snapshots': '缓存',
     'form_drafts': '编辑中的草稿',
-    'continue_reading_launch_guard': '启动时自动开书的防卡死标记，只对这台设备这次安装有意义'
+    'continue_reading_launch_guard': '启动时自动开书的防卡死标记，只对这台设备这次安装有意义',
+    'first_launch_theme': '首次启动选主题问过没有，只对这台设备这次安装有意义'
   };
 
   /** “自定义设置与资源”一项整目录导出的 filesDir 子目录。 */

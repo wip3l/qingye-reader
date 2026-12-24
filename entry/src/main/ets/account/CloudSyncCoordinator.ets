@@ -21,6 +21,7 @@ import {
   CloudSyncOperation
 } from './CloudSyncModels';
 import { SyncPreferenceBaseline } from './SyncPreferenceBaseline';
+import { InstallState } from '../utils/InstallState';
 import { SettingsHistoryEntry, SettingsHistoryStore } from './SettingsHistoryStore';
 import { canonicalJson } from './CanonicalJson';
 import { CloudSyncSettings, CloudSyncSettingsStore } from './CloudSyncSettingsStore';
@@ -282,6 +283,7 @@ export class CloudSyncCoordinator {
   static readonly TRIGGER_BACKGROUND: string = 'background';
 
   private static running: Promise<CloudSyncRunResult> | null = null;
+  private static baselineCapture: Promise<void> | null = null;
   private static lastSyncAttemptAt: number = 0;
   // A full exchange registers the device and checks all enabled scopes. Keep its
   // clock separate so frequent statistics uploads cannot postpone remote pulls.
@@ -380,28 +382,58 @@ export class CloudSyncCoordinator {
     return CloudSyncCoordinator.PREFERENCE_ENTITY_TYPES.has(entityType);
   }
 
-  /** 新装机第一次启动时（主题恢复之后）记下各项设置的初始摘要，见 SyncPreferenceBaseline。 */
-  static async capturePreferenceBaseline(context: Context): Promise<void> {
+  /** 新装机第一次启动时（主题恢复之后）记下各项设置的初始摘要，见 SyncPreferenceBaseline。同时来的调用共用一次。 */
+  static capturePreferenceBaseline(context: Context): Promise<void> {
+    if (!CloudSyncCoordinator.baselineCapture) {
+      CloudSyncCoordinator.baselineCapture = CloudSyncCoordinator.runBaselineCapture(context).finally((): void => {
+        CloudSyncCoordinator.baselineCapture = null;
+      });
+    }
+    return CloudSyncCoordinator.baselineCapture;
+  }
+
+  /**
+   * 首次启动选主题用：这次选择只是新装机的起点，不算用户改过设置。change 里变了的设置重新记一次初始摘要，
+   * 之后登录第一次同步仍用云端原有的主题和阅读设置，不会被这次的选择盖掉。
+   * 之前就改过的设置不动；已经登录（或在 change 途中登录）的按普通改动处理，照常上传。
+   */
+  static async keepPreferenceBaseline(context: Context, change: () => Promise<void>): Promise<void> {
+    let untouched: Set<string> = new Set<string>();
+    try {
+      await AccountSessionStore.load(context);
+      if (!AccountSessionStore.isLoggedIn()) {
+        await CloudSyncCoordinator.capturePreferenceBaseline(context);
+        untouched = await CloudSyncCoordinator.untouchedPreferenceKeys(context,
+          await CloudSyncCoordinator.buildPreferenceEntities(context));
+      }
+    } catch (e) {
+      console.warn('读取新装机设置初始值失败:', e);
+    }
+    await change();
+    if (untouched.size === 0 || AccountSessionStore.isLoggedIn()) return;
+    try {
+      const hashes = await SyncPreferenceBaseline.load(context);
+      for (const entity of await CloudSyncCoordinator.buildPreferenceEntities(context)) {
+        const key = CloudSyncStateStore.entityKey(entity.entityType, entity.entityId);
+        if (untouched.has(key)) hashes[key] = entity.contentHash;
+      }
+      await SyncPreferenceBaseline.save(context, hashes);
+    } catch (e) {
+      console.warn('更新新装机设置初始值失败:', e);
+    }
+  }
+
+  private static async runBaselineCapture(context: Context): Promise<void> {
     if (await SyncPreferenceBaseline.checked(context)) {
       return;
     }
     const hashes: Record<string, string> = {};
-    if (CloudSyncCoordinator.freshInstall()) {
+    if (InstallState.neverUpdated()) {
       for (const entity of await CloudSyncCoordinator.buildPreferenceEntities(context)) {
         hashes[CloudSyncStateStore.entityKey(entity.entityType, entity.entityId)] = entity.contentHash;
       }
     }
     await SyncPreferenceBaseline.save(context, hashes);
-  }
-
-  /** 从未更新过的安装：安装时间等于更新时间。覆盖安装升级后两者不同。 */
-  private static freshInstall(): boolean {
-    try {
-      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
-      return info.installTime > 0 && Math.abs(info.updateTime - info.installTime) < 60 * 1000;
-    } catch (e) {
-      return false;
-    }
   }
 
   /** 内容仍等于新装机初始值的设置项（自安装以来没改过）。 */

@@ -269,6 +269,12 @@ export class AppThemeSettingsStore {
     return settings;
   }
 
+  /** 存过主题 ID：以前用过这个应用，或数据是从别的手机克隆来的。 */
+  static async hasStoredTheme(context: Context): Promise<boolean> {
+    const store = await preferences.getPreferences(context, AppThemeSettingsStore.STORE_NAME);
+    return await store.has(AppThemeSettingsStore.KEY_THEME_ID);
+  }
+
   static async save(context: Context, settings: AppThemeSettings): Promise<void> {
     const normalized = AppThemeSettingsStore.clone(settings);
     AppThemeSettingsStore.cachedSettings = AppThemeSettingsStore.clone(normalized);

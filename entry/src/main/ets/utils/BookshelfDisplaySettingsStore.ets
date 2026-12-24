@@ -627,7 +627,7 @@ export class BookshelfDisplaySettingsStore {
     return typeof value === 'string' ? value : fallback;
   }
 
-  private static normalizeLayoutMode(value: string): string {
+  static normalizeLayoutMode(value: string): string {
     if (value === 'loose' || value === 'compact' || value === 'companion' || value === 'bookcase') {
       return value;
     }

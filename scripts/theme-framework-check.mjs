@@ -452,7 +452,7 @@ assert(settingsPageSource.includes('menuItem(icon: Resource, title: string, show
 assert(fontBootstrap.includes('ThemeRuntime.fontFamily()'), 'Cold-start font bootstrap ignores the theme font');
 // First content now waits for theme + light + member settings together; fonts additionally wait
 // for the theme-dependent reader settings. Do not require the former single-promise spelling.
-assert(/Promise\.all\(\[this\.themeBootstrapPromise,[\s\S]*?\]\)\.finally\(\(\) => \{\s*this\.loadStartupContent\(windowStage\)/.test(entryAbility) &&
+assert(/Promise\.all\(\[this\.themeBootstrapPromise,[\s\S]*?\]\)\.finally\(\(\) => \{\s*if \(!this\.asksFirstTheme\(\)\) \{\s*this\.loadStartupContent\(windowStage\)/.test(entryAbility) &&
   /this\.readerBootstrapPromise\s*\.then\(\(\) => ReaderFontBootstrap\.registerFromSettings/.test(entryAbility) &&
   entryAbility.includes('this.scheduleDeferredStartupInitialization()') &&
   entryAbility.includes("'ability-after-first-content'"),
@@ -469,7 +469,8 @@ assert(themeStore.includes('loadMigratedReaderAppearance') &&
   themeStore.includes('persistCustomSnapshot'),
   'Existing reader backgrounds are not migrated into the initial custom theme snapshot');
 assert(themePage.includes('AppThemeSettingsStore.customTheme(scheme.settings, darkMode)') &&
-  themePage.includes('this.activeVariant(theme).reader.backgroundColor'),
+  themePage.includes('ThemeReaderScene({') &&
+  read('entry/src/main/ets/components/theme/ThemeReaderScene.ets').includes('this.variant().reader.backgroundColor'),
   'Custom theme preview does not use the persisted reader background');
 assert(!themeColorPage.includes("'pages/AppIconSettings'") &&
   !themeColorPage.includes("'pages/FontSettings'") &&

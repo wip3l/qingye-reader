@@ -79,6 +79,7 @@ import { ReaderCacheBudget } from '../core/book/ReaderCacheBudget';
 import { NetworkSettingsStore } from '../utils/NetworkSettingsStore';
 import { WindowGrayscaleStore } from '../utils/WindowGrayscaleStore';
 import { CarScreenState } from '../utils/CarScreenState';
+import { FirstLaunchThemeStore } from '../utils/FirstLaunchThemeStore';
 import { ListFastParseStore } from '../utils/ListFastParseStore';
 import { FastRegexStore } from '../utils/FastRegexStore';
 import { NativeLayoutStore } from '../utils/NativeLayoutStore';
@@ -112,6 +113,9 @@ export default class EntryAbility extends UIAbility {
   private homeBackdropBootstrapPromise: Promise<void> = Promise.resolve();
   private homeTabBarBootstrapPromise: Promise<void> = Promise.resolve();
   private webParseBootstrapPromise: Promise<void> = Promise.resolve();
+  private firstThemeBootstrapPromise: Promise<void> = Promise.resolve();
+  /** 这次冷启动是从桌面图标正常打开的，见 onCreate。 */
+  private plainLaunch: boolean = false;
   private accountBootstrapPromise: Promise<void> = Promise.resolve();
   private membershipThemeTimer: number = -1;
   private deferredStartupScheduled: boolean = false;
@@ -528,6 +532,10 @@ export default class EntryAbility extends UIAbility {
     }).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Load account session failed: %{public}s', JSON.stringify(e));
     });
+    // 要赶在别处写主题设置之前判断是不是全新安装。
+    this.firstThemeBootstrapPromise = FirstLaunchThemeStore.load(this.context).catch((e: Error) => {
+      hilog.warn(0x0000, 'testTag', 'Load first launch theme state failed: %{public}s', JSON.stringify(e));
+    });
     // 已安装的主题包要先注册，方案里指向 pack: 的部件来源才能解析，所以排在主题设置之前。
     const appThemePromise = ThemePackStore.loadInstalled(this.context).catch((e: Error) => {
       hilog.warn(0x0000, 'testTag', 'Load installed theme packs failed: %{public}s', JSON.stringify(e));
@@ -592,6 +600,7 @@ export default class EntryAbility extends UIAbility {
       !this.externalFileUri(want) && Object.keys(this.getLaunchParams(want)).length === 0 &&
       !RecentReadShortcut.isPending()) {
       ShelfPreload.markPlainLaunch();
+      this.plainLaunch = true;
     }
   }
 
@@ -613,12 +622,27 @@ export default class EntryAbility extends UIAbility {
       this.memberSettingsBootstrapPromise, this.networkBootstrapPromise,
       this.smartGripBootstrapPromise, this.homeBackdropBootstrapPromise,
       this.homeTabBarBootstrapPromise, this.footprintBootstrapPromise,
-      this.webParseBootstrapPromise]).finally(() => {
-      this.loadStartupContent(windowStage);
+      this.webParseBootstrapPromise, this.firstThemeBootstrapPromise]).finally(() => {
+      if (!this.asksFirstTheme()) {
+        this.loadStartupContent(windowStage);
+        return;
+      }
+      // 次数先落盘再显示：选择页万一出问题，下次启动也数得到这一次。
+      FirstLaunchThemeStore.noteShown(this.context).catch((e: Error) => {
+        hilog.warn(0x0000, 'testTag', 'Note first theme page failed: %{public}s', JSON.stringify(e));
+      }).finally(() => {
+        this.loadStartupContent(windowStage, 'pages/ThemeWelcome');
+      });
     });
   }
 
-  private loadStartupContent(windowStage: window.WindowStage): void {
+  /** 全新安装后第一次从桌面打开：先选一套主题再进书架。车机上按默认主题直接进。 */
+  private asksFirstTheme(): boolean {
+    return this.plainLaunch && FirstLaunchThemeStore.shouldAsk() && !CarScreenState.startsOnCar(this.context);
+  }
+
+  /** firstPage 不为空时先进这一页，否则按启动图决定进启动页还是直接进首页。 */
+  private loadStartupContent(windowStage: window.WindowStage, firstPage: string = ''): void {
     const darkMode = AppStorage.get<boolean>('appDarkMode') || false;
     const activeThemeId = AppStorage.get<string>(AppThemeSettingsStore.KEY_THEME_ID) ||
       AppThemeSettingsStore.DEFAULT_THEME_ID;
@@ -630,7 +654,7 @@ export default class EntryAbility extends UIAbility {
       !customStartupImage;
     const hasPendingImport = !!AppStorage.get<string>('pendingBookSourceImportUri') ||
       !!AppStorage.get<string>('pendingLocalBookImportUri');
-    const initialPage = usesSystemStartup && !hasPendingImport ? 'pages/Index' : 'pages/Startup';
+    const initialPage = firstPage || (usesSystemStartup && !hasPendingImport ? 'pages/Index' : 'pages/Startup');
     windowStage.loadContent(initialPage, (err) => {
       if (err.code) {
         hilog.error(0x0000, 'testTag', 'Failed to load content: %{public}s', JSON.stringify(err));
