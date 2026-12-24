@@ -151,6 +151,15 @@ export struct SearchBookResultList {
    * 深拷贝一遍，滑动中主线程每次多花 4–8ms。
    */
   gridHeaderCollapse: () => number = (): number => 0;
+  /**
+   * 结果区可视高度，配合 endFill 用，不传就不补。
+   * 顶栏收着换到新分类时，列表要先滚过收起的那一段（alignGridToHeader），第一本才贴着顶栏；封面还在准备、
+   * 或结果本来就少时内容不满一屏，滚不到那里，顶上会空出一截。
+   */
+  @Prop viewportHeight: number = 0;
+  /** 列表末尾补的高度：挂载时先补一屏，结果到齐后收成刚好够滚到那里（trimEndFill）。 */
+  @State endFill: number = 0;
+  private endFillTimer: number = -1;
   private gridAlignTimer: number = -1;
   private gridUserScrolled: boolean = false;
   /**
@@ -208,6 +217,9 @@ export struct SearchBookResultList {
         this.shownBeforeMount.add(key);
       });
     }
+    if (this.userScrollOnly && this.viewportHeight > 0 && this.gridHeaderCollapse() > 0) {
+      this.endFill = this.viewportHeight;
+    }
     this.onBooksChanged();
   }
 
@@ -218,6 +230,8 @@ export struct SearchBookResultList {
     if (this.gridAlignTimer >= 0) clearTimeout(this.gridAlignTimer);
     if (this.revealTimer >= 0) clearTimeout(this.revealTimer);
     this.revealTimer = -1;
+    if (this.endFillTimer >= 0) clearTimeout(this.endFillTimer);
+    this.endFillTimer = -1;
   }
 
   onGridPageActiveChanged(): void {
@@ -256,6 +270,32 @@ export struct SearchBookResultList {
       this.gridUserScrolled = false;
       this.scroller.scrollTo({ xOffset: 0, yOffset: target, animation: false });
     }
+  }
+
+  scheduleEndFillTrim(): void {
+    if (this.endFill <= 0 || this.visibleResultCount === 0 || this.visibleResultCount < this.resultBooks.size) return;
+    if (this.endFillTimer >= 0) clearTimeout(this.endFillTimer);
+    // 等新到的几行排完版再量。
+    this.endFillTimer = setTimeout(() => {
+      this.endFillTimer = -1;
+      this.trimEndFill();
+    }, 100);
+  }
+
+  trimEndFill(): void {
+    if (this.endFill <= 0) return;
+    // 末尾留白是最后一项：前面依次是顶部留白、领奖台、各行和加载提示。
+    const lastIndex = (this.topPadding > 0 ? 1 : 0) + (this.podiumKeys.length === 3 ? 1 : 0) +
+      this.dataSource.totalCount() + (this.showsLoadingFooter() ? 1 : 0);
+    const rect = this.scroller.getItemRect(lastIndex);
+    if (rect.height <= 0) {
+      // 末尾不在屏幕上，内容已经超过一屏。
+      this.endFill = 0;
+      return;
+    }
+    const offset = Math.max(0, this.scroller.currentOffset().yOffset);
+    const needed = this.viewportHeight + Math.max(this.gridHeaderCollapse(), offset) - (rect.y + offset) - this.bottomPadding;
+    this.endFill = Math.max(0, Math.min(this.endFill, needed));
   }
 
   onBooksChanged(): void {
@@ -360,6 +400,7 @@ export struct SearchBookResultList {
     const podium = this.usesPodium() && readyKeys.length >= 3 ? readyKeys.slice(0, 3) : [];
     if (podium.join('\n') !== this.podiumKeys.join('\n')) this.podiumKeys = podium;
     this.dataSource.replace(podium.length > 0 ? readyKeys.slice(3) : readyKeys, force);
+    this.scheduleEndFillTrim();
   }
 
   /** 从头取连续可显示的项，遇到还在准备且没等够的封面就停下，等它好了或超时再继续。 */
@@ -688,7 +729,7 @@ export struct SearchBookResultList {
 
       ListItem() {
         Column()
-          .height(this.bottomPadding)
+          .height(this.bottomPadding + this.endFill)
       }
     }
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })

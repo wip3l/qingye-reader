@@ -124,7 +124,8 @@ context.ExploreResultCache = { isFresh: timestamp => timestamp > Date.now() - 36
 vm.runInContext(stripTypeScriptTypes(read('components/home/ExplorePage.ets').match(/class ExplorePageSnapshot[\s\S]*?\n}/)[0]), context);
 const explore = methods('ExplorePage', [
   'explorePageKeys', 'isCurrentExplorePage', 'explorePageLoading', 'explorePageBooks', 'selectExploreEntry',
-  'explorePageSnapshot', 'retainCurrentExplorePage', 'restoreExplorePage', 'beginExploreLoad', 'isCurrentExploreLoad'
+  'explorePageSnapshot', 'retainCurrentExplorePage', 'restoreExplorePage', 'beginExploreLoad', 'isCurrentExploreLoad',
+  'revealExploreHeaderForEmptySidebar'
 ]);
 let cancelledExploreLoads = 0;
 Object.assign(explore, {
@@ -138,6 +139,7 @@ Object.assign(explore, {
   getActiveEntries() {
     return Array.from({ length: 6 }, (_, index) => ({ sourceUrl: this.selectedSourceUrl, title: `分类${index}`, url: `${index}` }));
   },
+  isSidebarLayout: () => false,
   loadBooks() { this.loadCount++; this.beginExploreLoad(); this.books = []; },
   exploreChannelScroller: { scrollToIndex() {} }
 });
@@ -228,7 +230,7 @@ for (const [file, prefix] of [['ExplorePage', 'explore'], ['SearchPage', 'search
     `${prefix}HeaderCollapseValue`, `${prefix}TopOverlayHeight`,
     `on${isSearch ? 'Search' : 'Explore'}ListScroll`, `on${isSearch ? 'Search' : 'Explore'}ListScrollStop`,
     ...(isSearch ? ['searchCollapsibleHeight', 'searchFieldRowHeight', 'searchStatusRowHeight', 'searchStatusRowTop'] :
-      ['exploreCollapsibleHeight'])
+      ['exploreCollapsibleHeight', 'keepsExploreHeaderCollapse'])
   ]);
   Object.assign(page, {
     statusBarHeight: 24, showResult: true, isLoading: true, statusMessage: '搜索中',
@@ -297,6 +299,37 @@ for (const [file, prefix] of [['ExplorePage', 'explore'], ['SearchPage', 'search
     `${file}: discovery list paging also preserves the shared header when an idle page mounts`);
 }
 
+// 侧栏没有左右翻页，但换频道同样保持收起量；列表有真实滚动距离，收起和吸附按它算。
+const sidebar = methods('ExplorePage', [
+  'usesExploreCategoryPager', 'keepsExploreHeaderCollapse', 'revealExploreHeaderForEmptySidebar',
+  'exploreHeaderCollapseValue', 'onExploreListScroll', 'onExploreListScrollStop', 'exploreCollapsibleHeight',
+  'exploreRailOverhang', 'finishExploreLoad'
+]);
+Object.assign(sidebar, {
+  isOverviewLayout: () => false, isSidebarLayout: () => true, showsOverviewHome: () => false,
+  getActiveEntries: () => [{}], isCurrentExploreLoad: () => true, retainCurrentExplorePage() {},
+  navBarHeight: 28, isLoading: false, books: [{}], exploreHeaderCollapse: 0, exploreHeaderBackdropReveal: 0
+});
+sidebar.onExploreListScroll(200, 200);
+assert.equal(sidebar.exploreHeaderCollapseValue(), 56, 'sidebar: scrolling the results collapses the header');
+sidebar.isLoading = true; sidebar.books = [];
+assert.equal(sidebar.exploreHeaderCollapseValue(), 56, 'sidebar: switching channels keeps the header (and the rail) still');
+sidebar.books = [{}]; sidebar.finishExploreLoad(1);
+assert.equal(sidebar.exploreHeaderCollapseValue(), 56, 'sidebar: arriving results do not move the header either');
+sidebar.onExploreListScroll(-20, 36);
+assert.equal(sidebar.exploreHeaderCollapseValue(), 36, 'sidebar: dragging down from the aligned start reveals the header');
+sidebar.onExploreListScrollStop(36);
+assert.equal(sidebar.exploreHeaderCollapseValue(), 0, 'sidebar: a half-collapsed header settles open');
+sidebar.onExploreListScroll(70, 70); sidebar.onExploreListScrollStop(0);
+assert.equal(sidebar.exploreHeaderCollapseValue(), 0, 'sidebar: overpulling a short list cannot leave the header hidden');
+sidebar.exploreHeaderCollapse = 56; sidebar.books = []; sidebar.finishExploreLoad(1);
+assert.equal(sidebar.exploreHeaderCollapseValue(), 0, 'sidebar: an empty channel brings the header back');
+assert.equal(sidebar.exploreRailOverhang(), 84);
+const railSource = read('components/home/ExplorePage.ets').match(/\n  exploreSidebarRail\(\) \{[\s\S]*?\n  \}/)[0];
+assert.equal(railSource.match(/exploreHeaderCollapseValue/g).length, 1, 'sidebar rail reads the collapse only once');
+assert.match(railSource, /\.translate\(\{ y: -this\.exploreHeaderCollapseValue\(\) \}\)/,
+  'the rail moves as a whole; its spacer must not shrink, or the list anchors itself once the spacer is off screen');
+
 // 分类进入时补齐共享顶栏的滚动距离；滚动中只更新收起量，不能反过来调整列表位置或尺寸。
 const pending = new Map();
 let timerId = 0;
@@ -339,5 +372,28 @@ grid.restoredScroll = false;
 grid.initialScrollOffset = 480;
 grid.onGridPageActiveChanged(); flush();
 assert.equal(gridOffset, 480, 'a recycled category restores its saved scroll position');
+
+// 顶栏收着进入新频道时末尾先补一屏，结果到齐后只留刚好够滚到收起位置的高度。
+const fill = methods('SearchBookResultList', ['scheduleEndFillTrim', 'trimEndFill'], 'book');
+let lastRect = { y: 0, height: 0 };
+let askedIndex = -1;
+Object.assign(fill, {
+  viewportHeight: 800, endFill: 800, endFillTimer: -1, topPadding: 95, bottomPadding: 84, podiumKeys: [],
+  visibleResultCount: 0, resultBooks: new Map([['a', {}], ['b', {}], ['c', {}]]), dataSource: { totalCount: () => 3 },
+  showsLoadingFooter: () => true, gridHeaderCollapse: () => 56,
+  scroller: { currentOffset: () => ({ yOffset: 56 }), getItemRect: index => { askedIndex = index; return lastRect; } }
+});
+pending.clear();
+fill.visibleResultCount = 2; fill.scheduleEndFillTrim();
+assert.equal(pending.size, 0, 'the fill stays until every result is shown');
+fill.visibleResultCount = 3; fill.scheduleEndFillTrim();
+lastRect = { y: 344, height: 884 }; flush();
+assert.equal(askedIndex, 5, 'spacer, three rows and the loading footer come before the end spacer');
+assert.equal(344 + 56 + 84 + fill.endFill, 800 + 56, 'a short channel can scroll exactly past the collapsed header');
+const exact = fill.endFill;
+fill.scheduleEndFillTrim(); flush();
+assert.equal(fill.endFill, exact, 'measuring again does not drift');
+lastRect = { y: 0, height: 0 }; fill.scheduleEndFillTrim(); flush();
+assert.equal(fill.endFill, 0, 'a channel longer than one screen keeps no extra space');
 
 console.log('PASS category pager: page identity, aggregation, previews, bounded cache, shared header, stable scroll layout and category-entry alignment');

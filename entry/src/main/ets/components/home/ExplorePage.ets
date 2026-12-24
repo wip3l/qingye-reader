@@ -1483,6 +1483,7 @@ export struct ExplorePage {
     this.verificationTitle = snapshot.verificationTitle;
     this.isLoadingMore = false;
     this.isLoading = false;
+    this.revealExploreHeaderForEmptySidebar();
     this.syncExploreShelfStatus(this.books);
     return true;
   }
@@ -1552,7 +1553,8 @@ export struct ExplorePage {
         secondaryTextColor: this.secondaryTextColor(),
         subTextColor: this.subTextColor(),
         topPadding: this.exploreResultTopPadding(),
-        userScrollOnly: this.usesExploreCategoryPager(),
+        userScrollOnly: this.keepsExploreHeaderCollapse(),
+        viewportHeight: this.isSidebarLayout() ? this.exploreViewportHeight : 0,
         gridPageActive: this.isActive && this.isCurrentExplorePage(key),
         gridHeaderCollapse: (): number => this.exploreHeaderCollapseValue(),
         bottomPadding: this.resultListBottomInset(),
@@ -2142,6 +2144,7 @@ export struct ExplorePage {
     if (this.isCurrentExploreLoad(loadVersion)) {
       this.isLoading = false;
       this.retainCurrentExplorePage();
+      this.revealExploreHeaderForEmptySidebar();
     }
   }
 
@@ -2486,14 +2489,27 @@ export struct ExplorePage {
     return this.getActiveEntries().length > 0 && !this.isOverviewLayout() && !this.isSidebarLayout();
   }
 
+  /** 切换分类时标题行保持原来的收起量，新列表接着从它下面排：左右翻页的几种布局和侧栏都这样。 */
+  keepsExploreHeaderCollapse(): boolean {
+    return this.usesExploreCategoryPager() || (this.isSidebarLayout() && this.getActiveEntries().length > 0);
+  }
+
+  /** 侧栏的频道没有内容时没东西可下滑，标题行收着就点不到书源切换和筛选，这时把它展开。 */
+  revealExploreHeaderForEmptySidebar(): void {
+    if (!this.isSidebarLayout() || this.books.length > 0 || this.exploreHeaderCollapse <= 0) return;
+    animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, () => {
+      this.exploreHeaderCollapse = 0;
+    });
+  }
+
   exploreResultTopPadding(): number {
     // 固定滚动内容尺寸，避免收起量改变留白后触发新的滚动回调，导致顶栏来回抖动。
     return this.exploreTopOverlayHeight();
   }
 
-  /** 平铺分类共享顶栏状态，分类加载中或为空时保持原来的收起量。 */
+  /** 各分类共享顶栏状态，分类加载中或为空时保持原来的收起量。 */
   exploreHeaderCollapseValue(): number {
-    return this.usesExploreCategoryPager() || this.showsOverviewHome() || (!this.isLoading && this.books.length > 0) ?
+    return this.keepsExploreHeaderCollapse() || this.showsOverviewHome() || (!this.isLoading && this.books.length > 0) ?
       Math.min(this.exploreHeaderCollapse, this.exploreCollapsibleHeight()) : 0;
   }
 
@@ -2509,7 +2525,9 @@ export struct ExplorePage {
   }
 
   onExploreListScrollStop(offset: number): void {
-    const target = CollapsingHeader.settle(this.exploreHeaderCollapse,
+    // 不满一屏的列表上拉时，标题行会跟着拉过头的那段收起；回弹后列表其实没滚动，要展开，否则顶上空一截。
+    const overpulled = !this.usesExploreCategoryPager() && offset < this.exploreHeaderCollapse - 1;
+    const target = overpulled ? 0 : CollapsingHeader.settle(this.exploreHeaderCollapse,
       this.usesExploreCategoryPager() ? this.exploreCollapsibleHeight() : offset, this.exploreCollapsibleHeight());
     if (target !== this.exploreHeaderCollapse) {
       animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, () => {
@@ -2791,14 +2809,22 @@ export struct ExplorePage {
     }, 0);
   }
 
-  /** 左侧竖排频道：顶部留白跟着标题行收起，频道多时自己上下滑。 */
+  /** 左侧列比可视区多出来的高度：标题行收起时整列上移，底下要接得住。 */
+  exploreRailOverhang(): number {
+    return this.exploreCollapsibleHeight() + this.navBarHeight;
+  }
+
+  /**
+   * 左侧竖排频道，频道多时自己上下滑。标题行收起时整列跟着平移，滑到哪里都贴着标题行一起动；
+   * 顶部留白不能随收起量变化：留白滑出屏幕后再改它，列表会锚住当前可见的频道，变成时动时不动。
+   */
   @Builder
   exploreSidebarRail() {
     List({ scroller: this.exploreRailScroller, space: 2 }) {
       ListItem() {
         Row()
           .width('100%')
-          .height(Math.max(0, this.exploreTopOverlayHeight() - this.exploreHeaderCollapseValue()))
+          .height(this.exploreTopOverlayHeight())
       }
 
       ForEach(this.exploreSidebarSections(), (section: ExploreSidebarSection) => {
@@ -2814,11 +2840,12 @@ export struct ExplorePage {
       ListItem() {
         Row()
           .width('100%')
-          .height(this.resultListBottomInset())
+          .height(this.resultListBottomInset() + this.exploreRailOverhang())
       }
     }
     .width(ExplorePage.SIDEBAR_RAIL_WIDTH)
-    .height('100%')
+    .height(`calc(100% + ${this.exploreRailOverhang()}vp)`)
+    .translate({ y: -this.exploreHeaderCollapseValue() })
     .padding({ left: AppSpacing.MD, right: AppSpacing.XS })
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })

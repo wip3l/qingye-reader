@@ -102,11 +102,11 @@ function methods(names) {
 prepare.options = () => ({ showCover: true });
 prepare.signature = b => `${b.bookUrl}:${b.coverUrl}`;
 const list = methods(['onBooksChanged', 'resultBook', 'itemKey', 'listItemKey', 'safeText', 'requestResultCovers',
-  'publishReadyResults', 'usesPodium', 'drainCoverQueue', 'aboutToAppear', 'aboutToDisappear']);
+  'publishReadyResults', 'scheduleEndFillTrim', 'usesPodium', 'drainCoverQueue', 'aboutToAppear', 'aboutToDisappear']);
 let visible = [], tasks = new Map(), admitted = [];
 Object.assign(list, { books: [], resultBooks: new Map(), readyCoverUrls: new Map(), tagCache: new Map(),
   preparedCovers: new Map(), preparedSignatures: new Map(), pendingCovers: new Map(), runningCovers: new Set(),
-  activeCoverTasks: 0, coverGeneration: 0, coverMounted: true, gridPageActive: true, layoutMode: 'grid', podiumKeys: [],
+  activeCoverTasks: 0, coverGeneration: 0, coverMounted: true, gridPageActive: true, layoutMode: 'grid', podiumKeys: [], endFill: 0,
   shelfBookKeys: [], gridAlignTimer: -1, coverCache: { covers: new Map(), signatures: new Map() },
   orderedReveal: false, resultSeenAt: new Map(), revealedKeys: new Set(), shownBeforeMount: new Set(), revealTimer: -1,
   dataSource: { replace: keys => { visible = Array.from(keys); } },
@@ -152,11 +152,11 @@ const timers = [];
 context.setTimeout = fn => { timers.push(fn); return timers.length; };
 context.ORDERED_REVEAL_WAIT_MS = 800;
 const ordered = methods(['onBooksChanged', 'resultBook', 'itemKey', 'listItemKey', 'safeText', 'requestResultCovers',
-  'publishReadyResults', 'usesPodium', 'orderedReadyKeys', 'drainCoverQueue']);
+  'publishReadyResults', 'scheduleEndFillTrim', 'usesPodium', 'orderedReadyKeys', 'drainCoverQueue']);
 visible = []; tasks = new Map(); admitted = [];
 Object.assign(ordered, { books: [], resultBooks: new Map(), readyCoverUrls: new Map(), tagCache: new Map(),
   preparedCovers: new Map(), preparedSignatures: new Map(), pendingCovers: new Map(), runningCovers: new Set(),
-  activeCoverTasks: 0, coverGeneration: 0, coverMounted: true, gridPageActive: true, layoutMode: 'grid', podiumKeys: [],
+  activeCoverTasks: 0, coverGeneration: 0, coverMounted: true, gridPageActive: true, layoutMode: 'grid', podiumKeys: [], endFill: 0,
   shelfBookKeys: [], coverCache: null,
   orderedReveal: true, resultSeenAt: new Map(), revealedKeys: new Set(), shownBeforeMount: new Set(), revealTimer: -1,
   dataSource: { replace: keys => { visible = Array.from(keys); } },

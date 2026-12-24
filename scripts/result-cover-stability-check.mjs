@@ -28,9 +28,9 @@ dataSource.registerDataChangeListener({
   onDataReloaded() { throw new Error('onDataReloaded mixed with onDatasetChange'); }
 });
 const list = methods(source, ['onBooksChanged', 'onShelfBookKeysChanged', 'resultBook', 'itemKey', 'listItemKey', 'safeText',
-  'requestResultCovers', 'publishReadyResults', 'usesPodium', 'drainCoverQueue']);
+  'requestResultCovers', 'publishReadyResults', 'scheduleEndFillTrim', 'usesPodium', 'drainCoverQueue']);
 const readyBooks = [];
-Object.assign(list, { dataSource, layoutMode: 'grid', podiumKeys: [], books: [], shelfBookKeys: [],
+Object.assign(list, { dataSource, layoutMode: 'grid', podiumKeys: [], endFill: 0, books: [], shelfBookKeys: [],
   coverMounted: false, pendingCovers: new Map(), preparedCovers: new Map(), preparedSignatures: new Map(),
   resultBooks: new Map(), tagCache: new Map(), readyCoverUrls: new Map(), onResultReady(book) { readyBooks.push(book); },
   orderedReveal: false, resultSeenAt: new Map(), revealedKeys: new Set(), revealTimer: -1 });
