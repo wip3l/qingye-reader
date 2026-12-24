@@ -79,12 +79,13 @@ function harness(initial) {
   vm.runInContext(compile(`
     globalThis.db = {
       ${method(database, 'updateBookSourceOrders')},
+      ${method(database, 'markBookSourcesChanged')},
       ${method(database, 'getBottomBookSourceUrls')},
       ${method(database, 'reserveTopBookSourceOrders')},
       ${method(database, 'columnIndex')},
       ${method(database, 'columnIndexMap')}
     };
-    globalThis.AppDatabase = { getInstance: () => db, resultSetColumns: new WeakMap() };
+    globalThis.AppDatabase = { getInstance: () => db, resultSetColumns: new WeakMap(), sourceRevision: 0 };
     ${(start => page.slice(start, page.indexOf('\n}', start) + 2))(page.indexOf('class BookSourceListDataSource '))}
     globalThis.BookSourceListDataSource = BookSourceListDataSource;
     globalThis.page = {
