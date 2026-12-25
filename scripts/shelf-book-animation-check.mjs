@@ -1047,6 +1047,49 @@ assert.match(bookcaseSource, /\.opacity\(this\.shelfCasePulledFlying\(book\) \|\
   assert.match(list, /\.onScrollStop\(\(\) => \{\s*this\.shelfScrolledAt = 0;\s*if \(this\.shelfCaseRestoreOnStop\) this\.restoreShelfCasePrePull\(\);/);
   assert.match(list, /\.onDidScroll\(\(delta: number\) => \{[^}]*this\.scrollShelfCasePulled\(delta, true, pageKey\);/);
 }
+// 没有封面的书：现画的首字封面当封面文件贴到 3D 书上；画不出来退回平面画法。有封面文件的书、羊皮纸照旧。
+const staged = async ({ covers = [], theme = false, parchment = false, frame = '', drawn = '/cache/initial.png' } = {}) => {
+  const host = hostFor(bookcaseSource, ['stageShelfCase3d', 'shelfCaseInitialCover', 'shelfCaseInitialUri', 'shelfCaseInitialKeyOf']);
+  const book = { bookUrl: 'read', name: '大哥' }, prep = {}, calls = [];
+  const known = context.CloudAutoSync;
+  context.CloudAutoSync = { isPlaceholder: () => false };
+  Object.assign(host, {
+    shelfCasePrep: prep, shelfCase3dUrl: '', shelfCaseParchment: () => parchment, shouldUseThemeBookCoverFor: () => theme,
+    getShelfCoverList: () => covers, shelfCase3dResourceCover: () => null, shelfCase3dCoverPath: () => theme ? '/theme.png' : covers[0] || '',
+    measureTileGroupRect: () => ({ x: 10, y: 20, width: 116, height: 19 }), shelfCoverElementId: () => '', shelfCoverScope: () => '',
+    shelfPageKey: () => 'all', shelfCase3dBoxWidth: () => 150, shelfCase3dBoxHeight: () => 267, wakeShelfCase3d() {},
+    sleepShelfCase3dLater() {}, activeThemeShelfFrame: () => frame, shelfCoverDimOpacity: () => 0, getBookColor: () => '#D81B60',
+    shelfCaseInitialTexture: async (_book, unit) => { calls.push(`initial@${unit}`); return drawn; },
+    shelfCaseParchmentTexture: async () => '/cache/parchment.png',
+    shelfCaseCoverTexture: async source => `${source}#copy`, shelfCaseFramedTexture: async source => `${source}#framed`,
+    shelfCaseSpineTexture: async () => '/spine.png', shelfCasePlainSpineTexture: async () => '',
+    shelfCase3d: { prepare: async cover => { calls.push(cover); return true; } }
+  });
+  const ready = await host.stageShelfCase3d(book, true, 116, 19, prep);
+  context.CloudAutoSync = known;
+  return { ready, calls, host, book };
+};
+{
+  const plain = await staged();
+  assert.equal(plain.ready, true, 'a book without a cover is pulled out in 3D as well');
+  assert.deepEqual(plain.calls, ['initial@116', '/cache/initial.png#copy'], 'the 3D engine gets a copy under a fresh name');
+  assert.deepEqual((await staged({ frame: 'frame.svg' })).calls, ['initial@116', '/cache/initial.png#framed']);
+  const failed = await staged({ drawn: '' });
+  assert.equal(failed.ready, false, 'falls back to the flat drawing'); assert.deepEqual(failed.calls, ['initial@116']);
+  assert.deepEqual((await staged({ covers: ['/a.jpg'] })).calls, ['/a.jpg#copy']);
+  assert.deepEqual((await staged({ covers: ['/a.jpg'], frame: 'frame.svg' })).calls, ['/a.jpg#framed']);
+  assert.deepEqual((await staged({ theme: true })).calls, ['/theme.png#copy']);
+  assert.deepEqual((await staged({ parchment: true })).calls, ['/cache/parchment.png']);
+  // The reader page and the flat cover under it use that very picture, as long as it still shows what the shelf shows.
+  const { host, book } = plain;
+  Object.assign(host, { shelfCaseInitialBook: 'read', shelfCaseInitialUnit: 116, shelfCaseInitialFile: '/cache/initial.png' });
+  host.shelfCaseInitialKey = host.shelfCaseInitialKeyOf(book, 116);
+  assert.equal(host.shelfCaseInitialUri(book), 'file:///cache/initial.png');
+  assert.equal(host.shelfCaseInitialUri({ bookUrl: 'other', name: '大哥' }), '');
+  host.shelfCoverDimOpacity = () => 0.2; assert.equal(host.shelfCaseInitialUri(book), '', 'dimming changed');
+  host.shelfCoverDimOpacity = () => 0; host.getShelfCoverList = () => ['/new.jpg'];
+  assert.equal(host.shelfCaseInitialUri(book), '', 'the book has a cover now');
+}
 SortHelper.releaseReadTimes();
 timers.clear();
 

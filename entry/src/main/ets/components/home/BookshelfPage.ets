@@ -979,6 +979,11 @@ export struct BookshelfPage {
   private shelfCaseParchmentBook: string = '';
   private shelfCaseParchmentKey: string = '';
   private shelfCaseParchmentFile: string = '';
+  /** 没有封面的书现画的首字封面（给 3D 书贴、给阅读页放大缩回）：是哪本书、按多高的书和哪套样子画的、文件在哪。 */
+  private shelfCaseInitialBook: string = '';
+  private shelfCaseInitialUnit: number = 0;
+  private shelfCaseInitialKey: string = '';
+  private shelfCaseInitialFile: string = '';
   /**
    * 套了主题书框的 3D 封面贴图（封面加书框离屏画成一张）：按“原封面文件|书框”记最近几张，抽过的书再抽不用重画。
    * Map 的先后就是用的先后，超出上限删最久没用的那张。
@@ -1392,6 +1397,12 @@ export struct BookshelfPage {
       this.shelfCaseParchmentFile = '';
       this.shelfCaseParchmentBook = '';
       this.shelfCaseParchmentKey = '';
+    }
+    if (this.shelfCaseInitialFile) {
+      fs.unlink(this.shelfCaseInitialFile).catch((): void => {});
+      this.shelfCaseInitialFile = '';
+      this.shelfCaseInitialBook = '';
+      this.shelfCaseInitialKey = '';
     }
     this.shelfCaseFramedFiles.forEach((file: string): void => {
       fs.unlink(file).catch((): void => {});
@@ -3232,6 +3243,20 @@ export struct BookshelfPage {
               .height(this.shelfCaseFaceH)
               .objectFit(ImageFit.Fill)
               .syncLoad(true)
+          } else if (this.shelfCaseInitialUri(this.shelfCasePulledBook)) {
+            // 没有封面的书：同样垫那张现画的首字封面，书框另套（阅读页也是分开画的）。
+            Image(this.shelfCaseInitialUri(this.shelfCasePulledBook))
+              .width(this.shelfCaseFaceW)
+              .height(this.shelfCaseFaceH)
+              .objectFit(ImageFit.Fill)
+              .syncLoad(true)
+            if (this.activeThemeShelfFrame()) {
+              Image(this.activeThemeShelfFrame())
+                .width(this.shelfCaseFaceW)
+                .height(this.shelfCaseFaceH)
+                .objectFit(ImageFit.Fill)
+                .syncLoad(true)
+            }
           } else {
             this.coverView(this.shelfCasePulledBook, this.shelfCaseFaceW, this.shelfCaseFaceH,
               this.shelfCoverCropsImage(this.shelfCasePulledBook, this.shelfPageKey(), false) ? ImageFit.Cover : ImageFit.Fill,
@@ -9861,7 +9886,7 @@ export struct BookshelfPage {
 
   /**
    * 3D 书能用的封面：沙箱里的本地图片文件。系统的 3D 贴图接口不认带包名的 file:// 地址，要换成绝对路径；
-   * 资源、网络地址（还没缓存）贴不了，返回空串，这本书用平面画法。
+   * 资源、网络地址（还没缓存）贴不了，返回空串，这本书用平面画法。没有封面的书另画一张（见 shelfCaseInitialTexture）。
    */
   shelfCase3dCoverPath(book: Book): string {
     let source: ResourceStr = '';
@@ -10171,6 +10196,95 @@ export struct BookshelfPage {
     }
   }
 
+  /** 这本书在书柜里画的是首字色块：没有封面图，也没用主题封面（条件同 coverView）。羊皮纸书柜的书画的是纸面封面。 */
+  shelfCaseInitialCover(book: Book): boolean {
+    return !this.shelfCaseParchment() && !this.shouldUseThemeBookCoverFor(book) && this.getShelfCoverList(book).length === 0;
+  }
+
+  /** 首字封面的样子：字、底色、深色模式压暗多少。 */
+  private shelfCaseInitialKeyOf(book: Book, unit: number): string {
+    return [this.getBookColor(book.name), book.name ? book.name.substring(0, 1) : '书', this.shelfCoverDimOpacity(), unit].join('|');
+  }
+
+  /** 这本书现画好的首字封面（file:// 地址）；没画过、样子变了或现在有封面了为空，用到的地方照旧自己画首字色块。 */
+  shelfCaseInitialUri(book: Book): string {
+    return this.shelfCaseInitialFile && this.shelfCaseInitialBook === book.bookUrl && this.shelfCaseInitialCover(book) &&
+      this.shelfCaseInitialKey === this.shelfCaseInitialKeyOf(book, this.shelfCaseInitialUnit) ?
+      `file://${this.shelfCaseInitialFile}` : '';
+  }
+
+  /**
+   * 没有封面的书没有图片可贴：把书架上那张首字色块离屏画一张存成图片，当它的封面文件用。3D 书贴它的拷贝，
+   * 开书、关书时阅读页从它放大、缩回到它上面，垫着接关书的平面封面也是它，字的大小位置处处一样。
+   * unit 是书在架上的高度（平放的书是书长），字按它放大到和架上一样的比例；深色模式的压暗画在图里。
+   * 同一本书样子没变时沿用上一张，换了就用没用过的文件名、删掉上一张。画不出来返回空串，退回平面画法。
+   */
+  async shelfCaseInitialTexture(book: Book, unit: number): Promise<string> {
+    const key = this.shelfCaseInitialKeyOf(book, unit);
+    if (this.shelfCaseInitialBook === book.bookUrl && this.shelfCaseInitialKey === key && this.shelfCaseInitialFile) {
+      return this.shelfCaseInitialFile;
+    }
+    const height = BookshelfPage.SHELF_CASE_PARCHMENT_SHOT_HEIGHT;
+    const width = Math.round(height * BookshelfPage.SHELF_CASE_PULL_COVER_RATIO);
+    let pixelMap: image.PixelMap | undefined = undefined;
+    let packer: image.ImagePacker | undefined = undefined;
+    let file: fs.File | undefined = undefined;
+    try {
+      pixelMap = await this.getUIContext().getComponentSnapshot().createFromBuilder((): void => {
+        this.shelfCaseInitialArt(book, width, height, 28 * height / unit);
+      }, 16, true);
+      const path = `${getContext(this).cacheDir}/shelf_case_initial_${Date.now()}_${++this.shelfCaseSpineShot}.png`;
+      file = fs.openSync(path, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+      packer = image.createImagePacker();
+      await packer.packToFile(pixelMap, file.fd, { format: 'image/png', quality: 100 });
+      const previous = this.shelfCaseInitialFile;
+      this.shelfCaseInitialFile = path;
+      this.shelfCaseInitialBook = book.bookUrl;
+      this.shelfCaseInitialUnit = unit;
+      this.shelfCaseInitialKey = key;
+      if (previous) {
+        fs.unlink(previous).catch((): void => {});
+      }
+      return path;
+    } catch (error) {
+      console.warn('画首字封面失败:', error);
+      return '';
+    } finally {
+      try {
+        if (file) fs.closeSync(file);
+      } catch (_) {
+        // 已经关了。
+      }
+      try {
+        await packer?.release();
+        await pixelMap?.release();
+      } catch (_) {
+        // 已经释放。
+      }
+    }
+  }
+
+  /** 和 coverView 里没有封面时的首字色块一样，只是按比例放大。 */
+  @Builder
+  shelfCaseInitialArt(book: Book, width: number, height: number, fontSize: number) {
+    Stack() {
+      Column() {
+        Text(book.name ? book.name.substring(0, 1) : '书')
+          .fontSize(fontSize)
+          .fontColor('#FFFFFF')
+      }
+      .width(width)
+      .height(height)
+      .backgroundColor(this.getBookColor(book.name))
+      .justifyContent(FlexAlign.Center)
+      if (this.shelfCoverDimOpacity() > 0) {
+        this.shelfCoverDimLayer()
+      }
+    }
+    .width(width)
+    .height(height)
+  }
+
   /**
    * 开着主题书框时 3D 书的封面贴图：封面文件按封面比例铺满、上面套书框，离屏画成一张（和平面画法、架上看到的一样）。
    * 最近几张按封面文件和书框记着（见 shelfCaseFramedFiles）。两张图都同步解码，离屏只等一帧；存成 JPEG（不透明，
@@ -10396,7 +10510,9 @@ export struct BookshelfPage {
     const parchment = this.shelfCaseParchment();
     // 内置主题的封面是应用资源，没有文件路径：先拷成缓存文件再贴（见 shelfCaseResourceTexture）。
     const resourceCover = !parchment ? this.shelfCase3dResourceCover(book) : null;
-    const path = parchment ? 'parchment' : (resourceCover ? 'resource' : this.shelfCase3dCoverPath(book));
+    // 没有封面的书：现画一张首字封面当封面文件。
+    const initial = !resourceCover && this.shelfCaseInitialCover(book);
+    const path = parchment ? 'parchment' : (resourceCover ? 'resource' : (initial ? 'initial' : this.shelfCase3dCoverPath(book)));
     // 书脊现在在页面里的位置：3D 画面要对着它摆。量不到（已滚出去等）就用平面画法。
     const spot = path ? this.measureTileGroupRect(this.shelfCoverElementId(book,
       this.shelfCoverScope(this.shelfPageKey(), false))) : undefined;
@@ -10419,11 +10535,13 @@ export struct BookshelfPage {
       // 抽过的书再抽不用重画，也不用先拷原封面）。
       const frame = parchment ? '' : this.activeThemeShelfFrame();
       const coverStep: Promise<string> = parchment ? this.shelfCaseParchmentTexture(book) :
-        (resourceCover ? this.shelfCaseResourceTexture(resourceCover) : (frame ? Promise.resolve(path) : this.shelfCaseCoverTexture(path)));
+        (resourceCover ? this.shelfCaseResourceTexture(resourceCover) :
+          (initial ? this.shelfCaseInitialTexture(book, unit) : Promise.resolve(path)).then((cover: string): Promise<string> =>
+            !cover || frame ? Promise.resolve(cover) : this.shelfCaseCoverTexture(cover)));
       // 封面（含套框）和书脊截图互不依赖，同时做。
       const framedStep: Promise<string> = coverStep.then((cover: string): Promise<string> => !cover || !frame ?
         Promise.resolve(cover) : this.shelfCaseFramedTexture(cover, frame).then((framed: string): Promise<string> =>
-          framed ? Promise.resolve(framed) : (resourceCover ? Promise.resolve(cover) : this.shelfCaseCoverTexture(path))));
+          framed ? Promise.resolve(framed) : (resourceCover ? Promise.resolve(cover) : this.shelfCaseCoverTexture(cover))));
       // 没下载的书：封面和架上那条书脊一样灰（书脊截图本来就是灰的）。
       const coverReady: Promise<string> = !CloudAutoSync.isPlaceholder(book) ? framedStep :
         framedStep.then((cover: string): Promise<string> => !cover ? Promise.resolve(cover) :
@@ -10431,7 +10549,7 @@ export struct BookshelfPage {
       const textures = await Promise.all([coverReady, this.shelfCaseSpineTexture(book),
         this.shelfCasePlainSpineTexture(book, width, height, lying)]);
       const coverCopy = textures[0];
-      if ((parchment || resourceCover) && !coverCopy) return false;
+      if ((parchment || resourceCover || initial) && !coverCopy) return false;
       if (this.shelfCasePrep !== prep || this.shelfCase3dUrl) return false;
       this.shelfCase3dCoverInUse = coverCopy || path;
       const ready = await this.shelfCase3d.prepare(coverCopy || path, textures[1], thick, lying, boxHeight / unit, textures[2]);
@@ -14277,6 +14395,13 @@ export struct BookshelfPage {
       opening.themeCover = false;
       opening.frameless = false;
       opening.color = this.shelfCasePaper(book);
+    }
+    // 书柜里没有封面的书：翻开、合上的是给 3D 书现画的那张首字封面，和 3D 书、垫着的封面同一张。
+    const initialUri = this.isBookcaseLayout() ? this.shelfCaseInitialUri(book) : '';
+    if (initialUri) {
+      opening.cover = initialUri;
+      // 深色模式的压暗已经画在图里，阅读页不再压一遍。
+      opening.themeCover = true;
     }
     // 书柜里抽出来的 3D 书、平面画法的封面、关书时垫着的平面封面都套着主题书框（见 shelfCaseFramedTexture），翻开、
     // 合上的这张也要套，不然开书起步、关书落地到 3D 书接上之间是一张光封面，框突然出现。羊皮纸书柜的书不套框。
