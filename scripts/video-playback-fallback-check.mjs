@@ -6,11 +6,13 @@ import { stripTypeScriptTypes } from 'node:module';
 
 const file = fs.readFileSync(new URL('../entry/src/main/ets/pages/VideoPlayer.ets', import.meta.url), 'utf8');
 const support = fs.readFileSync(new URL('../entry/src/main/ets/core/book/VideoPlaybackSupport.ts', import.meta.url), 'utf8');
+const catalogRefresh = fs.readFileSync(new URL('../entry/src/main/ets/core/book/BookCatalogRefresh.ts', import.meta.url), 'utf8')
+  .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
 const attempts = file.slice(file.indexOf('class VideoNativeAttempt'), file.indexOf('interface VideoPlayerParams'));
 const methods = file.slice(file.indexOf('struct VideoPlayerPage {'), file.indexOf('  @Builder'))
   .replace('struct VideoPlayerPage', 'class VideoPlayerPage')
   .replace(/@(State|StorageProp|StorageLink|Watch)(\([^\n]*?\))?\s+/g, '');
-const saves = [], notices = [], requests = [], timers = new Map(), mixedPuts = [];
+const saves = [], notices = [], requests = [], timers = new Map(), mixedPuts = [], discarded = [], listenCatalogs = [];
 let nextTimer = 0;
 class MediaController {
   calls = [];
@@ -40,7 +42,8 @@ const context = vm.createContext({
   HdsFeedback: { showToast: text => notices.push(text) }, ReaderTtsFloatingSession: { pause: async () => {}, suspendForOtherAudio: async () => {}, resumeAfterOtherAudio: async () => {} },
   AppCookies: { saveSync() {} },
   // 熄屏听视频：测试里没有在听的剧，接过位置一律返回 null。
-  VideoListenSession: { get: () => ({ isListening: () => false, takeOver: async () => null, setHost() {}, setAutoNext() {}, playEpisode() {} }) },
+  VideoListenSession: { get: () => ({ isListening: () => false, takeOver: async () => null, setHost() {}, setAutoNext() {}, playEpisode() {},
+    replaceCatalog: result => listenCatalogs.push(result) }) },
   // 图文书里的视频章：测试里用 mixedTest 标记混排书，章节 type 为 video 的是视频章。
   MixedVideoChapter: { isMixedBook: book => !!(book && book.mixedTest) },
   BookChapter: { isVideoChapter: chapter => !!chapter && chapter.type === 'video' },
@@ -48,6 +51,9 @@ const context = vm.createContext({
   setTimeout: (fn, ms) => { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
   clearTimeout: id => timers.delete(id), CONTROLS_HIDE_DELAY_MS: 4000, SPEEDS: [0.75, 1, 1.25, 1.5, 1.75, 2],
   VIDEO_COMPONENT_SPEEDS: [0.75, 1, 1.25, 1.75, 2],
+  // 选集面板的刷新：对位和合并用真实代码，取目录换成各用例自己给的结果。
+  LAST_EPISODE_TEXT: '已播完最后一集', EPISODE_NOTE_MS: 2500, PANEL_SUB_TEXT: 'sub', AppStorage: { setOrCreate() {} },
+  ThemeRuntime: { accentColor: () => 'accent', dangerColor: () => 'danger', successColor: () => 'success' },
   // 播放设置落盘：测试里只记在内存，不写 Preferences。
   VideoPlayerSettingsStore: { saveDisplayMode: async () => {}, savePrefetchMode: async () => {}, savePrefetchWifiOnly: async () => {} },
   DISPLAY_MODES: ['contain', 'none', 'cover', 'fill'],
@@ -65,7 +71,7 @@ const context = vm.createContext({
     release() { this.calls.push('release'); }
   },
 });
-vm.runInContext(stripTypeScriptTypes(support.replace(/^export /gm, '') + '\n' + attempts + '\n' + methods + '\n}', { mode: 'strip' }), context);
+vm.runInContext(stripTypeScriptTypes(support.replace(/^export /gm, '') + '\n' + catalogRefresh + '\n' + attempts + '\n' + methods + '\n}', { mode: 'strip' }), context);
 const Page = vm.runInContext('VideoPlayerPage', context);
 const Support = vm.runInContext('VideoPlaybackSupport', context);
 const newPage = () => {
@@ -570,6 +576,76 @@ await agentOnly.playEpisode(0);
 assert.equal(agentOnly.nativeAttempts[0].session, null, 'a User-Agent alone keeps the Video component');
 agentOnly.stopPlayback();
 resolveContent = async () => ({ url: 'https://cdn.example/v.mp4', pageUrl: 'https://site.example/watch/1', error: '' });
+
+{
+  const Refresh = vm.runInContext('BookCatalogRefresh', context);
+  context.ReadBookEngine = { discardSession: url => discarded.push(url), mergeVariables: (_base, _fresh, live) => live };
+  const episodes = titles => titles.map(title => ({ url: `/api/${title}`, title }));
+  const open = async index => {
+    const page = newPage();
+    Object.assign(page.book, { bookUrl: 'https://video.test/1', totalChapterNum: 3 });
+    Object.setPrototypeOf(page.book, { replaceVariable() {} });
+    page.chapters = episodes(['一', '二', '三']);
+    page.episodeCount = 3;
+    await page.playEpisode(index, 0);
+    page.onVideoPrepared(300);
+    page.onVideoUpdated(50);
+    return page;
+  };
+  const refreshTo = titles => { Refresh.refresh = async book => ({ ok: true, message: '', added: 0, changed: true,
+    chapters: episodes(titles), book: { bookUrl: book.bookUrl, totalChapterNum: titles.length }, baseVariable: '' }); };
+
+  // 看最后一集时刷出新的一集：画面不重开、位置不动，连播能接上，存进度不会把总集数写回旧的。
+  const last = await open(2);
+  const attempt = last.nativeAttempts[0], url = last.videoUrl, resolved = requests.length;
+  refreshTo(['一', '二', '三', '四']);
+  await last.refreshEpisodes();
+  assert.equal(last.episodeNote, '新增 1 集');
+  assert.deepEqual([last.episodeCount, last.episodeIndex, last.positionSec, last.videoUrl], [4, 2, 50, url]);
+  assert.equal(last.nativeAttempts[0], attempt, '正在播的播放器不能换');
+  assert.equal(requests.length, resolved, '不重新取播放地址');
+  assert.deepEqual(discarded, ['https://video.test/1']);
+  last.saveProgress(true);
+  assert.deepEqual([saves.at(-1).totalChapterNum, saves.at(-1).durChapterIndex, saves.at(-1).durChapterPos], [4, 2, 50]);
+  // 提前准备好的下一集：地址没变就留着，前面插进一集后作废，正在播的那一集跟着往后挪。
+  const ready = last.prefetch = { index: 3, chapterUrl: '/api/四', timerId: -1, downloadSerial: 0, localPath: '', service: null, attempt: null };
+  refreshTo(['一', '二', '三', '四', '五']);
+  await last.refreshEpisodes();
+  assert.equal(last.prefetch, ready);
+  refreshTo(['预告', '一', '二', '三', '四', '五']);
+  await last.refreshEpisodes();
+  assert.equal(last.prefetch, null);
+  assert.deepEqual([last.episodeIndex, last.episodeTitle, last.positionSec, last.videoUrl], [3, '三', 50, url]);
+  assert.deepEqual([saves.at(-1).durChapterIndex, saves.at(-1).durChapterTitle, saves.at(-1).durChapterPos], [3, '三', 50]);
+  // 没变化、失败：选集和进度原样。
+  Refresh.refresh = async () => ({ ok: true, message: '', added: 0, changed: false, chapters: [], book: null, baseVariable: '' });
+  await last.refreshEpisodes();
+  assert.deepEqual([last.episodeNote, last.episodeCount], ['没有变化', 6]);
+  Refresh.refresh = async () => ({ ok: false, message: '连接超时', added: 0, changed: false, chapters: [], book: null, baseVariable: '' });
+  await last.refreshEpisodes();
+  assert.deepEqual([last.episodeNote, last.episodeCount, last.episodesRefreshing], ['刷新失败：连接超时', 6, false]);
+  last.clearEpisodeNoteTimer();
+  last.stopPlayback();
+
+  // 播完最后一集后才刷出新的：去掉“已播完最后一集”；听视频时新目录交给听视频那边，由它存进度。
+  const finished = await open(2);
+  finished.autoNext = true;
+  finished.onVideoFinished();
+  assert.equal(finished.statusText, '已播完最后一集');
+  refreshTo(['一', '二', '三', '四']);
+  await finished.refreshEpisodes();
+  assert.equal(finished.statusText, '');
+  finished.listening = true;
+  refreshTo(['预告', '一', '二', '三', '四']);
+  const saved = saves.length;
+  await finished.refreshEpisodes();
+  assert.equal(listenCatalogs.length, 1);
+  assert.equal(finished.episodeIndex, 3);
+  assert.equal(saves.length, saved);
+  finished.listening = false;
+  finished.clearEpisodeNoteTimer();
+  finished.stopPlayback();
+}
 
 const pending = [];
 resolveContent = (...args) => new Promise(resolve => pending.push({ resolve, cancelled: args[3] }));

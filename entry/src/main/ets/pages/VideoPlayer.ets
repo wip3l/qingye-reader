@@ -15,6 +15,9 @@ import { ReaderTtsFloatingSession } from '../utils/ReaderTtsFloatingSession';
 import { syncSystemBars } from '../utils/SystemBars';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
+import { BookCatalogRefresh, BookCatalogRefreshResult } from '../core/book/BookCatalogRefresh';
+import { ImmersiveBackButton } from '../components/ImmersiveBackButton';
+import { ReaderProgressCheckpoint } from '../utils/ReaderProgressCheckpoint';
 import { ThemeRuntime } from '../theme/ThemeRuntime';
 import { ProgressSliderDefaults, ProgressSliderModifier, ThemeProgressBar } from '../theme/ThemeProgressBar';
 import { VideoPlaybackSource, VideoPlaybackSupport, VideoPlaylistMode } from '../core/book/VideoPlaybackSupport';
@@ -135,6 +138,8 @@ const PANEL_SELECTED: string = '#24FFFFFF';
 /** 没有系统材质（API 26 以下）时的实色底。 */
 const PANEL_FALLBACK: string = '#26282D';
 const PANEL_RADIUS: number = 28;
+const LAST_EPISODE_TEXT: string = '已播完最后一集';
+const EPISODE_NOTE_MS: number = 2500;
 const OPTIONS_HEADER_HEIGHT: number = 44;
 
 /** 听视频时倍速可以随意调；回到画面时取最接近的一档。 */
@@ -225,6 +230,11 @@ struct VideoPlayerPage {
   @State boostPulse: number = 0;
   @State @Watch('syncStatusBar') showControls: boolean = true;
   @State showEpisodes: boolean = false;
+  @State episodesRefreshing: boolean = false;
+  /** 选集刷新状态，显示在集数的位置；为空时显示“共 N 集”。 */
+  @State episodeNote: string = '';
+  @State episodeNoteColor: string = '';
+  private episodeNoteTimer: number = -1;
   @State showDisplayModes: boolean = false;
   @State playerOptionsMode: string = 'display';
   /** 播放器设置浮卡里可滚动内容的实测高度；材质面板要明确的高，量到之前按条目数估。 */
@@ -392,6 +402,7 @@ struct VideoPlayerPage {
     this.loadSerial++;
     this.cancelResolve();
     this.clearHideTimer();
+    this.clearEpisodeNoteTimer();
     this.endBoost();
     this.saveProgress(true);
     this.dropPrefetch();
@@ -1867,7 +1878,7 @@ struct VideoPlayerPage {
       return;
     }
     this.showControls = true;
-    this.statusText = this.episodeIndex >= this.chapters.length - 1 ? '已播完最后一集' : '';
+    this.statusText = this.episodeIndex >= this.chapters.length - 1 ? LAST_EPISODE_TEXT : '';
   }
 
   private onVideoError(code: number): void {
@@ -2138,6 +2149,90 @@ struct VideoPlayerPage {
     const canSlide = this.boostSpeed === BOOST_SPEED && this.speed < BOOST_SPEED &&
       this.maxBoostSpeed() >= BOOST_SPEED_HIGH;
     return `${this.boostSpeed}× 倍速播放中${canSlide ? ' · 上滑 3×' : ''}`;
+  }
+
+  /** 图文书是从阅读页进来的话，目录归下面的阅读页管，由它的“刷新目录”更新。 */
+  private canRefreshEpisodes(): boolean {
+    const book = this.book;
+    return !!book && !!this.source && ReaderProgressCheckpoint.activeBookUrl() !== book.bookUrl;
+  }
+
+  /** 重新取一遍选集；正在播的画面、声音不受影响。 */
+  private async refreshEpisodes(): Promise<void> {
+    const book = this.book;
+    if (!book || this.episodesRefreshing) return;
+    this.episodesRefreshing = true;
+    this.showEpisodeNote('正在刷新…', ThemeRuntime.accentColor(true), false);
+    const result = await BookCatalogRefresh.refresh(book);
+    this.episodesRefreshing = false;
+    if (this.book !== book) {
+      this.showEpisodeNote('', '', false);
+      return;
+    }
+    if (!result.ok) {
+      this.showEpisodeNote(`刷新失败：${result.message}`, ThemeRuntime.dangerColor(true), true);
+      return;
+    }
+    const added = result.changed ? this.applyRefreshedEpisodes(book, result) : 0;
+    if (added > 0) {
+      this.showEpisodeNote(`新增 ${added} 集`, ThemeRuntime.successColor(true), true);
+    } else if (result.changed) {
+      this.showEpisodeNote('已更新', ThemeRuntime.successColor(true), true);
+    } else {
+      this.showEpisodeNote('没有变化', PANEL_SUB_TEXT, true);
+    }
+  }
+
+  /** 换上新的选集，正在播的那一集对到新目录里的位置；返回多出来的集数。 */
+  private applyRefreshedEpisodes(book: Book, result: BookCatalogRefreshResult): number {
+    const next = this.mixed ? result.chapters.filter((chapter: BookChapter): boolean =>
+      BookChapter.isVideoChapter(chapter)) : result.chapters.slice();
+    if (next.length === 0) return 0;
+    const added = Math.max(0, next.length - this.chapters.length);
+    const previous = this.episodeIndex;
+    const index = BookCatalogRefresh.positionOf(next, this.chapters[previous], previous);
+    const prefetch = this.prefetch;
+    // 提前准备好的下一集只在位置和地址都没变时留着。
+    if (prefetch && (index !== previous || !next[prefetch.index] || next[prefetch.index].url !== prefetch.chapterUrl)) {
+      this.dropPrefetch();
+    }
+    if (this.avEpisode >= 0) this.avEpisode = this.avEpisode === previous ? index : -1;
+    BookCatalogRefresh.mergeInto(book, result);
+    this.chapters = next;
+    this.episodeCount = next.length;
+    this.episodeIndex = index;
+    this.episodeTitle = next[index].title;
+    this.episodeData.replace(next.map((chapter: BookChapter): string => chapter.title || ''));
+    if (this.statusText === LAST_EPISODE_TEXT && index < next.length - 1) this.statusText = '';
+    if (!this.mixed) {
+      // 阅读引擎还留着旧目录，下次打开这部剧要按库里的重读。
+      ReadBookEngine.discardSession(book.bookUrl);
+      if (index !== previous && !this.listening) {
+        book.durChapterIndex = index;
+        book.durChapterTitle = next[index].title;
+        this.saveProgress(true);
+      }
+    }
+    if (this.listening) VideoListenSession.get().replaceCatalog(result);
+    AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    return added;
+  }
+
+  /** autoClear 时停留一会儿后换回“共 N 集”。 */
+  private showEpisodeNote(text: string, color: string, autoClear: boolean): void {
+    this.clearEpisodeNoteTimer();
+    this.episodeNote = text;
+    this.episodeNoteColor = color;
+    if (!autoClear) return;
+    this.episodeNoteTimer = setTimeout((): void => {
+      this.episodeNoteTimer = -1;
+      this.episodeNote = '';
+    }, EPISODE_NOTE_MS);
+  }
+
+  private clearEpisodeNoteTimer(): void {
+    if (this.episodeNoteTimer >= 0) clearTimeout(this.episodeNoteTimer);
+    this.episodeNoteTimer = -1;
   }
 
   private openEpisodes(): void {
@@ -2938,19 +3033,46 @@ struct VideoPlayerPage {
             cornerRadius: PANEL_RADIUS, darkMode: true, fallbackColor: PANEL_FALLBACK }) {
             Column() {
               Row({ space: AppSpacing.XS }) {
-                Text(`选集 · 共 ${this.episodeCount} 集`)
+                Text() {
+                  Span('选集 · ')
+                  Span(this.episodeNote || `共 ${this.episodeCount} 集`)
+                    .fontColor(this.episodeNote ? this.episodeNoteColor : PANEL_TEXT)
+                }
                   .fontSize(AppFontSize.BODY_LARGE)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(PANEL_TEXT)
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .layoutWeight(1)
                 if (this.nextEpisodeReady()) {
                   SymbolGlyph($r('sys.symbol.bolt_fill')).fontSize(14)
                     .fontColor([ThemeRuntime.accentColor(true)])
                   Text('下一集已就绪').fontSize(AppFontSize.CAPTION).fontColor(ThemeRuntime.accentColor(true))
                 }
+                if (this.canRefreshEpisodes()) {
+                  ImmersiveBackButton({
+                    icon: $r('sys.symbol.arrow_clockwise'),
+                    iconOffsetX: 0,
+                    iconColor: PANEL_TEXT,
+                    darkMode: true,
+                    buttonSize: 34,
+                    containerWidth: 34,
+                    containerHeight: 34,
+                    startInset: 0,
+                    materialScale: 0.7,
+                    compactLayout: true,
+                    accessibilityLabel: this.episodesRefreshing ? '正在刷新目录' : '刷新目录',
+                    iconSpinning: this.episodesRefreshing,
+                    onBack: () => {
+                      this.refreshEpisodes();
+                    }
+                  })
+                    .margin({ left: AppSpacing.MD })
+                }
               }
               .width('100%')
-              .padding({ left: AppSpacing.XL, right: AppSpacing.XL, top: AppSpacing.XL, bottom: AppSpacing.LG })
+              .constraintSize({ minHeight: 34 })
+              .padding({ left: AppSpacing.XL, right: AppSpacing.LG, top: AppSpacing.LG, bottom: AppSpacing.MD })
               List({ space: AppSpacing.MD, scroller: this.episodeScroller }) {
                 LazyForEach(this.episodeData, (title: string, index: number) => {
                   ListItem() {

@@ -12,6 +12,7 @@ import { MixedVideoProgress } from './MixedVideoProgress';
 import { ReaderTtsFloatingSession } from './ReaderTtsFloatingSession';
 import { RemoteAudioPlayback, RemoteAudioPlaybackListener } from './RemoteAudioPlayback';
 import { createLaunchAgent } from '../platform/LaunchAgent';
+import { BookCatalogRefresh, BookCatalogRefreshResult } from '../core/book/BookCatalogRefresh';
 
 /** 播放页把正在看的视频交过来时带的信息。book 与播放页是同一个对象，进度写在它上面。 */
 export interface VideoListenRequest {
@@ -39,6 +40,7 @@ export interface VideoListenSnapshot {
 }
 
 const OWNER_ID: string = 'video_listen';
+const LAST_EPISODE_TEXT: string = '已播完最后一集';
 const PERMIT_OWNER: string = 'video-listen';
 const RESOLVE_TIMEOUT_MS: number = 30000;
 // 和播放页一致：暂停太久，带时效的播放地址多半已过期，继续时直接重取地址。
@@ -159,6 +161,26 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
     return snapshot;
   }
 
+  /** 这部剧的目录在别处刷新过：换成新的选集接着听，正在听的那一集对到新目录里的位置。 */
+  replaceCatalog(result: BookCatalogRefreshResult): void {
+    const book = this.book;
+    if (!this.active || !book || !result.book || result.book.bookUrl !== book.bookUrl) return;
+    const next = this.mixed ? result.chapters.filter((chapter: BookChapter): boolean =>
+      BookChapter.isVideoChapter(chapter)) : result.chapters.slice();
+    if (next.length === 0) return;
+    BookCatalogRefresh.mergeInto(book, result);
+    const index = BookCatalogRefresh.positionOf(next, this.chapters[this.episodeIndex], this.episodeIndex);
+    const moved = index !== this.episodeIndex;
+    this.chapters = next;
+    this.episodeIndex = index;
+    AppStorage.setOrCreate(VideoListenSession.EPISODE_KEY, index);
+    if (this.statusText === LAST_EPISODE_TEXT && index < next.length - 1) this.statusText = '';
+    if (moved) this.saveProgress(true);
+    this.publishCatalog();
+    this.publishDetails();
+    this.updateAvState();
+  }
+
   setAutoNext(enabled: boolean): void {
     this.autoNext = enabled;
   }
@@ -225,7 +247,7 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
       this.playEpisode(this.episodeIndex + 1, 0);
       return;
     }
-    this.statusText = this.episodeIndex >= this.chapters.length - 1 ? '已播完最后一集' : '';
+    this.statusText = this.episodeIndex >= this.chapters.length - 1 ? LAST_EPISODE_TEXT : '';
     this.publishDetails();
     this.updateAvState();
   }
@@ -469,13 +491,17 @@ export class VideoListenSession implements RemoteAudioPlaybackListener {
       (deltaMs: number): void => this.seekBy(deltaMs),
       (): void => this.watch()
     );
+    this.publishCatalog();
+    this.publishDetails();
+  }
+
+  private publishCatalog(): void {
     ReaderTtsFloatingSession.configureCatalog(
       OWNER_ID,
       this.chapters.map((chapter: BookChapter, index: number): string => chapter.title || `第${index + 1}集`),
       this.episodeIndex,
       (index: number): void => { this.playEpisode(index, 0); }
     );
-    this.publishDetails();
   }
 
   private publishDetails(): void {

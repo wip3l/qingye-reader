@@ -3224,6 +3224,29 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     }
   }
 
+  /** 本地目录最后一章的标题；还没有目录时为空串。 */
+  async getLastChapterTitle(bookUrl: string): Promise<string> {
+    if (!this.store) return '';
+    const resultSet = await this.store.querySql(
+      'SELECT title FROM book_chapters WHERE bookUrl = ? ORDER BY chapterIndex DESC LIMIT 1', [bookUrl]);
+    try {
+      return resultSet.goToFirstRow() ? resultSet.getString(0) : '';
+    } finally {
+      resultSet.close();
+    }
+  }
+
+  async hasChapterTitled(bookUrl: string, title: string): Promise<boolean> {
+    if (!this.store) return false;
+    const resultSet = await this.store.querySql(
+      'SELECT 1 FROM book_chapters WHERE bookUrl = ? AND title = ? LIMIT 1', [bookUrl, title]);
+    try {
+      return resultSet.goToFirstRow();
+    } finally {
+      resultSet.close();
+    }
+  }
+
   /** 每章缓存正文的字数（下标是章节序号，没缓存的章节为 0）；用来把阅读位置换算成全书字符位置。 */
   async getCachedChapterContentLengths(bookUrl: string): Promise<number[]> {
     if (!this.store) return [];

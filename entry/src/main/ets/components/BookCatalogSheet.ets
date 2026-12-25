@@ -7,12 +7,14 @@ import { ImmersiveBackButton } from './ImmersiveBackButton';
 import { AppFontSize } from '../theme/AppFontSize';
 import { AppSpacing } from '../theme/AppSpacing';
 import { TocVolumeFold } from '../core/reader/TocVolumeFold';
+import { BookCatalogRefreshResult } from '../core/book/BookCatalogRefresh';
 
 const LOAD_LOADING: string = 'loading';
 const LOAD_READY: string = 'ready';
 const LOAD_EMPTY: string = 'empty';
 const LOAD_ERROR: string = 'error';
 const CATALOG_SEARCH_INPUT_KEY: string = 'book_catalog_sheet_search_input';
+const REFRESH_NOTE_MS: number = 2500;
 
 class CatalogSheetDataSource implements IDataSource {
   private chapters: BookChapter[] = [];
@@ -61,8 +63,14 @@ export struct BookCatalogSheet {
   @StorageProp('navBarHeight') navBarHeight: number = 0;
   /** 宿主按当前详情拼出的书籍；目录规则可能依赖其中的 variable。 */
   book: Book = new Book();
+  /** 宿主在后台把本地目录换新后加一；面板开着时重读，不动滚动位置。 */
+  @Prop @Watch('reloadStoredChapters') catalogRevision: number = 0;
   onChapterSelected: (chapter: BookChapter) => void = (_chapter: BookChapter): void => {
   };
+  /** 显示刷新按钮；刷新由宿主去做，目录换新后宿主会让 catalogRevision 加一。 */
+  @Prop refreshable: boolean = false;
+  onRefresh: () => Promise<BookCatalogRefreshResult> = (): Promise<BookCatalogRefreshResult> =>
+    Promise.reject(new Error('未知错误'));
   onLoaded: (count: number) => void = (_count: number): void => {
   };
   onClose: () => void = (): void => {
@@ -76,6 +84,11 @@ export struct BookCatalogSheet {
   @State currentIndex: number = -1;
   @State keyword: string = '';
   @State searchVisible: boolean = false;
+  @State refreshing: boolean = false;
+  /** 刷新状态，显示在集数的位置；为空时显示“共 N 集”。 */
+  @State refreshNote: string = '';
+  @State refreshNoteColor: string = '';
+  private refreshNoteTimer: number = -1;
   /** 收起的卷（卷首章在 chapters 里的位置）。 */
   @State collapsedVolumes: number[] = [];
   /** 列表第一行的下标与一屏行数、列表高度，“去顶部/去底部”按它们判断显示与方向。 */
@@ -105,6 +118,7 @@ export struct BookCatalogSheet {
     // The source runtime keeps its own request lifecycle. Only guard against a late response
     // writing into a sheet the user already dismissed.
     this.alive = false;
+    this.clearRefreshNoteTimer();
   }
 
   build() {
@@ -171,11 +185,15 @@ export struct BookCatalogSheet {
   summaryBar() {
     Column({ space: AppSpacing.MD }) {
       Row() {
-        Text(this.countText())
+        Text(this.refreshNote || this.countText())
           .fontSize(AppFontSize.BODY)
-          .fontColor(this.subTextColor())
+          .fontColor(this.refreshNote ? this.refreshNoteColor : this.subTextColor())
           .height(34)
           .textAlign(TextAlign.Center)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          // 右边最多还有收起分卷、刷新、搜索三个按钮，失败原因太长时截断，不把它们挤出去。
+          .constraintSize({ maxWidth: this.hasVolumes() ? 160 : 190 })
           .margin({ left: AppSpacing.SM })
 
         if (this.loadState === LOAD_READY) {
@@ -216,6 +234,27 @@ export struct BookCatalogSheet {
 
         Blank()
           .layoutWeight(1)
+
+        if (this.loadState === LOAD_READY && this.refreshable) {
+          ImmersiveBackButton({
+            icon: $r('sys.symbol.arrow_clockwise'),
+            iconOffsetX: 0,
+            iconColor: this.primaryTextColor(),
+            darkMode: this.appDarkMode,
+            buttonSize: 34,
+            containerWidth: 34,
+            containerHeight: 34,
+            startInset: 0,
+            materialScale: 0.7,
+            compactLayout: true,
+            accessibilityLabel: this.refreshing ? '正在刷新目录' : '刷新目录',
+            iconSpinning: this.refreshing,
+            onBack: () => {
+              this.refreshCatalog();
+            }
+          })
+            .margin({ right: AppSpacing.MD })
+        }
 
         if (this.loadState === LOAD_READY) {
           ImmersiveBackButton({
@@ -541,6 +580,68 @@ export struct BookCatalogSheet {
       if (!this.alive) return;
       this.loadState = LOAD_ERROR;
       this.errorMessage = `目录加载失败：${e}`;
+    }
+  }
+
+  private async refreshCatalog(): Promise<void> {
+    if (this.refreshing || this.loadState !== LOAD_READY) return;
+    this.refreshing = true;
+    this.showRefreshNote('正在刷新目录…', this.accentColor(), false);
+    let error = '';
+    let added = 0;
+    let changed = false;
+    try {
+      const result = await this.onRefresh();
+      error = result.ok ? '' : result.message;
+      added = result.added;
+      changed = result.changed;
+    } catch (e) {
+      error = (e as Error).message || '未知错误';
+    }
+    this.refreshing = false;
+    if (!this.alive) return;
+    // 有收起分卷的按钮时地方窄，去掉前半句，免得新增的章数被截掉。
+    const prefix = this.hasVolumes() ? '' : '目录已更新 · ';
+    if (error) {
+      this.showRefreshNote(`刷新失败：${error}`, ThemeRuntime.dangerColor(this.appDarkMode), true);
+    } else if (added > 0) {
+      this.showRefreshNote(`${prefix}新增 ${added} ${this.unitText()}`, ThemeRuntime.successColor(this.appDarkMode), true);
+    } else if (changed) {
+      this.showRefreshNote('目录已更新', ThemeRuntime.successColor(this.appDarkMode), true);
+    } else {
+      this.showRefreshNote('目录没有变化', this.subTextColor(), true);
+    }
+  }
+
+  /** autoClear 时停留一会儿后换回“共 N 集”。 */
+  private showRefreshNote(text: string, color: string, autoClear: boolean): void {
+    this.clearRefreshNoteTimer();
+    this.refreshNote = text;
+    this.refreshNoteColor = color;
+    if (!autoClear) return;
+    this.refreshNoteTimer = setTimeout((): void => {
+      this.refreshNoteTimer = -1;
+      this.refreshNote = '';
+    }, REFRESH_NOTE_MS);
+  }
+
+  private clearRefreshNoteTimer(): void {
+    if (this.refreshNoteTimer >= 0) clearTimeout(this.refreshNoteTimer);
+    this.refreshNoteTimer = -1;
+  }
+
+  private async reloadStoredChapters(): Promise<void> {
+    if (!this.alive || this.loadState !== LOAD_READY) return;
+    try {
+      const stored = await AppDatabase.getInstance().getBookChapters(this.book.bookUrl);
+      if (!this.alive || stored.length === 0) return;
+      // 收起状态按章数记，换成新目录前把用户动过的那份带过去。
+      const folded = this.defaultFold ? null : this.collapsedVolumes;
+      this.chapters = stored;
+      if (folded) TocVolumeFold.remember(this.foldMemoryKey(), folded);
+      this.applyChapters(stored);
+    } catch (e) {
+      console.warn('重读目录失败:', e);
     }
   }
 

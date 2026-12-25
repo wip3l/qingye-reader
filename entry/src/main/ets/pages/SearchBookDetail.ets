@@ -10,6 +10,9 @@ import deviceInfo from '@ohos.deviceInfo';
 import { Book, BookGroup, SearchBook, BookChapter, BookFieldSanitizer, BookSource, BookTypeSupport, BookUrlResolver, NativeSourceService, SourceEventCallback } from '@legado/sourceengine';
 import { AppDatabase } from '../model/data/AppDatabase';
 import { WebBookService } from '../core/book/WebBookService';
+import { BookCatalogRefresh, BookCatalogRefreshResult } from '../core/book/BookCatalogRefresh';
+import { ReadBookEngine } from '../core/book/ReadBookEngine';
+import lazy { VideoListenSession } from '../utils/VideoListenSession';
 import { syncSystemBars } from '../utils/SystemBars';
 import { BookDisplayHelper } from '../utils/BookDisplayHelper';
 import { CollapsingHeader } from '../utils/CollapsingHeader';
@@ -116,6 +119,8 @@ struct SearchBookDetailPage {
   private shelfCustomIntro: string = '';
   @State latestChapterTitle: string = '';
   @State totalChapterNum: number = 0;
+  /** 后台把本地目录换新一次加一，开着的目录面板据此重读。 */
+  @State catalogRevision: number = 0;
   @State wordCount: string = '';
   @State updateTime: string = '';
   @State bookType: number = 0;
@@ -585,6 +590,10 @@ struct SearchBookDetailPage {
   catalogSheet() {
     BookCatalogSheet({
       book: this.buildCurrentBook(),
+      catalogRevision: this.catalogRevision,
+      // 下面的阅读页正开着这本书时，由它自己的“刷新目录”更新；本地书没有书源可取。
+      refreshable: this.origin !== 'local' && ReaderProgressCheckpoint.activeBookUrl() !== this.bookUrl,
+      onRefresh: (): Promise<BookCatalogRefreshResult> => this.refreshCatalog(),
       onChapterSelected: (chapter: BookChapter): void => {
         this.openChapterFromCatalog(chapter);
       },
@@ -1732,12 +1741,43 @@ struct SearchBookDetailPage {
       if (fullBook) {
         this.syncStateFromBook(fullBook, false);
         await this.saveFetchedDetailToShelf(fullBook);
+        this.refreshStaleCatalog(fullBook);
       }
       if (!this.intro) this.scheduleBookInfoRetry();
     } catch (e) {
       console.warn('加载书籍详情失败:', e);
       this.scheduleBookInfoRetry();
     }
+  }
+
+  /** 详情里的“最新”在本地目录里找不到时，后台把目录也更新一次，章数和已打开的目录面板跟着刷新。 */
+  private async refreshStaleCatalog(fetched: Book): Promise<void> {
+    // 下面的阅读页正开着这本书：它自己拿着目录和进度，由它的“刷新目录”更新。
+    if (ReaderProgressCheckpoint.activeBookUrl() === fetched.bookUrl) return;
+    try {
+      const result = await BookCatalogRefresh.refreshIfOutdated(fetched);
+      if (result) await this.applyRefreshedCatalog(fetched.bookUrl, result);
+    } catch (e) {
+      console.warn('详情页更新目录失败:', e);
+    }
+  }
+
+  /** 目录面板里点的刷新。 */
+  private async refreshCatalog(): Promise<BookCatalogRefreshResult> {
+    const target = this.buildCurrentBook();
+    const result = await BookCatalogRefresh.refresh(target);
+    if (result.changed) await this.applyRefreshedCatalog(target.bookUrl, result);
+    return result;
+  }
+
+  /** 库里的目录已经换新：章数、打开着的目录面板、正在后台听的视频跟着换。 */
+  private async applyRefreshedCatalog(bookUrl: string, result: BookCatalogRefreshResult): Promise<void> {
+    if (this.isInShelf) AppStorage.setOrCreate('shelfUpdateTime', Date.now());
+    if (result.book && BookTypeSupport.isVideo(result.book)) ReadBookEngine.discardSession(bookUrl);
+    if (AppStorage.get<string>('videoListenBookUrl') === bookUrl) VideoListenSession.get().replaceCatalog(result);
+    if (this.bookUrl !== bookUrl) return;
+    await this.refreshChapterCount();
+    this.catalogRevision++;
   }
 
   /**
