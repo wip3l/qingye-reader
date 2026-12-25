@@ -8,6 +8,7 @@
 export class ReaderCommentReply {
   name: string = '';
   text: string = '';
+  images: string[] = [];
   time: string = '';
   likes: string = '';
 }
@@ -58,6 +59,7 @@ export class ReaderCommentCards {
   private static readonly MAX_REPLIES: number = 30;
   private static readonly MAX_TEXT: number = 1200;
   private static readonly MAX_EMOJI: number = 40;
+  private static readonly MAX_IMAGES: number = 3;
   private static readonly MARKER_HEAD: string = '[[LEGADO_READER_';
   private static readonly MARKER_TAIL: string = ']]';
   private static readonly BLANK: RegExp = /[\s\u3000\u00A0\u200B-\u200F\u2060-\u2064\uFEFF\uFFFC]/;
@@ -172,13 +174,12 @@ export class ReaderCommentCards {
     card.badges = ReaderCommentCards.list(item['badges']).map((badge: Object): string =>
       ReaderCommentCards.line(badge, 8)).filter((badge: string): boolean => !!badge).slice(0, 2);
     card.text = ReaderCommentCards.body(item['text']);
-    card.images = ReaderCommentCards.list(item['images']).map((url: Object): string =>
-      ReaderCommentCards.address(url)).filter((url: string): boolean => !!url).slice(0, 3);
+    card.images = ReaderCommentCards.images(item['images']);
     card.time = ReaderCommentCards.line(item['time'], 32);
     card.place = ReaderCommentCards.line(item['place'], 16);
     card.likes = ReaderCommentCards.countText(item['likes']);
     card.replyCount = ReaderCommentCards.countText(item['replyCount']);
-    card.replies = ReaderCommentCards.replies(ReaderCommentCards.list(item['replies']));
+    card.replies = ReaderCommentCards.replies(ReaderCommentCards.list(item['replies']), true);
     card.emoji = ReaderCommentCards.emoji(item['emoji']);
     card.canExpand = item['canExpand'] === true;
     return card;
@@ -195,7 +196,12 @@ export class ReaderCommentCards {
     return result;
   }
 
-  private static replies(items: Object[]): ReaderCommentReply[] {
+  private static images(value: Object | undefined): string[] {
+    return ReaderCommentCards.list(value).map((url: Object): string => ReaderCommentCards.address(url))
+      .filter((url: string): boolean => !!url).slice(0, ReaderCommentCards.MAX_IMAGES);
+  }
+
+  private static replies(items: Object[], withImages: boolean): ReaderCommentReply[] {
     const result: ReaderCommentReply[] = [];
     for (const item of items) {
       if (result.length >= ReaderCommentCards.MAX_REPLIES) break;
@@ -206,7 +212,8 @@ export class ReaderCommentCards {
       reply.text = ReaderCommentCards.body(ReaderCommentCards.pick(record, ReaderCommentCards.TEXT_KEYS));
       reply.time = ReaderCommentCards.timeText(ReaderCommentCards.pick(record, ReaderCommentCards.TIME_KEYS));
       reply.likes = ReaderCommentCards.countText(ReaderCommentCards.pick(record, ReaderCommentCards.LIKE_KEYS));
-      if (reply.text) result.push(reply);
+      if (withImages) reply.images = ReaderCommentCards.images(record['images']);
+      if (reply.text || reply.images.length > 0) result.push(reply);
     }
     return result;
   }
@@ -255,7 +262,7 @@ export class ReaderCommentCards {
       card.likes = ReaderCommentCards.countText(ReaderCommentCards.pick(source, ReaderCommentCards.LIKE_KEYS));
       card.replyCount = ReaderCommentCards.countText(ReaderCommentCards.pick(source, ReaderCommentCards.REPLY_COUNT_KEYS));
       card.replies = ReaderCommentCards.replies(
-        ReaderCommentCards.list(ReaderCommentCards.pick(source, ReaderCommentCards.REPLY_KEYS)));
+        ReaderCommentCards.list(ReaderCommentCards.pick(source, ReaderCommentCards.REPLY_KEYS)), false);
       result.cards.push(card);
     }
     if (result.cards.length === 0 && found.length > 0) return null;

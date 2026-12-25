@@ -54,6 +54,16 @@ export class ReaderImageViewerSpec {
     return [left + (width - drawnWidth) / 2, top + (height - drawnHeight) / 2, drawnWidth, drawnHeight];
   }
 
+  /** 图片按“铺满后裁掉多余”画在框里时，没裁之前占的矩形：从裁过的缩略图放大时，画面不会一下跳到别的比例。 */
+  static coverRect(left: number, top: number, width: number, height: number, naturalWidth: number,
+    naturalHeight: number): number[] {
+    if (naturalWidth <= 0 || naturalHeight <= 0 || width <= 0 || height <= 0) return [left, top, width, height];
+    const scale = Math.max(width / naturalWidth, height / naturalHeight);
+    const drawnWidth = naturalWidth * scale;
+    const drawnHeight = naturalHeight * scale;
+    return [left + (width - drawnWidth) / 2, top + (height - drawnHeight) / 2, drawnWidth, drawnHeight];
+  }
+
   private static round(value: number): number {
     return Math.round(value * 10) / 10;
   }

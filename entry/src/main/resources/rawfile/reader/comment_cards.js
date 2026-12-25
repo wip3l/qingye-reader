@@ -107,6 +107,19 @@
     return /^(?:p|div|li|section|article|blockquote|h\d)$/i.test(el.tagName || '');
   }
 
+  /* 是配图，不是夹在文字里的表情。还没排好版的图没有大小，看类名和说明文字。 */
+  function picture(img) {
+    var box = size(img);
+    if (box[0] > 64 || box[1] > 64) return true;
+    return !anyClass(img, /emoji|emot|face|bq/i) &&
+      (anyClass(img, /image|img|pic|photo/i) || /(?:图片|配图|照片)$/.test(plain(img.getAttribute('alt'))));
+  }
+
+  function collect(img, images) {
+    var url = imageUrl(img);
+    if (url && images.length < 3 && images.indexOf(url) < 0) images.push(url);
+  }
+
   /* 正文文字：换行保留，表情图换成它的说明文字，配图收进 images。 */
   function content(el, images, skip) {
     var out = '';
@@ -126,11 +139,8 @@
           continue;
         }
         if (tag === 'img') {
-          var box = size(child);
-          var picture = anyClass(child, /image|img|pic|photo/i) && !anyClass(child, /emoji|emot|face|bq/i);
-          if (picture || box[0] > 64 || box[1] > 64) {
-            var url = imageUrl(child);
-            if (url && images.length < 3 && images.indexOf(url) < 0) images.push(url);
+          if (picture(child)) {
+            if (!within(child, el, AVATAR)) collect(child, images);
           } else {
             var alt = plain(child.getAttribute('alt'));
             if (alt && alt.length <= 12) {
@@ -323,20 +333,38 @@
     return null;
   }
 
+  /* 配图不一定在正文那一块里，也有和正文并排放的：整条里再找一遍。头像、等级和小图标不算。 */
+  function picturesOf(el, skip, images) {
+    var avatar = avatarOf(el, skip);
+    walk(el, function (node) {
+      if ((skip && skip(node)) || anyClass(node, AVATAR) || anyClass(node, /frame|level|badge|medal|logo|icon|emoji|emot/i)) return true;
+      if (!/^img$/i.test(node.tagName || '')) return false;
+      var box = size(node);
+      var small = box[0] > 0 && box[1] > 0 && box[0] <= 64 && box[1] <= 64;
+      if (!small && picture(node) && imageUrl(node) !== avatar) collect(node, images);
+      return true;
+    });
+    return images;
+  }
+
   function bodyOf(el, skip, used) {
     var images = [];
     var text = '';
+    var named = false;
     var node = find(el, function (candidate) {
       if (!anyClass(candidate, /(?:^|[-_])(?:content|body|text|msg|message|desc|detail)$/i)) return false;
       for (var i = 0; i < used.length; i++) {
         if (used[i] && contains(candidate, used[i].el)) return false;
       }
+      named = true;
       images = [];
       text = content(candidate, images, skip);
       return !!text || images.length > 0;
     }, skip);
-    if (node) return { text: text, images: images };
-    images = [];
+    if (node) return { text: text, images: picturesOf(el, skip, images) };
+    images = picturesOf(el, skip, []);
+    /* 正文那一块是空的、旁边有图：只发了图，别拿标签之类的文字顶上。 */
+    if (named && images.length > 0) return { text: '', images: images };
     /* 没有认得的类名：自带文字最长的一处；它的上一级只比它多同一段的几行时取上一级。 */
     var longest = null;
     var list = leaves(el, skip);
@@ -346,8 +374,10 @@
       if (taken || TIME.test(list[i].text) || COUNT.test(list[i].text) || REPLY_COUNT.test(list[i].text)) continue;
       if (!longest || list[i].text.length > longest.text.length) longest = list[i];
     }
-    if (!longest) return { text: '', images: [] };
-    return { text: content(longest.el, images, skip), images: images };
+    if (!longest) return { text: '', images: images };
+    var inside = [];
+    var words = content(longest.el, inside, skip);
+    return { text: words, images: inside.concat(images.filter(function (url) { return inside.indexOf(url) < 0; })).slice(0, 3) };
   }
 
   function badgesOf(el, texts, name) {
@@ -444,7 +474,7 @@
     for (var r = 0; r < rows.length && out.length < MAX_REPLIES; r++) {
       var reply = record(rows[r], null);
       if (!reply.text && reply.images.length === 0) continue;
-      out.push({ name: reply.name, text: reply.text, time: reply.time, likes: reply.likes });
+      out.push({ name: reply.name, text: reply.text, images: reply.images, time: reply.time, likes: reply.likes });
     }
     return out;
   }

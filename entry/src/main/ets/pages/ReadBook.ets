@@ -5617,10 +5617,6 @@ struct ReadBookPage {
         this.bookOrbitCapsule()
       }
 
-      if (this.readerImageViewer) {
-        this.readerImageViewerLayer(this.readerImageViewer)
-      }
-
       Column().width(1).height(1).position({ x: 0, y: 0 }).hitTestBehavior(HitTestMode.None)
         .bindSheet($$this.showReaderContentSearch, this.readerContentSearchPanel(),
           this.readerContentSearchSheetOptions())
@@ -5715,6 +5711,11 @@ struct ReadBookPage {
 
       if (this.readerCommentOverlay) {
         this.readerCommentOverlayLayer()
+      }
+
+      // 评论卡片里的配图也用它，要盖在评论层上面。
+      if (this.readerImageViewer) {
+        this.readerImageViewerLayer(this.readerImageViewer)
       }
 
       if (this.readerAnnotationMode) {
@@ -6011,7 +6012,10 @@ struct ReadBookPage {
         this.readerCommentCards().loadMore();
       },
       onExpand: (id: number): Promise<boolean> => this.readerCommentCards().expand(id),
-      onOpenPage: (): void => this.readerCommentCards().showPage()
+      onOpenPage: (): void => this.readerCommentCards().showPage(),
+      onImage: (spec: ReaderImageViewerSpec): void => {
+        if (!this.readerImageViewer) this.readerImageViewer = spec;
+      }
     })
       .position({ x: 0, y: 0 })
       .width('100%')

@@ -75,10 +75,16 @@ function page(html, readyState = 'complete') {
   const button = list.children[0].children[2].children[1];
   button.onclick = () => list.children[0].html('<div class="para-reply-list"><div class="para-reply-header">回复 · 1</div>' +
     '<div class="para-reply-item"><div class="para-reply-avatar">乙</div><span class="para-reply-name">乙</span>' +
-    '<span class="para-reply-time">昨天</span><div class="para-reply-content"><span class="para-reply-at">↩ @甲</span>同感</div></div></div>');
+    '<span class="para-reply-time">昨天</span><div class="para-reply-content"><span class="para-reply-at">↩ @甲</span>同感</div></div>' +
+    // 只有图的回复；头像也在正文里的，不能当成配图。
+    '<div class="para-reply-item"><span class="para-reply-name">丙</span><div class="para-reply-content">' +
+    '<div class="para-reply-avatar"><img class="user-img" src="https://a.example/c.png"></div><div class="para-comment-imgs">' +
+    [1, 2, 3, 4].map(id => `<img class="para-comment-img" src="//p.example/r${id}.jpg">`).join('') + '</div></div></div></div>');
   assert.equal(web.api.expand(1), 1);
   result = web.read();
-  assert.deepEqual(plain(result.cards[0].replies), [{ name: '乙', text: '↩ @甲 同感', time: '昨天', likes: '' }]);
+  assert.deepEqual(plain(result.cards[0].replies), [{ name: '乙', text: '↩ @甲 同感', images: [], time: '昨天', likes: '' },
+    { name: '丙', text: '', images: [1, 2, 3].map(id => `https://p.example/r${id}.jpg`), time: '', likes: '' }],
+  'a reply that is only pictures is kept');
   assert.equal(result.cards[0].canExpand, false, 'clicking that button again would collapse the replies');
   assert.equal(result.cards[0].text, '第1条', 'replies never leak into the comment itself');
   web.body.children[2].onclick = () => list.html(item(3));
@@ -103,7 +109,7 @@ function page(html, readyState = 'complete') {
   const card = plain(result.cards[0]);
   assert.deepEqual([card.name, card.avatar, card.badges, card.text, card.time, card.place, card.likes, card.replyCount, card.canExpand],
     ['书友', '', ['书虫'], '看得过瘾[笑哭]', '2小时前', '浙江', '1.2万', '12', true]);
-  assert.deepEqual(card.replies, [{ name: '甲', text: '对', time: '', likes: '7' }]);
+  assert.deepEqual(card.replies, [{ name: '甲', text: '对', images: [], time: '', likes: '7' }]);
 }
 {
   // 光遇：展开按钮里嵌着箭头图标，点开后变成“收起回复”；作者会带两个一样的标签；表情是带说明的小图。
@@ -136,8 +142,22 @@ function page(html, readyState = 'complete') {
   assert.equal(web.api.expand(result.cards[0].id), 1);
   assert.equal(toggle.clicked, 1);
   result = web.read();
-  assert.deepEqual(plain(result.cards[0].replies), [{ name: '乙', text: '我只是睡前随便看看', time: '2026-09-26 23:07', likes: '' }]);
+  assert.deepEqual(plain(result.cards[0].replies), [{ name: '乙', text: '我只是睡前随便看看', images: [], time: '2026-09-26 23:07', likes: '' }]);
   assert.equal(result.cards[0].canExpand, false);
+
+  // 配图和正文是并排的两块；只发了图时正文那块是空的，标签不能顶上来。没排好版的图没有大小，小图标不算配图。
+  const pictured = id => item(id, '<div class="comment-pics"><img box="252x254" alt="评论图片" src="https://p.example/a.jpg">' +
+    '<img box="0x0" alt="评论图片" src="https://p.example/b.jpg"><img class="vip-img" box="18x18" src="https://p.example/vip.png"></div>');
+  const list2 = '<div class="expand-replies">收起回复</div><div class="reply-list"><div class="reply-item"><div class="reply-avatar">' +
+    '<img src="https://a.example/9.png"></div><div class="reply-body"><span class="reply-username">乙</span><div class="reply-content"></div>' +
+    '<div class="reply-pics"><img box="120x90" alt="评论图片" src="https://p.example/r.jpg"></div><span class="reply-time">昨天</span></div></div></div>';
+  const pictures = page(`<div class="comment-list">${pictured(1)}` +
+    `${pictured(2).replace(/第2条<img[^>]*>/, '')}${item(3, list2)}</div>`).read().cards;
+  assert.deepEqual(plain(pictures.map(entry => [entry.text, entry.images])), [
+    ['第1条[舔屏]', ['https://p.example/a.jpg', 'https://p.example/b.jpg']],
+    ['', ['https://p.example/a.jpg', 'https://p.example/b.jpg']], ['第3条[舔屏]', []]
+  ], 'pictures beside the text are found, reply pictures stay with the reply');
+  assert.deepEqual(plain(pictures[2].replies), [{ name: '乙', text: '', images: ['https://p.example/r.jpg'], time: '昨天', likes: '' }]);
 
   const early = page(html, 'loading').read();
   assert.deepEqual([early.state, early.partial, early.more, early.cards.length], ['ready', true, false, 2],
@@ -178,6 +198,9 @@ console.log('PASS: comments are read from known pages, unknown pages, and empty 
   assert.equal(result.cards.length, 1, 'cards without content are dropped');
   assert.deepEqual([result.cards[0].name.length, result.cards[0].avatar, result.cards[0].text.length, result.cards[0].likes], [40, '', 1200, '']);
   assert.deepEqual(plain(result.cards[0].images), ['https://ok.example/a.png']);
+  const pictures = ['file:///data/x', ...[1, 2, 3, 4].map(id => `https://ok.example/${id}.png`)];
+  assert.deepEqual(plain(Cards.parse(JSON.stringify({ state: 'ready', items: [{ text: 'x', replies: [{ name: '乙', images: pictures },
+    { name: '丙', images: ['file:///data/x'] }] }] })).cards[0].replies.map(reply => [reply.name, reply.images.length])), [['乙', 3]]);
   assert.equal(Cards.parse('{"state":"ready","items":[]}').state, 'unknown');
   assert.deepEqual(plain(Cards.parse('{"state":"ready","items":[{"text":"x","emoji":{"[a]":"https://e.example/a.png","b":"https://e.example/b.png","[c]":"file:///c"}}]}')
     .cards[0].emoji), { '[a]': 'https://e.example/a.png' });
@@ -190,11 +213,12 @@ console.log('PASS: comments are read from known pages, unknown pages, and empty 
 
   const inline = Cards.fromData(JSON.stringify({ title: '段评', count: 2, items: [
     { nickName: '甲', content: '好[fn=12]<br>第二行', createTime: 1700000000000, likeCount: 5, rootReviewReplyCount: 1, authorReview: true,
-      avatar: 'https://a.example/x.png', replyList: [{ nickName: '乙', content: '嗯', createTime: '昨天' }] }, { nickName: '空' }] }));
+      avatar: 'https://a.example/x.png', replyList: [{ nickName: '乙', content: '嗯', createTime: '昨天', images: ['https://a.example/r.png'] }] }, { nickName: '空' }] }));
   assert.equal(inline.state, 'ready');
   assert.equal(inline.total, '2');
   assert.deepEqual([inline.cards[0].text, inline.cards[0].avatar, inline.cards[0].likes, inline.cards[0].badges[0], inline.cards[0].replies[0].text],
     ['好\n第二行', '', '5', '作者', '嗯'], 'the offline page policy keeps external pictures out');
+  assert.deepEqual(plain(inline.cards[0].replies[0].images), []);
   assert.match(inline.cards[0].time, /^2023-11-1\d \d\d:\d\d$/);
   assert.equal(Cards.fromData('{"items":[]}').state, 'empty');
   assert.equal(Cards.fromData('{"error":"评论加载失败","items":[]}'), null);
@@ -445,6 +469,20 @@ const strip = source => stripTypeScriptTypes(source, { mode: 'strip' });
 }
 // 离列表末尾还剩几条就取下一批，不等滑到底。
 assert.match(read('ets/components/reader/ReaderCommentOverlay.ets'), /end >= this\.source\.totalCount\(\) - MORE_AHEAD\) this\.onMore\(\)/);
+{
+  // @ObjectLink 的对象当参数传给回调时，编译器会换成没有被观察的原对象：外面改“已展开、正在读”，卡片不会重画。
+  const overlay = read('ets/components/reader/ReaderCommentOverlay.ets');
+  const card = overlay.slice(overlay.indexOf('struct ReaderCommentCardView'), overlay.indexOf('\n}\n', overlay.indexOf('struct ReaderCommentCardView')));
+  assert.match(card, /@ObjectLink item: ReaderCommentCardItem;/);
+  assert.doesNotMatch(card, /this\.\w+\([^()\n]*\bthis\.item\s*[,)]/, 'the observed item never travels as an argument');
+  assert.match(overlay, /onExpand: \(\): void => this\.toggleReplies\(item\)/, 'the list changes the observed item it holds');
+  // 评论和回复的配图是同一个缩略图组件，都能点开；查看层要盖在评论层上面，不然点了看不见。
+  assert.equal(card.match(/ReaderCommentThumb\(\{/g).length, 2);
+  assert.equal(card.match(/onOpen: \(spec: ReaderImageViewerSpec\): void => this\.onImage\(spec\)/g).length, 2);
+  const readBook = read('ets/pages/ReadBook.ets');
+  assert.ok(readBook.indexOf('this.readerImageViewerLayer(this.readerImageViewer)') > readBook.indexOf('this.readerCommentOverlayLayer()'));
+  assert.match(readBook, /onImage: \(spec: ReaderImageViewerSpec\): void => \{\n\s+if \(!this\.readerImageViewer\) this\.readerImageViewer = spec;/);
+}
 const stored = new Map();
 const appStorage = new Map();
 const context = vm.createContext({ console, AppStorage: { setOrCreate: (key, value) => appStorage.set(key, value) },

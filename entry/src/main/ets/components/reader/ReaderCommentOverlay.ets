@@ -2,6 +2,7 @@ import { util } from '@kit.ArkTS';
 import { ReaderCommentCard, ReaderCommentCards, ReaderCommentReply } from '../../core/reader/ReaderCommentCards';
 import { ReaderCommentCardsReader } from '../../core/reader/ReaderCommentCardsReader';
 import { ReaderCommentEmoji, ReaderCommentEmojiPiece } from '../../core/reader/ReaderCommentEmoji';
+import { ReaderImageViewerSpec } from '../../core/reader/ReaderImageViewerSpec';
 import { AppFontSize } from '../../theme/AppFontSize';
 import { AppSpacing } from '../../theme/AppSpacing';
 import { ThemeRuntime } from '../../theme/ThemeRuntime';
@@ -19,6 +20,9 @@ const QUOTE_FONT: number = 18;
 const QUOTE_LINE_HEIGHT: number = 29;
 const BODY_LINES: number = 4;
 const BODY_LINE_HEIGHT: number = 25;
+/** 配图缩略图的边长；回复里的比评论的小一圈。 */
+const IMAGE_SIDE: number = 96;
+const REPLY_IMAGE_SIDE: number = 72;
 /** 可见的最后一条离列表末尾不到这么多条时取下一批。 */
 const MORE_AHEAD: number = 8;
 
@@ -99,13 +103,79 @@ export class ReaderCommentCardSource implements IDataSource {
   }
 }
 
+/** 评论和回复里的一张配图：裁成方块的缩略图，点开从它所在的位置放大。留白算在自己身上，加载不出来时一起收掉。 */
+@Component
+struct ReaderCommentThumb {
+  @Prop url: string = '';
+  @Prop side: number = IMAGE_SIDE;
+  @Prop dark: boolean = false;
+  /** 除了这张图没有别的内容：加载不出来时写一句，不能只剩一个名字。 */
+  @Prop alone: boolean = false;
+  onOpen: (spec: ReaderImageViewerSpec) => void = (): void => {};
+  @State private failed: boolean = false;
+  private naturalWidth: number = 0;
+  private naturalHeight: number = 0;
+
+  private open(event: ClickEvent): void {
+    const drawn = ReaderImageViewerSpec.coverRect(event.windowX - event.x, event.windowY - event.y, this.side, this.side,
+      this.naturalWidth, this.naturalHeight);
+    const spec = new ReaderImageViewerSpec();
+    spec.source = this.url;
+    spec.uri = this.url;
+    spec.x = drawn[0];
+    spec.y = drawn[1];
+    spec.width = drawn[2];
+    spec.height = drawn[3];
+    spec.naturalWidth = this.naturalWidth;
+    spec.naturalHeight = this.naturalHeight;
+    this.onOpen(spec);
+  }
+
+  build() {
+    Row() {
+      if (!this.failed) {
+        Image(this.url)
+          .width(this.side)
+          .height(this.side)
+          .objectFit(ImageFit.Cover)
+          .borderRadius(ThemeRuntime.smallRadius())
+          .backgroundColor(ThemeRuntime.softFillColor(this.dark))
+          .margin({ top: AppSpacing.MD, right: AppSpacing.MD })
+          .draggable(false)
+          .accessibilityText('评论配图，点按放大')
+          .onComplete((event) => {
+            if (!event || event.width <= 0 || event.height <= 0) return;
+            this.naturalWidth = event.width;
+            this.naturalHeight = event.height;
+          })
+          .onError(() => {
+            this.failed = true;
+          })
+          .onClick((event: ClickEvent) => this.open(event))
+      } else if (this.alone) {
+        Text('图片没有加载出来')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(ThemeRuntime.subTextColor(this.dark))
+          .margin({ top: AppSpacing.XS })
+      }
+    }
+  }
+}
+
 @Component
 struct ReaderCommentCardView {
   @ObjectLink item: ReaderCommentCardItem;
   @Prop dark: boolean = false;
   /** 卡片里文字的宽度，用来算正文有没有超出行数。 */
   @Prop textWidth: number = 0;
-  onExpand: (item: ReaderCommentCardItem) => void = (): void => {};
+  /** 不带参数：把 this.item 当参数传出去，编译时会换成没有被观察的原对象，外面改它这里不会重画。 */
+  onExpand: () => void = (): void => {};
+  onImage: (spec: ReaderImageViewerSpec) => void = (): void => {};
+
+  /** 窄屏上一排放不下三张时缩小一点。 */
+  private imageSide(): number {
+    return this.textWidth > 0 ? Math.min(IMAGE_SIDE, Math.floor(this.textWidth / 3) - AppSpacing.MD) : IMAGE_SIDE;
+  }
 
   private overflows(): boolean {
     if (this.textWidth <= 0) return false;
@@ -212,19 +282,17 @@ struct ReaderCommentCardView {
       }
 
       if (this.item.card.images.length > 0) {
-        Row({ space: AppSpacing.MD }) {
+        Row() {
           ForEach(this.item.card.images, (url: string) => {
-            Image(url)
-              .width(96)
-              .height(96)
-              .objectFit(ImageFit.Cover)
-              .borderRadius(ThemeRuntime.smallRadius())
-              .backgroundColor(ThemeRuntime.softFillColor(this.dark))
-              .draggable(false)
-              .accessibilityText('评论配图')
-          }, (url: string) => url)
+            ReaderCommentThumb({
+              url: url,
+              side: this.imageSide(),
+              dark: this.dark,
+              alone: !this.item.card.text && this.item.card.images.length === 1,
+              onOpen: (spec: ReaderImageViewerSpec): void => this.onImage(spec)
+            })
+          }, (url: string, index: number) => `${index}_${url}`)
         }
-        .margin({ top: AppSpacing.MD })
       }
 
       Row({ space: AppSpacing.XL }) {
@@ -250,7 +318,7 @@ struct ReaderCommentCardView {
           .accessibilityGroup(true)
           .accessibilityText(`${this.replyLabel()} 条回复，${this.item.repliesShown ? '点按收起' : '点按展开'}`)
           .onClick(() => {
-            this.onExpand(this.item);
+            this.onExpand();
           })
         }
       }
@@ -261,15 +329,35 @@ struct ReaderCommentCardView {
       if (this.item.repliesShown && (this.item.card.replies.length > 0 || this.item.repliesLoading)) {
         Column({ space: AppSpacing.MD }) {
           ForEach(this.item.card.replies, (reply: ReaderCommentReply) => {
-            Text() {
-              Span(reply.name ? `${reply.name}：` : '').fontColor(ThemeRuntime.accentColor(this.dark))
-              this.emojiSpans(reply.text)
+            Column() {
+              if (reply.name || reply.text) {
+                Text() {
+                  Span(reply.name ? `${reply.name}：` : '').fontColor(ThemeRuntime.accentColor(this.dark))
+                  this.emojiSpans(reply.text)
+                }
+                .width('100%')
+                .fontSize(AppFontSize.BODY)
+                .fontColor(ThemeRuntime.primaryTextColor(this.dark))
+                .lineHeight(22)
+              }
+              if (reply.images.length > 0) {
+                Row() {
+                  ForEach(reply.images, (url: string) => {
+                    ReaderCommentThumb({
+                      url: url,
+                      side: REPLY_IMAGE_SIDE,
+                      dark: this.dark,
+                      alone: !reply.text && reply.images.length === 1,
+                      onOpen: (spec: ReaderImageViewerSpec): void => this.onImage(spec)
+                    })
+                  }, (url: string, index: number) => `${index}_${url}`)
+                }
+              }
             }
             .width('100%')
-            .fontSize(AppFontSize.BODY)
-            .fontColor(ThemeRuntime.primaryTextColor(this.dark))
-            .lineHeight(22)
-          }, (reply: ReaderCommentReply, index: number) => `${index}_${reply.name}_${reply.text.length}`)
+            .alignItems(HorizontalAlign.Start)
+          }, (reply: ReaderCommentReply, index: number) =>
+            `${index}_${reply.name}_${reply.text.length}_${reply.images.join('|')}`)
           if (this.item.repliesLoading) {
             Text('正在读回复…')
               .width('100%')
@@ -351,6 +439,8 @@ export struct ReaderCommentOverlay {
   /** 让网页展开这条评论的回复，返回读到了没有。 */
   onExpand: (id: number) => Promise<boolean> = async (): Promise<boolean> => false;
   onOpenPage: () => void = (): void => {};
+  /** 点开配图：地址和它在窗口里的位置，由阅读页打开查看器。 */
+  onImage: (spec: ReaderImageViewerSpec) => void = (): void => {};
 
   @State private backdropOpacity: number = 0;
   @State private contentOpacity: number = 0;
@@ -705,7 +795,8 @@ export struct ReaderCommentOverlay {
                     item: item,
                     dark: this.dark,
                     textWidth: this.contentWidth - SIDE * 2 - AppSpacing.XL * 2,
-                    onExpand: (target: ReaderCommentCardItem): void => this.toggleReplies(target)
+                    onExpand: (): void => this.toggleReplies(item),
+                    onImage: (spec: ReaderImageViewerSpec): void => this.onImage(spec)
                   })
                 }
               }, (item: ReaderCommentCardItem) => item.key)

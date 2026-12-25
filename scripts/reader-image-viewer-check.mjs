@@ -32,7 +32,10 @@ console.log('PASS: spec encode/decode');
 assert.deepEqual(Array.from(Spec.containRect(0, 0, 300, 600, 1200, 800)), [0, 200, 300, 200], '横图放进竖框上下留白');
 assert.deepEqual(Array.from(Spec.containRect(10, 20, 400, 200, 100, 100)), [110, 20, 200, 200], '方图放进横框左右留白');
 assert.deepEqual(Array.from(Spec.containRect(5, 6, 70, 80, 0, 0)), [5, 6, 70, 80], '原图尺寸未知时就是整个框');
-console.log('PASS: contain rect');
+assert.deepEqual(Array.from(Spec.coverRect(10, 20, 72, 72, 200, 100)), [-26, 20, 144, 72], '横图裁成方块：没裁之前左右各多出一截');
+assert.deepEqual(Array.from(Spec.coverRect(10, 20, 72, 72, 100, 200)), [10, -16, 72, 144], '竖图裁成方块：没裁之前上下各多出一截');
+assert.deepEqual(Array.from(Spec.coverRect(5, 6, 72, 72, 0, 0)), [5, 6, 72, 72], '原图尺寸未知时就是整个框');
+console.log('PASS: contain and cover rect');
 
 const readBook = readEtsModule('pages/ReadBook.ets');
 function method(source, name) {
