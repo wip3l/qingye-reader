@@ -38,9 +38,14 @@ export class ShelfPulledShape {
   coverQuad: number[] = [];
 }
 
-/** 书柜里展开的一本平放的书：整本抬起多高、书脊压扁多少，和朝上的封面那个面的矩阵（坐标 px，以封面那块的左上角为原点）。 */
+/**
+ * 书柜里展开的一本平放的书：整本抬起多高、书脊压扁多少，和朝上的封面那个面的矩阵（坐标 px，以封面那块的左上角为原点）。
+ * 矩阵不含平移：封面左上角要挪的距离单独给（coverX、coverY，vp），由外面一层平移（见 pulledFlat）。
+ */
 export class ShelfPulledFlatShape {
   coverMatrix: matrix4.Matrix4Transit = matrix4.identity();
+  coverX: number = 0;
+  coverY: number = 0;
   shown: boolean = false;
   /** 书脊中心往上挪的距离（vp，往上为负）；封面的矩阵是相对挪过以后的位置算的。 */
   offsetY: number = 0;
@@ -223,6 +228,8 @@ export class ShelfBookPerspective {
    * 书脊一边在下（框的左上角在 (0, boxY)），矩阵只把这块框压扁、远边收窄，贴到书脊上沿。
    * 矩阵里不能带转角：transform 会把矩阵拆成平移、缩放、旋转、透视分别套，转 90° 加透视时拆出来的不对，
    * 真机上封面比书脊大一圈、往右下偏。
+   * 也不能带平移：拆出来的透视有一项 w = 1 - 透视·平移，系统套的时候一律当 1。刚展开时封面压得很扁，透视项很大，
+   * 差得最多，封面会甩到书脊右边、掉到书脊下面。平移交给外面一层，w 恒为 1。
    */
   static pulledFlat(length: number, thick: number, coverWidth: number, boxY: number, progress: number,
     density: number): ShelfPulledFlatShape {
@@ -254,9 +261,10 @@ export class ShelfBookPerspective {
     const farY = thick / 2 - (far[0] - center) - boxY;
     const nearHalf = length * edge[1] / 2;
     const farHalf = length * far[1] / 2;
-    const middle = length / 2;
+    shape.coverX = length / 2 - farHalf;
+    shape.coverY = farY;
     shape.coverMatrix = ShelfBookPerspective.poly(length, coverWidth, [
-      middle - farHalf, farY, middle + farHalf, farY, middle + nearHalf, nearY, middle - nearHalf, nearY
+      0, 0, farHalf * 2, 0, farHalf + nearHalf, nearY - farY, farHalf - nearHalf, nearY - farY
     ], density);
     return shape;
   }

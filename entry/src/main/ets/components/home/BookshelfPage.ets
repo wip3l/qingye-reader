@@ -11402,31 +11402,38 @@ export struct BookshelfPage {
   shelfCasePulledFlat(book: Book, pageKey: string, length: number, thick: number, pre: boolean, live: boolean) {
     Stack({ alignContent: Alignment.TopStart }) {
       if (this.shelfCasePulledFlatShape(book, length, thick, pre).shown) {
-        // 竖着排的封面先在横放的框里转成书头在左、书脊一边在下，外层矩阵只压扁、收远边（见 ShelfBookPerspective.pulledFlat）。
+        // 竖着排的封面先在横放的框里转成书头在左、书脊一边在下，框的矩阵只压扁、收远边，平移由最外层做
+        // （见 ShelfBookPerspective.pulledFlat）。
         Stack({ alignContent: Alignment.TopStart }) {
           Stack({ alignContent: Alignment.TopStart }) {
-            this.shelfCaseCoverFace(book, this.shelfCaseFlatCoverWidth(length, book), length,
-              live ? this.shelfCoverScope(pageKey, false) : '')
-            Column()
-              .width(this.shelfCaseFlatCoverWidth(length, book))
-              .height(length)
-              .linearGradient({ angle: 90, colors: [['#47000000', 0], ['#33FFFFFF', 0.04], ['#00FFFFFF', 0.1],
-                ['#00000000', 0.6], ['#33000000', 1]] })
-              .hitTestBehavior(HitTestMode.None)
+            Stack({ alignContent: Alignment.TopStart }) {
+              this.shelfCaseCoverFace(book, this.shelfCaseFlatCoverWidth(length, book), length,
+                live ? this.shelfCoverScope(pageKey, false) : '')
+              Column()
+                .width(this.shelfCaseFlatCoverWidth(length, book))
+                .height(length)
+                .linearGradient({ angle: 90, colors: [['#47000000', 0], ['#33FFFFFF', 0.04], ['#00FFFFFF', 0.1],
+                  ['#00000000', 0.6], ['#33000000', 1]] })
+                .hitTestBehavior(HitTestMode.None)
+            }
+            .width(this.shelfCaseFlatCoverWidth(length, book))
+            .height(length)
+            .position({ x: (length - this.shelfCaseFlatCoverWidth(length, book)) / 2,
+              y: (this.shelfCaseFlatCoverWidth(length, book) - length) / 2 })
+            .rotate({ angle: -90, centerX: '50%', centerY: '50%' })
           }
-          .width(this.shelfCaseFlatCoverWidth(length, book))
-          .height(length)
-          .position({ x: (length - this.shelfCaseFlatCoverWidth(length, book)) / 2,
-            y: (this.shelfCaseFlatCoverWidth(length, book) - length) / 2 })
-          .rotate({ angle: -90, centerX: '50%', centerY: '50%' })
+          .width(length)
+          .height(this.shelfCaseFlatCoverWidth(length, book))
+          .clip(true)
+          .shadow({ radius: 12, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: 4 })
+          .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
+          .transform(this.shelfCasePulledFlatShape(book, length, thick, pre).coverMatrix)
         }
         .width(length)
         .height(this.shelfCaseFlatCoverWidth(length, book))
         .position({ x: 0, y: this.shelfCaseFlatCoverBoxY(book, length, thick) })
-        .clip(true)
-        .shadow({ radius: 12, color: this.shelfCaseCastColor(), offsetX: 5, offsetY: 4 })
-        .scale({ x: 1, y: 1, centerX: 0, centerY: 0 })
-        .transform(this.shelfCasePulledFlatShape(book, length, thick, pre).coverMatrix)
+        .translate({ x: this.shelfCasePulledFlatShape(book, length, thick, pre).coverX,
+          y: this.shelfCasePulledFlatShape(book, length, thick, pre).coverY })
       }
       Stack({ alignContent: Alignment.TopStart }) {
         this.shelfCaseSpineBase(book, length, thick, true, pre)

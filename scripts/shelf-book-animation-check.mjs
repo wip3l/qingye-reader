@@ -382,8 +382,33 @@ for (const [spine, height, aspect] of [[20, 108, 0.69], [27, 122, 0.75], [38, 13
   close(front[0], spine / 2 + facing[0], 0.01, 'facing left'); close(front[1], height / 2 + facing[1], 0.01, 'facing top');
   close(front[4] - front[0], facing[2], 0.01, 'facing width'); close(front[5] - front[1], facing[3], 0.01, 'facing height');
 }
-for (const [length, thick, aspect] of [[106, 18, 0.69], [123, 28, 0.75]]) {
-  for (const progress of [0, 0.4, 1]) {
+// How the system draws a perspective matrix: it splits it into perspective × translate × rest and applies the perspective with
+// w = 1, whatever w came out. Returns where the corners of a width×height box really end up.
+const drawnBySystem = (width, height, dst) => {
+  const src = [[0, 0], [width, 0], [width, height], [0, height]];
+  const rows = [];
+  src.forEach(([x, y], index) => {
+    const { x: u, y: v } = dst[index];
+    rows.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u], [0, 0, 0, x, y, 1, -v * x, -v * y, v]);
+  });
+  for (let i = 0; i < 8; i++) {
+    const pivot = rows.slice(i).reduce((best, row, k) => Math.abs(row[i]) > Math.abs(rows[best][i]) ? i + k : best, i);
+    [rows[i], rows[pivot]] = [rows[pivot], rows[i]];
+    for (let r = 0; r < 8; r++) {
+      if (r === i) continue;
+      const k = rows[r][i] / rows[i][i];
+      rows[r] = rows[r].map((value, c) => value - k * rows[i][c]);
+    }
+  }
+  const [a, b, c, d, e, f, g, h] = rows.map((row, i) => row[8] / row[i]);
+  const det = a * e - b * d, px = (g * e - h * d) / det, py = (h * a - g * b) / det;
+  return src.map(([x, y]) => {
+    const u = a * x + b * y + c, v = d * x + e * y + f, w = px * u + py * v + 1;
+    return [u / w, v / w];
+  });
+};
+for (const [length, thick, aspect] of [[106, 18, 0.69], [116, 19, 0.69], [123, 28, 0.75]]) {
+  for (const progress of [0, 0.1, 0.15, 0.2, 0.4, 1]) {
     mapped.length = 0;
     const cover = Math.round(length * aspect), boxY = (thick - cover) / 2, half = thick / length / 2;
     const lain = Perspective.pulledFlat(length, thick, cover, boxY, progress, 1);
@@ -394,10 +419,12 @@ for (const [length, thick, aspect] of [[106, 18, 0.69], [123, 28, 0.75]]) {
     close(length / 2 - length * lain.spineScaleX / 2, corner([0, 0.5, half])[0], 0.01, 'lying spine left end');
     assert.equal(lain.shown, progress > 0);
     if (!lain.shown) continue;
+    // The cover must sit on the spine from the very first frame, not only once the book is fully open.
+    const drawn = drawnBySystem(length, cover, mapped[0]);
     [[cover / length, 0.5], [cover / length, -0.5], [0, -0.5], [0, 0.5]].forEach(([x, y], index) => {
       const expected = corner([x, y, half]);
-      close(mapped[0][index].x, expected[0], 0.01, 'lying cover x');
-      close(mapped[0][index].y + boxY + lain.offsetY, expected[1], 0.01, 'lying cover y');
+      close(drawn[index][0] + lain.coverX, expected[0], 0.01, `lying cover x at ${progress}`);
+      close(drawn[index][1] + lain.coverY + boxY + lain.offsetY, expected[1], 0.01, `lying cover y at ${progress}`);
     });
   }
 }
