@@ -3112,6 +3112,8 @@ export struct BookshelfPage {
   @State @Watch('onShelfHeaderCollapseChanged') shelfHeaderCollapse: number = 0;
   // 顶栏毛玻璃按列表实际滚动距离显现，见 CollapsingHeader.backdropReveal。
   @State shelfHeaderBackdropReveal: number = 0;
+  // 当前页滚了多远，只记到问候语淡完为止，再往下不刷新，见 shelfGreetingOpacity。
+  @State shelfGreetingScroll: number = 0;
   onHeaderCollapseChange: (progress: number) => void = () => {};
   /** 沉浸书架时分组页底栏的收起量（分组页标题栏不收起），0 到 CollapsingHeader.DISTANCE。 */
   private tileGroupBarCollapse: number = 0;
@@ -6769,6 +6771,8 @@ export struct BookshelfPage {
     this.shelfLastInteractionAt = Date.now();
     const reveal = CollapsingHeader.backdropReveal(offset);
     if (reveal !== this.shelfHeaderBackdropReveal) this.shelfHeaderBackdropReveal = reveal;
+    const scrolled = BookshelfPage.greetingScroll(offset);
+    if (scrolled !== this.shelfGreetingScroll) this.shelfGreetingScroll = scrolled;
     if (this.shelfCategoryAnimating) return;
     if (this.shelfImmersiveActive()) {
       // 底部回弹往回走不算往回滑：不然上推刚把底栏收起，回弹又把它放出来，底栏收到一半折回去。
@@ -12886,6 +12890,19 @@ export struct BookshelfPage {
     return this.greetingSlotsCache;
   }
 
+  private static greetingScroll(offset: number): number {
+    return Math.round(Math.max(0, Math.min(offset, CollapsingHeader.DISTANCE + CollapsingHeader.TUCK_FADE_DISTANCE)));
+  }
+
+  /** 顶部磨砂关着时，问候语滑到标题行后面就淡出，免得和标题的字叠在一起；开着时有毛玻璃挡住，不用淡。 */
+  shelfGreetingOpacity(pageKey: string): number {
+    // shelfGreetingScroll 只用来在滚动时触发刷新；位置取这一页自己记的，左右切页、列表重建后也对得上。
+    if (this.headerFrosted || this.shelfGreetingScroll < 0) return 1;
+    // 只留菜单按钮时标题行没有字，当成已经收起。
+    return CollapsingHeader.tuckedOpacity(this.shelfCategoryPages.get(pageKey)?.tileOffset ?? 0,
+      this.shelfSoloMenuMode() ? CollapsingHeader.DISTANCE : this.shelfHeaderCollapseValue());
+  }
+
   /** 长按问候语直接改文案，不用进书架设置。 */
   @Builder
   shelfCompanionGreeting(pageKey: string) {
@@ -12907,6 +12924,7 @@ export struct BookshelfPage {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .padding({ left: AppSpacing.XS, bottom: AppSpacing.SM })
+    .opacity(this.shelfGreetingOpacity(pageKey))
     .gesture(LongPressGesture().onAction(() => this.openGreetingEditor(pageKey)))
   }
 

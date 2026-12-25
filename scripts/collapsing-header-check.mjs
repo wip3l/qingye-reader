@@ -237,4 +237,30 @@ assert.equal(compatY, 0, 'the flat tab bar stays in place unless its auto-hide i
 assert.equal(compatOpacity, 1, 'the flat tab bar stays opaque unless its auto-hide is on');
 assert.equal(animations.length, beforeCompat, 'the flat tab bar never runs the floating bar animation');
 
+// 顶部磨砂关着时标题行透明：问候语滑到标题行后面要淡出，不能和标题的字叠在一起。
+const header = vm.runInContext('CollapsingHeader', context);
+assert.equal(header.tuckedOpacity(0, 0), 1, 'the greeting is opaque at the top');
+assert.equal(header.tuckedOpacity(40, 40), 1, 'it stays opaque while the title row collapses along with the list');
+assert.equal(header.tuckedOpacity(54, 0), 0, 'it is gone when the title row comes back before the list reaches the top');
+assert.equal(header.tuckedOpacity(10, 0), 0.5, 'it fades over a short distance');
+assert.equal(header.tuckedOpacity(-30, 0), 1, 'top overscroll does not fade it');
+assert.equal(header.tuckedOpacity(56 + header.TUCK_FADE_DISTANCE, 56), 0, 'it is gone before reaching the status bar icons');
+const shelfPage = read('components/home/BookshelfPage');
+const greeting = shelfPage.match(/  shelfGreetingOpacity\([\s\S]*?\n  \}\n/)[0];
+vm.runInContext(compile(`globalThis.Greeting = class { ${greeting} }`), context);
+const shelf = Object.assign(new context.Greeting(), {
+  headerFrosted: false, shelfGreetingScroll: 76, collapse: 0, solo: false,
+  shelfCategoryPages: new Map([['all', { tileOffset: 54 }], ['novel', { tileOffset: 0 }]]),
+  shelfSoloMenuMode() { return this.solo; }, shelfHeaderCollapseValue() { return this.collapse; }
+});
+assert.equal(shelf.shelfGreetingOpacity('all'), 0, 'the title row and the greeting never overlap');
+assert.equal(shelf.shelfGreetingOpacity('novel'), 1, 'another category page still at its top keeps its greeting');
+assert.equal(shelf.shelfGreetingOpacity('new'), 1, 'a page that was never scrolled keeps its greeting');
+shelf.solo = true;
+assert.equal(shelf.shelfGreetingOpacity('all'), 1, 'there is no title text to avoid when only the menu button is left');
+shelf.solo = false;
+shelf.headerFrosted = true;
+assert.equal(shelf.shelfGreetingOpacity('all'), 1, 'the frosted header already covers the greeting');
+assert.match(shelfPage, /\.opacity\(this\.shelfGreetingOpacity\(pageKey\)\)\s*\.gesture\(LongPressGesture\(\)\.onAction\(\(\) => this\.openGreetingEditor/);
+
 console.log(`Collapsing header checks passed for ${pages.length} List/Scroll integrations and the self-drawn floating home bar.`);

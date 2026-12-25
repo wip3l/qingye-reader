@@ -56,6 +56,19 @@ export class CollapsingHeader {
     return Math.round(progress * 20) / 20;
   }
 
+  /** 紧挨标题行的文字滑到标题行后面多远就淡完；再往里就会碰到标题的字。 */
+  static readonly TUCK_FADE_DISTANCE: number = 20;
+
+  /**
+   * 顶部磨砂关掉时标题行完全透明，紧挨在它下面的文字（书架问候语）会和标题的字叠在一起，所以滑进去就淡出。
+   * 滑进去多少 = 列表滚动距离 − 标题行收起量：一起上移时不淡，往回滑标题先出来时才淡。按 0.05 取整，免得每帧刷新。
+   */
+  static tuckedOpacity(offset: number, collapse: number): number {
+    if (!Number.isFinite(offset) || !Number.isFinite(collapse)) return 1;
+    const tucked = Math.max(0, Math.min(1, (offset - collapse) / CollapsingHeader.TUCK_FADE_DISTANCE));
+    return Math.round((1 - tucked) * 20) / 20;
+  }
+
   /** 状态栏遮罩在状态栏下沿之外继续渐隐的高度。 */
   static readonly SCRIM_FADE_HEIGHT: number = 16;
 
