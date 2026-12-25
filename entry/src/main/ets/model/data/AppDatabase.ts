@@ -2765,6 +2765,15 @@ export class AppDatabase implements BookSourceRuntimePersistence {
     if (!this.store || !bookSourceUrl) return;
     const predicates = new relationalStore.RdbPredicates('book_sources');
     predicates.equalTo('bookSourceUrl', bookSourceUrl);
+    // 书源脚本每跑完一次都会来存一遍，多数时候没改任何东西。没变就不写，也不算书源变过：否则下次搜索前要把全部书源重读一遍。
+    const current = await this.store.query(predicates, ['variable', 'loginHeader', 'loginInfo']);
+    try {
+      if (current.goToFirstRow() && this.getStringColumn(current, 'variable') === (variable || '') &&
+        this.getStringColumn(current, 'loginHeader') === (loginHeader || '') &&
+        this.getStringColumn(current, 'loginInfo') === (loginInfo || '')) return;
+    } finally {
+      current.close();
+    }
     await this.store.update({
       variable: variable || '',
       loginHeader: loginHeader || '',

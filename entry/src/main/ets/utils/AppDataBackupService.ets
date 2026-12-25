@@ -336,6 +336,7 @@ export class AppDataBackupService {
     'recent_read_forms': '桌面卡片实例，换机后不存在',
     'settings_search': '设置搜索的最近记录，随用随记',
     'search_source_script': '书源用字缓存，用的时候会重新判断',
+    'search_source_timeouts': '上次搜索超时的书源，跟这台设备当时的网络有关，搜过就会更新',
     'cover_failures': '缓存',
     'change_source_result_cache': '缓存',
     'explore_result_cache': '缓存',

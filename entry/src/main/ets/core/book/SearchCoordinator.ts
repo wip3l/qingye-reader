@@ -5,6 +5,8 @@ import { BookSourceMetadataSupport } from './BookSourceMetadataSupport';
 import { BookSourceStageRuleSupport } from './BookSourceStageRuleSupport';
 import { SearchChineseScript, SearchKeywordVariants, SearchSourcePlan } from './SearchChineseScript';
 import { SearchSiteQuery } from './SearchSiteQuery';
+import { SearchSlotJob, SearchSlotScheduler } from './SearchSlotScheduler';
+import { SearchTimeoutMemory } from './SearchTimeoutMemory';
 import { SourceHostProbe } from './SourceHostProbe';
 import { SourceHostQueue } from './SourceHostQueue';
 import { SourceFormProfile } from './SourceFormProfile';
@@ -66,6 +68,23 @@ interface ParsedSearchBooks {
   cancelled: boolean;
   /** The list rule ran out of its main-thread budget; the partial list was dropped. */
   listRuleTimedOut: boolean;
+}
+
+/** 一个书源在这次搜索里的进展：先搜第一遍，没有相关结果又不知道站点用字的，等所有书源搜过一遍再补搜另一种写法。 */
+class SearchSourceRun {
+  readonly source: BookSource;
+  readonly label: string;
+  /** Books the source handed over while its script was still running; its final result leaves them out. */
+  readonly emittedKeys: Set<string> = new Set<string>();
+  onPartial: ((books: SearchBook[]) => void) | null = null;
+  /** 需要补搜时留下第一遍的计划和结果，否则为空。 */
+  retryPlan: SearchSourcePlan | null = null;
+  firstResult: SearchSourceResult | null = null;
+
+  constructor(source: BookSource, label: string) {
+    this.source = source;
+    this.label = label;
+  }
 }
 
 /**
@@ -282,7 +301,7 @@ export class SearchCoordinator {
 
   async search(keyword: string, callback: SearchCallback, options: SearchOptions = {}): Promise<SearchBook[]> {
     this.cancelled = false;
-    this.searchSerial++;
+    const runSerial = ++this.searchSerial;
     this.currentPage = Math.max(1, Math.floor(options.page || 1));
     this.lastFailureReason = '';
     this.relevanceFilteredCount = 0;
@@ -311,9 +330,10 @@ export class SearchCoordinator {
       enabledSources;
     const excludedSourceUrls = new Set<string>((options.excludeSourceUrls || [])
       .map((value: string): string => (value || '').trim()).filter((value: string): boolean => !!value));
-    const sources = excludedSourceUrls.size > 0 ?
+    const allowedSources = excludedSourceUrls.size > 0 ?
       groupedSources.filter((source: BookSource): boolean => !excludedSourceUrls.has(source.bookSourceUrl || '')) :
       groupedSources;
+    const sources = options.validationOnly === true ? allowedSources : await this.lateSourcesLast(allowedSources);
     if (sources.length === 0) {
       safeCallback({ done: 0, total: 0, results: [], finished: true, status: '没有符合设置的启用书源' });
       return [];
@@ -346,14 +366,26 @@ export class SearchCoordinator {
       }
       return stopAfterResults > 0 && all.length >= stopAfterResults;
     };
-    const effectiveConcurrency = validationOnly ? Math.min(this.concurrency, MAX_VALIDATION_CONCURRENCY) : this.concurrency;
-    const workerCount = Math.min(effectiveConcurrency, sources.length);
 
+    let progressTimer = -1;
+    const clearProgressTimer = (): void => {
+      if (progressTimer >= 0) clearTimeout(progressTimer);
+      progressTimer = -1;
+    };
     const emitProgress = (force: boolean = false): void => {
       const now = Date.now();
-      if (!force && done < sources.length && now - lastProgressEmitAt < SEARCH_PROGRESS_EMIT_INTERVAL_MS) {
+      const waitMs = lastProgressEmitAt + SEARCH_PROGRESS_EMIT_INTERVAL_MS - now;
+      if (!force && done < sources.length && waitMs > 0) {
+        // 间隔没到就先攒着，到点补发一次；不补的话，搜到的书要等下一个书源搜完才显示，剩下的都是慢站时会一直压着。
+        if (progressTimer < 0) {
+          progressTimer = setTimeout((): void => {
+            progressTimer = -1;
+            if (!this.cancelled && runSerial === this.searchSerial) emitProgress();
+          }, waitMs);
+        }
         return;
       }
+      clearProgressTimer();
       lastProgressEmitAt = now;
       const verifyUrl = AppStorage.get<string>('pendingVerificationUrl') || '';
       const finished = force || done >= sources.length;
@@ -377,39 +409,10 @@ export class SearchCoordinator {
       });
     };
 
-    const hostQueue = validationOnly ? new SourceHostQueue(sources, MAX_VALIDATION_PER_HOST) : null;
-    const hostProbe = validationOnly ? new SourceHostProbe(this.http, (): boolean => this.cancelled) : null;
-    const runSource = async (sourceIndex: number): Promise<void> => {
-      currentSourceLabel = sources[sourceIndex].bookSourceName || `书源 ${sourceIndex + 1}`;
-      const source = await this.loadTargetSource(sources[sourceIndex], options);
-      if (this.cancelled) return;
-      if (!source) {
-        done++;
-        emitProgress();
-        return;
-      }
-      AppStorage.setOrCreate('searchLastSource', currentSourceLabel);
-      AppStorage.setOrCreate('searchLastSourceIndex', sourceIndex + 1);
-      // Books the source hands over while its script is still running go to the page right away; the final
-      // result leaves them out below so the page never sees a book twice.
-      const emittedKeys = new Set<string>();
-      const onPartial = validationOnly ? null : (books: SearchBook[]): void => {
-        if (this.cancelled || resultBudgetSpent()) return;
-        const fresh = books.filter((book: SearchBook): boolean => !emittedKeys.has(this.searchBookKey(book)));
-        const displayBooks = this.booksForDisplay(
-          this.keepSiteResults(source, this.filterSearchResults(fresh, keyword, options)), categoryLimit,
-          categoryCounts, Math.max(0, totalResultLimit - all.length));
-        if (displayBooks.length === 0) return;
-        for (const book of displayBooks) emittedKeys.add(this.searchBookKey(book));
-        pendingDeltaResults.push(...displayBooks);
-        all.push(...displayBooks);
-        emitProgress();
-      };
-      const unreachable = hostProbe ? await hostProbe.unreachableReason(source) : '';
-      if (this.cancelled) return;
-      const sourceResult = unreachable ?
-        this.sourceResult([], BookSource.VALIDATION_TEMPORARY_ERROR, unreachable) :
-        await this.searchSourceForScript(source, keyword, options, onPartial);
+    /** 书源的结果定了：过滤、计数、推给页面。 */
+    const finishSource = async (run: SearchSourceRun, sourceResult: SearchSourceResult): Promise<void> => {
+      const source = run.source;
+      const emittedKeys = run.emittedKeys;
       if (sourceResult.books.length === 0 && sourceResult.reason && sourceResult.reason !== '未搜索到结果') {
         this.lastFailureReason = `${source.bookSourceName || '书源'}：${sourceResult.reason}`;
       }
@@ -441,39 +444,128 @@ export class SearchCoordinator {
       emitProgress();
     };
 
-    const runWorker = async (): Promise<void> => {
-      while (!this.cancelled) {
-        if (resultBudgetSpent()) break;
-        let sourceIndex = -1;
-        if (hostQueue) {
-          sourceIndex = await hostQueue.next((): boolean => this.cancelled);
-          if (sourceIndex < 0) break;
-          try {
-            await runSource(sourceIndex);
-          } finally {
-            hostQueue.release(sourceIndex);
-          }
-          continue;
-        }
-        sourceIndex = nextIndex;
-        nextIndex++;
-        if (sourceIndex >= sources.length) break;
-        await runSource(sourceIndex);
+    const hostQueue = validationOnly ? new SourceHostQueue(sources, MAX_VALIDATION_PER_HOST) : null;
+    const hostProbe = validationOnly ? new SourceHostProbe(this.http, (): boolean => this.cancelled) : null;
+    const variantRetries: SearchSourceRun[] = [];
+    const runSource = async (sourceIndex: number): Promise<void> => {
+      currentSourceLabel = sources[sourceIndex].bookSourceName || `书源 ${sourceIndex + 1}`;
+      const label = currentSourceLabel;
+      const source = await this.loadTargetSource(sources[sourceIndex], options);
+      if (this.cancelled) return;
+      if (!source) {
+        done++;
+        emitProgress();
+        return;
       }
+      AppStorage.setOrCreate('searchLastSource', label);
+      AppStorage.setOrCreate('searchLastSourceIndex', sourceIndex + 1);
+      const run = new SearchSourceRun(source, label);
+      // Books the source hands over while its script is still running go to the page right away; the final
+      // result leaves them out so the page never sees a book twice.
+      run.onPartial = validationOnly ? null : (books: SearchBook[]): void => {
+        if (this.cancelled || resultBudgetSpent()) return;
+        const fresh = books.filter((book: SearchBook): boolean => !run.emittedKeys.has(this.searchBookKey(book)));
+        const displayBooks = this.booksForDisplay(
+          this.keepSiteResults(source, this.filterSearchResults(fresh, keyword, options)), categoryLimit,
+          categoryCounts, Math.max(0, totalResultLimit - all.length));
+        if (displayBooks.length === 0) return;
+        for (const book of displayBooks) run.emittedKeys.add(this.searchBookKey(book));
+        pendingDeltaResults.push(...displayBooks);
+        all.push(...displayBooks);
+        emitProgress();
+      };
+      const unreachable = hostProbe ? await hostProbe.unreachableReason(source) : '';
+      if (this.cancelled) return;
+      const sourceResult = unreachable ?
+        this.sourceResult([], BookSource.VALIDATION_TEMPORARY_ERROR, unreachable) :
+        await this.searchSourceFirst(run, keyword, options);
+      if (run.retryPlan) {
+        // 多数书源本来就没有这本书，当场补搜只会让还没轮到的书源多等一次请求。
+        variantRetries.push(run);
+        return;
+      }
+      await finishSource(run, sourceResult);
     };
 
-    const workers: Promise<void>[] = [];
-    for (let i = 0; i < workerCount; i++) {
-      workers.push(runWorker());
-    }
     try {
-      await Promise.all(workers);
+      if (hostQueue) {
+        const runWorker = async (): Promise<void> => {
+          while (!this.cancelled) {
+            const sourceIndex = await hostQueue.next((): boolean => this.cancelled);
+            if (sourceIndex < 0) break;
+            try {
+              await runSource(sourceIndex);
+            } finally {
+              hostQueue.release(sourceIndex);
+            }
+          }
+        };
+        const workers: Promise<void>[] = [];
+        const workerCount = Math.min(this.concurrency, MAX_VALIDATION_CONCURRENCY, sources.length);
+        for (let i = 0; i < workerCount; i++) workers.push(runWorker());
+        await Promise.all(workers);
+      } else {
+        await new SearchSlotScheduler(this.concurrency).run((): SearchSlotJob | null => {
+          if (this.cancelled || resultBudgetSpent()) return null;
+          if (nextIndex < sources.length) {
+            const sourceIndex = nextIndex++;
+            return {
+              keepsSlot: this.usesSharedWebRuntime(sources[sourceIndex]),
+              run: (): Promise<void> => runSource(sourceIndex)
+            };
+          }
+          const retry = variantRetries.shift();
+          if (!retry) return null;
+          return {
+            keepsSlot: this.usesSharedWebRuntime(retry.source),
+            run: async (): Promise<void> => {
+              currentSourceLabel = retry.label;
+              const result = await this.searchSourceVariant(retry, keyword, options);
+              if (!this.cancelled) await finishSource(retry, result);
+            }
+          };
+        });
+      }
       emitProgress(true);
       return validationOnly ? [] : this.filterAndSortSearchResults(all, keyword, options);
     } finally {
+      clearProgressTimer();
+      if (!validationOnly) SearchTimeoutMemory.save();
       RuleExecutionService.get().clearOwner(runtimeOwnerId);
       if (this.stageRuntimeOwnerId === runtimeOwnerId) this.stageRuntimeOwnerId = '';
     }
+  }
+
+  /**
+   * 这个书源搜索时会不会用到全应用共用、逐个执行的网页运行时（完整脚本、网页抓取）。这类书源不提前让出名额：
+   * 它们在运行时里排队，多放进去只会排得更长，脚本队列满了还会直接报错。
+   */
+  private usesSharedWebRuntime(source: BookSource): boolean {
+    if (NativeSourceService.isNative(source)) return this.nativeSearchUsesWebView(source);
+    const searchUrl = source.searchUrl || '';
+    if (this.isFullJsUrl(searchUrl) || /webview/i.test(searchUrl) || !this.isLightweightUrlTemplate(searchUrl)) {
+      return true;
+    }
+    return /(?:^|["@])js:|<js>/i.test(`${source.header || ''}\n${JSON.stringify(source.searchRule || {})}`);
+  }
+
+  /** 原生书源只看搜索这一步；详情、正文才用网页抓取的（漫画站常见）不算。脚本跑在自己的后台会话里，不占网页运行时。 */
+  private nativeSearchUsesWebView(source: BookSource): boolean {
+    try {
+      const definition = NativeSourceService.definitionOf(source);
+      const search = definition.search;
+      if (!search) return false;
+      return /webview/i.test(JSON.stringify(search)) || (!!search.script && /webview/i.test(definition.js || ''));
+    } catch (e) {
+      return false;
+    }
+  }
+
+  /** 上次搜索等到超时的书源排到最后，先把名额给能出结果的。 */
+  private async lateSourcesLast(sources: BookSource[]): Promise<BookSource[]> {
+    if (sources.length < 2) return sources;
+    await SearchTimeoutMemory.load();
+    return SearchTimeoutMemory.order(sources);
   }
 
   private async loadTargetSource(summary: BookSource, options: SearchOptions): Promise<BookSource | null> {
@@ -487,37 +579,42 @@ export class SearchCoordinator {
   }
 
   /**
-   * Runs one source under an overall deadline. A dead or very slow source would otherwise keep its worker for as
-   * long as the source cares to stall, and enough of them bring the whole search to a standstill.
-   *
-   * On timeout the worker moves on and the abandoned run stops at its next checkpoint; a request already on the
-   * wire ends through the HTTP client's own timeout.
+   * 搜第一遍。简繁同搜时按书源用字选关键词；还不知道用字的书源先发原词，正常搜完却没有相关结果的在 run.retryPlan 里
+   * 留下补搜计划，由 searchSourceVariant 接着搜。没开简繁同搜或关键词没有简繁差异时就是一次普通搜索。
    */
-  /**
-   * 简繁同搜时按书源用字选关键词；还不知道用字的书源先发原词，没有相关结果再补搜另一种写法（同一个书源依次进行）。
-   * 搜完记下站点用字。没开简繁同搜或关键词没有简繁差异时就是一次普通搜索。
-   */
-  private async searchSourceForScript(source: BookSource, keyword: string, options: SearchOptions,
-    onPartial: ((books: SearchBook[]) => void) | null): Promise<SearchSourceResult> {
+  private async searchSourceFirst(run: SearchSourceRun, keyword: string,
+    options: SearchOptions): Promise<SearchSourceResult> {
+    const source = run.source;
     const script = this.chineseScript;
     const variants = this.keywordVariants;
     if (!script || !variants) {
-      return await this.searchOneWithDeadline(source, this.requestKeywordFor(source, keyword), options, onPartial);
+      return await this.searchOneWithDeadline(source, this.requestKeywordFor(source, keyword), options, run.onPartial);
     }
     const plan: SearchSourcePlan = script.plan(source, variants);
-    const first = await this.searchOneWithDeadline(source, this.requestKeywordFor(source, plan.first), options,
-      onPartial);
-    let result = first;
-    let workedScript = plan.firstScript;
-    let relevant = this.filterSearchResults(first.books, keyword, options).length;
-    if (relevant === 0 && plan.second && !this.cancelled && this.canRetryWithVariant(first)) {
-      const second = await this.searchOneWithDeadline(source, this.requestKeywordFor(source, plan.second), options,
-        onPartial);
-      result = this.mergeSourceResults(first, second);
-      workedScript = plan.secondScript;
-      relevant = this.filterSearchResults(second.books, keyword, options).length;
+    const result = await this.searchOneWithDeadline(source, this.requestKeywordFor(source, plan.first), options,
+      run.onPartial);
+    const relevant = this.filterSearchResults(result.books, keyword, options).length;
+    if (relevant === 0 && plan.second && !this.cancelled && this.canRetryWithVariant(result)) {
+      run.retryPlan = plan;
+      run.firstResult = result;
+      return result;
     }
-    if (!this.cancelled) script.learn(source, result.books, relevant > 0 ? workedScript : '');
+    if (!this.cancelled) script.learn(source, result.books, relevant > 0 ? plan.firstScript : '');
+    return result;
+  }
+
+  /** 用另一种写法补搜，和第一遍的结果合并，记下站点用字。 */
+  private async searchSourceVariant(run: SearchSourceRun, keyword: string,
+    options: SearchOptions): Promise<SearchSourceResult> {
+    const source = run.source;
+    const plan = run.retryPlan as SearchSourcePlan;
+    const second = await this.searchOneWithDeadline(source, this.requestKeywordFor(source, plan.second), options,
+      run.onPartial);
+    const result = this.mergeSourceResults(run.firstResult as SearchSourceResult, second);
+    if (!this.cancelled && this.chineseScript) {
+      const relevant = this.filterSearchResults(second.books, keyword, options).length;
+      this.chineseScript.learn(source, result.books, relevant > 0 ? plan.secondScript : '');
+    }
     return result;
   }
 
@@ -592,6 +689,13 @@ export class SearchCoordinator {
     return this.sourceResult(books, BookSource.VALIDATION_PASSED, '');
   }
 
+  /**
+   * Runs one source under an overall deadline. A dead or very slow source would otherwise keep its worker for as
+   * long as the source cares to stall, and enough of them bring the whole search to a standstill.
+   *
+   * On timeout the worker moves on and the abandoned run stops at its next checkpoint; a request already on the
+   * wire ends through the HTTP client's own timeout.
+   */
   private async searchOneWithDeadline(source: BookSource, keyword: string, options: SearchOptions,
     onPartial: ((books: SearchBook[]) => void) | null = null): Promise<SearchSourceResult> {
     const abort = new SearchSourceAbort();
@@ -622,11 +726,29 @@ export class SearchCoordinator {
       abort.activityAt = Date.now();
       onPartial(books);
     } : null;
+    const startedAt = Date.now();
     try {
-      return await Promise.race([this.searchOne(source, keyword, options, abort, partial), timeout]);
+      const result = await Promise.race([this.searchOne(source, keyword, options, abort, partial), timeout]);
+      if (!validation && !this.cancelled) this.noteSourceTimeout(source, result, Date.now() - startedAt);
+      return result;
     } finally {
       if (timerId >= 0) clearTimeout(timerId);
     }
+  }
+
+  /**
+   * 记下这个书源这次是不是等到超时，下次搜索排到最后。共用网页运行时的书源不记：时间可能花在排队等别的脚本上；
+   * 因书源自己的限速没轮到的也不算。
+   */
+  private noteSourceTimeout(source: BookSource, result: SearchSourceResult, elapsedMs: number): void {
+    const shared = this.usesSharedWebRuntime(source);
+    if (elapsedMs >= SearchSlotScheduler.YIELD_AFTER_MS) {
+      console.info('[SC] slow source:', source.bookSourceName, `${elapsedMs}ms`, shared ? 'kept slot' : 'yielded',
+        `books=${result.books.length}`, result.reason);
+    }
+    if (shared || result.reason.includes('书源限流')) return;
+    SearchTimeoutMemory.note(source.bookSourceUrl || '', elapsedMs >= SearchTimeoutMemory.TIMEOUT_MS &&
+      result.books.length === 0 && result.validationStatus === BookSource.VALIDATION_TEMPORARY_ERROR);
   }
 
   private async searchOne(source: BookSource, keyword: string, options: SearchOptions,
