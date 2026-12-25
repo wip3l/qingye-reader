@@ -65,8 +65,8 @@ export class HttpTtsAudio {
 
 export class HttpTtsReader {
   private static readonly MAX_RETRY: number = 5;
-  /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。 */
-  static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 60000;
+  /** 等合成（含失败重试）时最多垫多久静音；再久就让系统按无声处理。单次请求就可能等满 60 秒才超时重试。 */
+  static readonly SYNTHESIS_GAP_FILL_MAX_MS: number = 180000;
   private static readonly CACHE_DIR_NAME: string = 'http_tts';
   private static readonly MAX_CACHE_FILES: number = 600;
   private static readonly PRUNE_EVERY_WRITES: number = 32;

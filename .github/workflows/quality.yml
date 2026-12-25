@@ -144,6 +144,7 @@ jobs:
       - run: node scripts/tts-voice-section-fold-check.mjs
       - run: node scripts/reader-tts-error-recovery-check.mjs
       - run: node --experimental-strip-types scripts/reader-tts-resume-check.mjs
+      - run: node scripts/tts-gap-fill-silence-check.mjs
       - run: node --experimental-strip-types scripts/video-full-prefetch-check.mjs
       - run: node --experimental-strip-types scripts/wlan-transfer-check.mjs
       - run: node --experimental-strip-types scripts/search-site-query-check.mjs

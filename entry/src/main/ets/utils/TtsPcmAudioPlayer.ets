@@ -37,6 +37,12 @@ export class TtsPcmAudioPlayer {
   private static readonly RENDERER_DRAIN_MAX_WAIT_MS: number = 120;
   private static readonly GAP_FILL_LEAD_MS: number = 200;
   private static readonly GAP_FILL_MAX_MS: number = 15000;
+  /**
+   * 垫的“静音”用听不见的最小采样值，不用 0。系统按每 20 ms 数据的第一个采样是不是 0 认静音：一条流从第一次
+   * 写 0 起满 60 秒、中间没写过非 0 数据，就上报静音播放，之后再垫也算无声，熄屏时进程照样被冻结。MP3 音色的
+   * 语音走 AVPlayer，这条流只写过垫的数据，全写 0 的话朗读一分钟后就垫不住了。
+   */
+  private static readonly GAP_FILL_SAMPLE: number = 1;
   // 本机渲染器调 setSpeed 失败过：之后自定义音色改回本地时间伸缩（见 HttpTtsReader.synthesize）。
   private static speedUnsupported: boolean = false;
   /**
@@ -192,7 +198,8 @@ export class TtsPcmAudioPlayer {
     const frames = Math.min(dueFrames - this.gapFillFrames, Math.round(sampleRate * 0.3));
     if (frames < Math.round(sampleRate * 0.02)) return;
     this.gapFillFrames += frames;
-    this.enqueueWrite(new ArrayBuffer(frames * 2), sampleRate, undefined, true).catch((): void => {});
+    const filler = new Int16Array(frames).fill(TtsPcmAudioPlayer.GAP_FILL_SAMPLE);
+    this.enqueueWrite(filler.buffer as ArrayBuffer, sampleRate, undefined, true).catch((): void => {});
   }
 
   /**
