@@ -47,8 +47,13 @@ constexpr int kLineFields = 10;
 /** 系统接口齐全（段落行距与字体内边距的设置函数在这台设备上存在）时返回空串，否则返回缺少的原因。 */
 std::string TextLayoutUnavailableReason();
 
-/** 在当前线程排版；样式或段落参数不合法时返回 false 并写 error。 */
-bool LayoutParagraphs(const std::vector<LayoutTextStyle> &styles, const std::vector<LayoutParagraph> &paragraphs,
+/**
+ * 在当前线程排版；样式或段落参数不合法时返回 false 并写 error。
+ * 库里的符号默认都隐藏，这个函数名特意留着，在这里面崩溃时系统给的调用栈才认得出是原生排版（见 NativeCrashFrames）。
+ * 要用 extern "C" 的短名字：系统只记 255 个字符以内的函数名，带着这几个参数类型的 C++ 名字超长，记下来是空的。
+ */
+extern "C" __attribute__((visibility("default"))) bool ReaderNativeLayoutParagraphs(
+    const std::vector<LayoutTextStyle> &styles, const std::vector<LayoutParagraph> &paragraphs,
     std::vector<double> &out, std::string &error);
 
 }  // namespace reader_native

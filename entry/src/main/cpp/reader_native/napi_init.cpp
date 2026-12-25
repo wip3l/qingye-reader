@@ -313,7 +313,7 @@ public:
     void Execute() override
     {
         std::string failure;
-        if (!LayoutParagraphs(styles, paragraphs, result, failure)) throw std::runtime_error(failure);
+        if (!ReaderNativeLayoutParagraphs(styles, paragraphs, result, failure)) throw std::runtime_error(failure);
     }
 
     napi_value Resolve(napi_env env) override

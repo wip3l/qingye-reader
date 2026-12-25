@@ -4,6 +4,8 @@ import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import deviceInfo from '@ohos.deviceInfo';
 import { CrashContextTrail } from './CrashContextTrail';
+import { NativeCrashFrames } from './NativeCrashFrames';
+import { NativeLayoutStore } from './NativeLayoutStore';
 
 /** 崩溃记录的种类：闪退（JS 异常或原生崩溃）、卡死被结束、被系统结束（内存、显存等资源管控）。 */
 export type CrashReportKind = 'crash' | 'freeze' | 'killed';
@@ -16,6 +18,8 @@ export interface CrashReportSummary {
   version: string;
   title: string;
   hasLog: boolean;
+  /** 闪退时正在原生排版，实验室的开关因此被自动关掉；其他情况没有这个字段。 */
+  nativeLayoutOff?: boolean;
 }
 
 /**
@@ -23,6 +27,7 @@ export interface CrashReportSummary {
  * 每条存成 crash_reports/<id>.json，系统附带的完整日志（external_log）复制成 <id>.log，最多留 MAX_REPORTS 条。
  * 每条还附上那次运行的状态（CrashContextTrail：页面、在用功能、内存采样）；“被系统结束”本身不带堆栈，全靠它判断原因。
  * 系统的内存超限预警（RESOURCE_OVERLIMIT）单独存进 overlimit.json，按进程号附到同一次运行的记录里。
+ * 闪退时正在原生排版的，顺手关掉实验室的“原生排版”（见 NativeLayoutStore），免得再进同一章又崩。
  * 不联网上传，用户在“关于 › 交流与反馈 › 崩溃记录”里查看并自行分享。
  *
  * 每条新记录挂起一次启动提示（pending_notice 文件，同步到 AppStorage 的 KEY_PENDING_NOTICE），
@@ -45,6 +50,7 @@ export class CrashReportStore {
   private static readonly FREEZE_PAIR_WAIT_MS: number = 40000;
   private static readonly OVERLIMIT_FILE: string = 'overlimit.json';
   private static readonly MAX_OVERLIMITS: number = 10;
+  private static context: common.Context | null = null;
   private static dir: string = '';
   private static started: boolean = false;
   private static writeChain: Promise<void> = Promise.resolve();
@@ -53,6 +59,7 @@ export class CrashReportStore {
   static start(context: common.UIAbilityContext): void {
     if (CrashReportStore.started) return;
     CrashReportStore.started = true;
+    CrashReportStore.context = context;
     CrashReportStore.dir = `${context.filesDir}/${CrashReportStore.DIR_NAME}`;
     CrashReportStore.restorePendingNotice();
     try {
@@ -106,6 +113,7 @@ export class CrashReportStore {
       `系统：${record.os}`,
       `发生时在前台：${summary.foreground ? '是' : '否'}`,
       `摘要：${summary.title}`,
+      ...(summary.nativeLayoutOff ? ['原生排版：闪退时正在使用，已自动关闭'] : []),
       '',
       '==== 事件详情 ====',
       record.detail
@@ -210,6 +218,8 @@ export class CrashReportStore {
     const freezeKill = kind === 'killed' && CrashReportStore.FREEZE_KILL_REASON.test(CrashReportStore.textOf(params['reason']));
     if (freezeKill && CrashReportStore.sameRunIds('freeze', runId).length > 0) return;
 
+    // 先关开关再存记录：存记录要复制日志，这期间用户可能已经又翻开了同一章。
+    const nativeLayoutOff = kind === 'crash' && await CrashReportStore.turnOffNativeLayout(params);
     const foreground = params['foreground'] === true;
     const hasLog = await CrashReportStore.copyExternalLogs(id, params['external_log']);
     const summary: CrashReportSummary = {
@@ -221,6 +231,7 @@ export class CrashReportStore {
       title: CrashReportStore.titleOf(kind, params),
       hasLog: hasLog
     };
+    if (nativeLayoutOff) summary.nativeLayoutOff = true;
     // 堆栈单独成段按原样换行；留在 JSON 里会变成一整行 \n，没法读。
     let stack = '';
     const detailParams: Record<string, Object> = {};
@@ -265,6 +276,17 @@ export class CrashReportStore {
       return;
     }
     CrashReportStore.postNotice(id);
+  }
+
+  private static async turnOffNativeLayout(params: Record<string, Object>): Promise<boolean> {
+    if (CrashReportStore.context === null ||
+      !NativeCrashFrames.running(params, 'libreader_native.so', 'ReaderNativeLayoutParagraphs')) return false;
+    try {
+      return await NativeLayoutStore.disableAfterCrash(CrashReportStore.context);
+    } catch (error) {
+      console.warn('闪退后关闭原生排版失败:', error);
+      return false;
+    }
   }
 
   /** 事件里的进程号：闪退/卡死在顶层 pid，被系统结束在 last_exit_detail_info.pid。 */

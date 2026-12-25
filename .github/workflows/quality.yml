@@ -92,6 +92,7 @@ jobs:
       - run: node --experimental-strip-types scripts/kf8-fb2-parser-check.mjs
       - run: node --experimental-strip-types scripts/reader-native-parity-check.mjs
       - run: node --experimental-strip-types scripts/reader-native-pagination-check.mjs
+      - run: node --experimental-strip-types scripts/native-crash-guard-check.mjs
       - run: node --experimental-strip-types scripts/epub-mixed-layout-check.mjs
       - run: node --experimental-strip-types scripts/reader-text-normalizer-check.mjs
       - run: node --experimental-strip-types scripts/reader-invisible-text-check.mjs

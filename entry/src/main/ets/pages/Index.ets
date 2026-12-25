@@ -367,7 +367,9 @@ struct Index {
         (summary.kind === 'killed' ? '轻页上次在使用中被系统关闭' : '轻页上次意外退出了');
       ThemedDialog.showDialog(this.getUIContext(), {
         title: title,
-        message: '本机留下了一条崩溃记录。方便的话，可以把它分享给开发者帮助找到原因；' +
+        message: (summary.nativeLayoutOff ? '当时正在用“原生排版”，已自动关闭它，正文改回原来的排版方式；' +
+          '想再用可以到“我的 › 实验室”打开。\n' : '') +
+          '本机留下了一条崩溃记录。方便的话，可以把它分享给开发者帮助找到原因；' +
           '以后也能在“关于 › 交流与反馈 › 崩溃记录”里查看。',
         buttons: [
           { text: '知道了', color: ThemeRuntime.subTextColor(this.appDarkMode) },

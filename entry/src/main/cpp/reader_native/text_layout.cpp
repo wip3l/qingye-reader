@@ -120,7 +120,8 @@ std::string TextLayoutUnavailableReason()
     return "";
 }
 
-bool LayoutParagraphs(const std::vector<LayoutTextStyle> &styles, const std::vector<LayoutParagraph> &paragraphs,
+extern "C" bool ReaderNativeLayoutParagraphs(
+    const std::vector<LayoutTextStyle> &styles, const std::vector<LayoutParagraph> &paragraphs,
     std::vector<double> &out, std::string &error)
 {
     std::string reason = TextLayoutUnavailableReason();
