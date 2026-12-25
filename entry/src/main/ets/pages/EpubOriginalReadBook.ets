@@ -3106,7 +3106,9 @@ struct EpubOriginalReadBookPage {
   @Builder
   infoBarAccentLine(progress: boolean) {
     if (progress) {
+      // 翻页动画的目标页是换页后立刻截的图：进度条自带的平滑过渡还没走完，截到的是翻页前的进度。
       Progress({ value: this.infoProgressValue(), total: 100, type: ProgressType.Linear })
+        .style({ enableSmoothEffect: false })
         .width('100%')
         .height(2)
         .color(ThemeRuntime.accentColor(this.darkMode))
