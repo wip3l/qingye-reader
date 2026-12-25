@@ -1,3 +1,4 @@
+import { sleepMs } from '@legado/sourceengine';
 import { ReaderContinuousDataSource, ReaderScrollSegment } from './ReaderDataSources';
 
 /** 阅读页为相邻章节预装提供的环境。 */
@@ -15,6 +16,10 @@ export interface ReaderNeighborChapterHost {
   scrollWindow: () => ReaderContinuousDataSource;
   /** 读者还没读到附近时，可否提前装入这一章（关闭预加载时只用已缓存的正文）。 */
   mayPrefetch: (chapterIndex: number) => boolean;
+  /** 条漫：列表里这一话的图片还在陆续下载。没到手的图只有很矮的占位，这时接上再下一话会被一甩而过。 */
+  imagesPending: (chapterIndex: number) => boolean;
+  /** 条漫：当前这一话没取到正文，屏幕上只有一段失败提示。 */
+  currentFailed: () => boolean;
   /** 按正式加载的同一套流程取正文并切块；正文为空或没切出页时返回 null。 */
   prepare: (chapterIndex: number) => Promise<ReaderScrollSegment | null>;
   /** 翻页模式的相邻章节切好了。 */
@@ -28,8 +33,10 @@ export interface ReaderNeighborChapterHost {
  */
 export class ReaderNeighborChapterLoader {
   private static readonly RETRY_COOLDOWN_MS: number = 30000;
+  private static readonly IMAGE_POLL_MS: number = 200;
   private readonly host: ReaderNeighborChapterHost;
-  private loading: Set<number> = new Set();
+  /** 正在装入的章节 → 开始时列表的代数。列表换过之后旧的那次不会再接上，不能挡住新的。 */
+  private loading: Map<number, number> = new Map();
   private failedAt: Map<number, number> = new Map();
 
   constructor(host: ReaderNeighborChapterHost) {
@@ -42,8 +49,13 @@ export class ReaderNeighborChapterLoader {
   }
 
   private canStart(chapterIndex: number): boolean {
-    if (chapterIndex < 0 || chapterIndex >= this.host.chapterCount() || this.loading.has(chapterIndex)) return false;
+    if (chapterIndex < 0 || chapterIndex >= this.host.chapterCount() ||
+      this.loading.get(chapterIndex) === this.host.scrollWindow().generation()) return false;
     return Date.now() - (this.failedAt.get(chapterIndex) || 0) >= ReaderNeighborChapterLoader.RETRY_COOLDOWN_MS;
+  }
+
+  private finishLoading(chapterIndex: number, generation: number): void {
+    if (this.loading.get(chapterIndex) === generation) this.loading.delete(chapterIndex);
   }
 
   /**
@@ -59,7 +71,12 @@ export class ReaderNeighborChapterLoader {
     if (offset < 0) return;
     if (window.lastChapter() === current &&
       (listEnd >= offset + currentLength - 3 || (eager && this.host.mayPrefetch(current + 1)))) {
-      this.loadScrollNeighbor(current + 1);
+      if (this.host.currentFailed()) {
+        // 失败提示只有半屏高，自动接上下一话会让读者不知不觉滑过去；停在这里，刷新本章或再上拉一次才往后走。
+        window.setTrailingState(false, false);
+      } else {
+        this.loadScrollNeighbor(current + 1);
+      }
     }
     if (window.firstChapter() === current &&
       (listStart <= offset + 2 || (eager && this.host.mayPrefetch(current - 1)))) {
@@ -84,10 +101,14 @@ export class ReaderNeighborChapterLoader {
     const bookUrl = this.host.bookUrl();
     const comicMode = this.host.isComic();
     const forward = chapterIndex > window.lastChapter();
-    this.loading.add(chapterIndex);
+    this.loading.set(chapterIndex, generation);
     if (forward) window.setTrailingState(true, false);
     try {
       const segment = await this.host.prepare(chapterIndex);
+      while (forward && segment && this.host.imagesPending(chapterIndex - 1) &&
+        this.isScrollNeighborWanted(chapterIndex, generation, bookUrl, comicMode)) {
+        await sleepMs(ReaderNeighborChapterLoader.IMAGE_POLL_MS);
+      }
       if (!this.isScrollNeighborWanted(chapterIndex, generation, bookUrl, comicMode)) return;
       if (!segment) {
         this.failedAt.set(chapterIndex, Date.now());
@@ -106,7 +127,7 @@ export class ReaderNeighborChapterLoader {
         window.setTrailingState(false, true);
       }
     } finally {
-      this.loading.delete(chapterIndex);
+      this.finishLoading(chapterIndex, generation);
     }
   }
 
@@ -114,7 +135,8 @@ export class ReaderNeighborChapterLoader {
   async loadPagedNeighbor(chapterIndex: number): Promise<void> {
     if (!this.canStart(chapterIndex)) return;
     const bookUrl = this.host.bookUrl();
-    this.loading.add(chapterIndex);
+    const generation = this.host.scrollWindow().generation();
+    this.loading.set(chapterIndex, generation);
     try {
       const segment = await this.host.prepare(chapterIndex);
       if (!this.host.visible() || !this.host.isPagedComic() || !this.host.isCurrentBook(bookUrl) ||
@@ -130,7 +152,7 @@ export class ReaderNeighborChapterLoader {
       console.warn(`[ReaderComicPaged] 相邻章节预切失败 chapter=${chapterIndex}:`, error);
       this.failedAt.set(chapterIndex, Date.now());
     } finally {
-      this.loading.delete(chapterIndex);
+      this.finishLoading(chapterIndex, generation);
     }
   }
 }

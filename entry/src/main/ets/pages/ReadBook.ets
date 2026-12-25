@@ -266,6 +266,7 @@ import { ComicColorDownloadPrompt } from '../utils/ComicColorDownloadPrompt';
 import { AiAccessPolicy } from '../account/AiAccessPolicy';
 import { ReaderComicStyle } from '../core/reader/ReaderComicStyle';
 import { ReaderNeighborChapterLoader } from '../core/reader/ReaderNeighborChapterLoader';
+import { ReaderComicImageWait } from '../core/reader/ReaderComicImageWait';
 import {
   READER_COMIC_TEXT_MODE,
   ReaderComicDisplaySettingsPanel,
@@ -1018,6 +1019,11 @@ struct ReadBookPage {
   private readerComicRetryRegistry: ReaderComicRetryRegistry = new ReaderComicRetryRegistry();
   /** 滚动越过章节边界、正在把列表里已有的这一章提升为当前章；-1 表示没有。 */
   private readerContinuousCommitChapter: number = -1;
+  /** 提升途中列表被整体换掉（正文重取后分块变了），原来停的位置已不作数，要重新对齐。 */
+  private readerContinuousCommitRebuilt: boolean = false;
+  /** 没取到正文、正显示失败提示的章节；-1 表示没有。 */
+  private readerFailedChapterIndex: number = -1;
+  private readonly readerComicImageWait: ReaderComicImageWait = new ReaderComicImageWait();
   /** 最近一次列表可见区（列表序号，含相邻章节与分隔项）。 */
   private readerContinuousLastListStart: number = 0;
   private readerContinuousLastListEnd: number = 0;
@@ -2012,6 +2018,10 @@ struct ReadBookPage {
     this.refreshReaderContinuousPageMetrics();
     this.warmReaderContinuousLayouts();
     if (this.readerComicScrollRestoring || this.readerContinuousRestoreAnchor) this.scheduleReaderComicScrollRestore();
+    else if (this.isReaderComicModeActive()) {
+      // 等本话图片时切走，接下一话那步就停了；读者停在本话末尾时回来不滚动，没有别的时机再接。
+      this.ensureReaderContinuousNeighbors(this.readerContinuousLastListStart, this.readerContinuousLastListEnd, true);
+    }
     this.startReaderHoldingHandTracking();
     this.readerKeyboard.reset();
     this.restoreReaderKeyboardFocus();
@@ -3100,6 +3110,7 @@ struct ReadBookPage {
       this.currentChapterIndex = chapterIndex;
       if (chapterChanged) this.readerContinuousReachedEnd = false;
       this.closeReaderCommentPanel();
+      this.readerFailedChapterIndex = usableContent ? -1 : chapterIndex;
       if (usableContent) {
         this.content = loadedContent;
         this.chapters = [...engine.chapters];
@@ -3183,6 +3194,7 @@ struct ReadBookPage {
         this.contentPageEnds = [];
         this.readerPagedBoundaryPlaceholder = false;
         this.pagedContentText = '';
+        this.readerFailedChapterIndex = -1;
         this.content = processedBody;
         this.detectReaderComicMode(processedBody);
         this.chapters = [...engine.chapters];
@@ -3202,6 +3214,7 @@ struct ReadBookPage {
         const loadedContent = this.verificationUrl ? `${chapter ? chapter.title : '当前章节'}\n\n该书源需要先完成网页验证。请点击右上角“更多操作”，选择“登录”，完成后返回，再从该菜单选择“重试”。` :
           (chapter ? `${chapter.title}\n\n章节正文刷新失败。${this.sourceDefectHint(this.readerEngine().source)}请再次点击右上角“刷新本章”或“换源”。` :
             '章节正文刷新失败。请点击右上角“更多操作”，选择“重试”。');
+        this.readerFailedChapterIndex = chapterIndex;
         this.content = loadedContent;
         this.paginateContent(loadedContent);
         HdsFeedback.showToast('刷新本章失败');
@@ -12016,6 +12029,12 @@ struct ReadBookPage {
 
   switchComicBoundaryChapter(direction: number): void {
     if (direction === 0 || this.readerComicChapterSwitching) return;
+    // 图片还没到手时占位很矮，列表到底不等于这一话看完了；切走就把它整个跳过去了。
+    if (direction > 0 && this.isReaderComicChapterImagesPending(this.readerComicPageDataSource.lastChapter())) {
+      this.resetReaderComicBoundaryFeedback(true);
+      HdsFeedback.showToast('本话图片还在加载，请稍候');
+      return;
+    }
     this.runReaderComicChapterTransition(direction).catch((error: Error) => {
       console.error('滚动切换漫画章节失败:', error);
     });
@@ -12111,6 +12130,9 @@ struct ReadBookPage {
       this.readerContinuousPublishedLayoutGeneration !== this.readerContinuousLayoutGeneration;
     this.readerContinuousPublishedLayoutGeneration = this.readerContinuousLayoutGeneration;
     const reloaded = this.readerComicPageDataSource.setCurrent(segment, nextChapter, relayout);
+    if (reloaded && this.readerContinuousCommitChapter === this.currentChapterIndex) {
+      this.readerContinuousCommitRebuilt = true;
+    }
     this.reanchorContinuousReaderScrollAfterReload(reloaded);
   }
 
@@ -12123,6 +12145,13 @@ struct ReadBookPage {
   ensureReaderContinuousNeighbors(listStart: number, listEnd: number, eager: boolean = false): void {
     if (this.readerContinuousCommitChapter >= 0) return;
     this.neighborLoader().ensureScrollNeighbors(listStart, listEnd, this.contentPages.length, eager);
+  }
+
+  /** 条漫列表里这一话是否还有图片在陆续下载（见 ReaderComicImageWait）。 */
+  isReaderComicChapterImagesPending(chapterIndex: number): boolean {
+    if (!this.isReaderComicModeActive() || this.isReaderComicPagedMode()) return false;
+    const segment = this.readerComicPageDataSource.segment(chapterIndex);
+    return !!segment && this.readerComicImageWait.pending(segment.pages, Date.now());
   }
 
   neighborLoader(): ReaderNeighborChapterLoader {
@@ -12139,6 +12168,9 @@ struct ReadBookPage {
         scrollWindow: (): ReaderContinuousDataSource => this.readerComicPageDataSource,
         mayPrefetch: (chapterIndex: number): boolean => chapterIndex >= 0 && chapterIndex < this.chapters.length &&
           (this.readerPreloadEnabled || this.readerEngine().hasCachedContent(chapterIndex)),
+        imagesPending: (chapterIndex: number): boolean => this.isReaderComicChapterImagesPending(chapterIndex),
+        currentFailed: (): boolean => this.isReaderComicModeActive() &&
+          this.readerFailedChapterIndex === this.currentChapterIndex,
         prepare:(chapterIndex: number): Promise<ReaderScrollSegment | null> =>
           this.prepareReaderNeighborSegment(chapterIndex),
         publishPagedNeighbor: (chapterIndex: number, pages: string[]): void => {
@@ -12286,6 +12318,7 @@ struct ReadBookPage {
       this.stopTtsReading();
     }
     this.readerContinuousCommitChapter = chapterIndex;
+    this.readerContinuousCommitRebuilt = false;
     this.pendingRestorePageIndex = Math.max(0, pageIndex);
     let switched = false;
     try {
@@ -12407,8 +12440,10 @@ struct ReadBookPage {
       this.ensureReaderComicPagedNeighbors();
       return;
     }
-    if (this.readerContinuousCommitChapter >= 0 && this.readerContinuousCommitChapter === this.currentChapterIndex) {
+    if (this.readerContinuousCommitChapter >= 0 && this.readerContinuousCommitChapter === this.currentChapterIndex &&
+      !this.readerContinuousCommitRebuilt) {
       // 滚动越过章节边界提升当前章：列表本来就停在读者看的位置，不能再按页首对齐。
+      // 列表在提升途中被换成只含这一章时例外：它还停在旧序号上，会落到这一章末尾，得回到读者正看的那一页。
       this.readerComicScrollRestoreSerial++;
       this.readerComicScrollRestoring = false;
       this.readerContinuousRestoreAnchor = null;
@@ -16258,6 +16293,7 @@ struct ReadBookPage {
       this.closeReaderCommentPanel();
       this.clearQueuedReaderPageTurns();
       this.content = content;
+      this.readerFailedChapterIndex = -1;
       this.currentChapterIndex = targetChapter;
       this.currentPageIndex = page;
       this.pendingRestorePageIndex = -1;

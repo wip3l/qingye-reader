@@ -72,6 +72,18 @@ function harness() {
   };
 }
 
+// The next chapter is attached to the comic list before its images arrive. Preloading further chapters must not evict it:
+// a refetched copy carries local paths, no longer matches the list, and forces a rebuild when the reader scrolls in.
+for (const count of [1, 7, 10]) {
+  const h = harness();
+  await h.engine.loadContent(0);
+  const attached = await h.engine.peekContent(1);
+  h.engine.preloadAround(0, count, 0);
+  h.flushTimers();
+  await until(() => h.disk.size >= count + 1);
+  assert.equal(await h.engine.loadContent(1), attached, `preload ${count} evicted the attached chapter`);
+}
+
 // Chapter count controls all images, including more images than the old 3/5/10-page option.
 for (const count of [1, 3, 10]) {
   const h = harness();

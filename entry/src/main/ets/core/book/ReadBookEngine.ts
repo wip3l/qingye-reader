@@ -62,7 +62,7 @@ export class ReadBookEngine {
   private chapterLoading: Map<number, Promise<string>> = new Map();
   /** 正在加载的章节由谁取消；发起方取消后，后来的调用方不能共用这个会返回空串的任务。 */
   private chapterLoadingCancel: Map<number, (() => boolean) | null> = new Map();
-  private readonly chapterCacheLimit: number = 7;
+  private static readonly MIN_CHAPTER_CACHE: number = 7;
   private preloadGeneration: number = 0;
   private preloadForwardCount: number = 0;
   private preloadBackwardCount: number = 0;
@@ -1342,7 +1342,10 @@ export class ReadBookEngine {
     if (!content) return;
     this.chapterCache.delete(idx);
     this.chapterCache.set(idx, content);
-    while (this.chapterCache.size > this.chapterCacheLimit) {
+    // 预加载可以设到 10 章：上限不跟着放宽的话，后面几章会把马上要读的下一章先挤出去。漫画的下一章这时已接在
+    // 滚动列表里，重取到的正文换成了本地图片路径，与列表里的对不上，滑进去就得整体重建列表、闪一下黑。
+    const limit = Math.max(ReadBookEngine.MIN_CHAPTER_CACHE, this.preloadForwardCount + this.preloadBackwardCount + 3);
+    while (this.chapterCache.size > limit) {
       let evicted = false;
       const keys = this.chapterCache.keys();
       let next = keys.next();
