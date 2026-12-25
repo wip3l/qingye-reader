@@ -241,4 +241,27 @@ motion.startDrag(); motion.updateDrag({ offsetX: -90 }); motion.finishDrag({ off
 assert.equal(motion.positionValue, 0, 'a single book consumes horizontal gestures without moving');
 assert.equal(motion.dragging, false);
 assert.equal(completions.length, 0, 'a single book does not start a settle animation');
-console.log('PASS: defaults/migration, 1–5 persistence and backup, candidate selection, root dedup/cache, scope boundaries, manual carousel geometry');
+
+// “大”置顶卡片进度条上那行：按类型写读到、听到、看到；没开始或没记下章节时照原样显示状态。
+const cardCtx = vm.createContext({
+  Book: { hasStartedReading: book => book.started },
+  BookTypeSupport: { isAudio: book => book.kind === 'audio', isVideo: book => book.kind === 'video' },
+  LocalBookService: { isPdfBook: book => book.kind === 'pdf' }
+});
+vm.runInContext(compile(`class CardText {
+${['shelfLatestCardChapterText', 'getReadChapterText', 'getLastReadChapterText'].map(name => method(shelfSource, name)).join('\n')}
+  shelfChapterTitle(_book: Book, title: string): string { return (title || '').trim(); }
+  isShelfComicBook(book: Book): boolean { return book.kind === 'comic'; }
+}
+globalThis.card = new CardText();`), cardCtx);
+const cardText = (kind, durChapterTitle, durChapterIndex = 70, started = true) => cardCtx.card.shelfLatestCardChapterText(
+  { kind, durChapterTitle, durChapterIndex, started, hasStartedReading: () => started });
+assert.equal(cardText('text', '第71章'), '读到 第71章');
+assert.equal(cardText('audio', '第71集'), '听到 第71集');
+assert.equal(cardText('video', '第71集'), '看到 第71集');
+assert.equal(cardText('comic', '第71话'), '看到 第71话');
+assert.equal(cardText('text', ''), '读到 第71章');
+assert.equal(cardText('pdf', ''), '读到 第 71 页');
+assert.equal(cardText('text', '第1章', 0, false), '尚未阅读');
+assert.equal(cardText('text', '', -1), '尚未记录章节');
+console.log('PASS: defaults/migration, 1–5 persistence and backup, candidate selection, root dedup/cache, scope boundaries, manual carousel geometry, large card chapter text');

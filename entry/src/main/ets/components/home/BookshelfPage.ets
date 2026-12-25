@@ -12627,15 +12627,11 @@ export struct BookshelfPage {
   }
 
   // “大”样式的中央卡片；外层轮播统一处理横滑、点击和长按。
+  // 卡片高度跟着封面定死，书名两行、作者、章节和进度条刚好放满（行高大的主题字体也放得下），再加一行会挤掉进度条。
   @Builder
   shelfTileLatestCard(book: Book, pageKey: string) {
     Row({ space: AppSpacing.LG }) {
       Column() {
-        Text(this.shelfContinueActionText(book))
-          .fontSize(AppFontSize.CAPTION)
-          .fontColor(this.accentColor())
-          .maxLines(1)
-
         Text(this.shelfTileBookDisplayName(book))
           .width('100%')
           .fontSize(AppFontSize.TITLE)
@@ -12644,18 +12640,27 @@ export struct BookshelfPage {
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .wordBreak(WordBreak.BREAK_WORD)
-          .margin({ top: AppSpacing.SM })
 
-        Text(this.getReadChapterText(book) || this.getLastReadChapterText(book))
-          .width('100%')
-          .fontSize(AppFontSize.BODY)
-          .fontColor(this.subTextColor())
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .margin({ top: AppSpacing.SM })
+        if ((book.author || '').trim()) {
+          Text((book.author || '').trim())
+            .width('100%')
+            .fontSize(AppFontSize.CAPTION)
+            .fontColor(this.subTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .margin({ top: AppSpacing.XS })
+        }
 
         Blank()
           .layoutWeight(1)
+
+        Text(this.shelfLatestCardChapterText(book))
+          .width('100%')
+          .fontSize(AppFontSize.CAPTION)
+          .fontColor(this.subTextColor())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .margin({ bottom: AppSpacing.SM })
 
         Progress({ value: this.getReadProgressValue(book), total: 100, type: ProgressType.Linear })
           .width('100%')
@@ -20995,7 +21000,16 @@ export struct BookshelfPage {
     return 'contentPreview';
   }
 
-  /** 继续卡片上的动作文案按书的类型区分：有声书是听、视频是观看、漫画是翻看、其余是读。 */
+  /** “大”置顶卡片进度条上的那行：读到 / 听到 / 看到哪一章；还没开始、或没记下章节时照原样显示状态，不加前缀。 */
+  shelfLatestCardChapterText(book: Book): string {
+    const title = this.getReadChapterText(book);
+    if (!title && (!Book.hasStartedReading(book) || book.durChapterIndex < 0)) return this.getLastReadChapterText(book);
+    const action = BookTypeSupport.isAudio(book) ? '听到' :
+      BookTypeSupport.isVideo(book) || this.isShelfComicBook(book) ? '看到' : '读到';
+    return `${action} ${title || this.getLastReadChapterText(book)}`;
+  }
+
+  /** 陪伴布局继续卡片上的动作文案按书的类型区分：有声书是听、视频是观看、漫画是翻看、其余是读。 */
   shelfContinueActionText(book: Book): string {
     if (BookTypeSupport.isAudio(book)) return '继续收听';
     if (BookTypeSupport.isVideo(book)) return '继续观看';
