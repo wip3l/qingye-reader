@@ -33,7 +33,9 @@ export class ReaderLiftTurnController extends NodeController {
 
   makeNode(uiContext: UIContext): FrameNode | null {
     const root = new FrameNode(uiContext);
-    root.commonAttribute.width('100%').height('100%');
+    // 外面 NodeContainer 的 HitTestMode.None 管不到这个子节点：它常驻全屏，自己也要放行，否则压在下面的网页和 PDF
+    // 收不到点按和拖动。
+    root.commonAttribute.width('100%').height('100%').hitTestBehavior(HitTestMode.None);
     const sheet = new ReaderLiftTurnRenderNode();
     sheet.painter = this.painter;
     sheet.density = uiContext.vp2px(1);

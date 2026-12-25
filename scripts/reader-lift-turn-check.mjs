@@ -191,4 +191,9 @@ for (const vertical of [false, true]) for (const mirrored of [false, true]) for 
   soft.release();
   assert.ok(soft.levels.every(level => level.bitmap.released === 1));
 }
+{
+  // 画布常驻全屏，压在网页和 PDF 上面：建出来的根节点自己也要放行触摸，外面 NodeContainer 的设置管不到它。
+  const node = readEtsModule('core/reader/ReaderLiftTurnNode.ets');
+  assert.match(node, /root\.commonAttribute[^;]*\.hitTestBehavior\(HitTestMode\.None\)/);
+}
 console.log('PASS: 升起翻页的姿态、跟手、分级模糊、投影铺满与每帧开销');
