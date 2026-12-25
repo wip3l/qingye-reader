@@ -3,9 +3,9 @@ import preferences from '@ohos.data.preferences';
 import { NativeRegex } from '@legado/sourceengine';
 
 /**
- * 实验室 › 快速正则：书源正文替换规则与阅读净化的正则改由原生执行（见内核的 NativeRegex），默认关。
- * 只存本机，不参与备份和云同步。规则在 TaskPool 里执行，看不到这里的开关，由 ReaderContentPreprocessor
- * 在主线程读 NativeRegex.mode() 后传进任务。
+ * 实验室 › 快速正则：书源正文替换规则与阅读净化的正则改由原生执行（见内核的 NativeRegex），默认开；
+ * 用户自己关掉过的保持关闭。只存本机，不参与备份和云同步。规则在 TaskPool 里执行，看不到这里的开关，
+ * 由 ReaderContentPreprocessor 在主线程读 NativeRegex.mode() 后传进任务。
  */
 export class FastRegexStore {
   static readonly KEY: string = 'labFastRegex';
@@ -13,7 +13,7 @@ export class FastRegexStore {
 
   static async load(context: Context): Promise<void> {
     const store = await preferences.getPreferences(context, FastRegexStore.STORE);
-    FastRegexStore.apply((await store.get(FastRegexStore.KEY, false)) === true);
+    FastRegexStore.apply((await store.get(FastRegexStore.KEY, true)) !== false);
   }
 
   static async save(context: Context, value: boolean): Promise<void> {
