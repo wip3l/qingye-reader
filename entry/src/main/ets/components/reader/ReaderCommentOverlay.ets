@@ -47,6 +47,8 @@ export class ReaderCommentCardItem {
   expanded: boolean = false;
   repliesShown: boolean = false;
   repliesLoading: boolean = false;
+  /** 已经去网页里点开过一次：再展开只在应用里显示，要更多由回复末尾那一行去取。 */
+  repliesAsked: boolean = false;
 
   constructor(card: ReaderCommentCard, key: string) {
     this.card = card;
@@ -170,6 +172,7 @@ struct ReaderCommentCardView {
   @Prop textWidth: number = 0;
   /** 不带参数：把 this.item 当参数传出去，编译时会换成没有被观察的原对象，外面改它这里不会重画。 */
   onExpand: () => void = (): void => {};
+  onRest: () => void = (): void => {};
   onImage: (spec: ReaderImageViewerSpec) => void = (): void => {};
 
   /** 窄屏上一排放不下三张时缩小一点。 */
@@ -363,6 +366,17 @@ struct ReaderCommentCardView {
               .width('100%')
               .fontSize(AppFontSize.CAPTION)
               .fontColor(ThemeRuntime.subTextColor(this.dark))
+          } else if (ReaderCommentCards.restLabel(this.item.card)) {
+            Text(ReaderCommentCards.restLabel(this.item.card))
+              .width('100%')
+              .height(28)
+              .fontSize(AppFontSize.CAPTION)
+              .fontColor(ThemeRuntime.accentColor(this.dark))
+              .responseRegion({ x: 0, y: -AppSpacing.MD, width: '100%', height: 28 + AppSpacing.MD + AppSpacing.LG })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .onClick(() => {
+                this.onRest();
+              })
           }
         }
         .width('100%')
@@ -438,6 +452,8 @@ export struct ReaderCommentOverlay {
   onMore: () => void = (): void => {};
   /** 让网页展开这条评论的回复，返回读到了没有。 */
   onExpand: (id: number) => Promise<boolean> = async (): Promise<boolean> => false;
+  /** 已有几条回复，再取一些；返回有没有多出来。 */
+  onMoreReplies: (id: number) => Promise<boolean> = async (): Promise<boolean> => false;
   onOpenPage: () => void = (): void => {};
   /** 点开配图：地址和它在窗口里的位置，由阅读页打开查看器。 */
   onImage: (spec: ReaderImageViewerSpec) => void = (): void => {};
@@ -537,19 +553,35 @@ export struct ReaderCommentOverlay {
       item.repliesShown = false;
       return;
     }
-    if (!item.card.canExpand) {
-      if (item.card.replies.length > 0) item.repliesShown = true;
+    const loaded = item.card.replies.length > 0;
+    if (!item.card.canExpand || (loaded && item.repliesAsked)) {
+      if (loaded) item.repliesShown = true;
       else HdsFeedback.showToast('回复要在原网页里看');
       return;
     }
     item.repliesShown = true;
     if (item.repliesLoading) return;
+    item.repliesAsked = true;
     item.repliesLoading = true;
     this.onExpand(item.card.id).then((loaded: boolean): void => {
       item.repliesLoading = false;
       if (loaded || item.card.replies.length > 0) return;
       item.repliesShown = false;
       HdsFeedback.showToast('没有读到回复，可以打开原网页看');
+    });
+  }
+
+  /** 点了回复末尾那一行：再取一些，显示满了的去原网页看。 */
+  private loadRest(item: ReaderCommentCardItem): void {
+    if (item.repliesLoading) return;
+    if (ReaderCommentCards.repliesFull(item.card)) {
+      this.onOpenPage();
+      return;
+    }
+    item.repliesLoading = true;
+    this.onMoreReplies(item.card.id).then((loaded: boolean): void => {
+      item.repliesLoading = false;
+      if (!loaded) HdsFeedback.showToast('没有读到更多回复，可以打开原网页看');
     });
   }
 
@@ -796,6 +828,7 @@ export struct ReaderCommentOverlay {
                     dark: this.dark,
                     textWidth: this.contentWidth - SIDE * 2 - AppSpacing.XL * 2,
                     onExpand: (): void => this.toggleReplies(item),
+                    onRest: (): void => this.loadRest(item),
                     onImage: (spec: ReaderImageViewerSpec): void => this.onImage(spec)
                   })
                 }

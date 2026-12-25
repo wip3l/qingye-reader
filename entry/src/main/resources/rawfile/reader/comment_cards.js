@@ -19,6 +19,9 @@
   var TIME = /^(?:发[表布]于\s*)?(?:\d{4}\s*[-\/.年]\s*\d{1,2}(?:\s*[-\/.月]\s*\d{1,2}日?)?|\d{1,2}\s*[-\/月]\s*\d{1,2}日?|\d{1,2}:\d{2}|刚刚|昨天|前天|今天|\d+\s*(?:秒|分钟|小时|天|周|星期|个?月|年)前)(?:[\sT]*\d{1,2}:\d{2}(?::\d{2})?)?/;
   var COUNT = /^\d+(?:[.,]\d+)?\s*[万wWkK千]?\+?$/;
   var REPLY_COUNT = /(?:展开|查看|共|全部)?\s*(\d+(?:\.\d+)?[万wWkK千]?)\s*条?\s*回复/;
+  /* 已经给了几条回复，还有剩下的："查看18条回复""展开更多"。 */
+  var REST_REPLIES = /^(?:点击)?(?:展开|查看|加载|显示|还有|剩余)[^收]*(?:回复|更多)|^更多回复/;
+  var REPLY_ROW = /repl(?:y|ies)[-_]?(?:item|row|card|cell)|(?:sub|child)[\w-]*(?:item|row|card)/i;
   var REPLY_BOX = /repl(?:y|ies)[\w-]*(?:list|box|section|wrap|container|items|area)|(?:sub|child)[\w-]*(?:list|comments?)|^replies$/i;
   var AVATAR = /avatar|head-?(?:img|pic|image|url)|face|portrait|touxiang/i;
   var EMPTY = /(?:还没有|暂无|没有|还没|快来).{0,8}(?:评论|段评|章评|书评|本章说|想法)/;
@@ -29,6 +32,8 @@
 
   var idOf = typeof WeakMap === 'function' ? new WeakMap() : null;
   var byId = {};
+  /* 每条评论第一次读到的回复总数：展开以后按钮上写的是剩下几条，不能当成总数。 */
+  var totals = {};
   var nextId = 1;
 
   function cls(el) {
@@ -455,12 +460,13 @@
     };
   }
 
+  /* 一条评论下已经画出来的回复；最多取 MAX_REPLIES 条，hidden 是没取的条数。 */
   function repliesOf(el) {
     var box = find(el, replyBox);
-    if (!box) return [];
+    if (!box) return { list: [], hidden: 0 };
     var rows = [];
     walk(box, function (node) {
-      if (!anyClass(node, /repl(?:y|ies)[-_]?(?:item|row|card|cell)|(?:sub|child)[\w-]*(?:item|row|card)/i)) return false;
+      if (!anyClass(node, REPLY_ROW)) return false;
       rows.push(node);
       return true;
     });
@@ -471,12 +477,13 @@
       }
     }
     var out = [];
-    for (var r = 0; r < rows.length && out.length < MAX_REPLIES; r++) {
+    var r = 0;
+    for (; r < rows.length && out.length < MAX_REPLIES; r++) {
       var reply = record(rows[r], null);
       if (!reply.text && reply.images.length === 0) continue;
       out.push({ name: reply.name, text: reply.text, images: reply.images, time: reply.time, likes: reply.likes });
     }
-    return out;
+    return { list: out, hidden: rows.length - r };
   }
 
   function identify(el) {
@@ -508,13 +515,28 @@
     });
   }
 
-  /* 还能不能点开更多回复。按钮上没写“展开”的，已有回复时再点会收起，不算。 */
-  function expandable(el, loaded, total) {
-    if (!total || total === '0') return false;
-    var toggle = replyToggle(el);
-    if (!toggle) return false;
-    if (loaded === 0) return true;
-    return /展开|查看|更多/.test(plain(toggle.textContent)) && !(parseInt(total, 10) <= loaded && /^\d+$/.test(total));
+  /* 已有几条回复时，再给几条的按钮。最上面那个展开后多半变成“收起”，这个另放在回复末尾。 */
+  function restToggle(el) {
+    return find(el, function (node) {
+      var text = plain(node.textContent);
+      return text.length <= 24 && REST_REPLIES.test(text) && shown(node) &&
+        (/^(?:button|a)$/i.test(node.tagName || '') || iconsOnly(node));
+    }, function (node) { return anyClass(node, REPLY_ROW); });
+  }
+
+  /* 该点哪个按钮。没写“展开”“查看”的，已有回复时再点会收起，不算。 */
+  function nextToggle(el, loaded, total) {
+    if (loaded === 0) return total && total !== '0' ? replyToggle(el) : null;
+    return /^\d+$/.test(total) && parseInt(total, 10) <= loaded ? null : restToggle(el);
+  }
+
+  /* 还剩几条没显示，不知道时是 0。按钮上写的可能是剩下的，也可能是总数。 */
+  function restOf(toggle, loaded, total) {
+    if (!toggle || loaded === 0) return 0;
+    var all = /^\d+$/.test(total) ? parseInt(total, 10) : 0;
+    var match = /\d+/.exec(plain(toggle.textContent));
+    var number = match ? parseInt(match[0], 10) : 0;
+    return number > 0 && number !== all ? number : Math.max(0, all - loaded);
   }
 
   /* ---------------------------------------------------------------- 整页 */
@@ -544,9 +566,15 @@
       var item = record(list[i], replyBox);
       if (!item.text && item.images.length === 0) continue;
       item.id = identify(list[i]);
-      item.replies = repliesOf(list[i]);
+      if (!totals[item.id] && item.replyCount !== '0') totals[item.id] = item.replyCount;
+      item.replyCount = totals[item.id] || item.replyCount;
+      var replies = repliesOf(list[i]);
+      var loaded = replies.list.length + replies.hidden;
+      var toggle = nextToggle(list[i], loaded, item.replyCount);
+      item.replies = replies.list;
       item.emoji = faces;
-      item.canExpand = expandable(list[i], item.replies.length, item.replyCount);
+      item.canExpand = !!toggle;
+      item.restReplies = replies.hidden + restOf(toggle, loaded, item.replyCount);
       result.items.push(item);
     }
     if (early && result.items.length === 0) return JSON.stringify(result);
@@ -617,7 +645,8 @@
   function expand(id) {
     var el = byId[id];
     if (!el) return 0;
-    var toggle = replyToggle(el);
+    var replies = repliesOf(el);
+    var toggle = replies.list.length > 0 ? restToggle(el) : replyToggle(el);
     if (!toggle) return 0;
     toggle.click();
     return 1;

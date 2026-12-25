@@ -29,6 +29,9 @@ export class ReaderCommentCardsReader {
   private static readonly SETTLE: number[] = [300, 600, 1200];
   /** 一直有新的也只跟这么久，之后由列表滑到底再取。 */
   private static readonly FOLLOW_WAIT: number = 30000;
+  /** 网页点一次只多给几条回复，连着点到多出这么多条，或者超过这么久。 */
+  private static readonly REPLY_BATCH: number = 10;
+  private static readonly REPLY_WAIT: number = 8000;
 
   phase: string = ReaderCommentCardsReader.LOADING;
   total: string = '';
@@ -194,25 +197,62 @@ export class ReaderCommentCardsReader {
   /** 让网页展开一条评论的回复，返回读到了没有。 */
   async expand(id: number): Promise<boolean> {
     const serial = this.serial;
-    const loaded = (cards: ReaderCommentCard[]): number => {
-      const card = cards.find((item: ReaderCommentCard): boolean => item.id === id);
-      return card ? card.replies.length : 0;
-    };
-    const before = loaded(this.cards);
-    const grown = await this.act(serial, ReaderCommentCards.expand(id), 5000,
-      (result: ReaderCommentCardsResult): boolean => loaded(result.cards) > before);
+    if (await this.growReplies(serial, id)) return true;
     if (serial !== this.serial) return false;
-    if (!grown) {
-      // 已有几条回复、又点不出更多的，下次只在应用里收起展开，不再去点网页。
-      const card = this.cards.find((item: ReaderCommentCard): boolean => item.id === id);
-      if (card && card.replies.length > 0) card.canExpand = false;
-      return false;
+    // 已有几条回复、又点不出更多的，下次只在应用里收起展开，不再去点网页。
+    const card = this.cardOf(this.cards, id);
+    if (card && card.replies.length > 0) card.canExpand = false;
+    return false;
+  }
+
+  /** 已有几条回复时再往下取，每到一批先显示。返回有没有多出来；没有时按钮留着，可以再点。 */
+  async moreReplies(id: number): Promise<boolean> {
+    const serial = this.serial;
+    const startedAt = Date.now();
+    const first = this.cardOf(this.cards, id)?.replies.length ?? 0;
+    const target = Math.min(first + ReaderCommentCardsReader.REPLY_BATCH, ReaderCommentCards.MAX_REPLIES);
+    let grown = false;
+    while (serial === this.serial && Date.now() - startedAt < ReaderCommentCardsReader.REPLY_WAIT) {
+      const card = this.cardOf(this.cards, id);
+      if (!card || !card.canExpand || card.replies.length >= target) break;
+      if (!await this.growReplies(serial, id)) break;
+      grown = true;
     }
-    if (grown.cards.length >= this.cards.length) {
-      this.apply(grown, this.more === ReaderCommentCardsReader.MORE_FOLLOWING);
-      this.changed();
+    return grown;
+  }
+
+  private cardOf(cards: ReaderCommentCard[], id: number): ReaderCommentCard | undefined {
+    return cards.find((item: ReaderCommentCard): boolean => item.id === id);
+  }
+
+  /** 在网页里点一次，等这条评论的回复变多。回复先画出来、按钮后换字的页面，再看几次等它换好。 */
+  private async growReplies(serial: number, id: number): Promise<boolean> {
+    const before = this.cardOf(this.cards, id)?.replies.length ?? 0;
+    const grown = await this.act(serial, ReaderCommentCards.expand(id), 5000,
+      (result: ReaderCommentCardsResult): boolean => (this.cardOf(result.cards, id)?.replies.length ?? 0) > before);
+    if (serial !== this.serial || !grown) return false;
+    this.applyReplies(grown);
+    let last = JSON.stringify(this.cardOf(grown.cards, id));
+    for (let index = 0; index < 5; index++) {
+      await this.wait(ReaderCommentCardsReader.INTERVAL);
+      if (serial !== this.serial) return true;
+      const result = await this.read();
+      if (serial !== this.serial) return true;
+      const card = result ? this.cardOf(result.cards, id) : undefined;
+      if (!result || !card) continue;
+      const now = JSON.stringify(card);
+      if (now !== last) this.applyReplies(result);
+      const total = Number(card.replyCount);
+      if (now === last && (card.canExpand || !(total > card.replies.length))) break;
+      last = now;
     }
     return true;
+  }
+
+  private applyReplies(result: ReaderCommentCardsResult): void {
+    if (result.cards.length < this.cards.length) return;
+    this.apply(result, this.more === ReaderCommentCardsReader.MORE_FOLLOWING);
+    this.changed();
   }
 
   private async act(serial: number, code: string, timeout: number,

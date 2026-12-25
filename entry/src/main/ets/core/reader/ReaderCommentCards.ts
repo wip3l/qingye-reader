@@ -29,6 +29,8 @@ export class ReaderCommentCard {
   emoji: Record<string, string> = {};
   /** 网页里还能点开更多回复。 */
   canExpand: boolean = false;
+  /** 已有几条回复时，还有几条没显示；不知道时是 0。 */
+  restReplies: number = 0;
 }
 
 export class ReaderCommentCardsResult {
@@ -56,7 +58,8 @@ export class ReaderCommentQuote {
 export class ReaderCommentCards {
   static readonly SCRIPT_FILE: string = 'reader/comment_cards.js';
   static readonly MAX_CARDS: number = 300;
-  private static readonly MAX_REPLIES: number = 30;
+  /** 一条评论下最多显示几条回复，再多的去原网页看。 */
+  static readonly MAX_REPLIES: number = 30;
   private static readonly MAX_TEXT: number = 1200;
   private static readonly MAX_EMOJI: number = 40;
   private static readonly MAX_IMAGES: number = 3;
@@ -69,6 +72,20 @@ export class ReaderCommentCards {
 
   static expand(id: number): string {
     return `window.__legadoCommentCards?window.__legadoCommentCards.expand(${Math.max(0, Math.floor(id))}):0`;
+  }
+
+  /** 回复末尾那一行的文字，没有更多时为空。显示满了就不再往下取，剩下的去原网页看。 */
+  static restLabel(card: ReaderCommentCard): string {
+    if (card.replies.length === 0 || (!card.canExpand && card.restReplies === 0)) return '';
+    if (ReaderCommentCards.repliesFull(card)) {
+      return card.restReplies > 0 ? `其余 ${card.restReplies} 条回复在原网页里看` : '更多回复在原网页里看';
+    }
+    if (!card.canExpand) return '';
+    return card.restReplies > 0 ? `查看剩余 ${card.restReplies} 条回复` : '查看更多回复';
+  }
+
+  static repliesFull(card: ReaderCommentCard): boolean {
+    return card.replies.length >= ReaderCommentCards.MAX_REPLIES;
   }
 
   /** 原文卡上的“N 条评论”：先用网页写明的总数，没有时用入口上的条数，都没有为空。 */
@@ -182,6 +199,8 @@ export class ReaderCommentCards {
     card.replies = ReaderCommentCards.replies(ReaderCommentCards.list(item['replies']), true);
     card.emoji = ReaderCommentCards.emoji(item['emoji']);
     card.canExpand = item['canExpand'] === true;
+    const rest = Math.floor(Number(item['restReplies']));
+    card.restReplies = card.replies.length > 0 && rest > 0 && rest < 10000000 ? rest : 0;
     return card;
   }
 

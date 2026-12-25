@@ -70,7 +70,7 @@ function page(html, readyState = 'complete') {
   assert.equal(result.more, true, 'a visible load-more button means there is another batch');
   assert.deepEqual(plain(result.cards[0]), { id: 1, name: '读者1', avatar: 'https://a.example/1.png', badges: ['作者'],
     text: '第1条', images: ['https://p.example/1.jpg'], time: '3天前', place: '', likes: '3', replyCount: '2',
-    replies: [], emoji: {}, canExpand: true });
+    replies: [], emoji: {}, canExpand: true, restReplies: 0 });
   const list = web.body.children[1];
   const button = list.children[0].children[2].children[1];
   button.onclick = () => list.children[0].html('<div class="para-reply-list"><div class="para-reply-header">回复 · 1</div>' +
@@ -158,6 +158,46 @@ function page(html, readyState = 'complete') {
     ['', ['https://p.example/a.jpg', 'https://p.example/b.jpg']], ['第3条[舔屏]', []]
   ], 'pictures beside the text are found, reply pictures stay with the reply');
   assert.deepEqual(plain(pictures[2].replies), [{ name: '乙', text: '', images: ['https://p.example/r.jpg'], time: '昨天', likes: '' }]);
+
+  // 回复多时先给 3 条，末尾另有一个按钮，点一次再给几条，给完按钮就没了；上面写的是剩下几条，不是总数。
+  const row = id => `<div class="reply-item"><span class="reply-username">回${id}</span><div class="reply-content">第${id}句</div><span class="reply-time">昨天</span></div>`;
+  for (const button of [rest => `<div class="load-more-replies">查看${rest}条回复<i class="fas fa-chevron-down"></i></div>`,
+    rest => `<button class="more"><span>查看${rest}条回复</span><i></i></button>`, () => '<div class="reply-more"><span>展开更多</span></div>']) {
+    const many = page(`<div class="comment-list">${item(1, tail.replace('2条', '8条'))}</div>`);
+    const [toggle, list] = many.body.children[0].children[0].children[0].children[1].children.slice(-2);
+    const batches = [3, 6, 8];
+    let given = 0;
+    const fill = () => {
+      const from = given;
+      given = batches.shift();
+      list.childNodes = list.childNodes.filter(node => /reply-item/.test(node.attributes.class));
+      list.html(Array.from({ length: given - from }, (_, index) => row(from + index + 1)).join(''));
+      if (given < 8) {
+        list.html(button(8 - given));
+        const last = list.children.at(-1);
+        // 点在按钮里的文字上也会传到按钮；这里直接挂在两处。
+        for (const node of [last, ...last.children]) node.onclick = fill;
+      }
+    };
+    toggle.onclick = () => { toggle.childNodes[0].nodeValue = '收起回复'; delete list.attributes.hidden; fill(); };
+    const state = () => { const entry = many.read().cards[0]; return [entry.replies.length, entry.replyCount, entry.canExpand, entry.restReplies, Cards.restLabel(entry)]; };
+    const named = /\d/.test(button(1));
+    const id = many.read().cards[0].id;
+    assert.deepEqual(state(), [0, '8', true, 0, '']);
+    many.api.expand(id);
+    assert.deepEqual(state(), [3, '8', true, 5, '查看剩余 5 条回复'], `rest button ${named ? 'with' : 'without'} a number`);
+    many.api.expand(id);
+    assert.deepEqual(state(), [6, '8', true, 2, '查看剩余 2 条回复']);
+    many.api.expand(id);
+    assert.deepEqual(state(), [8, '8', false, 0, '']);
+    assert.equal(toggle.clicked, 1, 'asking for the rest never folds the replies again');
+    assert.equal(many.api.expand(id), 0);
+  }
+  // 一次画出很多条的页面：显示满了就停，剩下的指向原网页。
+  const crowded = page(`<div class="comment-list">${item(1, '<div class="expand-replies">收起回复</div><div class="reply-list">' +
+    Array.from({ length: 34 }, (_, index) => row(index + 1)).join('') + '</div>')}</div>`).read().cards[0];
+  assert.deepEqual([crowded.replies.length, crowded.canExpand, crowded.restReplies, Cards.restLabel(crowded)],
+    [30, false, 4, '其余 4 条回复在原网页里看']);
 
   const early = page(html, 'loading').read();
   assert.deepEqual([early.state, early.partial, early.more, early.cards.length], ['ready', true, false, 2],
@@ -425,10 +465,45 @@ const cards = (count, replies = 0) => Array.from({ length: count }, (_, index) =
   assert.equal(await again, false);
   assert.deepEqual([h.reader.cards[0].canExpand, h.reader.cards[1].canExpand], [false, true],
     'loaded replies stop asking the page, missing ones may be tried again');
+  h.reader.cards[0].canExpand = true;
+  const none = h.reader.moreReplies(1);
+  await h.advance(6000);
+  assert.equal(await none, false);
+  assert.equal(h.reader.cards[0].canExpand, true, 'the row for the rest stays so it can be tried again');
   h.reader.showPage();
   assert.equal(h.reader.phase, 'page');
   h.reader.showCards();
   assert.equal(h.reader.phase, 'cards', 'the page opened from the cards leads back to them');
+}
+{
+  // 网页点一次给 3 条：连点到多出十来条，每到一批先显示；按钮比回复晚一点换字也不会提前停。
+  const total = 40;
+  let settledAt = 0;
+  let clicks = 0;
+  const shown = [];
+  const h = reading((now, calls) => {
+    const count = calls.filter(code => code === Cards.expand(1)).length;
+    if (count !== clicks) { clicks = count; settledAt = now + 500; }
+    const replies = Math.min(total, count * 3);
+    return { state: 'ready', items: [{ id: 1, name: '甲', text: '好', replyCount: `${total}`, canExpand: count === 0 || now >= settledAt,
+      restReplies: total - replies, replies: Array.from({ length: Math.min(30, replies) }, () => ({ name: '乙', text: '嗯' })) }] };
+  });
+  h.reader.start();
+  await h.advance(4000);
+  h.reader.expand(1);
+  await h.advance(2000);
+  assert.deepEqual([h.reader.cards[0].replies.length, h.reader.cards[0].canExpand], [3, true]);
+  const more = h.reader.moreReplies(1);
+  for (let index = 0; index < 40; index++) { await h.advance(200); shown.push(h.reader.cards[0].replies.length); }
+  assert.equal(await more, true);
+  assert.deepEqual([...new Set(shown)].filter(count => count > 3), [6, 9, 12, 15], 'every batch shows up as it arrives');
+  for (let round = 0; round < 3; round++) { const next = h.reader.moreReplies(1); await h.advance(9000); await next; }
+  assert.equal(h.reader.cards[0].replies.length, 30);
+  assert.equal(clicks, 10, 'a full card stops asking the page');
+  assert.equal(await h.reader.moreReplies(1), false);
+  const stopped = h.reader.moreReplies(1);
+  h.reader.stop();
+  assert.equal(await stopped, false);
 }
 {
   const h = reading(() => ({ state: 'loading' }));
@@ -476,6 +551,10 @@ assert.match(read('ets/components/reader/ReaderCommentOverlay.ets'), /end >= thi
   assert.match(card, /@ObjectLink item: ReaderCommentCardItem;/);
   assert.doesNotMatch(card, /this\.\w+\([^()\n]*\bthis\.item\s*[,)]/, 'the observed item never travels as an argument');
   assert.match(overlay, /onExpand: \(\): void => this\.toggleReplies\(item\)/, 'the list changes the observed item it holds');
+  assert.match(overlay, /onRest: \(\): void => this\.loadRest\(item\)/);
+  assert.match(overlay, /if \(ReaderCommentCards\.repliesFull\(item\.card\)\) \{\n\s+this\.onOpenPage\(\);/, 'a full card leads to the page');
+  assert.match(overlay, /!item\.card\.canExpand \|\| \(loaded && item\.repliesAsked\)/, 'folding and unfolding again does not click the page');
+  assert.match(read('ets/pages/ReadBook.ets'), /onMoreReplies: \(id: number\): Promise<boolean> => this\.readerCommentCards\(\)\.moreReplies\(id\)/);
   // 评论和回复的配图是同一个缩略图组件，都能点开；查看层要盖在评论层上面，不然点了看不见。
   assert.equal(card.match(/ReaderCommentThumb\(\{/g).length, 2);
   assert.equal(card.match(/onOpen: \(spec: ReaderImageViewerSpec\): void => this\.onImage\(spec\)/g).length, 2);
