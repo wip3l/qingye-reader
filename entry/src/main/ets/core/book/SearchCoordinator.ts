@@ -1,4 +1,4 @@
-import { NativeSourceService, BookSource, SearchBook, HttpClient, HttpResponse, AnalyzeUrl, AnalyzeRule, RuleContext, ScriptCompatibility, JsRuntime, VerificationSupport, EncodedSourceUrl, BookUrlResolver, PageCandidateUrl, BookFieldSanitizer, BookTypeSupport, BookSourceRuntimeRouter, SourceRuntimeStage, BookSourceStageWebRuntime, StageWebRuntimeRequest, RuleExecutionService, RuleBatchExecutionRequest, RuleFieldRequest, CooperativeScheduler, RuleExecutionTarget, RuleValue, BookSourceDebugContext, LogText, NetworkErrorText } from '@legado/sourceengine';
+import { NativeSourceService, BookSource, SearchBook, HttpClient, HttpRequest, HttpResponse, AnalyzeUrl, AnalyzeRule, RuleContext, ScriptCompatibility, JsRuntime, VerificationSupport, EncodedSourceUrl, BookUrlResolver, PageCandidateUrl, BookFieldSanitizer, BookTypeSupport, BookSourceRuntimeRouter, SourceRuntimeStage, BookSourceStageWebRuntime, StageWebRuntimeRequest, RuleExecutionService, RuleBatchExecutionRequest, RuleFieldRequest, CooperativeScheduler, RuleExecutionTarget, RuleValue, BookSourceDebugContext, LogText, NetworkErrorText } from '@legado/sourceengine';
 import { appDb } from '../../model/data/AppDatabase';
 import { BookSourceDataUrlSupport } from './BookSourceDataUrlSupport';
 import { BookSourceMetadataSupport } from './BookSourceMetadataSupport';
@@ -48,6 +48,14 @@ const VALIDATION_CANDIDATES_PER_SOURCE = 30;
 // The result-list rule runs synchronously on the main thread and cannot yield midway. Past this budget its remaining
 // per-element JS is skipped and the source fails, well before the 6-second freeze kill (AnalyzeRule.setDeadline).
 const SEARCH_LIST_RULE_DEADLINE_MS = 2000;
+
+/** 超时后不再加长时限重试的请求客户端：用于上次已经等到超时的书源，见 SearchCoordinator.singleAttemptUrls。 */
+class SingleAttemptHttpClient extends HttpClient {
+  async execute(req: HttpRequest): Promise<HttpResponse> {
+    req.noTimeoutRetry = true;
+    return await super.execute(req);
+  }
+}
 
 /** Tells an abandoned source run that its result is no longer wanted. */
 class SearchSourceAbort {
@@ -259,6 +267,9 @@ class SearchTextMatch {
 export class SearchCoordinator {
   private static stageRuntimeOwnerSerial: number = 0;
   private http: HttpClient;
+  private singleAttemptHttp: HttpClient;
+  /** 这次搜索里超时后不再重试的书源地址：上次连重试也等到了超时，再等一遍多半还是白等。 */
+  private singleAttemptUrls: Set<string> = new Set<string>();
   private concurrency: number;
   private cancelled: boolean = false;
   // Distinguishes one search run from the next: `cancelled` is cleared when a new search starts, which must not
@@ -288,12 +299,14 @@ export class SearchCoordinator {
 
   constructor(concurrency: number = 8) {
     this.http = new HttpClient(8000);
+    this.singleAttemptHttp = new SingleAttemptHttpClient(8000);
     this.concurrency = Math.max(1, Math.min(Math.floor(concurrency), MAX_SEARCH_CONCURRENCY));
   }
 
   cancel(): void {
     this.cancelled = true;
     this.http.cancelAll();
+    this.singleAttemptHttp.cancelAll();
     if (this.stageRuntimeOwnerId) {
       RuleExecutionService.get().cancelOwner(this.stageRuntimeOwnerId);
     }
@@ -310,6 +323,7 @@ export class SearchCoordinator {
     this.siteQuery = options.validationOnly === true ? null : (options.siteQuery || null);
     this.recordSites.clear();
     this.siteSplittingSources.clear();
+    this.singleAttemptUrls.clear();
     VerificationSupport.clearVerification();
     const safeCallback = (progress: SearchProgress): void => {
       try {
@@ -561,11 +575,22 @@ export class SearchCoordinator {
     }
   }
 
-  /** 上次搜索等到超时的书源排到最后，先把名额给能出结果的。 */
+  /** 上次搜索等到超时的书源排到最后，先把名额给能出结果的；它们这次超时后也不再重试。只搜一个书源时照常等、照常重试。 */
   private async lateSourcesLast(sources: BookSource[]): Promise<BookSource[]> {
     if (sources.length < 2) return sources;
     await SearchTimeoutMemory.load();
-    return SearchTimeoutMemory.order(sources);
+    const late = sources.filter((source: BookSource): boolean => SearchTimeoutMemory.isLate(source.bookSourceUrl || ''));
+    if (late.length === 0) return sources;
+    // 一多半书源都超时过，多半是那次网络不好而不是站点的问题，仍然照常重试。
+    if (late.length * 2 <= sources.length) {
+      for (const source of late) this.singleAttemptUrls.add(source.bookSourceUrl || '');
+    }
+    const lateSources = new Set<BookSource>(late);
+    return sources.filter((source: BookSource): boolean => !lateSources.has(source)).concat(late);
+  }
+
+  private httpFor(source: BookSource): HttpClient {
+    return this.singleAttemptUrls.has(source.bookSourceUrl || '') ? this.singleAttemptHttp : this.http;
   }
 
   private async loadTargetSource(summary: BookSource, options: SearchOptions): Promise<BookSource | null> {
@@ -828,7 +853,7 @@ export class SearchCoordinator {
     js.setVar('page', String(this.currentPage));
 
     const searchSerial = this.searchSerial;
-    const au = new AnalyzeUrl(source, this.http).trustSourceAuthoredUrl()
+    const au = new AnalyzeUrl(source, this.httpFor(source)).trustSourceAuthoredUrl()
       .setCancelCheck((): boolean => stopped() || searchSerial !== this.searchSerial,
         this.rateLimitMaxWaitMs(options));
     const onPartialBody = partial.listener ? (text: string): void => {
@@ -1209,7 +1234,7 @@ export class SearchCoordinator {
     } : null;
     let found: SearchBook[] = [];
     try {
-      found = await NativeSourceService.search(source, this.http, keyword, stopped, responseLimit,
+      found = await NativeSourceService.search(source, this.httpFor(source), keyword, stopped, responseLimit,
         options.debugContext || null, this.currentPage, partial);
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);

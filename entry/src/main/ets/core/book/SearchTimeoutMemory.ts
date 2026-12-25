@@ -1,20 +1,19 @@
 import { Context } from '@kit.AbilityKit';
 import preferences from '@ohos.data.preferences';
-import { BookSource } from '@legado/sourceengine';
 
 /**
- * 记住上次搜索时等到超时的书源，下次排到最后再搜；正常答复过一次（哪怕没有结果）就回到原来的位置。
- * 只影响先后，不会跳过任何书源。超过 KEEP_MS 的记录作废，站点恢复后不必等用户耐心搜到最后才翻身。
+ * 记住上次搜索时等到超时的书源，下次排到最后再搜，超时后也不再重试；正常答复过一次（哪怕没有结果）就恢复原样。
+ * 不会跳过任何书源。记录从第一次超时算起，满 KEEP_MS 作废：恢复了但答复慢的站，到时还有一次完整等待的机会。
  */
 export class SearchTimeoutMemory {
-  /** 请求至少等了这么久才算超时；域名解析失败、连接被拒这类当场就失败的不占名额，不必往后排。 */
-  static readonly TIMEOUT_MS: number = 8000;
+  /** 请求至少等了这么久才算超时（请求时限 8 秒，计时会有出入）；域名解析失败、连接被拒这类当场就失败的不必往后排。 */
+  static readonly TIMEOUT_MS: number = 7500;
   private static readonly STORE_NAME: string = 'search_source_timeouts';
   private static readonly KEY_SOURCES: string = 'sources';
   private static readonly KEEP_MS: number = 7 * 24 * 60 * 60 * 1000;
   private static readonly MAX_SOURCES: number = 3000;
   private static context: Context | null = null;
-  /** 书源地址 → 最近一次超时的时间。 */
+  /** 书源地址 → 开始超时的时间；之后接着超时不改它。 */
   private static timeouts: Map<string, number> = new Map();
   private static loading: Promise<void> | null = null;
   private static dirty: boolean = false;
@@ -30,22 +29,13 @@ export class SearchTimeoutMemory {
     return SearchTimeoutMemory.loading;
   }
 
-  /** 上次超时的书源挪到最后，两部分各自保持原来的先后。 */
-  static order(sources: BookSource[]): BookSource[] {
-    if (SearchTimeoutMemory.timeouts.size === 0) return sources;
-    const now = Date.now();
-    const ready: BookSource[] = [];
-    const late: BookSource[] = [];
-    for (const source of sources) {
-      const at = SearchTimeoutMemory.timeouts.get(source.bookSourceUrl || '');
-      if (at !== undefined && now - at < SearchTimeoutMemory.KEEP_MS) late.push(source);
-      else ready.push(source);
-    }
-    return late.length > 0 ? ready.concat(late) : sources;
+  static isLate(sourceUrl: string): boolean {
+    const at = SearchTimeoutMemory.timeouts.get(sourceUrl);
+    return at !== undefined && Date.now() - at < SearchTimeoutMemory.KEEP_MS;
   }
 
   static note(sourceUrl: string, timedOut: boolean): void {
-    if (!sourceUrl) return;
+    if (!sourceUrl || (timedOut && SearchTimeoutMemory.isLate(sourceUrl))) return;
     // 先删再放：Map 按插入顺序，超出上限时从最旧的删起。
     const known = SearchTimeoutMemory.timeouts.delete(sourceUrl);
     if (timedOut) SearchTimeoutMemory.timeouts.set(sourceUrl, Date.now());

@@ -53,7 +53,11 @@ function createApp(prefs = new Map()) {
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     AppStorage: { get: (key) => app.get(key), setOrCreate: (key, value) => app.set(key, value) },
-    HttpClient: class { cancelAll() {} },
+    HttpClient: class {
+      constructor(timeout) { this.timeout = timeout; }
+      cancelAll() { this.cancelledAll = true; }
+      async execute(req) { return { retries: !req.noTimeoutRetry }; }
+    },
     VerificationSupport: { clearVerification() {} },
     NativeSourceService: { siteOf: () => '', isNative: (source) => (source.jsLib || '').startsWith('native:'),
       definitionOf: (source) => JSON.parse(source.jsLib.slice('native:'.length)) },
@@ -77,23 +81,29 @@ function createApp(prefs = new Map()) {
   return { clock, prefs, errors, Coordinator, Script, Memory, Scheduler };
 }
 
-// 书源的 ms 是一次请求的耗时；has 为真时搜得到书，dead 时等满 ms 后按超时失败。
+// 书源的 ms 是搜完的耗时；has 为真时搜得到书，dead 时等满 ms 后按超时失败。死站的 24 秒是先等 8 秒、再重试等 16 秒，不重试就只等 8 秒。
 const site = (name, fields = {}) => ({ bookSourceUrl: 'https://' + name, bookSourceName: name, bookSourceGroup: '', ms: 300, has: false,
   searchUrl: '/search?q={{key}}', searchRule: { bookList: '.item', name: 'h3@text', bookUrl: 'a@href' }, ...fields });
 const many = (count, name, fields) => Array.from({ length: count }, (_, index) => site(name + index, fields));
 
-async function search(app, sources, { keyword = '斗破苍穹', concurrency = 6, options = {}, cancelAt = 0 } = {}) {
+async function search(app, sources, { keyword = '斗破苍穹', concurrency = 6, options = {}, cancelAt = 0, reuse = null } = {}) {
   const { clock, Coordinator } = app;
   const start = clock.now();
   const log = { requests: [], shown: new Map(), progress: [], peak: 0, peakScript: 0, finishedAt: -1 };
   let running = 0, scripts = 0;
-  const coordinator = new Coordinator(concurrency);
-  coordinator.searchOne = (source, word) => new Promise((resolve, reject) => {
+  const coordinator = reuse || new Coordinator(concurrency);
+  log.coordinator = coordinator;
+  coordinator.searchOne = async (source, word) => {
+    const request = { name: source.bookSourceName, word, at: clock.now() - start };
+    log.requests.push(request); // 先记下再发请求：同时开跑的几个书源要按开跑的先后记
+    request.retries = (await coordinator.httpFor(source).execute({})).retries;
+    return await answer(source, word, request.retries);
+  };
+  const answer = (source, word, retries) => new Promise((resolve, reject) => {
     running++;
     if (source.script) scripts++;
     log.peak = Math.max(log.peak, running);
     log.peakScript = Math.max(log.peakScript, scripts);
-    log.requests.push({ name: source.bookSourceName, word, at: clock.now() - start });
     clock.setTimeout(() => {
       running--;
       if (source.script) scripts--;
@@ -104,7 +114,7 @@ async function search(app, sources, { keyword = '斗破苍穹', concurrency = 6,
       }
       resolve({ books: [{ name: source.onlyWord || keyword, author: '', kind: '', intro: '', origin: source.bookSourceUrl,
         bookUrl: source.bookSourceUrl + '/1' }], validationStatus: PASSED, reason: '' });
-    }, source.ms);
+    }, source.dead && !retries ? Math.min(source.ms, 7990) : source.ms);
   });
   const result = coordinator.search(keyword, (progress) => {
     log.progress.push({ at: clock.now() - start, done: progress.done, total: progress.total, finished: progress.finished });
@@ -213,6 +223,42 @@ async function search(app, sources, { keyword = '斗破苍穹', concurrency = 6,
   await search(app, sources);
   app.clock.advance(8 * 24 * 3600 * 1000);
   assert.deepEqual((await search(app, sources)).order, names, '一周以上的记录不算数');
+}
+
+// 5b. 超时过的书源只等一次、不再重试；没再超时就恢复。从第一次超时算起满一周，再完整等一次。
+{
+  const app = createApp();
+  const sources = [site('dead', { ms: 24000, dead: true }), site('late', { ms: 20000, has: true }), ...many(4, 'ok', { has: true })];
+  const single = (log) => log.requests.filter((request) => !request.retries).map((request) => request.name);
+  const first = await search(app, sources);
+  assert.deepEqual([single(first), first.finishedAt], [[], 24000]);
+  const second = await search(app, sources);
+  assert.deepEqual(single(second), ['dead'], '只有等到超时的不再重试，慢但能答复的照常');
+  assert.equal(second.books.length, 5);
+  assert.deepEqual(single(await search(app, [sources[0]])), [], '只搜这一个书源时照常重试');
+  assert.deepEqual(single(await search(app, [sources[0]], { reuse: second.coordinator })), [], '同一个协调器接着搜，不沿用上一轮的');
+  assert.deepEqual(single(await search(app, sources, { options: { validationOnly: true } })), [], '批量校验照常重试');
+  for (let day = 0; day < 6; day++) {
+    app.clock.advance(24 * 3600 * 1000);
+    assert.deepEqual(single(await search(app, sources)), ['dead'], '只等一次的 8 秒也算超时，不会一次等一次不等');
+  }
+  app.clock.advance(24 * 3600 * 1000);
+  assert.deepEqual(single(await search(app, sources)), [], '天天搜也不会让记录一直续下去');
+  const back = sources.map((source) => source.bookSourceName === 'dead' ? { ...source, dead: false, has: true, ms: 200 } : source);
+  assert.deepEqual(single(await search(app, back)), ['dead']);
+  assert.deepEqual(single(await search(app, back)), []);
+
+  const weak = createApp();
+  const offline = [...many(4, 'dead', { ms: 24000, dead: true }), ...many(3, 'ok', { has: true })];
+  await search(weak, offline);
+  assert.deepEqual(single(await search(weak, offline)), [], '一多半都超时过，按网络不好算，照常重试');
+
+  const coordinator = new app.Coordinator(6);
+  coordinator.cancel();
+  assert.ok(coordinator.http.cancelledAll && coordinator.singleAttemptHttp.cancelledAll, '取消时两边的请求都要停');
+  const code = read('core/book/SearchCoordinator.ts');
+  assert.ok(code.includes('new AnalyzeUrl(source, this.httpFor(source)).trustSourceAuthoredUrl()'));
+  assert.ok(code.includes('await NativeSourceService.search(source, this.httpFor(source), keyword'));
 }
 
 // 6. 批量校验不改先后、不记超时，仍按站点限流。
