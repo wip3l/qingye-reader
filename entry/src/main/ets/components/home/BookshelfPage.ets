@@ -29,7 +29,9 @@ import { SharedElementBounds } from '../../utils/SharedElementBounds';
 import { DeleteParticles, DeleteParticleLayer, DeleteParticleBurst } from '../common/DeleteParticles';
 import { BookshelfCoverBadges } from '../BookshelfCoverBadges';
 import { BookshelfCoverBadgeSettings } from '../../utils/BookshelfCoverBadgeSettings';
-import { AnimatorResult, componentUtils, curves, FrameCallback, PathShape, RectShape, router, window } from '@kit.ArkUI';
+import {
+  AnimatorResult, componentUtils, curves, FrameCallback, LengthMetrics, PathShape, RectShape, router, window
+} from '@kit.ArkUI';
 import { common, WantAgent, wantAgent } from '@kit.AbilityKit';
 import { BackgroundPermit } from '../../utils/BackgroundPermit';
 import { notificationManager } from '@kit.NotificationKit';
@@ -386,6 +388,12 @@ export struct BookshelfPage {
   /** 立体书舞台比封面高出的一截，留给书底的底板。斜靠以舞台底边中点为轴，算封面四角时要用同一个数。 */
   static readonly SHELF_HARDCOVER_STAGE_PAD: number = 4;
   static readonly SCOPE_TABS_HEIGHT: number = 44;
+  /** 书柜常驻分类栏的高度、每项文字左右的点按留白，和按阅读状态分时的各项。 */
+  static readonly CASE_TABS_HEIGHT: number = 48;
+  static readonly CASE_TAB_PADDING: number = 9;
+  /** 选中的分类里没有书时，那句提示占的高度。 */
+  static readonly CASE_EMPTY_HEIGHT: number = 180;
+  static readonly CASE_STATUS_IDS: string[] = ['all', 'reading', 'unread', 'done'];
   static readonly SCOPE_TABS_PADDING: number = 6;
   static readonly SCOPE_TAB_INDICATOR_WIDTH: number = 18;
   /** “全部页分组：顶部一排”里每个小文件夹的宽度，高度随封面比例。 */
@@ -503,6 +511,15 @@ export struct BookshelfPage {
   @State shelfFilterMenuPage: string = '';
   /** 分类栏选中的书籍类型，只在本次运行内保留（切换页签不丢，重启后回到“全部”）。 */
   @StorageLink('bookshelfTypeTab') @Watch('onShelfCasePageChanged') shelfTypeTab: string = 'all';
+  /** 书柜常驻分类栏按阅读状态分时选中的一项（CASE_STATUS_IDS），同样只在本次运行内保留。 */
+  @StorageLink('bookshelfCaseStatusTab') shelfCaseStatusTab: string = 'all';
+  /** 书柜往上滑过分类栏：列表里那一份藏起来，标题下面另画一份停着。 */
+  @State shelfCaseTabsDocked: boolean = false;
+  @State showShelfCaseTabsMenu: boolean = false;
+  /** 从书柜顶上的大书打开的那本：关书时缩回大书，不去找架上的书脊。 */
+  private shelfHeroOpenUrl: string = '';
+  /** 最近一次量开书、关书位置（measureShelfOpeningBounds）取的是不是“继续阅读”那一枚封面。 */
+  private shelfOpeningLatest: boolean = false;
   /** 筛选条件（FILTER_GROUPS 里的键）逗号分隔，同样只在本次运行内保留。 */
   @StorageLink('bookshelfFilterKeys') shelfFilterKeys: string = '';
   /** 作品标记键 → 阅读状态，供“阅读状态”筛选用；标记保存后按 bookMarkRevision 重读。 */
@@ -849,6 +866,12 @@ export struct BookshelfPage {
   /** 书架设置“显示全部分类”：关闭后分类栏只列有书的类型。 */
   @StorageLink('bookshelfShowAllTypeTab') @Watch('onShelfTypeCategorySettingChanged')
   bookshelfShowAllTypeTab: boolean = true;
+  /** 书架设置（书柜布局）：“顶部继续阅读”“常驻分类栏”，和分类栏按什么分（status 阅读状态、type 书籍类型）。 */
+  @StorageLink('bookshelfBookcaseHero') bookshelfBookcaseHero: boolean = false;
+  @StorageLink('bookshelfBookcaseTabs') @Watch('onShelfTypeCategorySettingChanged') bookshelfBookcaseTabs: boolean = false;
+  @StorageLink('bookshelfBookcaseTabsBy') @Watch('onShelfTypeCategorySettingChanged')
+  bookshelfBookcaseTabsBy: string = 'status';
+  @StorageProp('headerFrosted') headerFrosted: boolean = true;
   /** 书架设置“错落摆放”：关闭后陪伴网格里的书一样大、全部立正。 */
   @StorageLink('bookshelfCompanionStagger') @Watch('onCompanionStaggerChanged')
   bookshelfCompanionStagger: boolean = true;
@@ -1465,6 +1488,8 @@ export struct BookshelfPage {
   /** 列表布局里分组只是筛选，没有分组页那一层；换到平铺类布局时同一个分组变成分组页，要当场挂上。 */
   onShelfLayoutModeChanged(): void {
     this.syncTileGroupLayer();
+    // 常驻分类栏只在书柜里有：进出书柜时分类页要跟着换（按阅读状态分时只有一页）。
+    if (this.bookshelfBookcaseTabs) this.onShelfTypeCategorySettingChanged();
   }
 
   onActiveShelfGroupChanged(): void {
@@ -1524,6 +1549,9 @@ export struct BookshelfPage {
       this.bookshelfBookcaseDecorSound = settings.bookcaseDecorSound;
       this.bookshelfBookcaseHints = settings.bookcaseHints;
       this.bookshelfBookcasePrePull = settings.bookcasePrePull;
+      this.bookshelfBookcaseHero = settings.bookcaseHero;
+      this.bookshelfBookcaseTabs = settings.bookcaseTabs;
+      this.bookshelfBookcaseTabsBy = settings.bookcaseTabsBy;
       this.bookshelfBookcaseFolderStyle = settings.bookcaseFolderStyle;
       this.bookshelfBookcaseFolderThemeImage = settings.bookcaseFolderThemeImage;
       // 背景声的设置由 AmbientSound 直接从 AppStorage 读。
@@ -1667,7 +1695,8 @@ export struct BookshelfPage {
 
   async onShelfBookMarkRevision(): Promise<void> {
     await this.loadShelfMarkStatuses();
-    if (this.shelfFilterKeyList().some((key: string) => BookshelfPage.FILTER_MARK_KEYS.indexOf(key) >= 0)) {
+    if ((this.shelfCaseTabsOn() && !this.shelfCaseTabsByType()) ||
+      this.shelfFilterKeyList().some((key: string) => BookshelfPage.FILTER_MARK_KEYS.indexOf(key) >= 0)) {
       this.applyShelfScope();
       this.reloadShelfDataSources(true);
       this.refreshShelfCoverCache(this.books);
@@ -1835,6 +1864,8 @@ export struct BookshelfPage {
       snapshot.groups, false, mounting);
     this.shelfFirstLoadDone = true;
     this.isLoading = false;
+    // 预读的书架不带书籍标记：读进来后把按标记分的（书柜的“已读完”、筛选）重算一次。
+    if (!this.shelfMarkStatusesLoaded) this.onShelfBookMarkRevision();
     // 不是刚读出来的（首页重建、从快捷方式开书后才回到书架）只是垫着，随后照常重读。
     if (!snapshot.fresh || !settled) this.scheduleLoadBooks();
   }
@@ -1979,7 +2010,9 @@ export struct BookshelfPage {
   locateShelfDissolveTarget(book: Book, pageKey: string): DeleteParticleBurst | undefined {
     const viewportWidth = this.contextViewportWidth;
     const viewportHeight = this.contextViewportHeight;
-    for (const latest of [true, false]) {
+    // 书柜的大书只是另摆的一份，先找架上那本。
+    const order: boolean[] = this.isBookcaseLayout() ? [false, true] : [true, false];
+    for (const latest of order) {
       const scope = this.shelfCoverScope(pageKey, latest);
       const coverId = this.shelfCoverElementId(book, scope);
       const bounds = (latest ? undefined : this.measureTileGroupRect(this.shelfCardElementId(book, scope))) ||
@@ -3338,7 +3371,7 @@ export struct BookshelfPage {
             if (this.isCompanionLayout()) {
               this.shelfGroupButton()
             }
-            if (this.bookshelfTypeCategoryEnabled) {
+            if (this.bookshelfTypeCategoryEnabled && !this.shelfCaseTabsOn()) {
               this.shelfCategoryButton()
             }
             this.shelfFilterButton()
@@ -3427,7 +3460,34 @@ export struct BookshelfPage {
           .zIndex(4)
       }
 
-      HeaderBackdrop({ backdropHeight: this.shelfHeaderBackdropHeight(),
+      if (this.shelfCaseTabsDockShown()) {
+        Column() {
+          this.shelfCaseTabsBar('', true)
+        }
+        .width('100%')
+        // 只留菜单按钮时停在圆钮左边，和它同一行。
+        .padding({ left: ShelfBookcaseLayout.SIDE, right: this.shelfSoloMenuMode() ?
+          AppSpacing.XL + BookshelfPage.HEADER_CONTROL_SIZE + AppSpacing.SM : ShelfBookcaseLayout.SIDE })
+        .position({ x: 0, y: this.shelfCaseTabsTop() })
+        .zIndex(5)
+
+        // 顶部磨砂关掉时标题下面没有底，书从后面滚过去会和字叠在一起：从屏幕顶边垫一层页面色到分类栏下沿。
+        // 只垫分类栏那一条的话，书会从它上面、状态栏后面露出来。
+        if (!this.headerFrosted) {
+          Column()
+            .width('100%')
+            .height(this.shelfHeaderBackdropHeight())
+            .backgroundColor(HexColor.withOpacity(this.pageColor(), 0.96))
+            .position({ x: 0, y: 0 })
+            .zIndex(3)
+            .hitTestBehavior(HitTestMode.None)
+            .transition(TransitionEffect.OPACITY.animation({ duration: 160, curve: Curve.Friction }))
+        }
+      }
+
+      // 分类栏停着时毛玻璃铺满整条，过了底边再淡出：在栏里就淡掉的话，书和摆件会清楚地露在指示条后面。
+      HeaderBackdrop({ backdropHeight: this.shelfHeaderBackdropHeight() +
+        (this.headerFrosted && this.shelfCaseTabsDockShown() ? CollapsingHeader.SCRIM_FADE_HEIGHT : 0),
         statusBarHeight: this.statusBarHeight,
         backdropColor: ThemeRuntime.topBarColor(this.appDarkMode),
         reveal: this.shelfHasThemeBackdrop() ? this.shelfHeaderBackdropReveal : 1 })
@@ -3463,6 +3523,7 @@ export struct BookshelfPage {
           onSelect: (key: string): void => this.setShelfPage(key),
           onSettled: (): void => {
             if (this.shelfScope !== 'private') this.privateShelfRevealed = false;
+            this.updateShelfCaseTabsDock(this.shelfPageKey());
           },
           onSwipe: (): void => this.markShelfScopePanGesture(240),
           onPageMoved: (key: string, x: number): void => this.swipeShelfCasePulled(key, x),
@@ -3808,7 +3869,7 @@ export struct BookshelfPage {
   /** 标题即分组切换：显示当前分组名，点开下拉选分组，旁边是当前视图的本数。 */
   @Builder
   shelfCategoryContent(pageKey: string) {
-    if (this.shelfBooksForPage(pageKey).length === 0) {
+    if (this.shelfBooksForPage(pageKey).length === 0 && !this.shelfCaseHeadStays(pageKey)) {
           Column() {
             SymbolGlyph($r('sys.symbol.bookshelf'))
               .fontSize(56)
@@ -6989,6 +7050,10 @@ export struct BookshelfPage {
   }
 
   shelfHeaderBackdropHeight(): number {
+    if (this.shelfCaseTabsDockShown()) {
+      return this.shelfSoloMenuMode() ? this.statusBarHeight + 56 :
+        this.shelfCaseTabsTop() + BookshelfPage.CASE_TABS_HEIGHT;
+    }
     // 只留菜单按钮时标题行只剩一个自带底板的圆钮，顶栏不铺磨砂，内容一直透到状态栏下。
     if (this.shelfSoloMenuMode()) return this.statusBarHeight;
     // 搜索框的底边不包含下面的间距和沉浸光感分类栏。
@@ -7332,7 +7397,7 @@ export struct BookshelfPage {
   }
 
   getLatestReadTileBooks(books: Book[] = this.books): Book[] {
-    const count = this.isLatestTileCardLarge() ?
+    const count = this.isBookcaseLayout() || this.isLatestTileCardLarge() ?
       BookshelfDisplaySettingsStore.normalizeLastReadPinCount(this.bookshelfLastReadPinCount) : 1;
     // 平铺的每个格子构建时都要问一次（行距、补位），书多时每次整架排序会随格子数成倍放大。
     // 书架数组都是整份换新、不原地改，按数组本身、条数和按住的阅读时间认缓存。
@@ -7350,6 +7415,17 @@ export struct BookshelfPage {
   shouldShowShelfCaseGreeting(pageKey: string): boolean {
     return this.isBookcaseLayout() && this.bookshelfGreetingMode !== 'off' && this.pageGroupId(pageKey) === 0 &&
       !this.isBookMultiSelect && !this.shelfAppliedSearchKeyword;
+  }
+
+  /** 书柜顶上的“继续阅读”大书：和问候语在同样的页上显示，一本都没读过时没有。书在搁板上照样留着。 */
+  shouldShowShelfCaseHero(pageKey: string): boolean {
+    return this.isBookcaseLayout() && this.bookshelfBookcaseHero && this.pageGroupId(pageKey) === 0 &&
+      !this.isBookMultiSelect && !this.shelfAppliedSearchKeyword && this.shelfCaseHeroBooks(pageKey).length > 0;
+  }
+
+  /** 大书取最近阅读的几本，换阅读状态时不变。 */
+  shelfCaseHeroBooks(pageKey: string): Book[] {
+    return this.getLatestReadTileBooks(this.shelfCategoryPage(pageKey).baseBooks);
   }
 
   shouldShowLatestExpandedTileBook(pageKey: string = ''): boolean {
@@ -7786,6 +7862,61 @@ export struct BookshelfPage {
         }
       }
 
+      if (this.shouldShowShelfCaseHero(pageKey)) {
+        ListItem() {
+          Column() {
+            RecentReadCarousel({
+              books: this.shelfCaseHeroBooks(pageKey),
+              cardHeight: this.shelfCompanionHeroHeight(),
+              accentColor: this.accentColor(),
+              secondaryColor: this.subTextColor(),
+              itemWidthRatio: 1,
+              slotRadius: 0,
+              renderKey: (book: Book): string => this.shelfBookRenderKey(book, `case_hero_${pageKey}`),
+              cardContent: (book: Book) => {
+                this.shelfCaseHeroCard(book, pageKey)
+              },
+              onOpen: (book: Book, event: GestureEvent): void => this.openRecentCarouselBook(book, event),
+              onLongPress: (book: Book, event: GestureEvent): void => this.showBookActions(book, event)
+            })
+          }
+          // 比列表两侧各宽出一个留白，和屏幕一样宽：轮播按卡片裁切，文字后面的淡化不能在留白处切出一道边。
+          // 超出列表项的内容从左边排起，往左挪回一个留白才居中。
+          .width(`calc(100% + ${ShelfBookcaseLayout.SIDE * 2}vp)`)
+          .offset({ x: -ShelfBookcaseLayout.SIDE })
+        }
+      }
+
+      if (this.shouldShowShelfCaseTabs(pageKey)) {
+        ListItem() {
+          this.shelfCaseTabsBar(pageKey, false)
+        }
+        .opacity(this.shelfCaseTabsDocked && pageKey === this.shelfPageKey() ? 0 : 1)
+        // 退出多选、关掉设置再打开时重新挂上来：看一眼该停着还是跟着列表。
+        .onAppear(() => {
+          setTimeout((): void => this.updateShelfCaseTabsDock(pageKey), 60);
+        })
+      }
+
+      if (this.shelfCaseHeadStays(pageKey) && this.shelfBooksForPage(pageKey).length === 0) {
+        ListItem() {
+          Column({ space: AppSpacing.MD }) {
+            SymbolGlyph($r('sys.symbol.bookshelf'))
+              .fontSize(40)
+              .fontColor([this.subTextColor()])
+              .opacity(0.5)
+            Text(this.shelfScopeEmptyHint(pageKey))
+              .fontSize(AppFontSize.BODY)
+              .fontColor(this.subTextColor())
+              .textShadow(this.shelfTextHalo())
+              .textAlign(TextAlign.Center)
+          }
+          .width('100%')
+          .height(BookshelfPage.CASE_EMPTY_HEIGHT)
+          .justifyContent(FlexAlign.Center)
+        }
+      }
+
       LazyForEach(this.shelfCaseRowDataSource(pageKey), (row: ShelfCaseRow) => {
         ListItem() {
           if (row.header) {
@@ -7798,7 +7929,7 @@ export struct BookshelfPage {
 
       ListItem() {
         Column()
-          .height(this.bookshelfListBottomInset())
+          .height(this.shelfCaseBottomInset(pageKey))
       }
     }
     .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
@@ -7813,6 +7944,9 @@ export struct BookshelfPage {
     // 按组件边界裁（默认按内容区，左右各缩进一个内边距）：烛台摆在层的两端时，暖光不在内边距那里被齐齐切掉。
     .clipContent(ContentClipMode.BOUNDARY)
     .onAppear(() => this.restoreShelfPageScroll(pageKey, true))
+    .onScrollIndex((start: number) => {
+      this.shelfCategoryPage(pageKey).firstItem = start;
+    })
     // 点书与书之间的空白处，把抽出来的书放回去。
     .onClick(() => this.putBackShelfCaseBook())
     .onWillScroll((offset: number) => this.scrollShelfCasePulled(offset, false, pageKey))
@@ -7834,6 +7968,7 @@ export struct BookshelfPage {
           this.onTileGroupBarScroll(delta, page.tileOffset, BookshelfPage.pastScrollEnd(page.tileScroller, page.tileOffset));
         } else {
           this.onShelfListScroll(delta, page.tileOffset, BookshelfPage.pastScrollEnd(page.tileScroller, page.tileOffset));
+          this.updateShelfCaseTabsDock(pageKey);
         }
       }
     })
@@ -7842,6 +7977,8 @@ export struct BookshelfPage {
       if (this.shelfCaseRestoreOnStop) this.restoreShelfCasePrePull();
       if (!this.tileGroupAnimating && pageKey === this.shelfPageKey() && !this.isTileGroupPageKey(pageKey)) {
         this.onShelfListScrollStop(this.shelfTileScrollerForPage(pageKey).currentOffset().yOffset);
+        // 标题行停在半截时会再收起或展开一段，停靠的位置跟着变。
+        this.updateShelfCaseTabsDock(pageKey);
       } else if (!this.tileGroupAnimating && pageKey === this.shelfPageKey()) {
         this.onTileGroupBarScrollStop();
       }
@@ -8460,13 +8597,13 @@ export struct BookshelfPage {
   /** 这一页现在能不能手动摆：书柜布局、不在多选、没在搜索或筛选（那时排出来的只是一部分书）。 */
   shelfCaseCanArrange(pageKey: string): boolean {
     return this.isBookcaseLayout() && !this.isBookMultiSelect && !this.shelfAppliedSearchKeyword &&
-      this.shelfFilterKeyList().length === 0 && !this.tileGroupAnimating && pageKey === this.shelfPageKey();
+      !this.shelfNarrowed(pageKey) && !this.tileGroupAnimating && pageKey === this.shelfPageKey();
   }
 
   /** 手动排序时这一页记下的各层；不在手动排序、或这一页现在不能手动摆时为 null（按先后自动装层）。 */
   shelfCaseManualRows(pageKey: string): string[][] | null {
     if (this.sortMode !== 'manual' || this.isBookMultiSelect || this.shelfAppliedSearchKeyword ||
-      this.shelfFilterKeyList().length > 0) {
+      this.shelfNarrowed(pageKey)) {
       return null;
     }
     return ShelfCaseArrangeStore.rowsOf(pageKey);
@@ -10682,8 +10819,9 @@ export struct BookshelfPage {
       this.shelfCaseFaceX += dx;
       this.shelfCaseFaceY += dy;
     }
-    const header = this.shelfSoloMenuMode() ? this.statusBarHeight : this.bookshelfTopOverlayHeight(pageKey) -
-      (this.isTileGroupPageKey(pageKey) ? 0 : this.shelfHeaderCollapseValue());
+    const header = this.shelfCaseTabsDockShown() ? this.shelfHeaderBackdropHeight() :
+      this.shelfSoloMenuMode() ? this.statusBarHeight : this.bookshelfTopOverlayHeight(pageKey) -
+        (this.isTileGroupPageKey(pageKey) ? 0 : this.shelfHeaderCollapseValue());
     if (this.shelfBookBubbleUrl) {
       this.shelfBookBubble.x += dx;
       this.shelfBookBubble.y += dy;
@@ -12713,8 +12851,10 @@ export struct BookshelfPage {
   openRecentCarouselBook(book: Book, event: GestureEvent): void {
     if (this.consumeShelfSwipeClick()) return;
     const finger = event.fingerList.length > 0 ? event.fingerList[0] : undefined;
+    // 书柜里点大书：架上抽出着的书放回去。
+    if (this.isBookcaseLayout()) this.putBackShelfCaseBook();
     this.openShelfBook(book, finger ? finger.globalX : this.contextViewportWidth / 2,
-      finger ? finger.globalY : this.contextViewportHeight / 2);
+      finger ? finger.globalY : this.contextViewportHeight / 2, this.isBookcaseLayout());
   }
 
   shelfCompanionReadingBookName(pageKey: string): string {
@@ -12837,12 +12977,14 @@ export struct BookshelfPage {
     })
   }
 
+  /** 陪伴布局的继续阅读卡片，和书柜顶上的大书（书更大一点，下面紧跟着分类栏，少留些空）。 */
   shelfCompanionHeroHeight(): number {
-    return 228;
+    return this.isBookcaseLayout() ? 226 : 228;
   }
 
   /** 卡片底部多留出底板与投影的位置，轮播槽位按圆角裁切，投影不能贴边。 */
   shelfCompanionCoverHeight(): number {
+    if (this.isBookcaseLayout()) return 200;
     return this.shelfCompanionHeroHeight() - AppSpacing.XS - AppSpacing.XXL * 2 + AppSpacing.XS;
   }
 
@@ -12912,7 +13054,7 @@ export struct BookshelfPage {
   @Builder
   shelfHardcoverCoverLight(coverWidth: number) {
     Stack({ alignContent: Alignment.TopStart }) {
-      if (this.bookshelfCompanionCoverShadow) {
+      if (this.shelfHardcoverShaded()) {
         Column()
           .width('100%')
           .height('100%')
@@ -12953,9 +13095,14 @@ export struct BookshelfPage {
     .hitTestBehavior(HitTestMode.None)
   }
 
+  /** 立体书要不要打光和投影：陪伴布局看“封面阴影”，书柜顶上的大书一直有。 */
+  shelfHardcoverShaded(): boolean {
+    return this.bookshelfCompanionCoverShadow || this.isBookcaseLayout();
+  }
+
   /** 封面面板的落地投影：大而淡，按封面宽度缩放。关闭“封面阴影”时不投影。 */
   shelfHardcoverCoverShadow(coverWidth: number): ShadowOptions {
-    if (!this.bookshelfCompanionCoverShadow) return { radius: 0, color: Color.Transparent };
+    if (!this.shelfHardcoverShaded()) return { radius: 0, color: Color.Transparent };
     return {
       radius: Math.round(coverWidth * 0.19), color: this.appDarkMode ? '#99000000' : '#5250341A',
       offsetX: Math.round(coverWidth * 0.085), offsetY: Math.round(coverWidth * 0.115)
@@ -12964,16 +13111,18 @@ export struct BookshelfPage {
 
   /** 书口贴着书底的接触投影。关闭“封面阴影”时不投影。 */
   shelfHardcoverSideShadow(): ShadowOptions {
-    if (!this.bookshelfCompanionCoverShadow) return { radius: 0, color: Color.Transparent };
+    if (!this.shelfHardcoverShaded()) return { radius: 0, color: Color.Transparent };
     return { radius: 6, color: '#47000000', offsetX: 3, offsetY: 4 };
   }
 
   /**
    * angle 是侧转角度，depthRatio 是厚度占封面宽度的比例。继续阅读的大书 36°/0.24，网格与分组里的小书默认 24°/0.2。
-   * 关闭错落摆放时所有书都平放：封面正对，右边露出封面宽度 6% 的书页。
+   * 关闭错落摆放时所有书都平放：封面正对，右边露出封面宽度 6% 的书页。书柜顶上的大书没有这个开关，一直侧转 29°。
    */
   shelfBookShape(coverWidth: number, coverHeight: number, angle: number, depthRatio: number): ShelfBookShape {
-    if (!this.bookshelfCompanionStagger) return ShelfBookPerspective.flat(coverWidth, coverHeight, 0.06);
+    if (!this.bookshelfCompanionStagger && !this.isBookcaseLayout()) {
+      return ShelfBookPerspective.flat(coverWidth, coverHeight, 0.06);
+    }
     return ShelfBookPerspective.shape(coverWidth, coverHeight, angle, depthRatio, this.getUIContext().vp2px(1));
   }
 
@@ -13067,7 +13216,8 @@ export struct BookshelfPage {
     .id(flying ? '' : `${this.shelfCoverElementId(book, idScope)}_stage`)
     .width(this.shelfBookShape(coverWidth, coverHeight, angle, depthRatio).stageWidth)
     .height(coverHeight + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD)
-    .opacity(!flying && this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl) ? 0 : 1)
+    .opacity(!flying && this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl) &&
+      !this.isShelfCaseHeroScope(idScope) ? 0 : 1)
   }
 
   /**
@@ -13084,7 +13234,7 @@ export struct BookshelfPage {
         Stack() {
           ShelfRecordDisc({
             bookUrl: flying ? '' : book.bookUrl, discSize: this.shelfRecordDiscSize(size),
-            castRadius: this.bookshelfCompanionCoverShadow ? Math.round(size * 0.08) : 0,
+            castRadius: this.shelfHardcoverShaded() ? Math.round(size * 0.08) : 0,
             castColor: this.appDarkMode ? '#80000000' : '#47281A0D'
           }) {
             this.coverView(book, Math.round(this.shelfRecordDiscSize(size) * 0.4),
@@ -13138,7 +13288,8 @@ export struct BookshelfPage {
     .id(flying ? '' : `${this.shelfCoverElementId(book, idScope)}_stage`)
     .width(this.shelfRecordShape(size, angle).stageWidth)
     .height(size + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD)
-    .opacity(!flying && this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl) ? 0 : 1)
+    .opacity(!flying && this.tileGroupHiddenBooks.length > 0 && this.tileGroupHiddenBooks.includes(book.bookUrl) &&
+      !this.isShelfCaseHeroScope(idScope) ? 0 : 1)
   }
 
   /**
@@ -13421,9 +13572,13 @@ export struct BookshelfPage {
     return Math.round(this.shelfTileBookCoverWidth(book) / 0.735);
   }
 
-  /** 陪伴布局里的有声书画成唱片封套（封套里滑出半张黑胶），不画成立体书；分组扇形里仍按书画。 */
+  /**
+   * 陪伴布局里的有声书画成唱片封套（封套里滑出半张黑胶），不画成立体书；分组扇形里仍按书画。书柜顶上的大书也一样，
+   * 和架上的唱片封套一致。
+   */
   isShelfRecord(book: Book): boolean {
-    return this.isCompanionLayout() && this.bookshelfCompanionAudioStyle !== 'book' && BookTypeSupport.isAudio(book);
+    return BookTypeSupport.isAudio(book) &&
+      (this.isBookcaseLayout() || (this.isCompanionLayout() && this.bookshelfCompanionAudioStyle !== 'book'));
   }
 
   /** 唱片从封套开口滑出来的长度占唱片直径的比例。 */
@@ -13466,7 +13621,7 @@ export struct BookshelfPage {
   }
 
   shelfItemTurn(book: Book, latest: boolean): number {
-    if (latest) return this.isShelfRecord(book) ? 0 : 36;
+    if (latest) return this.isShelfRecord(book) ? 0 : (this.isBookcaseLayout() ? 29 : 36);
     return this.shelfTileBookTurn(book);
   }
 
@@ -13578,6 +13733,127 @@ export struct BookshelfPage {
     .height('100%')
     .alignItems(VerticalAlign.Top)
     .padding({ left: AppSpacing.XS, right: AppSpacing.XS, top: AppSpacing.XS, bottom: AppSpacing.XXL * 2 - AppSpacing.XS })
+    .opacity(this.isShelfBookDissolving(book.bookUrl) ? 0 : 1)
+    .scale({ x: this.shelfDissolveScale(book.bookUrl), y: this.shelfDissolveScale(book.bookUrl) })
+    .blur(this.isShelfBookDissolving(book.bookUrl) ? 16 : 0)
+  }
+
+  /**
+   * 书柜顶上的大书：左边立体书（有声书是唱片封套），右边书名、作者、读到哪、进度和继续按钮，整张卡都能点。
+   * 主题首页图或书架背景从后面透出来，文字后面垫一团页面色，免得画面压住字。
+   */
+  @Builder
+  shelfCaseHeroCard(book: Book, pageKey: string) {
+    Row({ space: AppSpacing.XXL }) {
+      if (this.isShelfRecord(book)) {
+        Stack({ alignContent: Alignment.BottomStart }) {
+          this.shelfRecordSleeve(book, this.shelfCoverScope(pageKey, true), this.shelfCompanionRecordSize(), 0)
+        }
+        .width(this.shelfRecordShape(this.shelfCompanionRecordSize(), 0).stageWidth)
+        .height(this.shelfCompanionCoverHeight() + BookshelfPage.SHELF_HARDCOVER_STAGE_PAD)
+        .zIndex(1)
+      } else {
+        Stack({ alignContent: Alignment.TopStart }) {
+          this.shelfHardcoverBook(book, this.shelfCoverScope(pageKey, true), this.shelfCompanionCoverWidth(),
+            this.shelfCompanionCoverHeight(), false, false, this.shelfItemTurn(book, true), this.shelfItemDepth(book, true))
+        }
+        .zIndex(1)
+      }
+
+      Stack({ alignContent: Alignment.Start }) {
+        // 垫在书和唱片后面，自己够宽：按文字列的宽度画的话，左右没淡完就断了，在唱片上切出一道边。
+        // 外面这层和文字列一样最宽 360，宽屏上淡化才跟着文字居中。
+        Stack() {
+          if (this.shelfHasThemeBackdrop()) {
+            Column()
+              .width(200)
+              .height(200)
+              .radialGradient({
+                center: ['50%', '50%'],
+                radius: 100,
+                colors: [[HexColor.withOpacity(this.pageColor(), 0.9), 0], [HexColor.withOpacity(this.pageColor(), 0.84), 0.5],
+                  [HexColor.withOpacity(this.pageColor(), 0), 1]]
+              })
+              .scale({ x: 1.45, y: 1.02 })
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .width('100%')
+        .height('100%')
+        .constraintSize({ maxWidth: 360 })
+        .hitTestBehavior(HitTestMode.None)
+
+        Column({ space: AppSpacing.SM }) {
+          Text(this.shelfTileBookDisplayName(book))
+            .width('100%')
+            .fontSize(22)
+            .lineHeight(29)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.primaryTextColor())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .wordBreak(WordBreak.BREAK_WORD)
+
+          Text((book.author || '').trim() || '作者未知')
+            .width('100%')
+            .fontSize(AppFontSize.BODY)
+            .fontColor(this.secondaryTextColor())
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+
+          Text(this.shelfLatestCardChapterText(book))
+            .width('100%')
+            .fontSize(AppFontSize.CAPTION)
+            .lineHeight(17)
+            .fontColor(this.secondaryTextColor())
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .wordBreak(WordBreak.BREAK_WORD)
+
+          if (this.hasKnownReadProgressTotal(book)) {
+            Row({ space: AppSpacing.MD }) {
+              Progress({ value: this.getReadProgressValue(book), total: 100, type: ProgressType.Linear })
+                .layoutWeight(1)
+                .height(4)
+                .color(this.readLineFill())
+                .backgroundColor(this.readLineRest())
+              Text(`${Math.floor(this.getReadProgressValue(book))}%`)
+                .fontSize(AppFontSize.CAPTION)
+                .fontColor(this.secondaryTextColor())
+                .maxLines(1)
+            }
+            .width('100%')
+          }
+
+          Row({ space: AppSpacing.XS }) {
+            Text(this.shelfContinueActionText(book))
+              .fontSize(AppFontSize.BODY_LARGE)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(ThemeRuntime.onFillColor(this.buttonColor()))
+              .maxLines(1)
+            SymbolGlyph($r('sys.symbol.arrow_right'))
+              .fontSize(15)
+              .fontColor([ThemeRuntime.onFillColor(this.buttonColor())])
+          }
+          .height(40)
+          .padding({ left: 18, right: 18 })
+          .borderRadius(20)
+          .backgroundColor(this.buttonColor())
+          .margin({ top: AppSpacing.SM })
+        }
+        .width('100%')
+        // 宽屏上进度条不跟着拉满一整行。
+        .constraintSize({ maxWidth: 360 })
+        .alignItems(HorizontalAlign.Start)
+      }
+      .layoutWeight(1)
+      .height(this.shelfCompanionCoverHeight())
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Top)
+    .padding({ left: ShelfBookcaseLayout.SIDE + ShelfBookcaseLayout.PAD, right: ShelfBookcaseLayout.SIDE + ShelfBookcaseLayout.PAD,
+      top: AppSpacing.XS })
     .opacity(this.isShelfBookDissolving(book.bookUrl) ? 0 : 1)
     .scale({ x: this.shelfDissolveScale(book.bookUrl), y: this.shelfDissolveScale(book.bookUrl) })
     .blur(this.isShelfBookDissolving(book.bookUrl) ? 16 : 0)
@@ -14160,10 +14436,12 @@ export struct BookshelfPage {
     }
   }
 
-  openShelfBook(book: Book, touchX: number, touchY: number): void {
+  /** fromHero：从书柜顶上的大书打开（其他布局的继续阅读卡片不用传，那里同一本书只有一枚封面）。 */
+  openShelfBook(book: Book, touchX: number, touchY: number, fromHero: boolean = false): void {
     if (this.shelfBookRoutePending) {
       return;
     }
+    this.shelfHeroOpenUrl = fromHero ? book.bookUrl : '';
     if (CloudAutoSync.isPlaceholder(book)) {
       this.openCloudPlaceholder(book, touchX, touchY);
       return;
@@ -14198,7 +14476,9 @@ export struct BookshelfPage {
       // 位置要在点击的这一刻量，截图可以慢一步。
       const opening = this.shelfOpeningCover(book, touchX, touchY);
       AppStorage.setOrCreate<ShelfOpeningCover>(SHELF_OPENING_COVER_KEY, opening);
-      this.faceShelfCaseWhenCovered(book);
+      // 从大书打开、关书也缩回大书的，架上预先抽出的那本不用转正。
+      if (this.shelfHeroOpenUrl === book.bookUrl) this.clearShelfCasePreFace();
+      else this.faceShelfCaseWhenCovered(book);
       backdropWanted = ShelfCoverLocator.usable(opening);
       windowWidthPx = Math.round(this.getUIContext().vp2px(opening.windowWidth));
       windowHeightPx = Math.round(this.getUIContext().vp2px(opening.windowHeight));
@@ -14356,12 +14636,23 @@ export struct BookshelfPage {
     if (!this.shelfComponentActive || !bookUrl) return null;
     const book = this.allBooks.find((item: Book): boolean => item.bookUrl === bookUrl);
     if (!book) return null;
-    this.prepareShelfCaseReturn(book);
+    // 书柜里从大书打开的缩回大书；大书已经不在屏幕上（换了页、滚走了）时和架上打开的一样。
+    if (this.shelfHeroOpenUrl === bookUrl && !this.shelfCaseHeroOnScreen(book)) this.shelfHeroOpenUrl = '';
+    if (this.shelfHeroOpenUrl === bookUrl) this.clearShelfCaseReturn();
+    else this.prepareShelfCaseReturn(book);
     const cover = this.shelfOpeningCover(book, -1, -1);
     if (cover.boundsWidth > 0 && cover.boundsHeight > 0) return cover;
     // 落点不在屏幕内：阅读页走共享转场，架上转正的那本不等它了。
     if (this.shelfCasePreFaceUrl === bookUrl) this.clearShelfCaseReturn();
     return null;
+  }
+
+  /** 书柜顶上的大书里这本书的封面整个在屏幕上。 */
+  private shelfCaseHeroOnScreen(book: Book): boolean {
+    if (!this.isBookcaseLayout()) return false;
+    const rect = this.measureTileGroupRect(this.shelfCoverElementId(book, this.shelfCoverScope(this.shelfPageKey(), true)));
+    return !!rect && rect.width > 0 && rect.height > 0 && rect.x >= 0 && rect.y >= 0 &&
+      rect.x + rect.width <= this.contextViewportWidth + 1 && rect.y + rect.height <= this.contextViewportHeight + 1;
   }
 
   /** 阅读页扉页的书封跟书架一致：同一张图（多图取轮播正停着的那张）、同一个主题书框，没有封面时为空。 */
@@ -14381,8 +14672,11 @@ export struct BookshelfPage {
       boundsX: 0, boundsY: 0, boundsWidth: 0, boundsHeight: 0, windowWidth: 0, windowHeight: 0, cropImage: false,
       themeCover: false
     };
+    this.shelfOpeningLatest = false;
     this.measureShelfOpeningBounds(book, opening, touchX, touchY);
-    this.applyShelfCaseOpeningBounds(book, opening);
+    // 书柜顶上的大书画的是原封面，和陪伴布局的大书一样放大、缩回，不走书脊、羊皮纸、3D 书那一套。
+    const fromHero = this.isBookcaseLayout() && this.shelfOpeningLatest;
+    if (!fromHero) this.applyShelfCaseOpeningBounds(book, opening);
     if (this.shouldUseThemeBookCoverFor(book)) {
       opening.cover = this.themeCoverShown(book);
       // 不显示边框时书架上的主题封面没有底色，翻开的封面也不垫，不然起步那一帧闪出一块灰。
@@ -14395,14 +14689,15 @@ export struct BookshelfPage {
       if (opening.cover) opening.color = opening.frameless ? '#00000000' : this.inputColor();
     }
     // 羊皮纸书柜：翻开、合上的是抽出来时截的那张羊皮纸封面，和 3D 书、垫着的封面同一张。
-    if (this.shelfCaseParchment() && this.shelfCaseParchmentBook === book.bookUrl && this.shelfCaseParchmentFile) {
+    if (!fromHero && this.shelfCaseParchment() && this.shelfCaseParchmentBook === book.bookUrl &&
+      this.shelfCaseParchmentFile) {
       opening.cover = `file://${this.shelfCaseParchmentFile}`;
       opening.themeCover = false;
       opening.frameless = false;
       opening.color = this.shelfCasePaper(book);
     }
     // 书柜里没有封面的书：翻开、合上的是给 3D 书现画的那张首字封面，和 3D 书、垫着的封面同一张。
-    const initialUri = this.isBookcaseLayout() ? this.shelfCaseInitialUri(book) : '';
+    const initialUri = this.isBookcaseLayout() && !fromHero ? this.shelfCaseInitialUri(book) : '';
     if (initialUri) {
       opening.cover = initialUri;
       // 深色模式的压暗已经画在图里，阅读页不再压一遍。
@@ -14410,7 +14705,7 @@ export struct BookshelfPage {
     }
     // 书柜里抽出来的 3D 书、平面画法的封面、关书时垫着的平面封面都套着主题书框（见 shelfCaseFramedTexture），翻开、
     // 合上的这张也要套，不然开书起步、关书落地到 3D 书接上之间是一张光封面，框突然出现。羊皮纸书柜的书不套框。
-    opening.frame = this.isBookcaseLayout() && this.shelfCaseParchment() ? '' : this.activeThemeShelfFrame();
+    opening.frame = this.isBookcaseLayout() && !fromHero && this.shelfCaseParchment() ? '' : this.activeThemeShelfFrame();
     // 翻开的封面放大到整屏，用的是原图；趁阅读页还在建，先在后台解码好，首帧不在主线程解。
     SharedImageBitmaps.warm(opening.cover);
     return opening;
@@ -14431,7 +14726,9 @@ export struct BookshelfPage {
       let picked: componentUtils.ComponentInfo | undefined = undefined;
       let pickedLatest = false;
       const pageKey = this.shelfPageKey();
-      for (const latest of [false, true]) {
+      // 点大书右边的文字、按钮时触点不在封面上，架上的书脊又排在前面：从大书打开的先认大书。
+      const order: boolean[] = this.shelfHeroOpenUrl === book.bookUrl ? [true, false] : [false, true];
+      for (const latest of order) {
         const rect = this.shelfCoverRect(ui, book, this.shelfCoverScope(pageKey, latest));
         if (!rect) continue;
         const x = rect.windowOffset.x;
@@ -14453,6 +14750,7 @@ export struct BookshelfPage {
         if (touched) break;
       }
       if (!picked) return;
+      this.shelfOpeningLatest = pickedLatest;
       opening.cropImage = this.shelfCoverCropsImage(book, pageKey, pickedLatest);
       // 平铺、宽松、紧凑和“继续阅读”卡片的封面都跟“显示书籍边框”；陪伴布局的精装书不受影响。
       opening.frameless = this.bookshelfLayoutMode !== 'companion' && !this.isBookcaseLayout() &&
@@ -14476,7 +14774,8 @@ export struct BookshelfPage {
    * 测量口径。平放的书和其他布局返回 undefined，沿用量到的矩形。
    */
   shelfOpeningCoverQuad(ui: UIContext, book: Book, pageKey: string, latest: boolean): number[] | undefined {
-    if (!this.isCompanionLayout() || !this.bookshelfCompanionStagger) return undefined;
+    const turned = this.isCompanionLayout() ? this.bookshelfCompanionStagger : (latest && this.isBookcaseLayout());
+    if (!turned) return undefined;
     const coverHeight = this.shelfItemCoverHeight(book, latest);
     const shape = this.shelfItemShape(book, latest);
     if (shape.flat || shape.coverQuad.length !== 8) return undefined;
@@ -14546,6 +14845,11 @@ export struct BookshelfPage {
    */
   shelfCoverScope(pageKey: string, latest: boolean): string {
     return `${latest ? 'latest_' : ''}${pageKey}_`;
+  }
+
+  /** 书柜顶上那一枚封面：关书挪位飞的是架上的书脊，它不跟着藏起来。 */
+  isShelfCaseHeroScope(idScope: string): boolean {
+    return this.isBookcaseLayout() && idScope.startsWith('latest_');
   }
 
   /**
@@ -14752,7 +15056,9 @@ export struct BookshelfPage {
     if (abandoned()) return;
     let pulledTo = pulledFrom ? this.shelfCasePulledSpot(book) : undefined;
     let to = pulledTo || this.measureShelfReorderCover(book, true);
-    if (!to) {
+    // 书柜按阅读状态分类时，读过的书可能已经不在这一类里：没有新位置可去，列表留在原处。
+    if (!to && (this.shelfCaseStatus() === 'all' ||
+      this.shelfBooksForPage(this.shelfPageKey()).some((item: Book): boolean => item.bookUrl === bookUrl))) {
       // 新位置滚出了屏幕（多半是列表往下翻过，书挪到了最前面）：截图挡着时滚回顶部再量。
       try {
         if (this.isTileLayout()) this.shelfTileScroller.scrollEdge(Edge.Top);
@@ -14897,7 +15203,8 @@ export struct BookshelfPage {
    */
   measureShelfReorderCover(book: Book, preferLatest: boolean): SharedElementBounds | undefined {
     const pageKey = this.shelfPageKey();
-    const order: boolean[] = preferLatest ? [true, false] : [false, true];
+    // 书柜顶上的大书只是另摆的一份，挪位的是架上的书脊。
+    const order: boolean[] = this.isBookcaseLayout() ? [false] : (preferLatest ? [true, false] : [false, true]);
     for (const latest of order) {
       const rect = this.measureTileGroupRect(this.shelfCoverElementId(book, this.shelfCoverScope(pageKey, latest)));
       if (rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= this.contextViewportWidth + 1 &&
@@ -15398,8 +15705,8 @@ export struct BookshelfPage {
     // 关掉“显示书籍边框”时不垫底色，透明底的主题封面直接露出书架背景或卡片。
     .backgroundColor(backdrop ? this.inputColor() : Color.Transparent)
     .grayscale(CloudAutoSync.isPlaceholder(book) ? 1 : 0)
-    .opacity(measure && this.tileGroupHiddenCovers.length > 0 && this.tileGroupHiddenCovers.includes(book.bookUrl) ? 0 :
-      (CloudAutoSync.isPlaceholder(book) ? 0.6 : 1))
+    .opacity(measure && this.tileGroupHiddenCovers.length > 0 && this.tileGroupHiddenCovers.includes(book.bookUrl) &&
+      !this.isShelfCaseHeroScope(idScope) ? 0 : (CloudAutoSync.isPlaceholder(book) ? 0.6 : 1))
     .onAppear(() => this.ensureShelfBookCoverCache(book))
   }
 
@@ -16171,7 +16478,7 @@ export struct BookshelfPage {
    */
   refreshShelfTypeTabs(): void {
     let ids: string[] = ['all'];
-    if (this.bookshelfTypeCategoryEnabled) {
+    if (this.bookshelfTypeCategoryEnabled && (!this.shelfCaseTabsOn() || this.shelfCaseTabsByType())) {
       const present: boolean[] = BookshelfPage.TYPE_TAB_IDS.map((): boolean => false);
       for (const book of this.allBooks) {
         if (!book.isPrivate && this.matchesShelfGroup(book, this.shelfBaseGroupId())) {
@@ -16209,12 +16516,18 @@ export struct BookshelfPage {
     if (this.shelfFilterKeyList().length > 0) {
       return '没有符合筛选条件的书籍，可在右上角筛选里调整';
     }
+    if (this.shelfNarrowed(pageKey)) {
+      const status = this.shelfCaseStatus();
+      return status === 'unread' ? '书都翻开过了，没有未读的' :
+        (status === 'done' ? '读完的书会放在这里' : '还没有在读的书，挑一本开始吧');
+    }
     return WebParseSettingsStore.enabled() ? '搜索书籍或添加本地书籍吧' : '添加本地书籍吧';
   }
 
   booksForShelfScope(scope: string): Book[] {
     return this.allBooks.filter((book: Book) => this.isInShelfView(book, scope) &&
-      this.matchesShelfFilters(book) && this.matchesShelfSearch(book));
+      this.matchesShelfFilters(book) && this.matchesShelfSearch(book) &&
+      (scope === 'private' || this.matchesShelfCaseStatus(book)));
   }
 
   /** 当前书架页（普通/隐私、分组、分类栏类型）里的书，不看筛选和关键词。 */
@@ -16523,7 +16836,8 @@ export struct BookshelfPage {
 
   /** 书架结果缓存按完整筛选条件区分；单本书的节点身份不跟着分类改变。 */
   shelfViewKey(): string {
-    return `${this.shelfScope}-${this.activeShelfTypeTab()}-${this.shelfFilterKeys}-${this.shelfAppliedSearchKeyword}`;
+    return `${this.shelfScope}-${this.activeShelfTypeTab()}-${this.shelfFilterKeys}-${this.shelfAppliedSearchKeyword}` +
+      `-${this.shelfCaseStatus()}`;
   }
 
   shelfBookViewPrefix(layout: string): string {
@@ -16546,15 +16860,19 @@ export struct BookshelfPage {
       `${this.bookshelfLayoutMode}:${this.bookshelfLastReadPinMode}:${this.bookshelfLastReadPinCount}:` +
       `${this.isBookMultiSelect}:${this.multiSelectExpandFolders}:${this.shelfFilterKeys}:${this.bookshelfTileGroupMode}:` +
       `${this.shelfAppliedSearchKeyword}:${privateAllowed}` +
+      (this.shelfCaseTabsOn() ? `:${this.shelfCaseTabsByType() ? 'type' : this.shelfCaseStatus()}` : '') +
       (this.isBookcaseLayout() ? `:${Math.round(this.shelfTileViewportWidth)}` : '') +
       // 顶部一排插在哪一格要按列数算，列数变了重排。
       (this.tileGroupRowMode() ? `:c${this.shelfTileColumnCount()}` : '');
     if (signature !== page.signature) {
       page.signature = signature;
-      page.books = type === 'private' && !privateAllowed ? [] : this.sortBooks(this.allBooks.filter((book: Book): boolean =>
+      page.baseBooks = type === 'private' && !privateAllowed ? [] : this.sortBooks(this.allBooks.filter((book: Book): boolean =>
         book.isPrivate === (type === 'private') && this.matchesShelfGroup(book, groupId) &&
         (type === 'all' || type === 'private' || this.shelfBookType(book) === type) &&
         this.matchesShelfFilters(book) && this.matchesShelfSearch(book)));
+      page.books = type === 'private' || this.shelfCaseStatus() === 'all' ? page.baseBooks :
+        page.baseBooks.filter((book: Book): boolean => this.matchesShelfCaseStatus(book));
+      this.countShelfCaseTabs(page, groupId, type);
       page.rowGroups = [];
       page.rootBookCount = 0;
       if (!this.isTileLayout()) page.listSource.replace(page.books, true);
@@ -16682,7 +17000,9 @@ export struct BookshelfPage {
   setShelfPage(page: string): void {
     const toPrivate = page === 'private' && this.privateShelfEnabled;
     const nextScope = toPrivate ? 'private' : 'all';
-    const nextType = toPrivate ? this.shelfTypeTab : (this.shelfTypeTabIds.indexOf(page) >= 0 ? page : 'all');
+    // 按阅读状态分类时只有“全部”一页，从隐私书架回来不改写用户选的类型。
+    const nextType = toPrivate || (this.shelfCaseTabsOn() && !this.shelfCaseTabsByType()) ? this.shelfTypeTab :
+      (this.shelfTypeTabIds.indexOf(page) >= 0 ? page : 'all');
     if (this.shelfScope === nextScope && this.shelfTypeTab === nextType) return;
     const typeChanged = this.shelfTypeTab !== nextType;
     const scopeChanged = this.shelfScope !== nextScope;
@@ -19444,7 +19764,362 @@ export struct BookshelfPage {
 
   /** 书架底层的分类栏（分组页那一层没有分类栏）。 */
   showsShelfScopeTabs(): boolean {
-    return this.bookshelfTypeCategoryEnabled && !this.isBookMultiSelect;
+    return this.bookshelfTypeCategoryEnabled && !this.isBookMultiSelect && !this.shelfCaseTabsOn();
+  }
+
+  /** 书柜的常驻分类栏开着：标题行的分类按钮和展开式分类栏都由它代替。 */
+  shelfCaseTabsOn(): boolean {
+    return this.isBookcaseLayout() && this.bookshelfBookcaseTabs;
+  }
+
+  /** 常驻分类栏按书籍类型分；关掉“书籍分类”后没有类型可分，一律按阅读状态。 */
+  shelfCaseTabsByType(): boolean {
+    return this.bookshelfTypeCategoryEnabled && this.bookshelfBookcaseTabsBy === 'type';
+  }
+
+  /** 眼下按哪个阅读状态分；没有常驻分类栏或按类型分时是 'all'。 */
+  shelfCaseStatus(): string {
+    return this.shelfCaseTabsOn() && !this.shelfCaseTabsByType() ? this.shelfCaseStatusTab : 'all';
+  }
+
+  /**
+   * 一本书算哪个阅读状态：标记过“读完”的算已读完；没翻开过的算未读；读到最后而且书已完结的算已读完；
+   * 其余都是在读（连载追到最新章也是在读，和筛选里的“读到最新”不同）。
+   */
+  shelfCaseStatusOf(book: Book): string {
+    if (this.shelfBookMarkStatus(book) === BookMarkStatus.READ) return 'done';
+    const progress = this.shelfReadProgressKey(book);
+    if (progress === 'unread') return 'unread';
+    return progress === 'readDone' && this.isShelfBookFinished(book) ? 'done' : 'reading';
+  }
+
+  matchesShelfCaseStatus(book: Book): boolean {
+    const status = this.shelfCaseStatus();
+    return status === 'all' || this.shelfCaseStatusOf(book) === status;
+  }
+
+  /** 这一页只列了一部分书（筛选、或选了某个阅读状态）：不能手动摆，也不套手动摆好的各层。 */
+  shelfNarrowed(pageKey: string): boolean {
+    return this.shelfFilterKeyList().length > 0 ||
+      (this.pageTypeKey(pageKey) !== 'private' && this.shelfCaseStatus() !== 'all');
+  }
+
+  /** 分类栏各项的本数，和这一页所在的书架里有没有书；跟着分类页一起算，构建时直接取。 */
+  countShelfCaseTabs(page: ShelfCategoryPage, groupId: number, type: string): void {
+    page.tabCounts = new Map<string, number>();
+    page.hasShelfBooks = false;
+    if (!this.shelfCaseTabsOn() || type === 'private') return;
+    const add = (id: string): void => {
+      page.tabCounts.set(id, (page.tabCounts.get(id) || 0) + 1);
+    };
+    const byType = this.shelfCaseTabsByType();
+    for (const book of this.allBooks) {
+      if (book.isPrivate || !this.matchesShelfGroup(book, groupId)) continue;
+      page.hasShelfBooks = true;
+      if (!byType || !this.matchesShelfFilters(book) || !this.matchesShelfSearch(book)) continue;
+      add('all');
+      add(this.shelfBookType(book));
+    }
+    if (byType) return;
+    for (const book of page.baseBooks) {
+      add('all');
+      add(this.shelfCaseStatusOf(book));
+    }
+  }
+
+  /** 常驻分类栏在书架的分类页上显示；分组页、隐私书架、多选时没有。 */
+  shouldShowShelfCaseTabs(pageKey: string): boolean {
+    return this.shelfCaseTabsOn() && !this.isBookMultiSelect && !this.isTileGroupPageKey(pageKey) &&
+      this.pageTypeKey(pageKey) !== 'private';
+  }
+
+  /** 选中的分类里没有书，但书架上有：大书和分类栏照常显示，下面写一句提示，不换成整页的空书架。 */
+  shelfCaseHeadStays(pageKey: string): boolean {
+    return this.shouldShowShelfCaseTabs(pageKey) && this.shelfCategoryPage(pageKey).hasShelfBooks;
+  }
+
+  shelfCaseTabIds(): string[] {
+    return this.shelfCaseTabsByType() ? this.shelfTypeTabIds : BookshelfPage.CASE_STATUS_IDS;
+  }
+
+  shelfCaseTabLabel(id: string): string {
+    if (id === 'reading') return '在读';
+    if (id === 'unread') return '未读';
+    if (id === 'done') return '已读完';
+    return this.shelfTypeTabLabel(id);
+  }
+
+  isShelfCaseTabSelected(id: string): boolean {
+    return (this.shelfCaseTabsByType() ? this.activeShelfTypeTab() : this.shelfCaseStatus()) === id;
+  }
+
+  /** 停在标题下面的那一份画的总是当前页。 */
+  private shelfCaseTabsPage(pageKey: string, docked: boolean): string {
+    return docked ? this.shelfPageKey() : pageKey;
+  }
+
+  shelfCaseTabsMenuShown(pageKey: string, docked: boolean): boolean {
+    return this.showShelfCaseTabsMenu && docked === this.shelfCaseTabsDockShown() &&
+      (docked || pageKey === this.shelfPageKey());
+  }
+
+  /**
+   * 书柜的常驻分类栏。列表里一份、停在标题下面时另画一份（docked），两份一样宽，换过去看不出来。
+   * 类型多、本数多时放不下，可以左右滑。
+   */
+  @Builder
+  shelfCaseTabsBar(pageKey: string, docked: boolean) {
+    Row() {
+      Scroll() {
+        Row() {
+          ForEach(this.shelfCaseTabIds(), (id: string) => {
+            Row() {
+              Row({ space: 3 }) {
+                Text(this.shelfCaseTabLabel(id))
+                  .fontSize(15)
+                  .fontWeight(this.isShelfCaseTabSelected(id) ? FontWeight.Medium : FontWeight.Regular)
+                  .fontColor(this.isShelfCaseTabSelected(id) ? this.accentColor() : this.secondaryTextColor())
+                  .textShadow(this.shelfTextHalo())
+                  .maxLines(1)
+                Text(`${this.shelfCategoryPage(this.shelfCaseTabsPage(pageKey, docked)).tabCounts.get(id) || 0}`)
+                  .fontSize(AppFontSize.CAPTION)
+                  .fontColor(this.isShelfCaseTabSelected(id) ? this.accentColor() : this.secondaryTextColor())
+                  .textShadow(this.shelfTextHalo())
+                  .maxLines(1)
+              }
+              .height('100%')
+              .alignItems(VerticalAlign.Center)
+              // 指示条画成下边框，跟文字一样宽（放一根 100% 宽的条会把这一项撑满整行）；上面垫同样高，文字仍居中。
+              .padding({ top: 3 })
+              .border({ width: { bottom: 3 }, color: this.isShelfCaseTabSelected(id) ? this.accentColor() : Color.Transparent })
+            }
+            .height('100%')
+            .padding({ left: BookshelfPage.CASE_TAB_PADDING, right: BookshelfPage.CASE_TAB_PADDING })
+            .accessibilityText(`${this.shelfCaseTabLabel(id)}，` +
+              `${this.shelfCategoryPage(this.shelfCaseTabsPage(pageKey, docked)).tabCounts.get(id) || 0} 本`)
+            .accessibilitySelected(this.isShelfCaseTabSelected(id))
+            .onClick(() => this.selectShelfCaseTab(id))
+          }, (id: string) => id)
+        }
+        .height('100%')
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Start)
+      .layoutWeight(1)
+      .height('100%')
+
+      Stack() {
+        SymbolGlyph($r('sys.symbol.chevron_down'))
+          .fontSize(15)
+          .fontColor([this.secondaryTextColor()])
+      }
+      .width(40)
+      .height('100%')
+      .accessibilityText('换一种分类')
+      .onClick(() => {
+        this.showShelfCaseTabsMenu = !this.showShelfCaseTabsMenu;
+      })
+      .bindPopup(this.shelfCaseTabsMenuShown(pageKey, docked), this.shelfMenuPopupOptions((): void => {
+        this.shelfCaseTabsMenu()
+      }, Placement.BottomRight, () => {
+        this.showShelfCaseTabsMenu = false;
+      }))
+    }
+    .width('100%')
+    .height(BookshelfPage.CASE_TABS_HEIGHT)
+    // 第一项的文字和标题、搁板上的书对齐。
+    .padding({ left: Math.max(0, ShelfBookcaseLayout.PAD - BookshelfPage.CASE_TAB_PADDING) })
+    .border({ width: { bottom: 0.5 }, color: ThemeRuntime.hairlineColor(this.appDarkMode) })
+  }
+
+  @Builder
+  shelfCaseTabsMenu() {
+    Column({ space: AppSpacing.XXS }) {
+      this.shelfCaseTabsMenuItem('按阅读状态', 'status')
+      if (this.bookshelfTypeCategoryEnabled) {
+        this.shelfCaseTabsMenuItem('按类型', 'type')
+      }
+      Divider()
+        .strokeWidth(0.5)
+        .color(ThemeRuntime.hairlineColor(this.appDarkMode))
+        .margin({ top: AppSpacing.XXS, bottom: AppSpacing.XXS, left: 12, right: 12 })
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.funnel'))
+          .fontSize(17)
+          .fontColor([this.secondaryTextColor()])
+        Text('更多筛选…')
+          .fontSize(AppFontSize.BODY_LARGE)
+          .fontColor(this.primaryTextColor())
+          .layoutWeight(1)
+      }
+      .width('100%')
+      .height(BookshelfPage.MENU_ITEM_HEIGHT)
+      .padding({ left: 12, right: 12 })
+      .borderRadius(this.shelfMenuItemRadius())
+      .onClick(() => this.openShelfFilterFromTabs())
+    }
+    .width(188)
+    .padding(BookshelfPage.MENU_PADDING)
+  }
+
+  @Builder
+  shelfCaseTabsMenuItem(label: string, by: string) {
+    Row() {
+      Text(label)
+        .fontSize(AppFontSize.BODY_LARGE)
+        .fontWeight(this.shelfCaseTabsByType() === (by === 'type') ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor(this.shelfCaseTabsByType() === (by === 'type') ? this.accentColor() : this.primaryTextColor())
+        .layoutWeight(1)
+      if (this.shelfCaseTabsByType() === (by === 'type')) {
+        SymbolGlyph($r('sys.symbol.checkmark'))
+          .fontSize(14)
+          .fontColor([this.accentColor()])
+      }
+    }
+    .width('100%')
+    .height(BookshelfPage.MENU_ITEM_HEIGHT)
+    .padding({ left: 12, right: 12 })
+    .borderRadius(this.shelfMenuItemRadius())
+    .onClick(() => this.setShelfCaseTabsBy(by))
+  }
+
+  setShelfCaseTabsBy(by: string): void {
+    this.showShelfCaseTabsMenu = false;
+    const next = BookshelfDisplaySettingsStore.normalizeBookcaseTabsBy(by);
+    if ((next === 'type') === this.shelfCaseTabsByType()) return;
+    this.dropShelfCaseBook();
+    this.shelfCaseStatusTab = 'all';
+    // 分类页由 onShelfTypeCategorySettingChanged 跟着换。
+    this.bookshelfBookcaseTabsBy = next;
+    const settings = BookshelfDisplaySettingsStore.fromStorage();
+    settings.bookcaseTabsBy = next;
+    BookshelfDisplaySettingsStore.applyToStorage(settings);
+    BookshelfDisplaySettingsStore.save(getContext(this), settings).catch((e: Error) => {
+      console.warn('保存书柜分类方式失败:', e);
+    });
+    this.settleShelfCaseTabs();
+  }
+
+  /** 从分类栏菜单打开筛选弹窗：它挂在标题行的筛选按钮上，标题行收着时先放出来。 */
+  openShelfFilterFromTabs(): void {
+    this.showShelfCaseTabsMenu = false;
+    if (this.shelfSoloMenuMode()) {
+      this.openShelfMenuFromSolo('filter');
+      return;
+    }
+    const collapsed = this.shelfHeaderCollapse > 0;
+    if (collapsed) {
+      animateTo({ duration: 200, curve: Curve.FastOutSlowIn }, () => {
+        this.shelfHeaderCollapse = 0;
+      });
+    }
+    setTimeout((): void => {
+      if (!this.shelfComponentActive) return;
+      this.shelfFilterMenuPage = '';
+      this.showShelfFilterMenu = true;
+      if (this.shelfImmersivePullMode()) this.startShelfAutoHide();
+    }, BookshelfPage.SOLO_MENU_SWAP_DELAY + (collapsed ? 100 : 0));
+  }
+
+  selectShelfCaseTab(id: string): void {
+    if (this.shelfCaseTabsByType()) {
+      if (id === this.activeShelfTypeTab()) return;
+      // 停着换类型：换过去的那一页也从分类栏停住的地方开始，栏不跳。
+      if (this.shelfCaseTabsDockShown()) this.startShelfCasePageDocked(id);
+      this.switchShelfScopeBySelection(id);
+      this.settleShelfCaseTabs();
+      return;
+    }
+    if (id === this.shelfCaseStatusTab) return;
+    this.putBackShelfCaseBook(false);
+    this.shelfCaseStatusTab = id;
+    this.applyShelfScope();
+    this.reloadShelfDataSources(true);
+    this.restoreShelfCasePrePull(true);
+    this.refreshShelfCoverCache(this.books);
+    // 停着换状态：回到这一类的第一本，分类栏还停在原处。
+    if (this.shelfCaseTabsDockShown()) this.scrollShelfCaseToTabs(this.shelfPageKey());
+    this.settleShelfCaseTabs();
+  }
+
+  /** 换过去的那一页还停在大书那里时，先滚到分类栏停住的位置；那一页没挂上来时记下位置，挂载时恢复。 */
+  private startShelfCasePageDocked(pageKey: string): void {
+    const current = this.shelfCategoryPage(this.shelfPageKey());
+    let offset = 0;
+    try {
+      const rect = current.tileScroller.getItemRect(this.shelfCaseTabsIndex(this.shelfPageKey()));
+      offset = rect.height > 0 ? current.tileOffset + rect.y - this.shelfCaseTabsTop() : current.tileOffset;
+    } catch (_) {
+      return;
+    }
+    const page = this.shelfCategoryPage(pageKey);
+    if (page.tileOffset >= offset) return;
+    page.tileOffset = offset;
+    this.scrollShelfCaseToTabs(pageKey);
+  }
+
+  private scrollShelfCaseToTabs(pageKey: string): void {
+    try {
+      this.shelfTileScrollerForPage(pageKey).scrollToIndex(this.shelfCaseTabsIndex(pageKey), false, ScrollAlign.START,
+        { extraOffset: LengthMetrics.vp(-this.shelfCaseTabsTop()) });
+    } catch (_) {
+      // 那一页没挂上来：挂载时按记下的位置恢复。
+    }
+  }
+
+  /** 换分类后列表长短变了，排完版再看分类栏停不停。 */
+  private settleShelfCaseTabs(): void {
+    setTimeout((): void => {
+      if (this.shelfComponentActive) this.updateShelfCaseTabsDock(this.shelfPageKey());
+    }, 60);
+  }
+
+  /** 分类栏在书柜列表里排第几项：顶上的留白之后，问候语、大书各占一项。 */
+  shelfCaseTabsIndex(pageKey: string): number {
+    return 1 + (this.shouldShowShelfCaseGreeting(pageKey) ? 1 : 0) + (this.shouldShowShelfCaseHero(pageKey) ? 1 : 0);
+  }
+
+  /** 分类栏停住时的上沿：跟着标题行收起往上走；只留菜单按钮时和那个圆钮同一行。 */
+  shelfCaseTabsTop(): number {
+    if (this.shelfSoloMenuMode()) return this.statusBarHeight + (56 - BookshelfPage.CASE_TABS_HEIGHT) / 2;
+    return this.statusBarHeight + 56 - this.shelfHeaderCollapseValue() +
+      (this.shelfSearchActive ? BookshelfPage.SEARCH_BAR_HEIGHT + AppSpacing.MD : 0);
+  }
+
+  /**
+   * 书柜列表末尾的留白。有常驻分类栏时至少补到能让它停在标题下面：书少的分类不够滚，
+   * 停着换过去分类栏会往下掉，手指刚点的地方就跑开了。
+   */
+  shelfCaseBottomInset(pageKey: string): number {
+    const inset = this.bookshelfListBottomInset();
+    if (!this.shouldShowShelfCaseTabs(pageKey)) return inset;
+    const docked = this.statusBarHeight + (this.shelfSoloMenuMode() ? (56 - BookshelfPage.CASE_TABS_HEIGHT) / 2 : 0);
+    const gap = ShelfBookcaseLayout.ROW_GAP;
+    const rows = this.shelfBooksForPage(pageKey).length === 0 ? BookshelfPage.CASE_EMPTY_HEIGHT + gap :
+      this.shelfCaseRowDataSource(pageKey).totalCount() * ShelfBookcaseLayout.ROW_PITCH;
+    return Math.max(inset, this.contextViewportHeight - docked - BookshelfPage.CASE_TABS_HEIGHT - rows - gap);
+  }
+
+  shelfCaseTabsDockShown(): boolean {
+    return this.shelfCaseTabsDocked && this.shouldShowShelfCaseTabs(this.shelfPageKey());
+  }
+
+  updateShelfCaseTabsDock(pageKey: string): void {
+    if (pageKey !== this.shelfPageKey()) return;
+    let docked = false;
+    if (this.shouldShowShelfCaseTabs(pageKey)) {
+      const index = this.shelfCaseTabsIndex(pageKey);
+      try {
+        const rect = this.shelfTileScrollerForPage(pageKey).getItemRect(index);
+        // 滚出列表的那一项量出来是空的：排在最上面的已经是它或它后面的，就是停着。
+        docked = rect.height > 0 ? rect.y <= this.shelfCaseTabsTop() + 0.5 :
+          this.shelfCategoryPage(pageKey).firstItem >= index;
+      } catch (_) {
+        docked = false;
+      }
+    }
+    if (docked !== this.shelfCaseTabsDocked) this.shelfCaseTabsDocked = docked;
   }
 
   @Builder
@@ -19947,7 +20622,7 @@ export struct BookshelfPage {
         .margin({ top: AppSpacing.XXS, bottom: AppSpacing.XXS, left: 12, right: 12 })
       this.shelfSoloMenuItem('分组', this.shelfBaseGroupId() === 0 ? '全部书籍' : this.shelfGroupTitle(),
         $r('sys.symbol.folder'), false, true, (): void => this.openShelfMenuFromSolo('group'))
-      if (this.bookshelfTypeCategoryEnabled) {
+      if (this.bookshelfTypeCategoryEnabled && !this.shelfCaseTabsOn()) {
         this.shelfSoloMenuItem('分类栏', this.shelfCategoryExpanded ? '已展开' : '已收起',
           $r('sys.symbol.square_stack_3d'), false, false, (): void => {
             this.showShelfSoloMenu = false;
@@ -20392,7 +21067,7 @@ export struct BookshelfPage {
 
   /** 空书架提示下放“导入本地书”：筛选或搜索出来的空结果不放。 */
   shelfEmptyShowsImport(): boolean {
-    return !this.isBookMultiSelect && !this.shelfSearchKeyword && this.shelfFilterKeyList().length === 0;
+    return !this.isBookMultiSelect && !this.shelfSearchKeyword && !this.shelfNarrowed(this.shelfPageKey());
   }
 
   @Builder

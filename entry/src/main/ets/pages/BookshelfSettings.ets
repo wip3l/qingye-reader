@@ -75,6 +75,9 @@ struct BookshelfSettingsPage {
   @StorageLink('bookshelfBookcaseDecor') bookshelfBookcaseDecor: boolean = true;
   @StorageLink('bookshelfBookcaseHints') bookshelfBookcaseHints: boolean = true;
   @StorageLink('bookshelfBookcasePrePull') bookshelfBookcasePrePull: number = 0;
+  @StorageLink('bookshelfBookcaseHero') bookshelfBookcaseHero: boolean = false;
+  @StorageLink('bookshelfBookcaseTabs') bookshelfBookcaseTabs: boolean = false;
+  @StorageLink('bookshelfBookcaseTabsBy') bookshelfBookcaseTabsBy: string = 'status';
   @StorageLink('bookshelfBookcaseTidy') bookshelfBookcaseTidy: boolean = false;
   @StorageLink('bookshelfBookcaseSlack') bookshelfBookcaseSlack: string = 'some';
   @StorageLink('bookshelfBookcaseSpacing') bookshelfBookcaseSpacing: string = 'scatter';
@@ -211,10 +214,24 @@ struct BookshelfSettingsPage {
         }
       })
     }
-    if ((this.bookshelfLayoutMode === 'tile' && this.bookshelfLastReadPinMode === 'large') ||
-      this.bookshelfLayoutMode === 'companion') {
+    if (this.bookshelfLayoutMode === 'bookcase') {
       this.itemDivider()
-      this.selectItem('置顶数量', '按最近阅读排序，最多展示所选数量',
+      SettingSwitchRow({
+        title: '顶部继续阅读',
+        description: '书柜上面摆一本立体的大书，写着书名和进度，点一下接着读；书在搁板上的位置不变',
+        isOn: this.bookshelfBookcaseHero,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseHero = value;
+          this.onDisplaySettingChanged();
+        }
+      })
+    }
+    if ((this.bookshelfLayoutMode === 'tile' && this.bookshelfLastReadPinMode === 'large') ||
+      this.bookshelfLayoutMode === 'companion' ||
+      (this.bookshelfLayoutMode === 'bookcase' && this.bookshelfBookcaseHero)) {
+      this.itemDivider()
+      this.selectItem(this.bookshelfLayoutMode === 'bookcase' ? '展示数量' : '置顶数量', '按最近阅读排序，最多展示所选数量',
         this.lastReadPinCountOptions(),
         BookshelfDisplaySettingsStore.normalizeLastReadPinCount(this.bookshelfLastReadPinCount) - 1,
         (index: number) => {
@@ -223,6 +240,26 @@ struct BookshelfSettingsPage {
         })
     }
     if (this.bookshelfLayoutMode === 'bookcase') {
+      this.itemDivider()
+      SettingSwitchRow({
+        title: '常驻分类栏',
+        description: '分类一直显示在书的上面并标出本数，往上滑停在标题下面',
+        isOn: this.bookshelfBookcaseTabs,
+        showDivider: false,
+        onChange: (value: boolean) => {
+          this.bookshelfBookcaseTabs = value;
+          this.onDisplaySettingChanged();
+        }
+      })
+      if (this.bookshelfBookcaseTabs && this.bookshelfTypeCategoryEnabled) {
+        this.itemDivider()
+        this.selectItem('分类方式', '按阅读状态分成在读、未读、已读完，或按小说、漫画、有声书等类型',
+          [{ value: '阅读状态' }, { value: '书籍类型' }], this.bookshelfBookcaseTabsBy === 'type' ? 1 : 0,
+          (index: number) => {
+            this.bookshelfBookcaseTabsBy = index === 1 ? 'type' : 'status';
+            this.onDisplaySettingChanged();
+          })
+      }
       this.itemDivider()
       SettingSwitchRow({
         title: '书脊显示书名',
@@ -717,6 +754,9 @@ struct BookshelfSettingsPage {
       this.bookshelfBookcaseDecor = settings.bookcaseDecor;
       this.bookshelfBookcaseHints = settings.bookcaseHints;
       this.bookshelfBookcasePrePull = settings.bookcasePrePull;
+      this.bookshelfBookcaseHero = settings.bookcaseHero;
+      this.bookshelfBookcaseTabs = settings.bookcaseTabs;
+      this.bookshelfBookcaseTabsBy = settings.bookcaseTabsBy;
       this.bookshelfBookcaseTidy = settings.bookcaseTidy;
       this.bookshelfBookcaseSlack = settings.bookcaseSlack;
       this.bookshelfBookcaseSpacing = settings.bookcaseSpacing;
@@ -1017,6 +1057,9 @@ struct BookshelfSettingsPage {
     settings.bookcaseDecor = this.bookshelfBookcaseDecor;
     settings.bookcaseHints = this.bookshelfBookcaseHints;
     settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(this.bookshelfBookcasePrePull);
+    settings.bookcaseHero = this.bookshelfBookcaseHero;
+    settings.bookcaseTabs = this.bookshelfBookcaseTabs;
+    settings.bookcaseTabsBy = this.bookshelfBookcaseTabsBy;
     settings.bookcaseTidy = this.bookshelfBookcaseTidy;
     settings.bookcaseSlack = this.bookshelfBookcaseSlack;
     settings.bookcaseSpacing = this.bookshelfBookcaseSpacing;

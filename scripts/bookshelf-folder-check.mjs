@@ -17,7 +17,8 @@ const names = ['openTileGroupPage', 'leaveTileGroupPage', 'changeTileGroup', 'zo
   'afterTileGroupFrames', 'finishTileGroupMotion', 'clearTileGroupMotionLayers', 'cancelTileGroupMotion',
   'onTileGroupBackRequested', 'getTileGroupBooks', 'updateContextViewport', 'areaDimension', 'tileGroupViewportKey',
   'measureTileGroupRect', 'coverSyncLoadable', 'shelfCoverSyncLoad', 'shelfPageOrder', 'shelfPageKey',
-  'shelfCategoryPage', 'shelfBooksForPage', 'tileGroupFoldersOff', 'tileGroupRowMode'];
+  'shelfCategoryPage', 'shelfBooksForPage', 'tileGroupFoldersOff', 'tileGroupRowMode', 'shelfCaseTabsOn', 'shelfCaseStatus',
+  'matchesShelfCaseStatus', 'countShelfCaseTabs'];
 const methods = names.map(name => {
   const plain = source.indexOf(`  ${name}(`);
   const at = plain >= 0 ? plain : source.indexOf(`  async ${name}(`);

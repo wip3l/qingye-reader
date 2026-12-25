@@ -48,6 +48,11 @@ export class BookshelfDisplaySettings {
   bookcaseHints: boolean = true;
   // 书柜预先抽出最近阅读的几本（0 不抽出、1、2）：打开书架时它们已经抽出一半露出封面，点一下就打开。
   bookcasePrePull: number = 0;
+  // 书柜顶上的“继续阅读”大书，和它下面一直显示的分类栏（按阅读状态 status 或按类型 type）。后加的两项：升级时已经在用书柜的
+  // 默认不显示，之后换成书柜的默认显示（见 fillBookcaseHead）。
+  bookcaseHero: boolean = true;
+  bookcaseTabs: boolean = true;
+  bookcaseTabsBy: string = 'status';
   // 书柜里文件夹的样子：window 开窗书盒、slipcase 函套、filebox 杂志盒、band 束带（见 ShelfFolderLooks）。
   bookcaseFolderStyle: string = 'filebox';
   // 文件夹的盒面用不用主题的文件夹图片；关闭后不管主题有没有这张图，一律按主题色取色。
@@ -139,6 +144,9 @@ export class BookshelfDisplaySettingsStore {
   private static readonly KEY_BOOKCASE_DECOR_SOUND: string = 'bookshelfBookcaseDecorSound';
   private static readonly KEY_BOOKCASE_HINTS: string = 'bookshelfBookcaseHints';
   private static readonly KEY_BOOKCASE_PRE_PULL: string = 'bookshelfBookcasePrePull';
+  private static readonly KEY_BOOKCASE_HERO: string = 'bookshelfBookcaseHero';
+  private static readonly KEY_BOOKCASE_TABS: string = 'bookshelfBookcaseTabs';
+  private static readonly KEY_BOOKCASE_TABS_BY: string = 'bookshelfBookcaseTabsBy';
   private static readonly KEY_BOOKCASE_FOLDER_STYLE: string = 'bookshelfBookcaseFolderStyle';
   private static readonly KEY_BOOKCASE_FOLDER_THEME_IMAGE: string = 'bookshelfBookcaseFolderThemeImage';
   private static readonly KEY_BOOKCASE_TIDY: string = 'bookshelfBookcaseTidy';
@@ -323,6 +331,14 @@ export class BookshelfDisplaySettingsStore {
       // 记为本机偏好变更，下次云同步把新布局带给其他设备，而不是被云端旧值改回。
       CloudSyncChangeTracker.markApplicationPreferenceChanged();
     }
+    // 还没存过时看现在是不是书柜布局，所以放在布局定下来之后。
+    const headDefault = settings.layoutMode !== 'bookcase';
+    settings.bookcaseHero = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_HERO, headDefault);
+    settings.bookcaseTabs = await BookshelfDisplaySettingsStore.getBoolean(
+      store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS, headDefault);
+    settings.bookcaseTabsBy = BookshelfDisplaySettingsStore.normalizeBookcaseTabsBy(
+      await BookshelfDisplaySettingsStore.getString(store, BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS_BY, 'status'));
     BookshelfDisplaySettingsStore.cachedSettings = BookshelfDisplaySettingsStore.clone(settings);
     return settings;
   }
@@ -373,6 +389,9 @@ export class BookshelfDisplaySettingsStore {
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, settings.bookcaseEnds);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, settings.bookcaseEndStyle);
     await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL, settings.bookcasePrePull);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_HERO, settings.bookcaseHero);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS, settings.bookcaseTabs);
+    await store.put(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS_BY, settings.bookcaseTabsBy);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
     await store.put(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
@@ -479,6 +498,10 @@ export class BookshelfDisplaySettingsStore {
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_ENDS, settings.bookcaseEnds);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE, settings.bookcaseEndStyle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL, settings.bookcasePrePull);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_HERO, settings.bookcaseHero);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS, settings.bookcaseTabs);
+    AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS_BY,
+      BookshelfDisplaySettingsStore.normalizeBookcaseTabsBy(settings.bookcaseTabsBy));
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE, settings.ambientSoundStyle);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_VOLUME, settings.ambientSoundVolume);
     AppStorage.setOrCreate(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_DUCK, settings.ambientSoundDuck);
@@ -573,6 +596,12 @@ export class BookshelfDisplaySettingsStore {
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_END_STYLE) ?? 'board');
     settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(
       AppStorage.get<number>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_PRE_PULL) ?? 0);
+    settings.bookcaseHero =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_HERO) ?? settings.layoutMode !== 'bookcase';
+    settings.bookcaseTabs =
+      AppStorage.get<boolean>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS) ?? settings.layoutMode !== 'bookcase';
+    settings.bookcaseTabsBy = BookshelfDisplaySettingsStore.normalizeBookcaseTabsBy(
+      AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_BOOKCASE_TABS_BY) ?? 'status');
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(
       AppStorage.get<string>(BookshelfDisplaySettingsStore.KEY_AMBIENT_SOUND_STYLE) ?? 'rain');
     settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(
@@ -679,6 +708,23 @@ export class BookshelfDisplaySettingsStore {
     return value === 1 || value === 2 ? value : 0;
   }
 
+  /** 书柜分类栏按什么分：type 按书籍类型，其余都按阅读状态 status。 */
+  static normalizeBookcaseTabsBy(value: string): string {
+    return value === 'type' ? 'type' : 'status';
+  }
+
+  /**
+   * 旧版本同步来的设置里没有顶上的大书和分类栏两项：本机已经是书柜的沿用本机的；本机原来不是书柜、这次跟着换成书柜的
+   * 按升级处理，不显示。
+   */
+  static fillBookcaseHead(remote: BookshelfDisplaySettings, local: BookshelfDisplaySettings): void {
+    const known = local.layoutMode === 'bookcase';
+    const fallback = remote.layoutMode !== 'bookcase';
+    if (typeof remote.bookcaseHero !== 'boolean') remote.bookcaseHero = known ? local.bookcaseHero : fallback;
+    if (typeof remote.bookcaseTabs !== 'boolean') remote.bookcaseTabs = known ? local.bookcaseTabs : fallback;
+    if (typeof remote.bookcaseTabsBy !== 'string') remote.bookcaseTabsBy = local.bookcaseTabsBy;
+  }
+
   static normalizeParchmentTone(value: string): string {
     return value === 'palette' ? 'palette' : 'cover';
   }
@@ -755,6 +801,9 @@ export class BookshelfDisplaySettingsStore {
     settings.bookcaseEnds = source.bookcaseEnds !== false;
     settings.bookcaseEndStyle = BookshelfDisplaySettingsStore.normalizeBookcaseEndStyle(source.bookcaseEndStyle);
     settings.bookcasePrePull = BookshelfDisplaySettingsStore.normalizeBookcasePrePull(source.bookcasePrePull);
+    settings.bookcaseHero = source.bookcaseHero !== false;
+    settings.bookcaseTabs = source.bookcaseTabs !== false;
+    settings.bookcaseTabsBy = BookshelfDisplaySettingsStore.normalizeBookcaseTabsBy(source.bookcaseTabsBy);
     settings.ambientSoundStyle = AmbientSoundStyles.normalize(source.ambientSoundStyle);
     settings.ambientSoundVolume = BookshelfDisplaySettingsStore.normalizeAmbientVolume(source.ambientSoundVolume);
     settings.ambientSoundDuck = BookshelfDisplaySettingsStore.normalizeAmbientDuck(source.ambientSoundDuck);

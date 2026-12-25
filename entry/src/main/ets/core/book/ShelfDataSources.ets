@@ -32,6 +32,14 @@ export class ShelfTileEntryDataSource implements IDataSource {
 export class ShelfCategoryPage {
   signature: string = '';
   books: Book[] = [];
+  /** 按阅读状态分类以前的书（书柜常驻分类栏）：顶上的大书从这里取，换状态不换大书。没按状态分时和 books 是同一份。 */
+  baseBooks: Book[] = [];
+  /** 不看筛选、关键词和分类，这一页所在的书架（分组）里有没有书。 */
+  hasShelfBooks: boolean = false;
+  /** 书柜常驻分类栏各项的本数，键是阅读状态或类型。 */
+  tabCounts: Map<string, number> = new Map<string, number>();
+  /** 书柜列表现在排在最上面的是第几项。 */
+  firstItem: number = 0;
   listSource: ShelfBookDataSource = new ShelfBookDataSource();
   tileSource: ShelfBookDataSource = new ShelfBookDataSource();
   entrySource: ShelfTileEntryDataSource = new ShelfTileEntryDataSource();

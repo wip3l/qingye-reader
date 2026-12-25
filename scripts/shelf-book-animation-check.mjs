@@ -965,7 +965,7 @@ assert.match(bookcaseSource, /\.opacity\(this\.shelfCasePulledFlying\(book\) \|\
     getUIContext: () => ({ createAnimator: options => {
       const animator = { options, play() {}, cancel() {} }; animators.push(animator); return animator;
     } }),
-    shelfPageKey: () => 'all', shelfSoloMenuMode: () => false, isTileGroupPageKey: () => false,
+    shelfPageKey: () => 'all', shelfSoloMenuMode: () => false, isTileGroupPageKey: () => false, shelfCaseTabsDockShown: () => false,
     bookshelfTopOverlayHeight: () => 90, shelfHeaderCollapseValue: () => collapse, statusBarHeight: 34,
     clearShelfCasePush() {}, restoreShelfCasePrePull() { restored++; }, shelfCase3d: { pose() {} },
     shelfScrolledAt: now, shelfCoverAsyncDecode: false, shelfCaseRestoreOnStop: false,
