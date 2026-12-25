@@ -122,6 +122,8 @@ export class ReaderSettingsStore {
   static readonly PAGE_TURN_ANIMATION_REVEAL: number = 9;
   /** 整页升起飘走；左右、上下翻页都能用，方向跟着翻页方式。 */
   static readonly PAGE_TURN_ANIMATION_LIFT: number = 10;
+  /** 从点按处荡开一圈水波，把这一页换成目标页；左右、上下翻页都能用。 */
+  static readonly PAGE_TURN_ANIMATION_RIPPLE: number = 11;
   static readonly SCREEN_TIMEOUT_FOLLOW_SYSTEM: number = 0;
   static readonly SCREEN_TIMEOUT_ALWAYS_ON: number = -1;
   static readonly SCREEN_TIMEOUT_MAX_MINUTES: number = 60;
@@ -2044,6 +2046,7 @@ export class ReaderSettingsStore {
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT ||
+      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_RIPPLE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {

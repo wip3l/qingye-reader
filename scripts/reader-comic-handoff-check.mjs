@@ -39,11 +39,14 @@ const scope = vm.createContext({ console, setTimeout, clearTimeout, ViewPU, Stac
   CanvasRenderingContext2D: class {}, RenderingContextSettings: class {},
   ReaderEmulationFlipPainter: class { clearCorner() {} },
   ReaderEmulationFlipRegion: { BOTTOM: 2 }, ReaderComicRetryRegistry: class {},
-  // “升起”的贴图舞台：这里不画，没备好时照旧走卷页画法，只看翻页交接。
+  // “升起”“水波”的贴图舞台：这里不画，没备好时照旧走卷页画法，只看翻页交接。
   ReaderLiftTurnSetup: class {},
   ReaderLiftTurnStage: class { constructor() { this.controller = {}; } open() {} close() {} ready() { return false; } draw() {} },
+  ReaderRippleTurnSetup: class {},
+  ReaderRippleTurnStage: class { constructor() { this.content = {}; } open() {} close() {} dispose() {} ready() { return false; } draw() {} },
 });
 vm.runInContext(strip(readEtsModule('core/reader/ReaderPageTurnAnimation.ts')), scope);
+vm.runInContext(strip(readEtsModule('core/reader/ReaderRippleTurnGeometry.ts')), scope);
 vm.runInContext(strip(readEtsModule('core/reader/ReaderComicProcessing.ts')), scope);
 vm.runInContext(strip(readEtsModule('core/reader/ReaderAirSwipe.ets')), scope);
 vm.runInContext(strip(fs.readFileSync(compiledPath, 'utf8')) + '\nglobalThis.View = ReaderComicPagedView;', scope);

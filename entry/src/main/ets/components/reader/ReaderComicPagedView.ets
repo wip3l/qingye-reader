@@ -9,6 +9,8 @@ import { ReaderPageTurnAnimation } from '../../core/reader/ReaderPageTurnAnimati
 import { ReaderEmulationFlipPainter, ReaderEmulationFlipRegion } from '../ReaderEmulationFlipPainter';
 import { ReaderLiftTurnGeometry } from '../../core/reader/ReaderLiftTurnGeometry';
 import { ReaderLiftTurnSetup, ReaderLiftTurnStage } from '../../core/reader/ReaderLiftTurnNode';
+import { ReaderRippleOrigin, ReaderRippleTurnGeometry } from '../../core/reader/ReaderRippleTurnGeometry';
+import { ReaderRippleTurnSetup, ReaderRippleTurnStage } from '../../core/reader/ReaderRippleTurnStage';
 import { ReaderPageRasterizer } from '../../core/reader/ReaderPageRasterizer';
 import { ReaderComicColorSession, ComicColorCandidate } from '@legado/aiengine';
 import { AppFontSize } from '../../theme/AppFontSize';
@@ -122,8 +124,13 @@ export struct ReaderComicPagedView {
   @State private curlDirection: number = 0;
   private curlContext: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true));
   private readonly liftStage: ReaderLiftTurnStage = new ReaderLiftTurnStage();
-  /** 升起跟手时手指横向走了多远（vp）；那时 dragOffset 是换算过的进度。 */
-  private liftTravel: number = 0;
+  /** 升起、水波跟手时手指横向走了多远（vp）；那时 dragOffset 是换算过的进度。 */
+  private dragTravel: number = 0;
+  private readonly rippleStage: ReaderRippleTurnStage = new ReaderRippleTurnStage();
+  /** 最近一次点按或拖动按下的位置，以及「水波」这次翻页从哪里荡开。 */
+  private ripplePress: ReaderRippleOrigin | null = null;
+  private ripplePressAt: number = 0;
+  private rippleOrigin: ReaderRippleOrigin | null = null;
   private emulationPainter: ReaderEmulationFlipPainter = new ReaderEmulationFlipPainter();
   private curlFront: image.PixelMap | null = null;
   private curlBack: image.PixelMap | null = null;
@@ -168,6 +175,7 @@ export struct ReaderComicPagedView {
   aboutToDisappear(): void {
     this.cancelAnimation();
     this.clearCurl();
+    this.rippleStage.dispose();
     clearInterval(this.colorTimer);
     this.colorSession?.update([]);
     this.colorSession?.touch(false);
@@ -360,9 +368,13 @@ export struct ReaderComicPagedView {
     return this.rightToLeft ? this.slotX(spread) : this.slotX(spread) + this.viewW();
   }
 
-  /** 先截图、再由画布画翻页的动画：3D 仿真与升起。 */
+  /** 先截图、再由画布画翻页的动画：3D 仿真、升起与水波。 */
   private usesCurl(): boolean {
-    return this.animationType === ReaderPageTurnAnimation.THREE_D || this.usesLift();
+    return this.animationType === ReaderPageTurnAnimation.THREE_D || this.usesLift() || this.usesRipple();
+  }
+
+  private usesRipple(): boolean {
+    return this.animationType === ReaderPageTurnAnimation.RIPPLE;
   }
 
   private usesLift(): boolean {
@@ -390,6 +402,8 @@ export struct ReaderComicPagedView {
     this.curlFront = null;
     this.curlBack = null;
     this.liftStage.close();
+    this.rippleStage.close();
+    this.rippleOrigin = null;
     if (this.canvasReady) this.curlContext.clearRect(0, 0, this.viewW(), this.viewH());
     // Canvas 的最后一帧提交到渲染线程后再释放位图。
     setTimeout((): void => {
@@ -467,6 +481,7 @@ export struct ReaderComicPagedView {
       front = null;
       back = null;
       if (this.usesLift()) this.openLift(direction);
+      if (this.usesRipple()) this.openRipple(direction);
       this.curlReady = true;
       this.drawCurl();
     } catch (error) {
@@ -479,12 +494,47 @@ export struct ReaderComicPagedView {
     }
   }
 
-  private openLift(direction: number): void {
-    const density = this.getUIContext().vp2px(1);
-    // 双页中缝画在截图节点外面，整张升起时要跟着走，补进贴图里。
+  /** 双页中缝画在截图节点外面，升起、水波翻的是整张，要跟着走，补进贴图里。 */
+  private paintSpines(direction: number, density: number): void {
     const spine = readerSpreadSpineRaster((this.viewW() - READER_SPREAD_SPINE_WIDTH) / 2, density, this.darkMode);
     if (this.curlFront && this.spreadIsPair(0)) ReaderPageRasterizer.paintSpine(this.curlFront, spine);
     if (this.curlBack && this.spreadIsPair(direction)) ReaderPageRasterizer.paintSpine(this.curlBack, spine);
+  }
+
+  private openRipple(direction: number): void {
+    const density = this.getUIContext().vp2px(1);
+    this.paintSpines(direction, density);
+    const setup = new ReaderRippleTurnSetup();
+    setup.oldPage = this.curlFront;
+    setup.newPage = this.curlBack;
+    setup.width = this.viewW();
+    setup.height = this.viewH();
+    setup.density = density;
+    setup.origin = this.rippleTurnOrigin(direction);
+    setup.dark = this.darkMode;
+    this.rippleStage.open(setup);
+  }
+
+  private noteRipplePress(x: number, y: number): void {
+    this.ripplePress = new ReaderRippleOrigin(x, y);
+    this.ripplePressAt = Date.now();
+  }
+
+  /** 从点按或拖动按下的地方荡开；按键、遥控没有按下的地方，从翻页那一侧的中间。 */
+  private rippleTurnOrigin(direction: number): ReaderRippleOrigin {
+    if (!this.rippleOrigin) {
+      const press = this.ripplePress;
+      const pressed = press !== null && (this.dragOffset !== 0 ||
+        Date.now() - this.ripplePressAt < ReaderRippleTurnGeometry.PRESS_VALID_MS);
+      this.rippleOrigin = press && pressed ? press : ReaderRippleTurnGeometry.restingOrigin(this.viewW(), this.viewH(),
+        false, direction, this.rightToLeft);
+    }
+    return this.rippleOrigin;
+  }
+
+  private openLift(direction: number): void {
+    const density = this.getUIContext().vp2px(1);
+    this.paintSpines(direction, density);
     const setup = new ReaderLiftTurnSetup();
     setup.front = this.curlFront;
     setup.back = this.curlBack;
@@ -501,6 +551,10 @@ export struct ReaderComicPagedView {
   private drawCurl(): void {
     if (this.liftStage.ready()) {
       this.liftStage.draw(this.turnProgress());
+      return;
+    }
+    if (this.rippleStage.ready()) {
+      this.rippleStage.draw(this.turnProgress());
       return;
     }
     if (!this.canvasReady || !this.curlReady || !this.curlFront || !this.curlBack) return;
@@ -566,6 +620,9 @@ export struct ReaderComicPagedView {
       const fromRest = target !== 0 && left > 0.98;
       duration = fromRest ? ReaderLiftTurnGeometry.DURATION : ReaderLiftTurnGeometry.releaseDuration(left);
       easing = fromRest ? ReaderLiftTurnGeometry.TAP_EASING : ReaderLiftTurnGeometry.RELEASE_EASING;
+    } else if (this.usesRipple()) {
+      duration = ReaderRippleTurnGeometry.releaseDuration(Math.abs(target - this.dragOffset) / this.viewW());
+      easing = target === 0 ? ReaderRippleTurnGeometry.CANCEL_EASING : ReaderRippleTurnGeometry.TAP_EASING;
     }
     try {
       const animator = this.getUIContext().createAnimator({
@@ -773,6 +830,7 @@ export struct ReaderComicPagedView {
       const nearHint = Math.abs(slotX - (column + 0.5) * boxWidth) <= boxWidth * 0.35;
       if (nearHint && this.retryRegistry.retry(this.retryKey(pages[column]))) return;
     }
+    this.noteRipplePress(point[0], point[1]);
     this.onTap(point[0], point[1], this.viewW(), this.viewH());
   }
 
@@ -814,6 +872,11 @@ export struct ReaderComicPagedView {
     this.panLastY = 0;
     this.panResync = false;
     this.zoomPanActive = this.zoomed() || this.pinching;
+    if (event && !this.animating && !this.zoomPanActive) {
+      // 手势认出来时手指已经走了一小段，退回按下的地方。
+      const point = this.tapPoint(event);
+      this.noteRipplePress(point[0] - event.offsetX, point[1] - event.offsetY);
+    }
     if (!this.animating && !this.zoomPanActive && this.animationType === ReaderPageTurnAnimation.THREE_D) {
       this.emulationPainter.clearCorner();
       const y = event ? this.tapPoint(event)[1] : this.viewH();
@@ -842,8 +905,9 @@ export struct ReaderComicPagedView {
       this.updateCurlFinger(event);
       const offset = this.clamp(outside && !this.hasChapter(direction) ? event.offsetX * 0.3 : event.offsetX,
         -this.viewW(), this.viewW());
-      this.liftTravel = offset;
-      this.dragOffset = this.usesLift() ? this.liftDragOffset(offset, direction) : offset;
+      this.dragTravel = offset;
+      this.dragOffset = this.usesLift() ? this.liftDragOffset(offset, direction) :
+        (this.usesRipple() ? this.rippleDragOffset(offset, direction) : offset);
       return;
     }
     if (this.pinching || this.panResync) {
@@ -867,13 +931,20 @@ export struct ReaderComicPagedView {
     return Math.sign(offset) * this.viewW() * (direction < 0 ? 1 - progress : progress);
   }
 
+  /** 「水波」跟手：圈边停在离按下处与手指走过的距离一样远的地方，再按翻页距离表示。 */
+  private rippleDragOffset(offset: number, direction: number): number {
+    const origin = this.rippleTurnOrigin(direction);
+    return Math.sign(offset) * this.viewW() * ReaderRippleTurnGeometry.progressForDrag(offset,
+      ReaderRippleTurnGeometry.reach(this.viewW(), this.viewH(), origin.x, origin.y));
+  }
+
   private handlePanEnd(event: GestureEvent): void {
     const zoomPan = this.zoomPanActive;
     this.zoomPanActive = false;
     if (zoomPan || this.animating) return;
     this.emulationPainter.releaseCorner();
-    // 升起时 dragOffset 是换算过的进度，翻不翻仍按手指走了多远判断。
-    const offset = this.usesLift() && this.dragOffset !== 0 ? this.liftTravel : this.dragOffset;
+    // 升起、水波时 dragOffset 是换算过的进度，翻不翻仍按手指走了多远判断。
+    const offset = (this.usesLift() || this.usesRipple()) && this.dragOffset !== 0 ? this.dragTravel : this.dragOffset;
     const direction = this.dragDirection(offset);
     const flung = Math.abs(event.velocityX) > 500 && Math.sign(event.velocityX) === Math.sign(offset);
     if (direction === 0 || (Math.abs(offset) < this.viewW() * 0.18 && !flung)) {
@@ -1131,6 +1202,17 @@ export struct ReaderComicPagedView {
             .opacity(this.curlReady ? 1 : 0)
             .zIndex(3)
             .hitTestBehavior(HitTestMode.None)
+        }
+        if (this.usesRipple()) {
+          Stack() {
+            ContentSlot(this.rippleStage.content)
+          }
+          .width(this.viewW())
+          .height(this.viewH())
+          .position({ x: 0, y: 0 })
+          .opacity(this.curlReady ? 1 : 0)
+          .zIndex(3)
+          .hitTestBehavior(HitTestMode.None)
         }
         Canvas(this.curlContext)
           .width(this.viewW())

@@ -1787,7 +1787,8 @@ struct SettingsPage {
       { value: '揭页' },
       { value: '淡入' },
       { value: '叠页' },
-      { value: '升起' }
+      { value: '升起' },
+      { value: '水波' }
     ];
     if (this.readerPageTurnMode === 2) {
       options.push({ value: '3D仿真' });
@@ -1803,7 +1804,8 @@ struct SettingsPage {
       ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL,
       ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE,
       ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK,
-      ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT
+      ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT,
+      ReaderSettingsStore.PAGE_TURN_ANIMATION_RIPPLE
     ];
     if (this.readerPageTurnMode === 2) {
       types.push(ReaderSettingsStore.PAGE_TURN_ANIMATION_3D);
@@ -2356,6 +2358,7 @@ struct SettingsPage {
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_PUSH ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_REVEAL ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_LIFT ||
+      value === ReaderSettingsStore.PAGE_TURN_ANIMATION_RIPPLE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_FADE ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_STACK ||
       value === ReaderSettingsStore.PAGE_TURN_ANIMATION_3D) {

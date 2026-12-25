@@ -19,6 +19,11 @@ export class ReaderPageTurnAnimation {
    * 左右翻页向左飘，上下翻页向上飘。几何与光影见 ReaderLiftTurnGeometry。
    */
   static readonly LIFT: number = 10;
+  /**
+   * 水波：从点按处荡开一圈水波，波前扫过的地方换成目标页，扫完整页后余波平静下来。
+   * 左右、上下、往前往回都是同一种荡开，只有圆心不同，见 ReaderRippleTurnGeometry。
+   */
+  static readonly RIPPLE: number = 11;
 
   /** 揭页阴影的宽度（vp）：贴着纸边约 4vp 较深，往外拖出柔尾。 */
   static readonly REVEAL_SHADOW_SIZE: number = 36;
@@ -53,13 +58,14 @@ export class ReaderPageTurnAnimation {
   }
 
   static types(horizontal: boolean = true): number[] {
-    const result = [this.NONE, this.SLIDE, this.PUSH, this.REVEAL, this.FADE, this.STACK, this.LIFT];
+    const result = [this.NONE, this.SLIDE, this.PUSH, this.REVEAL, this.FADE, this.STACK, this.LIFT,
+      this.RIPPLE];
     if (horizontal) result.push(this.THREE_D);
     return result;
   }
 
   static labels(horizontal: boolean = true): string[] {
-    const result = ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '升起'];
+    const result = ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '升起', '水波'];
     if (horizontal) result.push('3D仿真');
     return result;
   }

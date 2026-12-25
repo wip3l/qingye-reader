@@ -10,6 +10,7 @@ const draws = [];
 const stationaryDraws = [];
 const lifts = [];
 const spines = [];
+const ripples = [];
 const sandbox = vm.createContext({ console, setTimeout, clearTimeout, setInterval, clearInterval,
   TouchType: { Down: 0, Up: 1, Move: 2, Cancel: 3 },
   ReaderHaptics: { pageTurned() {} }, ReaderInputKind: { NOVEL: 1, COMIC: 2, PDF: 4 }, applyReaderTurnFrameRate() {},
@@ -34,6 +35,15 @@ const sandbox = vm.createContext({ console, setTimeout, clearTimeout, setInterva
     draw(progress) { draws.push(['lift', progress]); }
     close() { this.setup = null; }
   },
+  ReaderRippleTurnSetup: class {},
+  ReaderRippleTurnStage: class {
+    content = {}; setup = null; disposed = false;
+    ready() { return this.setup !== null; }
+    open(setup) { this.setup = setup; ripples.push(setup); return true; }
+    draw(progress) { draws.push(['ripple', progress]); }
+    close() { this.setup = null; }
+    dispose() { this.close(); this.disposed = true; }
+  },
   READER_SPREAD_SPINE_WIDTH: 28, readerSpreadSpineRaster: left => ({ left }),
   ReaderPageRasterizer: { paintSpine: (bitmap, spine) => spines.push([bitmap.id, spine.left]) },
 });
@@ -41,6 +51,8 @@ vm.runInContext(compile(readEtsModule('core/reader/ReaderPageTurnAnimation.ts'))
   '\nglobalThis.Animation = ReaderPageTurnAnimation;', sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderLiftTurnGeometry.ts')) +
   '\nglobalThis.Lift = ReaderLiftTurnGeometry;', sandbox);
+vm.runInContext(compile(readEtsModule('core/reader/ReaderRippleTurnGeometry.ts')) +
+  '\nglobalThis.Ripple = ReaderRippleTurnGeometry;', sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderComicProcessing.ts')), sandbox);
 vm.runInContext(compile(readEtsModule('utils/GestureFingers.ets')), sandbox);
 vm.runInContext(compile(readEtsModule('core/reader/ReaderAirSwipe.ets')), sandbox);
@@ -55,8 +67,8 @@ const logic = src.slice(start, src.indexOf('  @Builder', start))
 vm.runInContext(compile(controller) + '\n' + stripTypeScriptTypes(logic) +
   '\nglobalThis.View = ReaderComicPagedView;', sandbox);
 const A = sandbox.Animation;
-assert.deepEqual(Array.from(A.types()), [0, 1, 8, 9, 3, 4, 10, 7]);
-assert.deepEqual(Array.from(A.labels()), ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '升起', '3D仿真']);
+assert.deepEqual(Array.from(A.types()), [0, 1, 8, 9, 3, 4, 10, 11, 7]);
+assert.deepEqual(Array.from(A.labels()), ['无动画', '平移', '推页', '揭页', '淡入', '叠页', '升起', '水波', '3D仿真']);
 // 已下线的「仿真」（旧存储值 6）读出来按「3D仿真」处理。
 assert.equal(A.normalize(A.RETIRED_SIMULATION), A.THREE_D);
 assert.equal(sandbox.Settings.parse('{}').pageTurnAnimation, A.SLIDE);
@@ -152,6 +164,15 @@ for (const type of A.types()) for (const rtl of [false, true]) for (const dual o
         assert.equal(spines.splice(0).length, dual ? 2 : 0, '双页的中缝跟着纸走');
         assert.equal(a.options.duration, sandbox.Lift.DURATION);
         assert.equal(v.slotX(v.spreadIndex + direction), 0);
+      } else if (type === A.RIPPLE) {
+        assert.deepEqual(draws.at(-1), ['ripple', 0.5], '水波按翻过的比例画');
+        const setup = ripples.at(-1);
+        assert.deepEqual([setup.origin.x, setup.origin.y], [(direction > 0) !== rtl ? 400 : 0, 400],
+          '没有点按位置时从翻页那一侧的中间荡开');
+        assert.equal(setup.oldPage.crops.length + setup.newPage.crops.length, 0, '双页也是整张翻，不裁成半页');
+        assert.equal(spines.splice(0).length, dual ? 2 : 0, '双页的中缝也要在贴图里');
+        assert.equal(a.options.duration, sandbox.Ripple.DURATION);
+        assert.equal(v.slotX(v.spreadIndex + direction), 0);
       } else if (v.usesCurl()) {
         const draw = draws.at(-1);
         assert.equal(draw[0], '3d');
@@ -193,6 +214,32 @@ for (const rtl of [false, true]) for (const direction of [-1, 1]) for (const sha
   v.handlePanEnd({ velocityX: 0 }); await launched(v); complete(h);
   assert.deepEqual(h.changes, share > 0.5 ? [1 + direction] : []);
   assert.equal(v.liftStage.ready(), false); assert.equal(v.dragOffset, 0);
+  v.aboutToDisappear();
+}
+
+// 水波：点哪里从哪里荡开，用过一次就不再算数；拖动时圆心在按下处、圈边停在手指走到的地方。
+{
+  const h = make(A.RIPPLE), v = h.view;
+  v.onTap = () => v.turn(1);
+  v.handleSingleTap({ fingerList: [{ localX: 330, localY: 620 }] }); await launched(v); complete(h);
+  assert.deepEqual([ripples.at(-1).origin.x, ripples.at(-1).origin.y], [330, 620]);
+  v.ripplePressAt -= sandbox.Ripple.PRESS_VALID_MS;
+  v.turn(-1); await launched(v); complete(h);
+  assert.deepEqual([ripples.at(-1).origin.x, ripples.at(-1).origin.y], [0, 400], '隔久了的按键翻页不沿用旧位置');
+  const stage = v.rippleStage; v.aboutToDisappear(); assert.ok(stage.disposed, '离开时要放掉原生节点');
+}
+for (const rtl of [false, true]) for (const direction of [-1, 1]) for (const share of [0.08, 0.6]) {
+  const h = make(A.RIPPLE, rtl), v = h.view;
+  const dx = v.turnOffset(direction) * share, x = dx < 0 ? 340 : 60;
+  v.handlePanStart({ offsetX: dx * 0.1, offsetY: 4, fingerList: [{ localX: x + dx * 0.1, localY: 504 }] });
+  v.handlePanUpdate({ offsetX: dx, offsetY: 0 }); await launched(v);
+  const origin = ripples.at(-1).origin;
+  assert.ok(Math.abs(origin.x - x) < 0.01 && Math.abs(origin.y - 500) < 0.01, '圆心在按下处，不在手势认出来的地方');
+  const ring = sandbox.Ripple.radius(v.turnProgress(), sandbox.Ripple.reach(400, 800, origin.x, origin.y));
+  assert.ok(Math.abs(ring - Math.abs(dx)) < 0.5, `圈边在 ${ring}`);
+  v.handlePanEnd({ velocityX: 0 }); await launched(v); complete(h);
+  assert.deepEqual(h.changes, share > 0.5 ? [1 + direction] : []);
+  assert.equal(v.rippleStage.ready(), false); assert.equal(v.dragOffset, 0); assert.equal(v.rippleOrigin, null);
   v.aboutToDisappear();
 }
 

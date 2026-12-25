@@ -72,7 +72,8 @@ vm.runInContext(strip(`${constants}
 class Reader {
 ${methods.map(method).join('\n')}
 }
-globalThis.Reader = Reader;`), Object.assign(context, { Curve: {}, animateTo: (_options, run) => run() }));
+globalThis.Reader = Reader;`), Object.assign(context, { Curve: {}, animateTo: (_options, run) => run(),
+  ReaderRippleOrigin: class { constructor(x, y) { this.x = x; this.y = y; } } }));
 
 function reader(overrides = {}) {
   const value = new context.Reader();

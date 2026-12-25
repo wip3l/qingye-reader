@@ -35,6 +35,8 @@ function fixture(threeD, theme) {
     isReaderThemeDark: () => { throw Error('theme lookup in animation frame'); },
     is3DPageTurnAnimation: () => threeD, isLandscapeDoublePageActive: () => false,
     isLiftPageTurnAnimation: () => false, readerCurlTurnsHalfSheet: () => false, readerLiftStage: { ready: () => false, close() {} },
+    isRipplePageTurnAnimation: () => false, readerRippleStage: { ready: () => false, close() {} },
+    turnsWholeReaderPage() { return this.isLiftPageTurnAnimation() || this.isRipplePageTurnAnimation(); },
     readerSettledTextureKey: () => 'front', readerPageTextureCache: { acquire: () => null },
     rasterSettledPageTexture: () => null, rasterIncomingPageTexture: () => null,
     currentReaderSnapshotComponentId: () => 'front', readerPageCurlSnapshotScale: () => 0.75,
@@ -98,6 +100,24 @@ single.p.is3DPageTurnAnimation = () => false;
 assert.equal(single.p.readerPageCurlNeedsBackSnapshot(), false, 'a forward lift shows the live destination page');
 single.p.pageSlideDirection = -1;
 assert.equal(single.p.readerPageCurlNeedsBackSnapshot(), true, 'a backward lift brings the previous page back down');
+// 水波：往前往后都要折弯目标页，两页的整页贴图一起交给画布；圆心、截图状态随这次翻页收尾一起清掉。
+for (const direction of [1, -1]) {
+  const h = fixture(false, { backgroundColor: '#101826', contentTone: 'dark' }), opened = [], drawn = [];
+  const page = name => ({ name, releases: 0, getImageInfo: async () => ({ size: { width: 450, height: 675 } }),
+    release() { this.releases++; return Promise.resolve(); } });
+  const front = page('current'), back = page('incoming'), lease = { bitmap: back, release() {} };
+  Object.assign(h.p, { isRipplePageTurnAnimation: () => true, is3DPageTurnAnimation: () => false, pageSlideDirection: direction,
+    readerWholePageKey: () => 'target', readerInfoBarTextureKeys: new Set(), readerLastRasterInfoBars: true,
+    rasterSettledPageTexture: () => front, rasterIncomingPageTexture: () => back, keepReaderWholePage: () => lease,
+    openReaderRippleStage: (...pages) => opened.push(pages),
+    readerRippleOrigin: { x: 1, y: 2 }, readerRippleStage: { ready: () => opened.length > 0, draw: n => drawn.push(n), close() { opened.length = 0; } } });
+  assert.equal(h.p.readerPageCurlNeedsBackSnapshot(), true, 'a ripple always bends the destination page too');
+  await h.p.captureReaderPageCurlSnapshots(1, 'turn');
+  assert.deepEqual(opened, [[front, back]]); assert.equal(h.bitmaps.length, 0); assert.deepEqual(drawn, [0]);
+  assert.equal(h.p.readerPageCurlFrontHasInfoBars, true);
+  h.p.resetReaderPageCurl();
+  assert.equal(opened.length, 0); assert.equal(h.p.readerRippleOrigin, null, 'the next turn picks its own centre');
+}
 
 for (const [color, tone, systemDark, paper, dark] of [
   ['', '', false, '#FFFFFF', false], ['#FFFFFF00', 'dark', false, '#FFFFFF', true],

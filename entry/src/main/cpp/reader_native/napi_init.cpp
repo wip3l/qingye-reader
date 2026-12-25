@@ -11,6 +11,7 @@
 #include "napi/native_api.h"
 #include "napi_util.h"
 #include "night_image.h"
+#include "ripple_turn.h"
 #include "t2s_dictionary.h"
 #include "text_layout.h"
 
@@ -388,6 +389,7 @@ napi_value Init(napi_env env, napi_value exports)
         {"layoutParagraphs", nullptr, LayoutParagraphsNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
     napi_define_properties(env, exports, sizeof(descriptors) / sizeof(descriptors[0]), descriptors);
+    DefineRippleTurn(env, exports);
     return exports;
 }
 

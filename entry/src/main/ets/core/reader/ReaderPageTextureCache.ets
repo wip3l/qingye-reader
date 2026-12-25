@@ -38,17 +38,22 @@ export class ReaderPageTextureLease {
   }
 }
 
-/** At most two idle outgoing leaves. In-use frames may temporarily exceed the idle budget. */
+/** At most two idle outgoing leaves (more when reserve() asks). In-use frames may temporarily exceed the idle budget. */
 export class ReaderPageTextureCache {
   private entries: Map<string, ReaderPageTextureEntry> = new Map<string, ReaderPageTextureEntry>();
   private bytes: number = 0;
   private static readonly BASE_BYTES: number = 24 * 1024 * 1024;
   private maxBytes: number = ReaderPageTextureCache.BASE_BYTES;
+  private maxEntries: number = 2;
   /** Bumped by clear(). A capture started before an invalidation must not store its result afterwards. */
   generation: number = 0;
 
-  /** 展开屏一整张跨页就超过默认预算，放进来立刻会被清掉；需要整页贴图时按 bytes 放宽，传 0 恢复默认。 */
-  reserve(bytes: number): void {
+  /**
+   * 展开屏一整张跨页就超过默认预算，放进来立刻会被清掉；需要整页贴图时按 bytes 放宽，传 0 恢复默认。
+   * entries 是最多留几张：水波前后两页都要备好，加上当前页是三张。
+   */
+  reserve(bytes: number, entries: number = 2): void {
+    this.maxEntries = Math.max(2, entries);
     this.maxBytes = Math.max(ReaderPageTextureCache.BASE_BYTES, bytes);
   }
 
@@ -67,7 +72,7 @@ export class ReaderPageTextureCache {
     const entry = new ReaderPageTextureEntry(bitmap, size, (): void => { this.bytes -= size; });
     const lease = new ReaderPageTextureLease(entry);
     this.entries.set(key, entry);
-    while (this.entries.size > 2 || this.bytes > this.maxBytes) {
+    while (this.entries.size > this.maxEntries || this.bytes > this.maxBytes) {
       const oldest = this.entries.keys().next().value as string | undefined;
       if (oldest === undefined) break;
       const evicted = this.entries.get(oldest);

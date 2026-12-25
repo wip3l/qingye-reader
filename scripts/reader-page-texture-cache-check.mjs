@@ -35,4 +35,12 @@ const hugeLease = cache.put('oversized', huge, 25 * 1024 * 1024);
 assert.equal(cache.acquire('oversized'), null, 'oversized frames are not retained as idle cache');
 assert.equal(huge.releases, 0); hugeLease.release(); assert.equal(huge.releases, 1);
 assert.equal(cache.bytes, 0);
+// 水波前后两页都要备好，加上当前页留三张；别的动画恢复成两张。
+cache.reserve(12, 3);
+const leaves = ['previous', 'current', 'next'].map(key => { const map = bitmap(); cache.put(key, map, 4).release(); return map; });
+assert.deepEqual(leaves.map(map => map.releases), [0, 0, 0]);
+cache.reserve(0);
+cache.put('other', bitmap(), 4).release();
+assert.deepEqual(leaves.map(map => map.releases), [1, 1, 0]);
+cache.clear();
 console.log('PASS: bounded page texture cache, active-frame leases, replacement, eviction and idempotent release');
