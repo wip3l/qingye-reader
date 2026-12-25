@@ -160,12 +160,13 @@ export struct ReaderComicModeSettingsPanel {
   }
 
   @Builder
-  animationRow(title: string, selected: number, wide: boolean) {
+  animationRow(title: string, wide: boolean) {
     ReaderSettingSelectRow({
       title: title,
       description: '翻页时的切换效果',
       options: this.animationOptions,
-      selected: selected,
+      // 选中项直接读状态：多参数 @Builder 按值传参，传进来的话选了新动画按钮文字不会变。
+      selected: wide ? this.wideAnimationSelected : this.animationSelected,
       controlId: wide ? 'reader_comic_page_animation_select_wide' : 'reader_comic_page_animation_select',
       textColor: this.colors.textColor,
       subTextColor: this.colors.subTextColor,
@@ -239,15 +240,14 @@ export struct ReaderComicModeSettingsPanel {
 
       if (!this.orientationSplit) {
         if (this.paged()) {
-          this.animationRow('翻页动画', this.animationSelected, false)
+          this.animationRow('翻页动画', false)
         }
       } else {
         if (ReaderComicMode.isPaged(this.mode)) {
-          this.animationRow(this.wideNow ? '竖屏翻页动画' : '竖屏翻页动画 · 当前', this.animationSelected, false)
+          this.animationRow(this.wideNow ? '竖屏翻页动画' : '竖屏翻页动画 · 当前', false)
         }
         if (ReaderComicMode.isPaged(this.wideResolved())) {
-          this.animationRow(this.wideNow ? '横屏/展开翻页动画 · 当前' : '横屏/展开翻页动画',
-            this.wideAnimationSelected, true)
+          this.animationRow(this.wideNow ? '横屏/展开翻页动画 · 当前' : '横屏/展开翻页动画', true)
         }
       }
 

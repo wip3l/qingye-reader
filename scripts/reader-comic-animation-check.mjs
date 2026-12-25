@@ -391,5 +391,5 @@ assert.match(readEtsModule('components/reader/ReaderLayoutElementSettingsPanel.e
 assert.match(readEtsModule('components/reader/ReaderComicSettingsPanels.ets'),
   /if \(this.paged\(\)\) \{\s*this.animationRow\('翻页动画'/);
 assert.match(readEtsModule('components/reader/ReaderComicSettingsPanels.ets'),
-  /animationRow\(title: string, selected: number, wide: boolean\) \{\s*ReaderSettingSelectRow\(\{\s*title: title,/);
+  /animationRow\(title: string, wide: boolean\) \{\s*ReaderSettingSelectRow\(\{\s*title: title,[\s\S]*?selected: wide \? this\.wideAnimationSelected : this\.animationSelected,/);
 console.log('Comic animation checks passed: settings, every effect, LTR/RTL, single/dual, cancel, cross-chapter, disposal and layout gates.');
